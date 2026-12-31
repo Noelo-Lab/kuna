@@ -164,15 +164,16 @@ export function buildPrototype(sig) {
 
 /**
  * Bytes a type occupies, when it can be told from the spelling; `bits` is the
- * pointer width and `llp64` selects Windows' 4-byte `long`. Null when unknown.
+ * pointer width, `llp64` selects Windows' 4-byte `long`, and `sizes` (`{int,
+ * long}`) is what the engine says of a target with its own. Null when unknown.
  */
-export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map() } = {}) {
+export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map(), sizes = null } = {}) {
   const t = normalizeType(ctype);
   if (!t) return null;
   if (/\(\s*\*/.test(t)) return bits / 8;
   const arr = /^(.*?)((?:\[\d+\])+)$/.exec(t);
   if (arr) {
-    const inner = typeSize(arr[1], { bits, llp64, known });
+    const inner = typeSize(arr[1], { bits, llp64, known, sizes });
     if (inner === null) return null;
     return [...arr[2].matchAll(/\[(\d+)\]/g)].reduce((n, m) => n * Number(m[1]), inner);
   }
@@ -180,6 +181,8 @@ export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map() } 
   const base = baseType(t).replace(/^signed /, '');
   if (known.has(base)) return known.get(base);
   if (llp64 && /^(unsigned )?long$/.test(base)) return 4;
+  const own = sizes && /^(?:unsigned )?(int|long)$|^unsigned$/.exec(base);
+  if (own) return sizes[own[1] || 'int'];
   const size = SCALAR_SIZE.get(base) ?? SCALAR_SIZE.get(base.replace(/^unsigned /, ''));
   if (size !== undefined) return size;
   const sized = /^(?:u?int|undefined|float)(\d+)$/.exec(base);

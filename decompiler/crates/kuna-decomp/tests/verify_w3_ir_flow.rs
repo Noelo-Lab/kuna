@@ -239,6 +239,100 @@ fn find_rel_target_internal_vs_next_instruction() {
     assert_eq!(flow.branch_target(cbr).unwrap(), op_b);
 }
 
+/// Opening an indirect exit inserts a comparison at the same address. A
+/// branch past the exit must still reach the next instruction. A branch
+/// inside it still reaches the last original op, not the comparison.
+#[test]
+fn same_site_expansion_does_not_capture_a_relative_exit() {
+    for exit_kind in [OpCode::CPUI_CBRANCH, OpCode::CPUI_BRANCH] {
+        let mut fd = build_fd();
+        let ram = ram_space(&fd);
+        let internal = make_op(&mut fd, OpCode::CPUI_CBRANCH, 0x1000, 2);
+        let exit = make_op(&mut fd, exit_kind, 0x1000, if exit_kind == OpCode::CPUI_BRANCH { 1 } else { 2 });
+        let jump = make_op(&mut fd, OpCode::CPUI_BRANCHIND, 0x1000, 1);
+        set_const_in(&mut fd, internal, 0, 2, 4);
+        set_const_in(&mut fd, internal, 1, 0, 1);
+        set_const_in(&mut fd, exit, 0, 2, 4);
+        if exit_kind == OpCode::CPUI_CBRANCH {
+            set_const_in(&mut fd, exit, 1, 1, 1);
+        }
+        set_const_in(&mut fd, jump, 0, 0x7040, 4);
+        fd.obank_mut().get_mut(internal).unwrap().set_flag(pcodeop_flags::startmark);
+        let first = fd.obank().get(internal).unwrap().get_seq_num().clone();
+        let env = TableEnv;
+        let mut flow = FlowInfo::new(fd, &env);
+        flow.seed_visited(&Address::new(Rc::clone(&ram), 0x1000), first, 4);
+        let (mut start, mut falls) = (true, false);
+        flow.xref_for_test(internal, &mut start, &mut falls).unwrap();
+        assert!(falls);
+        make_op(&mut flow.data, OpCode::CPUI_INT_EQUAL, 0x1000, 2);
+        let next = make_op(&mut flow.data, OpCode::CPUI_COPY, 0x1004, 1);
+        flow.data.obank_mut().get_mut(next).unwrap().set_flag(pcodeop_flags::startmark);
+        let seq = flow.data.obank().get(next).unwrap().get_seq_num().clone();
+        flow.seed_visited(&Address::new(ram, 0x1004), seq, 4);
+        assert_eq!(flow.branch_target(exit).unwrap(), next);
+        assert_eq!(flow.branch_target(internal).unwrap(), jump);
+    }
+}
+
+/// A terminal transfer makes the last original op dead. It is no longer
+/// there to identify the end label when basic blocks are built.
+#[test]
+fn a_relative_exit_survives_removal_of_the_last_op() {
+    let mut fd = build_fd();
+    let ram = ram_space(&fd);
+    let exit = make_op(&mut fd, OpCode::CPUI_CBRANCH, 0x1000, 2);
+    set_const_in(&mut fd, exit, 0, 3, 4);
+    set_const_in(&mut fd, exit, 1, 1, 1);
+    let ret = make_op(&mut fd, OpCode::CPUI_RETURN, 0x1000, 1);
+    set_const_in(&mut fd, ret, 0, 0x2000, 4);
+    let dead = make_op(&mut fd, OpCode::CPUI_COPY, 0x1000, 1);
+    set_const_in(&mut fd, dead, 0, 0, 4);
+    let first = fd.obank().get(exit).unwrap().get_seq_num().clone();
+    let mut flow = FlowInfo::new(fd, &TableEnv);
+    flow.seed_visited(&Address::new(Rc::clone(&ram), 0x1000), first, 8);
+    let mut falls = false;
+    let mut start = true;
+    assert_eq!(flow.xref_for_test(exit, &mut start, &mut falls).unwrap(), Some(ret));
+    assert!(falls);
+    let next = make_op(&mut flow.data, OpCode::CPUI_COPY, 0x1008, 1);
+    let seq = flow.data.obank().get(next).unwrap().get_seq_num().clone();
+    flow.seed_visited(&Address::new(ram, 0x1008), seq, 4);
+    assert_eq!(flow.branch_target(exit).unwrap(), next);
+}
+
+/// A first skip reaches a second skip behind a call. The halt inserted
+/// after that call already owns the end time when we see the second skip.
+#[test]
+fn a_preceding_no_return_call_does_not_capture_the_exit() {
+    struct NoReturn;
+    impl FlowEnvironment for NoReturn {
+        fn translate(&self) -> &dyn Translate { TableEnv.translate() }
+        fn resolve_typeop(&self, opc: OpCode) -> TypeOp { typeop_for(opc) }
+        fn query_call_no_return(&self, entry: &Address) -> bool { entry.get_offset() == 0x2000 }
+    }
+    let mut fd = build_fd();
+    let ram = ram_space(&fd);
+    let cond = make_op(&mut fd, OpCode::CPUI_CBRANCH, 0x1000, 2);
+    set_const_in(&mut fd, cond, 0, 2, 4);
+    set_const_in(&mut fd, cond, 1, 1, 1);
+    let call = make_op(&mut fd, OpCode::CPUI_CALL, 0x1000, 1);
+    set_coderef_in(&mut fd, call, 0x2000);
+    let exit = make_op(&mut fd, OpCode::CPUI_BRANCH, 0x1000, 1);
+    set_const_in(&mut fd, exit, 0, 1, 4);
+    let first = fd.obank().get(cond).unwrap().get_seq_num().clone();
+    let mut flow = FlowInfo::new(fd, &NoReturn);
+    flow.seed_visited(&Address::new(Rc::clone(&ram), 0x1000), first, 4);
+    let (mut start, mut falls) = (true, false);
+    flow.xref_for_test(cond, &mut start, &mut falls).unwrap();
+    assert!(falls);
+    let next = make_op(&mut flow.data, OpCode::CPUI_COPY, 0x1004, 1);
+    let seq = flow.data.obank().get(next).unwrap().get_seq_num().clone();
+    flow.seed_visited(&Address::new(ram, 0x1004), seq, 4);
+    assert_eq!(flow.branch_target(cond).unwrap(), exit);
+    assert_eq!(flow.branch_target(exit).unwrap(), next);
+}
+
 /// `fallthru_op`: the next op in the same instruction is the fall-thru; across an
 /// instruction boundary it is `target(addr + size)` (C++ `flow.cc:90`).
 #[test]

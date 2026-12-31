@@ -1,0 +1,93 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option threadguard` (default `on`), P8 structuring: a value the loop
+    keeps in memory, which the skip edge of the loop's guard knows, is read from
+    memory on both ways (p8_structure/kuna_skipvalue.rs), so looptest can print
+    the loop with its test at the top.
+
+    gcc 15 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none
+    -fno-asynchronous-unwind-tables -fno-inline), linked with -Ttext 0x100000:
+        struct node { struct node *next; int v; };
+        void copy_list(struct node *p)
+        { struct node *head = 0, **tail = &head;
+          for (; p; p = p->next)
+          { struct node *q = fresh(p->v); q->next = 0; *tail = q; tail = &q->next; }
+          take(head); }
+        void other_value(struct node *p)
+        { int x = 0, r = 9;
+          if (p) { do { touch(&x, p->v); p = p->next; } while (p); r = x; }
+          sink(r); }
+        void effect(struct node *p)
+        { int x = 0, r = 0;
+          if (p) { do { touch(&x, p->v); p = p->next; } while (p); note(1); r = x; }
+          sink(r); }
+        void written_first(struct node *p)
+        { int x = 0, r = 0; touch(&x, 3);
+          if (p) { do { touch(&x, p->v); p = p->next; } while (p); r = x; }
+          sink(r); }
+        void held(struct node *p)
+        { int r = 0; glob = 0;
+          if (p) { do { note(); p = p->next; } while (p); r = glob; }
+          note(); sink(r); }
+
+    copy_list passes the memory of `head` after the loop and 0 around it, where
+    `head` is still 0. The others keep their guard: other_value passes 9, effect
+    calls note() on the loop's way only, and in written_first the memory is no
+    longer the 0 it began with. held (linked at 0x100200, with glob at 0x200000)
+    reads glob, calls note(), which may write it, and only then uses the value: one
+    source for both ways would print a store to glob that the program does not make.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+55534889fb4883ec1848c7442408000000004885ff742c488d6c24080f1f40008b7b08e83801000048c7000000000048894500488b1b4889c54885db75e2488b5c24084883c4184889df5b5d
+e91f0100000f1f400066662e0f1f840000000000534889fbbf090000004883ec10c744240c000000004885db741f660f1f4400008b7308488d7c240ce8f3000000488b1b4885db75eb8b7c24
+0ce8f20000004883c4105bc39066662e0f1f840000000000534889fb31ff4883ec10c744240c000000004885db742c660f1f8400000000008b7308488d7c240ce8a3000000488b1b4885db75
+ebbf01000000e8b10000008b7c240ce8980000004883c4105bc3669053be030000004889fb4883ec10488d7c240cc744240c00000000e86100000031ff4885db7423662e0f1f840000000000
+8b7308488d7c240ce843000000488b1b4885db75eb8b7c240ce8420000004883c4105bc3662e0f1f84000000000066904863c7c39066662e0f1f840000000000c30f1f400066662e0f1f8400
+00000000c30f1f400066662e0f1f840000000000c30f1f400066662e0f1f840000000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">5531ed534889fb4883ec08c705ebfd0f00000000004885ff7419660f1f440000e87bffffff488b1b4885db75f38b2dcdfd0f00e868ffffff4883c40889ef5b5de94bffffff</bytechunk>
+<symbol space="ram" offset="0x100000" name="copy_list"/>
+<symbol space="ram" offset="0x100060" name="other_value"/>
+<symbol space="ram" offset="0x1000b0" name="effect"/>
+<symbol space="ram" offset="0x100100" name="written_first"/>
+<symbol space="ram" offset="0x100160" name="fresh"/>
+<symbol space="ram" offset="0x100170" name="take"/>
+<symbol space="ram" offset="0x100180" name="touch"/>
+<symbol space="ram" offset="0x100190" name="sink"/>
+<symbol space="ram" offset="0x1001a0" name="note"/>
+<symbol space="ram" offset="0x100200" name="held"/>
+</binaryimage>
+<script>
+  <com>lo fu copy_list</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu other_value</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu effect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu written_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option threadguard off</com>
+  <com>lo fu copy_list</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option threadguard on</com>
+  <com>lo fu held</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SKIPVALUE #1: copy_list's loop has no guard and passes on the memory (pass 1)" min="1" max="1">^    v3 = v1;
+^  \}
+^  take\(v2\[0\]\);</stringmatch>
+<stringmatch name="SKIPVALUE #5: only copy_list tests at the top (pass 1)" min="1" max="1">^  while \(a0\) \{</stringmatch>
+<stringmatch name="SKIPVALUE #2: other_value, effect, written_first, held and, under off, copy_list keep the guard" min="5" max="5">^  if \(a0\) \{</stringmatch>
+<stringmatch name="SKIPVALUE #3: the guarded loops test at the bottom" min="5" max="5">^    \} while \(a0\);</stringmatch>
+<stringmatch name="SKIPVALUE #4: the call after effect's loop stays in the guard" min="1" max="1">^    note\(1\);</stringmatch>
+<stringmatch name="SKIPVALUE #6: held stores to glob once, ahead of its loop" min="1" max="1">^  dat_200000 = </stringmatch>
+<stringmatch name="SKIPVALUE #7: and nowhere else" min="0" max="0">dat_200000 = v[0-9]</stringmatch>
+</decompilertest>

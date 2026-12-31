@@ -28,10 +28,13 @@
 //! filesystem, so this front-end runs in the browser with **zero** engine
 //! changes. See `docs/web-integration.md`.
 
+mod avr_hex;
 mod data;
 mod inspect;
 mod json;
+mod units;
 
+use kuna_analysis::kuna_imageview::ObjectView;
 use kuna_console::assertions::{Directive, Outcome};
 use kuna_console::engine::{
     bootstrap_from_image, ConsoleProgram, EntrySelector, FunctionEntry,
@@ -49,8 +52,9 @@ use json::{
     arr, assertions_json, json_object_location, json_opt_num, json_opt_str, json_str,
     json_str_array, Obj,
 };
+use units::Place;
 
-/// How a command names its function.
+/// How a command names its function. An address is in the target's units.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Selector {
     Name(String),
@@ -76,7 +80,7 @@ enum Cmd {
     DecompileAll,
     /// Decompile one function, selected by name.
     DecompileName(String),
-    /// Decompile one function, selected by entry VMA.
+    /// Decompile one function, selected by entry address.
     DecompileAddr(u64),
     /// Whole-binary project export (`.c`/`.h`/`.asm`/`README.md` as one JSON
     /// document); the payload is the display name the artifacts are named
@@ -86,16 +90,16 @@ enum Cmd {
     /// definitions of the types it names printed above it (`structdefs on`).
     Inspect(Selector),
     /// Raw image bytes (discovery off).
-    Read { addr: u64, len: u64 },
+    Read { at: Place, len: u64 },
     /// One function's callers, callees and data references.
     Xrefs(Selector),
     /// Every string literal with the instructions that use it.
     Strings,
     /// The labelled, typed items around an address (or in `[addr, addr+len)`),
     /// with their bytes (discovery off).
-    Data { addr: u64, len: Option<u64> },
+    Data { at: Place, len: Option<u64> },
     /// The instructions that use the data in `[addr, addr+len)`.
-    Uses { addr: u64, len: u64 },
+    Uses { at: Place, len: u64 },
 }
 
 /// One front-end invocation: the argv of `kuna_wasm` as data.
@@ -108,6 +112,9 @@ pub struct Request<'a> {
     pub args: &'a [String],
     pub mode: Option<&'a str>,
     pub language: Option<&'a str>,
+    /// The processor of a file that names none: an Intel HEX file needs one of
+    /// the ids `targets` lists; no other file takes one.
+    pub target: Option<&'a str>,
     /// `--assert` values, in order: directives or `@FILE`s of them.
     pub asserts: &'a [String],
 }
@@ -150,6 +157,7 @@ pub fn run_with(
         args: &args,
         mode: requested_mode,
         language: requested_language,
+        target: None,
         asserts: &[],
     })
 }
@@ -218,24 +226,25 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
         }
         "read" => {
             let [addr, len] = args else {
-                return Err("`read` needs <0xADDR> <LEN>".to_string());
+                return Err("`read` needs <[SPACE:]0xADDR> <LEN>".to_string());
             };
-            let addr = parse_addr(addr)
+            let at = Place::parse(addr)
                 .ok_or_else(|| format!("`read`: {addr:?} is not a 0x-prefixed address"))?;
             let len = parse_len(len)
                 .filter(|&n| n > 0 && n <= inspect::READ_MAX)
                 .ok_or_else(|| {
                     format!("`read`: length {len:?} must be 1..={} bytes", inspect::READ_MAX)
                 })?;
-            Cmd::Read { addr, len }
+            Cmd::Read { at, len }
         }
         "data" | "uses" => {
             let (addr, len) = match args {
                 [addr] if cmd == "data" => (addr, None),
                 [addr, len] => (addr, Some(len)),
-                _ => return Err(format!("`{cmd}` needs <0xADDR>{}", if cmd == "data" { " [LEN]" } else { " <LEN>" })),
+                _ if cmd == "data" => return Err("`data` needs <[SPACE:]0xADDR> [LEN]".to_string()),
+                _ => return Err("`uses` needs <[SPACE:]0xADDR> <LEN>".to_string()),
             };
-            let addr = parse_addr(addr)
+            let at = Place::parse(addr)
                 .ok_or_else(|| format!("`{cmd}`: {addr:?} is not a 0x-prefixed address"))?;
             let len = match len {
                 None => None,
@@ -244,13 +253,13 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
                 })?),
             };
             match len {
-                Some(len) if cmd == "uses" => Cmd::Uses { addr, len },
-                _ => Cmd::Data { addr, len },
+                Some(len) if cmd == "uses" => Cmd::Uses { at, len },
+                _ => Cmd::Data { at, len },
             }
         }
         other => {
             return Err(format!(
-                "unknown command: {other:?} (want `list`, `decompile`, `project`, `inspect`, `read`, `xrefs`, `strings`, `data` or `uses`)"
+                "unknown command: {other:?} (want `list`, `decompile`, `project`, `inspect`, `read`, `xrefs`, `strings`, `data`, `uses` or `targets`)"
             ))
         }
     })
@@ -268,8 +277,12 @@ fn parse_command(cmd: &str, args: &[String], binary: &str) -> Result<Cmd, String
 /// language is an error there rather than a broken export.
 pub fn run_request(req: &Request) -> Result<String, String> {
     let binary = req.binary;
+    if req.cmd == "targets" {
+        return avr_hex::targets_json(binary);
+    }
     let command = parse_command(req.cmd, req.args, binary)?;
     let directives = parse_asserts(req.asserts)?;
+    let flash = kuna_console::kuna_avrhex::read(binary, req.target)?;
 
     let want_fast_funcdisc = command_wants_fast_funcdisc(&command);
     let requested = req.mode.unwrap_or("auto");
@@ -285,6 +298,7 @@ pub fn run_request(req: &Request) -> Result<String, String> {
     let discovery = !matches!(command, Cmd::Read { .. } | Cmd::Data { .. });
     let mut prog = load_program(
         binary,
+        flash.as_ref(),
         req.spec_root,
         &overrides,
         want_fast_funcdisc,
@@ -295,16 +309,36 @@ pub fn run_request(req: &Request) -> Result<String, String> {
     if let Some(seconds) = command_fn_budget_seconds(&command, mode) {
         prog.arch_mut().kuna_fn_budget = Some(std::time::Duration::from_secs(seconds));
     }
-    let language = prog.arch().print().out_lang().print_name();
+    answer(binary, prog, command)
+}
 
+/// Run a command on a program built with [`kuna_console::engine::Bootstrap::memory_map`].
+/// Apply directives and commit pending analysis first. `binary` is a display name.
+pub fn run_program(binary: &str, prog: ConsoleProgram, cmd: &str, args: &[String]) -> Result<String, String> {
+    if prog.image_view().is_none() {
+        return Err("run_program requires a memory map".into());
+    }
+    answer(binary, prog, parse_command(cmd, args, binary)?)
+}
+
+/// The document `command` asks of a loaded program; `binary` is the path it
+/// reports, and an object file's walks read again.
+fn answer(binary: &str, mut prog: ConsoleProgram, command: Cmd) -> Result<String, String> {
+    let language = prog.arch().print().out_lang().print_name();
+    fn classify(prog: &ConsoleProgram, binary: &str, entries: impl Iterator<Item = u64>) -> Classifier {
+        if prog.image_view().is_some() {
+            Classifier::from_object(prog, None, entries)
+        } else {
+            Classifier::new(prog, binary, entries)
+        }
+    }
     match command {
         Cmd::List => {
             // One record per entry address, alias names carried as data
             // (issue #197 — this used to dedup by (address, name), so one
             // function was listed once per name it carried).
             let entries = prog.function_entries_canonical();
-            let classifier =
-                Classifier::new(&prog, binary, entries.iter().map(|e| e.addr.get_offset()));
+            let classifier = classify(&prog, binary, entries.iter().map(|e| e.addr.get_offset()));
             let kinds: Vec<&'static str> = entries
                 .iter()
                 .map(|e| classifier.kind(&prog, &e.name, e.addr.get_offset()))
@@ -312,31 +346,38 @@ pub fn run_request(req: &Request) -> Result<String, String> {
             Ok(list_json(binary, &prog, language, &entries, &kinds))
         }
         Cmd::Project(display) => project(binary, &mut prog, &display),
-        Cmd::Read { addr, len } => {
-            Ok(inspect::read_json(binary, &prog, addr, len, &prog.assertion_outcomes()))
-        }
-        Cmd::Data { addr, len } => Ok(data::data_json(binary, &prog, addr, len, &prog.assertion_outcomes())),
-        Cmd::Uses { addr, len } => {
+        Cmd::Read { at, len } => inspect::read_json(binary, &prog, &at, len, &prog.assertion_outcomes()),
+        Cmd::Data { at, len } => data::data_json(binary, &prog, &at, len, &prog.assertion_outcomes()),
+        Cmd::Uses { at, len } => {
+            if let Some(view) = prog.image_view() {
+                return data::uses_json(binary, &prog, &view, &at, len, &prog.assertion_outcomes());
+            }
             let bytes = kuna_analysis::loader::elf_shdr::read_image(binary)
                 .map_err(|e| format!("could not read {binary}: {e}"))?;
             let raw = kuna_analysis::loadimage_object::parse_object(&*bytes)
                 .map_err(|e| format!("could not parse {binary}: {e}"))?;
             let view = kuna_analysis::loader::kuna_relocrebase::rebased_view(&raw, &bytes);
             let (file, _) = kuna_analysis::loader::kuna_relocrebase::select(raw, &bytes, &view);
-            Ok(data::uses_json(binary, &prog, &file, addr, len, &prog.assertion_outcomes()))
+            data::uses_json(binary, &prog, &ObjectView::new(&file), &at, len, &prog.assertion_outcomes())
         }
         Cmd::Xrefs(_) => {
             let target = resolve_targets(&prog, &command)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| "no function selected".to_string())?;
+            if let Some(view) = prog.image_view() {
+                return Ok(inspect::xrefs_json(binary, &prog, &view, &target, &prog.assertion_outcomes()));
+            }
             let bytes = kuna_analysis::loader::elf_shdr::read_image(binary)
                 .map_err(|e| format!("could not read {binary}: {e}"))?;
             let file = kuna_analysis::loadimage_object::parse_object(&*bytes)
                 .map_err(|e| format!("could not parse {binary}: {e}"))?;
-            Ok(inspect::xrefs_json(binary, &prog, &file, &target, &prog.assertion_outcomes()))
+            Ok(inspect::xrefs_json(binary, &prog, &ObjectView::new(&file), &target, &prog.assertion_outcomes()))
         }
         Cmd::Strings => {
+            if let Some(view) = prog.image_view() {
+                return Ok(inspect::strings_json(binary, &prog, &view, None, &prog.assertion_outcomes()));
+            }
             let bytes = kuna_analysis::loader::elf_shdr::read_image(binary)
                 .map_err(|e| format!("could not read {binary}: {e}"))?;
             let raw = kuna_analysis::loadimage_object::parse_object(&*bytes)
@@ -344,18 +385,14 @@ pub fn run_request(req: &Request) -> Result<String, String> {
             let view = kuna_analysis::loader::kuna_relocrebase::rebased_view(&raw, &bytes);
             let (file, scanned) = kuna_analysis::loader::kuna_relocrebase::select(raw, &bytes, &view);
             let rebased = view.as_ref().filter(|v| v.bytes.as_ptr() == scanned.as_ptr());
-            Ok(inspect::strings_json(binary, &prog, &file, rebased, &prog.assertion_outcomes()))
+            Ok(inspect::strings_json(binary, &prog, &ObjectView::new(&file), rebased, &prog.assertion_outcomes()))
         }
         Cmd::Inspect(ref selector) => {
             prog.arch_mut()
                 .set_kuna_option("structdefs", "on")
                 .map_err(|e| format!("option structdefs: {}", e.explain()))?;
             let targets = resolve_targets(&prog, &command)?;
-            let classifier = Classifier::new(
-                &prog,
-                binary,
-                prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()),
-            );
+            let classifier = classify(&prog, binary, prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()));
             let opts = DecompileOptions {
                 want_proto: true,
                 want_provenance: true,
@@ -374,11 +411,7 @@ pub fn run_request(req: &Request) -> Result<String, String> {
             let targets = resolve_targets(&prog, &command)?;
             // Classify against the FULL deduped entry set (a single-function
             // decompile still needs every entry for the thunk-target test).
-            let classifier = Classifier::new(
-                &prog,
-                binary,
-                prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()),
-            );
+            let classifier = classify(&prog, binary, prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()));
             // One function carries its line mappings; a whole-binary run does
             // not pay a second render per function for them.
             let opts = DecompileOptions {
@@ -550,8 +583,12 @@ fn resolve_language(
 /// The mode's load-time overrides are in the environment while the image
 /// loads, and the load-option environment is restored once the program is
 /// built, so one request's mode never reaches a later request's load.
+///
+/// `flash` is what an Intel HEX file holds; the program is then built from that
+/// and `binary` only names it.
 fn load_program(
     binary: &str,
+    flash: Option<&kuna_console::kuna_avrhex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -566,7 +603,7 @@ fn load_program(
         }
     }
     let loaded =
-        build_program(binary, spec_root, overrides, want_fast_funcdisc, language, directives, discovery);
+        build_program(binary, flash, spec_root, overrides, want_fast_funcdisc, language, directives, discovery);
     environment.restore();
     loaded
 }
@@ -583,6 +620,7 @@ fn load_time_env(option: &str) -> Option<&'static str> {
 /// [`load_program`] with the load-time overrides already in the environment.
 fn build_program(
     binary: &str,
+    flash: Option<&kuna_console::kuna_avrhex::Image>,
     spec_root: &str,
     overrides: &[(&'static str, &'static str)],
     want_fast_funcdisc: bool,
@@ -591,8 +629,11 @@ fn build_program(
     discovery: bool,
 ) -> Result<ConsoleProgram, String> {
     let spec_roots = vec![spec_root.to_string()];
-    let mut prog = bootstrap_from_image(binary, "", &spec_roots)
-        .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;
+    let mut prog = match flash {
+        Some(image) => image.load(binary, kuna_console::engine::Bootstrap::new(&spec_roots)),
+        None => bootstrap_from_image(binary, "", &spec_roots),
+    }
+    .map_err(|e| format!("could not build an architecture for {binary}: {}", e.explain()))?;
 
     let set = |prog: &mut ConsoleProgram, name: &str, value: &str| {
         prog.arch_mut()
@@ -619,7 +660,9 @@ fn build_program(
     }
 
     use object::Object;
-    let non_x86_64 = if discovery && (!mode_owns("funcstart_patterns") || !mode_owns("aif")) {
+    let non_x86_64 = if flash.is_some() {
+        discovery
+    } else if discovery && (!mode_owns("funcstart_patterns") || !mode_owns("aif")) {
         kuna_analysis::loader::elf_shdr::read_image(binary)
             .ok()
             .and_then(|bytes| {
@@ -658,11 +701,7 @@ fn resolve_targets(
     prog: &ConsoleProgram,
     command: &Cmd,
 ) -> Result<Vec<FunctionEntry>, String> {
-    let one = |selector: &EntrySelector| {
-        prog.resolve_body_entry(selector)
-            .map(|entry| vec![entry])
-            .map_err(|error| error.to_string())
-    };
+    let one = |selector: &EntrySelector| units::resolve_body_entry(prog, selector).map(|entry| vec![entry]);
     match command {
         // Automatic whole-binary runs target code, not import pointer slots.
         Cmd::DecompileAll => Ok(prog.function_entries_executable()),
@@ -699,7 +738,8 @@ fn parse_len(s: &str) -> Option<u64> {
 /// The `list` document:
 /// `{binary, language, target, count, sections, known_types, assertions,
 /// functions:[{name, address, address_hex, aliases, object_location, size, kind}]}`.
-/// `size` is the entry's byte extent (`kuna_console::funcextent` — an upper
+/// An address is in the target's units, as every selector takes it. `size` is
+/// the entry's byte extent (`kuna_console::funcextent` — an upper
 /// bound), so the browser inventory can rank its rows by weight without
 /// decompiling every function.
 /// `kinds` is parallel to `entries` (the classifier's verdict per entry).
@@ -717,13 +757,13 @@ fn list_json(
     s.push_str(&format!("  \"count\": {},\n", entries.len()));
     s.push_str(&format!(
         "  \"sections\": {},\n",
-        inspect::sections_json(&kuna_console::inspect::section_rows(prog))
+        inspect::sections_json(prog, &kuna_console::inspect::section_rows(prog))
     ));
     s.push_str(&format!("  \"known_types\": {},\n", inspect::known_types_json(prog)));
     s.push_str(&format!("  \"assertions\": {},\n", assertions_json(&prog.assertion_outcomes())));
     s.push_str("  \"functions\": [");
     for (i, e) in entries.iter().enumerate() {
-        let addr = e.addr.get_offset();
+        let addr = prog.output_code_offset(e.addr.get_offset());
         s.push_str(if i == 0 { "\n" } else { ",\n" });
         s.push_str("    {");
         s.push_str(&format!("\"name\": {}, ", json_str(&e.name)));
@@ -857,8 +897,11 @@ fn project_json(
 mod study_tests;
 
 #[cfg(test)]
+mod word_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{command_fn_budget_seconds, command_wants_fast_funcdisc, resolve_mode, Cmd, Selector};
+    use super::{command_fn_budget_seconds, command_wants_fast_funcdisc, resolve_mode, Cmd, Place, Selector};
     use kuna_console::project::FAST_WHOLE_BINARY_FN_BUDGET_SECONDS;
     use kuna_decomp::modes::{AUTO_FAST_MIN_BYTES, AUTO_RELIABLE_MIN_BYTES};
     use std::path::PathBuf;
@@ -893,6 +936,7 @@ mod tests {
 
     #[test]
     fn each_command_takes_only_its_own_positionals() {
+        let code = |address: u64| Place { space: None, address };
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let parse = |cmd: &str, a: &[&str]| super::parse_command(cmd, &args(a), "bin");
         assert!(matches!(parse("list", &[]), Ok(Cmd::List)));
@@ -902,21 +946,27 @@ mod tests {
         assert!(parse("decompile", &["main", "x"]).is_err());
         assert!(matches!(parse("inspect", &["main"]), Ok(Cmd::Inspect(Selector::Name(_)))));
         assert!(parse("inspect", &[]).is_err());
-        assert!(matches!(parse("read", &["0x10", "16"]), Ok(Cmd::Read { addr: 0x10, len: 16 })));
-        assert!(matches!(parse("read", &["0x10", "0x10"]), Ok(Cmd::Read { addr: 0x10, len: 16 })));
+        assert!(matches!(parse("read", &["0x10", "16"]), Ok(Cmd::Read { at, len: 16 }) if at == code(0x10)));
+        assert!(matches!(parse("read", &["0x10", "0x10"]), Ok(Cmd::Read { at, len: 16 }) if at == code(0x10)));
+        assert!(matches!(parse("read", &["DATA:0x10", "4"]), Ok(Cmd::Read { at, len: 4 })
+            if at == Place { space: Some("DATA".into()), address: 0x10 }));
+        assert!(parse("read", &[":0x10", "4"]).is_err());
+        assert!(parse("read", &["DATA:10", "4"]).is_err());
         assert!(parse("read", &["0x10"]).is_err());
         assert!(parse("read", &["16", "16"]).is_err());
         assert!(matches!(parse("xrefs", &["0x1161"]), Ok(Cmd::Xrefs(Selector::Addr(0x1161)))));
         assert!(matches!(parse("project", &[]), Ok(Cmd::Project(name)) if name == "bin"));
         assert!(matches!(parse("strings", &[]), Ok(Cmd::Strings)));
         assert!(parse("strings", &["flag"]).unwrap_err().contains("at most 0"));
-        assert!(matches!(parse("data", &["0x4040"]), Ok(Cmd::Data { addr: 0x4040, len: None })));
-        assert!(matches!(parse("data", &["0x4040", "64"]), Ok(Cmd::Data { addr: 0x4040, len: Some(64) })));
+        assert!(matches!(parse("data", &["0x4040"]), Ok(Cmd::Data { at, len: None }) if at == code(0x4040)));
+        assert!(matches!(parse("data", &["0x4040", "64"]), Ok(Cmd::Data { at, len: Some(64) }) if at == code(0x4040)));
         assert!(parse("data", &["4040"]).is_err());
         assert!(parse("data", &["0x4040", "0"]).is_err());
         assert!(parse("data", &[]).is_err());
-        assert!(matches!(parse("uses", &["0x4040", "0x20"]), Ok(Cmd::Uses { addr: 0x4040, len: 32 })));
+        assert!(matches!(parse("uses", &["0x4040", "0x20"]), Ok(Cmd::Uses { at, len: 32 }) if at == code(0x4040)));
         assert!(parse("uses", &["0x4040"]).is_err());
+        assert!(matches!(parse("uses", &["DATA:0x10", "2"]), Ok(Cmd::Uses { at, len: 2 })
+            if at == Place { space: Some("DATA".into()), address: 0x10 }));
         assert!(parse("frobnicate", &[]).is_err());
     }
 
@@ -930,7 +980,7 @@ mod tests {
         assert!(command_wants_fast_funcdisc(&Cmd::Strings));
         assert!(!command_wants_fast_funcdisc(&Cmd::Inspect(Selector::Addr(0x1234))));
         assert!(command_wants_fast_funcdisc(&Cmd::Inspect(Selector::Name("main".into()))));
-        assert!(!command_wants_fast_funcdisc(&Cmd::Read { addr: 0x1234, len: 4 }));
+        assert!(!command_wants_fast_funcdisc(&Cmd::Read { at: Place { space: None, address: 0x1234 }, len: 4 }));
     }
 
     #[test]

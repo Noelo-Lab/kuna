@@ -37,12 +37,14 @@ use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
 use crate::fspec::{FuncCallSpecs, FuncProto, PrototypePieces, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
+use crate::p6_variables::kuna_calleepop::{at_address, const_signed};
 
 const MAX_OPS: usize = 2048;
 const MAX_BLOCKS: usize = 32;
@@ -136,7 +138,7 @@ fn sp_offset(data: &Funcdata, walk: &Walk, stack: &AddrSpace, base: VarnodeId, c
 }
 
 /// The op that writes the temporary `vn` reads, within `op`'s instruction.
-fn def_in_instruction(data: &Funcdata, op: OpId, vn: VarnodeId) -> Option<OpId> {
+pub(super) fn def_in_instruction(data: &Funcdata, op: OpId, vn: VarnodeId) -> Option<OpId> {
     let at = data.obank().get(op)?.get_addr().clone();
     let target = data.vbank().get(vn)?;
     let (addr, size) = (target.get_addr().clone(), target.get_size());
@@ -158,7 +160,7 @@ fn def_in_instruction(data: &Funcdata, op: OpId, vn: VarnodeId) -> Option<OpId> 
 }
 
 /// The register a stored value is a plain copy of, within the instruction.
-fn stored_register(data: &Funcdata, op: OpId, value: VarnodeId) -> Option<(Address, int4)> {
+pub(super) fn stored_register(data: &Funcdata, op: OpId, value: VarnodeId) -> Option<(Address, int4)> {
     let v = data.vbank().get(value)?;
     let src = match v.get_space().get_type() {
         spacetype::IPTR_PROCESSOR => v,
@@ -172,6 +174,24 @@ fn stored_register(data: &Funcdata, op: OpId, value: VarnodeId) -> Option<(Addre
         _ => return None,
     };
     (src.get_space().get_type() == spacetype::IPTR_PROCESSOR).then(|| (src.get_addr().clone(), src.get_size()))
+}
+
+/// Where the LOAD or STORE `op` reaches relative to the stack pointer `spacebase` at that op, when it goes through it.
+pub(super) fn stack_slot(data: &Funcdata, spacebase: &Address, op: OpId) -> Option<i64> {
+    let ptr = data.obank().get(op)?.get_in(1)?;
+    if at_address(data, Some(ptr), spacebase) {
+        return Some(0);
+    }
+    if data.vbank().get(ptr)?.get_space().get_type() != spacetype::IPTR_INTERNAL {
+        return None;
+    }
+    let def = data.obank().get(def_in_instruction(data, op, ptr)?)?;
+    let plus = |base, c| const_signed(data, def.get_in(c)).filter(|_| at_address(data, def.get_in(base), spacebase));
+    match def.code() {
+        OpCode::CPUI_COPY => at_address(data, def.get_in(0), spacebase).then_some(0),
+        OpCode::CPUI_INT_ADD => plus(0, 1).or_else(|| plus(1, 0)).map(i64::from),
+        _ => None,
+    }
 }
 
 /// The stack parameters of `proto`, as signed stack offsets and sizes.
@@ -304,6 +324,7 @@ fn written(
     let call_addr: Address = call.get_addr().clone();
     let Ok(sp) = stack.get_spacebase(0) else { return None };
     let sp_space = sp.space.as_ref()?;
+    let spacebase = Address::new(sp_space.clone(), sp.offset);
     let mut walk = Walk {
         sp_space: sp_space.get_index(),
         sp_offset: sp.offset,
@@ -375,23 +396,7 @@ fn written(
             OpCode::CPUI_STORE => {
                 let (Some(ptr), Some(value)) = (op.get_in(1), op.get_in(2)) else { continue };
                 let size = data.vbank().get(value).map(|v| v.get_size()).unwrap_or(0);
-                let slot = if walk.is_sp(data, ptr) {
-                    Some(p)
-                } else if data.vbank().get(ptr).is_some_and(|v| v.get_space().get_type() == spacetype::IPTR_INTERNAL) {
-                    def_in_instruction(data, op_id, ptr).and_then(|d| {
-                        let def = data.obank().get(d)?;
-                        match def.code() {
-                            OpCode::CPUI_COPY => walk.is_sp(data, def.get_in(0)?).then_some(p),
-                            OpCode::CPUI_INT_ADD => sp_offset(data, &walk, stack, def.get_in(0)?, def.get_in(1)?)
-                                .or_else(|| sp_offset(data, &walk, stack, def.get_in(1)?, def.get_in(0)?))
-                                .map(|c| p + c),
-                            _ => None,
-                        }
-                    })
-                } else {
-                    None
-                };
-                if let Some(slot) = slot {
+                if let Some(slot) = stack_slot(data, &spacebase, op_id).map(|at| p + at) {
                     if walk.mark(slot, size, true) {
                         if walk.is_sp(data, ptr) && writes_sp(data, &walk, op.get_addr()) {
                             for b in slot.max(0)..(slot + size as i64).min(walk.pushed.len() as i64) {
@@ -450,6 +455,78 @@ fn written(
         }
     }
     Some((walk.written, walk.pushed))
+}
+
+/// Does the caller store to the slot `at` bytes above the return address of the call `call_op` on some way to it, with
+/// no call taking the slot and nothing freeing it after that? [`backing`] stops at the first block with two ways in;
+/// this follows every way, each block once, so every call before it has to have a stated pop and the stack pointer has
+/// to be the same on all ways into a block. A push above stored arguments is the frame's, not an argument. `None` where
+/// the walk loses the stack pointer or gets too long.
+pub(super) fn stored_before(data: &Funcdata, call_op: OpId, at: i64) -> Option<bool> {
+    let stack = data.get_arch().manage().get_stack_space()?;
+    let sp = stack.get_spacebase(0).ok()?;
+    let spacebase = Address::new(sp.space.clone()?, sp.offset);
+    let call = data.obank().get(call_op)?;
+    let mut first = call_op;
+    while let Some(prev) = data.obank().get(first)?.basic_neighbours().0 {
+        if data.obank().get(prev)?.get_addr() != call.get_addr() {
+            break;
+        }
+        first = prev;
+    }
+    let graph = data.bblocks_ref();
+    let mut seen = BTreeSet::new();
+    // Each block still to read, from which op back, and how far the stack pointer there is above the first argument.
+    let mut work = vec![(call.get_parent()?, data.obank().get(first)?.basic_neighbours().0, 0i64)];
+    let mut ops = 0usize;
+    'ways: while let Some((block, mut cur, mut p)) = work.pop() {
+        while let Some(id) = cur {
+            ops += 1;
+            if ops > 8 * MAX_OPS || crate::decompile_drive::budget_probe() {
+                return None;
+            }
+            let op = data.obank().get(id)?;
+            cur = op.basic_neighbours().0;
+            // The bytes a call takes, or that the stack pointer passes on its way up, held something else before.
+            let lifted = if let Some(i) = op.is_call().then(|| data.get_call_specs_index(id)).flatten() {
+                match data.get_call_specs(i).get_extra_pop() {
+                    EXTRAPOP_UNKNOWN => return None,
+                    pop => i64::from(pop),
+                }
+            } else if op.code() == OpCode::CPUI_STORE {
+                let size = data.vbank().get(op.get_in(2)?)?.get_size();
+                let slot = stack_slot(data, &spacebase, id).map(|slot| p + slot);
+                let push = || at_address(data, op.get_in(1), &spacebase) && moves_sp(data, &spacebase, op.get_addr());
+                if slot.is_some_and(|slot| (slot..slot + i64::from(size)).contains(&at)) && !push() {
+                    return Some(true);
+                }
+                continue;
+            } else if at_address(data, op.get_out(), &spacebase) {
+                let from_sp = |slot| at_address(data, op.get_in(slot), &spacebase);
+                match op.code() {
+                    OpCode::CPUI_INT_ADD if from_sp(0) => i64::from(const_signed(data, op.get_in(1))?),
+                    OpCode::CPUI_INT_ADD if from_sp(1) => i64::from(const_signed(data, op.get_in(0))?),
+                    OpCode::CPUI_INT_SUB if from_sp(0) => -i64::from(const_signed(data, op.get_in(1))?),
+                    _ => return None,
+                }
+            } else {
+                continue;
+            };
+            if (p - lifted..p).contains(&at) {
+                continue 'ways;
+            }
+            p -= lifted;
+        }
+        let from = (0..graph.block(block).size_in()).map(|i| graph.block(block).get_in(i));
+        work.extend(from.filter(|&from| seen.insert(from)).map(|from| (from, data.bb_op_tail(from), p)));
+    }
+    Some(false)
+}
+
+/// Whether an op of the instruction at `at` writes the stack pointer.
+fn moves_sp(data: &Funcdata, spacebase: &Address, at: &Address) -> bool {
+    let writes = |id| data.obank().get(id).is_some_and(|op| at_address(data, op.get_out(), spacebase));
+    data.obank().iter_at(at).any(|(_, id)| writes(id))
 }
 
 /// Whether an op of the instruction at `at` writes the stack pointer: a

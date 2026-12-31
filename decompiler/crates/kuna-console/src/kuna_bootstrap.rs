@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use kuna_base::error::KunaResult;
+use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::xml::Element;
 use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion};
 use kuna_decomp::kuna_loadoptions::{self, LoadOptions, LoadScope};
@@ -88,7 +88,8 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
 
     /// The SLEIGH language id to load as. Empty or `default` lets the input
     /// choose; any other id overrides the language the input names. An XML
-    /// input carries its own and ignores this.
+    /// input carries its own and ignores this. Intel HEX requires an id from
+    /// [`crate::kuna_avrhex::TARGETS`] because the records specify no processor.
     pub fn target(mut self, target: &'a str) -> Self {
         self.target = target;
         self
@@ -112,7 +113,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     /// Load an object-format binary: ELF, PE, Mach-O or COFF, as
     /// [`bootstrap_from_object`](crate::engine::bootstrap_from_object) does.
     pub fn object(&self, path: &str) -> KunaResult<ConsoleProgram> {
-        self.load_object(ObjectInput::Disk(path, None))
+        self.load_object(ObjectInput::Disk(path))
     }
 
     /// Load an object-format binary from `bytes`, the contents of the file
@@ -139,7 +140,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     }
 
     /// Load a real image on disk, choosing the loader by its bytes: a UEFI
-    /// TE, a DOS `MZ`, or an object-format binary, as
+    /// TE, a DOS `MZ`, an Intel HEX file, or an object-format binary, as
     /// [`bootstrap_from_image`](crate::engine::bootstrap_from_image) does.
     pub fn image(&self, path: &str) -> KunaResult<ConsoleProgram> {
         self.image_with_source(path, None)
@@ -178,11 +179,17 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
             classify_file(path)?
         };
         match input {
+            FileInput::IntelHex(bytes) => self.intel_hex(path, &bytes),
             FileInput::Mz(bytes) => self.mz_bytes(path, &bytes),
             FileInput::Te(bytes) => self.te_bytes(path, &bytes),
             FileInput::Object => self.object(path),
             FileInput::Xml(root) => self.xml_root(&root),
         }
+    }
+
+    pub(crate) fn intel_hex(&self, path: &str, bytes: &[u8]) -> KunaResult<ConsoleProgram> {
+        let image = crate::kuna_avrhex::Image::parse(bytes, self.target).map_err(KunaError::lowlevel)?;
+        image.load(path, *self)
     }
 
     /// Load a headerless byte image mapped at `base`, its functions found from

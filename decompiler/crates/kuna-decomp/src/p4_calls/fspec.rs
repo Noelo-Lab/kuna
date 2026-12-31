@@ -716,6 +716,11 @@ impl ParamEntry {
             // Adjust for right justified (big endian)
             res = &res + ((spaceused - sz) as i64);
         }
+        // A short object in joined registers needs its own pieces. The
+        // address alone still names the full entry, even at offset zero.
+        if self.joinrec.is_some() && sz != spaceused {
+            manager.renormalize_join_address(&mut res, sz)?;
+        }
         Ok(res)
     }
 
@@ -1023,6 +1028,9 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) One half of a value the call took whole, split because the callee
+    /// states the two registers apart.
+    pub const VALUE_HALF: uint4 = 0x80000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1210,6 +1218,9 @@ impl ParamTrial {
         self.flags |= param_trial_flags::COPIED_CONST;
         self.copied_into = Some(into);
     }
+    /// (kuna) One half of a value the callee takes in two registers.
+    pub fn set_value_half(&mut self) { self.flags |= param_trial_flags::VALUE_HALF; }
+    pub fn is_value_half(&self) -> bool { self.flags & param_trial_flags::VALUE_HALF != 0 }
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
@@ -1390,16 +1401,9 @@ pub struct ParamActive {
     /// of the model these trials are scored against?  Set by
     /// `ActionActiveParam`; see [`crate::p4_calls::kuna_calleereginputs`].
     callee_reads_registers: bool,
-    /// (kuna `passthrough`) Does the caller store into the first stack-argument
-    /// slot, so a stack slot past a run of forwarded registers may be an
-    /// argument?  Set by `ActionActiveParam`.
-    forwarded_stack: bool,
-    /// (kuna `passthrough`) The registers the callee takes by passthrough's
-    /// evidence, where a trial is forwarded.  Set by `ActionActiveParam`.
-    forwarded_takes: Vec<Address>,
-    /// (kuna `passthrough`) The argument registers the callee's decode shows it
-    /// never takes, where a trial is forwarded.  Set by `ActionActiveParam`.
-    forwarded_untaken: Vec<Address>,
+    /// (kuna `passthrough`) What the call shows about registers it forwards.
+    /// Set by `ActionActiveParam`.
+    forwarded: crate::p4_calls::kuna_passthrough::ForwardedEvidence,
     /// (kuna) `condexeret`: where the output trials stand with respect to the one
     /// retry pass; see [`crate::p4_calls::kuna_condexeret`].
     cond_exe_retry: crate::p4_calls::kuna_condexeret::CondExeRetry,
@@ -1433,9 +1437,7 @@ impl ParamActive {
             own_input_gap: false,      // (kuna) inputparamgap
             stack_arg_gap: false,      // (kuna) stackarggap
             callee_reads_registers: false, // (kuna) calleereginputs
-            forwarded_stack: false,    // (kuna) passthrough
-            forwarded_takes: Vec::new(), // (kuna) passthrough
-            forwarded_untaken: Vec::new(), // (kuna) passthrough
+            forwarded: Default::default(), // (kuna) passthrough
             cond_exe_retry: Default::default(), // (kuna) condexeret
             single_floats: Vec::new(), // (kuna) armfloatargs
             read_singles: Vec::new(),  // (kuna) armfloatargs
@@ -1586,26 +1588,35 @@ impl ParamActive {
     /// (kuna `passthrough`) May a stack slot past a run of forwarded registers
     /// be an argument?
     pub fn is_forwarded_stack(&self) -> bool {
-        self.forwarded_stack
+        self.forwarded.stored
     }
 
-    /// (kuna `passthrough`) Record whether the caller stores into the first
-    /// stack-argument slot, the registers the callee takes and those it never
-    /// takes.
-    pub fn set_forwarded_evidence(&mut self, stored: bool, takes: Vec<Address>, untaken: Vec<Address>) {
-        self.forwarded_stack = stored;
-        self.forwarded_takes = takes;
-        self.forwarded_untaken = untaken;
+    /// (kuna `passthrough`) Record what the call shows about the registers it
+    /// forwards.
+    pub(crate) fn set_forwarded_evidence(&mut self, evidence: crate::p4_calls::kuna_passthrough::ForwardedEvidence) {
+        self.forwarded = evidence;
+    }
+
+    /// (kuna `passthrough`) Does the call pass the register at `addr` because it
+    /// fills the stack parameters behind it?
+    pub fn is_before_stack(&self, addr: &Address) -> bool {
+        self.forwarded.before_stack.iter().any(|a| a == addr)
+    }
+
+    /// (kuna `passthrough`) Is the stack slot at `addr` one of the parameters the
+    /// callee of [`Self::is_before_stack`]'s registers states?
+    pub fn is_stated_stack(&self, addr: &Address) -> bool {
+        self.forwarded.stated_stack.iter().any(|a| a == addr)
     }
 
     /// (kuna `passthrough`) Does the callee never take the register at `addr`?
     pub fn is_forwarded_untaken(&self, addr: &Address) -> bool {
-        self.forwarded_untaken.iter().any(|a| a == addr)
+        self.forwarded.untaken.iter().any(|a| a == addr)
     }
 
     /// (kuna `passthrough`) Does the callee take the register at `addr`?
     pub fn is_forwarded_take(&self, addr: &Address) -> bool {
-        self.forwarded_takes.iter().any(|a| a == addr)
+        self.forwarded.takes.iter().any(|a| a == addr)
     }
 
     /// (kuna `calleereginputs`) Does the callee read every register parameter
@@ -1732,6 +1743,16 @@ impl ParamActive {
         self.trial = newtrials;
     }
 
+    /// [`Self::split_trial`] for a call that still holds its stack placeholder,
+    /// which moves by one slot when it follows the trial.
+    fn split_trial_before_placeholder(&mut self, i: int4, sz: int4) -> KunaResult<()> {
+        let placeholder = std::mem::replace(&mut self.stackplaceholder, -1);
+        let moved = placeholder > self.trial[i as usize].get_slot();
+        let split = self.split_trial(i, sz);
+        self.stackplaceholder = placeholder + moved as int4;
+        split
+    }
+
     /// Split the trial at index `i` into two, the first piece having size `sz`
     /// (C++ `splitTrial`).
     pub fn split_trial(&mut self, i: int4, sz: int4) -> KunaResult<()> {
@@ -1801,6 +1822,19 @@ impl ParamActive {
         self.slotbase -= 1;
         self.trial = newtrials;
         Ok(())
+    }
+
+    /// Widen trial `first` to `sz` bytes over trial `second`, which leaves the
+    /// list, and give back the input slot the caller removes.
+    fn absorb_trial(&mut self, first: int4, second: int4, sz: int4) -> int4 {
+        self.trial[first as usize].size = sz;
+        let gone = self.trial.remove(second as usize).get_slot();
+        for t in self.trial.iter_mut().filter(|t| t.get_slot() > gone) {
+            t.set_slot(t.get_slot() - 1);
+        }
+        self.stackplaceholder -= (self.stackplaceholder > gone) as int4;
+        self.slotbase -= 1;
+        gone
     }
 
     /// Get number of trials marked as formal parameters (assumes sorted) (C++
@@ -3133,8 +3167,10 @@ impl ParamListStandard {
                         }
                     }
                     let groups = self.entry[eidx].get_all_groups();
+                    // (kuna) A value in a register pair leaves no hole in the
+                    // pair's second register: Hexagon R1:R0, TriCore E4.
                     let whole = self.whole_float_groups
-                        && self.entry[eidx].get_type() == type_class::TYPECLASS_FLOAT;
+                        || self.entry[eidx].get_type() != type_class::TYPECLASS_FLOAT;
                     for &grp in if whole { &groups[..] } else { &groups[..1] } {
                         while (hitlist.len() as i32) <= grp {
                             hitlist.push(None);
@@ -3457,8 +3493,10 @@ impl ParamListStandard {
         let mut chainlength = 0;
         let mut filled = false;
         let mut hole = false;
+        let mut unproven = false;
         let mut over = false;
         let mut spared = false;
+        let mut bounded = false;
         let mut max = -1;
         for i in start..stop {
             let (defnouse, is_act, is_unref, addr_is_spacebase, slotgrp, protected, forwarded, taken, untaken) = {
@@ -3500,11 +3538,17 @@ impl ParamListStandard {
             // otherwise only registers the callee takes, is filled; any other
             // run is a chain as upstream counts it. Past a filled run, a stack
             // slot needs the caller's own store into the first one, and a
-            // register the callee never takes ends the list.
+            // register the callee never takes ends the list. A run of registers
+            // in front of stack arguments the call fills is filled as well, if the
+            // callee uses every one of them (`unproven`), and the list then ends at
+            // the callee's last stack parameter (`bounded`).
             let stored = addr_is_spacebase && active.is_forwarded_stack();
+            let stated = addr_is_spacebase && active.is_stated_stack(active.get_trial(i).get_address());
             if !is_act {
+                let before_stack = active.is_before_stack(active.get_trial(i).get_address());
                 filled |= forwarded;
                 hole |= !forwarded && !taken && !stored;
+                unproven |= !forwarded && !before_stack && !stored && !stated;
                 if is_unref && active.is_recover_subcall() && addr_is_spacebase {
                     seenchain = true;
                 }
@@ -3513,7 +3557,7 @@ impl ParamListStandard {
                 // argument list -- the ABI reaches the stack only past a full
                 // register file -- not a hole to fill on the way to a stack
                 // trial.  See [`crate::p4_calls::kuna_stackarggap`].
-                if crate::p4_calls::kuna_stackarggap::ends_argument_list(
+                if !before_stack && crate::p4_calls::kuna_stackarggap::ends_argument_list(
                     active,
                     i,
                     stop,
@@ -3539,26 +3583,29 @@ impl ParamListStandard {
                     chainlength += slotgrp - prev_slotgrp;
                 }
                 if chainlength > maxchain {
-                    if filled {
+                    if filled || !unproven {
                         over = true;
+                        hole |= !filled;
                     } else {
                         seenchain = true;
                     }
                 }
             } else {
                 if over {
-                    if hole {
+                    if hole && unproven {
                         seenchain = true;
                     } else {
                         spared = true;
+                        bounded |= hole;
                     }
                 }
-                if spared && if addr_is_spacebase { !stored } else { untaken } {
+                if spared && if addr_is_spacebase { !stated && (!stored || bounded) } else { untaken } {
                     seenchain = true;
                 }
                 chainlength = 0;
                 filled = false;
                 hole = false;
+                unproven = false;
                 over = false;
                 // (kuna) `inputparamgap`: a protected trial is a REGISTER the
                 // function's own body reads before writing, and the chain does
@@ -7529,6 +7576,25 @@ impl FuncCallSpecs {
         self.stack_placeholder_slot
     }
 
+    /// Split register trial `i` after `sz` bytes. The caller inserts the second
+    /// input behind the trial's slot.
+    pub(crate) fn split_register_trial(&mut self, i: int4, sz: int4) -> KunaResult<()> {
+        let slot = self.activeinput.get_trial(i).get_slot();
+        self.activeinput.split_trial_before_placeholder(i, sz)?;
+        if self.stack_placeholder_slot > slot {
+            self.stack_placeholder_slot += 1;
+        }
+        Ok(())
+    }
+
+    /// Make register trials `first` and `second`, the halves of a pair of `sz`
+    /// bytes, one trial. Gives back the input slot the caller removes.
+    pub(crate) fn join_register_trials(&mut self, first: int4, second: int4, sz: int4) -> int4 {
+        let gone = self.activeinput.absorb_trial(first, second, sz);
+        self.stack_placeholder_slot -= (self.stack_placeholder_slot > gone) as int4;
+        gone
+    }
+
     /// Set the slot of the stack-pointer placeholder (C++ inline
     /// `setStackPlaceholderSlot`, `fspec.hh:1671`).
     ///
@@ -8194,8 +8260,14 @@ impl FuncCallSpecs {
         // Record the indirect->direct redirect so that, on the restart this method
         // schedules, `FlowInfo::setupCallindSpecs` (`applyIndirect`) rebuilds the
         // CALLIND straight as a direct CALL to the resolved target.
+        // (kuna) The redirect is kept by address. With another computed transfer in
+        // the instruction it would reach both, so this call is only rebuilt in place.
         let site = self.op_addr(data);
-        data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        let shared = self.shares_site(data);
+        if !shared {
+            // (kuna) Until a re-flow brings paths this pass does not have.
+            data.get_override_mut().insert_resolved_call(site.clone(), newfd_entry);
+        }
 
         // Try our best to merge existing prototype with the one just handed.
         let mut newinput: Vec<Option<VarnodeId>> = Vec::new();
@@ -8214,9 +8286,12 @@ impl FuncCallSpecs {
                 return Ok(()); // don't restart
             }
         }
+        if shared {
+            data.warning("Callee prototype not applied: the instruction has several computed jumps or calls", &site);
+            return Ok(());
+        }
         data.set_restart_pending(true);
         // (kuna) restart observability
-        let site = self.op_addr(data);
         restartlog.record_at(data, KunaRestartReason::ProtoDeindirect, &site);
         Ok(())
     }
@@ -8238,13 +8313,19 @@ impl FuncCallSpecs {
         let mut newoutput: Vec<VarnodeId> = Vec::new();
 
         let site = self.op_addr(data);
-        let mut saved = FuncProto::new();
-        saved.copy(fp);
-        data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        // (kuna) Kept by address, like the redirect of `deindirect`.
+        let shared = self.shares_site(data);
+        if !shared {
+            let mut saved = FuncProto::new();
+            saved.copy(fp);
+            data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        }
 
         if self.late_restriction(data, fp, &mut newinput, &mut newoutput)? {
             self.commit_new_inputs(data, &mut newinput)?;
             self.commit_new_outputs(data, &mut newoutput)?;
+        } else if shared {
+            data.warning("Prototype not applied: the instruction has several computed jumps or calls", &site);
         } else {
             // Too late to make restrictions to correct prototype: force a restart.
             data.set_restart_pending(true);
@@ -8256,6 +8337,20 @@ impl FuncCallSpecs {
         self.proto.set_input_errors(fp.has_input_errors());
         self.proto.set_output_errors(fp.has_output_errors());
         Ok(())
+    }
+
+    /// Does the instruction hold another computed jump or call, also one that
+    /// was already made direct? An override kept by address would reach both.
+    fn shares_site(&self, data: &Funcdata) -> bool {
+        let op = data.obank().get(self.op).expect("FuncCallSpecs::shares_site: stale call op");
+        data.shares_transfer_address(self.op)
+            || data.call_specs().iter().any(|other| {
+                other.through_slot
+                    && other.op != self.op
+                    && data.obank().get(other.op).is_some_and(|other| {
+                        other.is_dead() == op.is_dead() && other.get_addr() == op.get_addr()
+                    })
+            })
     }
 
     /// The address of this call site's CALL op (C++ `op->getAddr()`).

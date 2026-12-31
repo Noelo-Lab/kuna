@@ -24,6 +24,11 @@ export async function hashBytes(bytes, subtle = globalThis.crypto?.subtle) {
   return 'sha256:' + await sha256Hex(bytes, subtle);
 }
 
+/** What a program's changes are saved under: its hash, and the processor chosen for a file that names none, whose addresses mean other things on another. */
+export function sessionKey(hash, processor = null) {
+  return processor ? `${hash}+${processor}` : hash;
+}
+
 /** The key earlier versions used outside a secure context (two FNV-1a passes and the length), to find what they stored. */
 export function legacyKey(bytes) {
   return `fnv:${fnv1a32(bytes)}${fnv1a32(bytes, 0x050c5d1f)}-${bytes.length}`;

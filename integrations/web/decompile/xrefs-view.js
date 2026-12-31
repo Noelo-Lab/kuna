@@ -57,11 +57,22 @@ export function renderLocalCalls(callees, { nameOf = (a, n) => n || a, note = ''
 
 /**
  * Callees read from this function's own CALL rows: `[{address_hex, name,
- * at_hex, kind, instruction}]` (indirect calls are skipped).
+ * at_hex, kind, instruction}]` (indirect calls are skipped). With `words` (the
+ * program's addresses count words) they come from the engine's `flow` and
+ * `targets_hex`; a call with a delay slot also lists where it returns to.
  */
-export function localCallees(fnData, fnByAddr) {
+export function localCallees(fnData, fnByAddr, { words = false } = {}) {
   const out = [];
   for (const insn of fnData.instructions || []) {
+    if (words) {
+      if (insn.flow !== 'call') continue;
+      const targets = insn.targets_hex || [];
+      const called = targets.filter((hex) => fnByAddr?.has(hex));
+      for (const hex of called.length ? called : targets.slice(0, 1)) {
+        out.push({ address_hex: hex, name: fnByAddr?.get(hex)?.name || hex, at_hex: insn.address_hex, kind: 'call', instruction: insn.text });
+      }
+      continue;
+    }
     if (!isCall(insn.mnemonic)) continue;
     const m = /^\s*(0x[0-9a-f]+)\s*$/i.exec(insn.operands || '');
     if (!m) continue;

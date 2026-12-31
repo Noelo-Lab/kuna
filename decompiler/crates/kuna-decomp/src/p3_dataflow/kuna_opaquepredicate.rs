@@ -34,6 +34,8 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::kuna_callerptr::frame_address;
+use crate::kuna_framealign::frame_distances_are_exact;
 
 const MAX_INPUTS: usize = 2;
 const MAX_NODES: usize = 48;
@@ -133,6 +135,9 @@ impl<'a> Program<'a> {
         }
         let expanded = v.get_def().and_then(|def| Some((def, self.expands(def, layer)?)));
         let Some((def, layer)) = expanded else {
+            if frame_address(self.data, vn) && !frame_distances_are_exact(self.data) {
+                return None;
+            }
             let slot = match self.inputs.iter().position(|&input| input == vn) {
                 Some(slot) => slot,
                 None if self.inputs.len() < MAX_INPUTS => {
@@ -328,6 +333,9 @@ fn prove_linear(data: &Funcdata, in0: VarnodeId, in1: VarnodeId) -> Option<bool>
 fn constant_result(data: &Funcdata, op: OpId) -> Option<bool> {
     let o = data.obank().get(op)?;
     let (code, in0, in1) = (o.code(), o.get_in(0)?, o.get_in(1)?);
+    if matches!(code, OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL) {
+        return None;
+    }
     if matches!(code, OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL) {
         if let Some(equal) = prove_linear(data, in0, in1).or_else(|| prove_never_equal(data, in0, in1)) {
             return Some(equal == (code == OpCode::CPUI_INT_EQUAL));
@@ -354,6 +362,8 @@ impl Rule for RuleOpaquePredicate {
             OpCode::CPUI_INT_NOTEQUAL,
             OpCode::CPUI_INT_LESS,
             OpCode::CPUI_INT_LESSEQUAL,
+            OpCode::CPUI_INT_SLESS,
+            OpCode::CPUI_INT_SLESSEQUAL,
         ]
     }
 
@@ -365,7 +375,8 @@ impl Rule for RuleOpaquePredicate {
         if !data.get_arch().opaque_predicate || data.is_jumptable_recovery_on() {
             return 0;
         }
-        let Some(result) = constant_result(data, op) else { return 0 };
+        let proven = crate::kuna_rangepredicate::proven_result(data, op);
+        let Some(result) = proven.or_else(|| constant_result(data, op)) else { return 0 };
         let out = data.obank().get(op).and_then(|o| o.get_out());
         let Some(size) = out.and_then(|out| data.vbank().get(out)).map(|out| out.get_size()) else { return 0 };
         let constant = data.new_constant(size, u64::from(result));

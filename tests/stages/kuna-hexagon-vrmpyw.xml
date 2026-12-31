@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- each with { jumpr r31 } behind it
+     1000: { r1:0 = vrmpyweh(r1:0,r3:2):&lt;&lt;1 }
+     1008: { r1:0 += vrmpyweh(r3:2,r5:4) }
+     1010: { r1:0 = vrmpywoh(r1:0,r3:2) }
+     1018: { r1:0 += vrmpywoh(r3:2,r5:4):&lt;&lt;1 }
+     The sum of two products of a word and a half of the same position. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+80c2c0e8 00c09f52 c0c422ea 00c09f52 40c220e8 00c09f52 c0c4e2ea 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="doubled"/>
+<symbol space="ram" offset="0x1008" name="added"/>
+<symbol space="ram" offset="0x1010" name="high"/>
+<symbol space="ram" offset="0x1018" name="high_added"/>
+</binaryimage>
+<script>
+  <com>load function doubled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function added</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_added</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXVRMPYW #1: the low halves, doubled" min="1" max="1">return \(\((?:int8|long long)\)a1 \* a3 \+ \((?:int8|long long)\)a0 \* a2\) \* 2;</stringmatch>
+<stringmatch name="HEXVRMPYW #2: the low halves, added" min="1" max="1">return (?:CONCAT44\(a1,a0\) \+ \((?:int8|long long)\)a3 \* a5 \+ \((?:int8|long long)\)a2 \* a4|a0 \+ \((?:int8|long long)\)a2 \* a4 \+ \((?:int8|long long)\)a1 \* a3);</stringmatch>
+<stringmatch name="HEXVRMPYW #3: the high halves" min="1" max="1">return \((?:int8|long long)\)a1 \* \((?:int2|short)\)\(a3 &gt;&gt; 0x10\) \+ \((?:int8|long long)\)a0 \* \((?:int2|short)\)\(a2 &gt;&gt; 0x10\);</stringmatch>
+<stringmatch name="HEXVRMPYW #4: the high halves, doubled and added" min="1" max="1">return (?:CONCAT44\(a1,a0\) \+ \(\((?:int8|long long)\)a3 \* \((?:int2|short)\)\(a5 &gt;&gt; 0x10\) \+ \((?:int8|long long)\)a2 \* \((?:int2|short)\)\(a4 &gt;&gt; 0x10\)\)|a0 \+ \(\((?:int8|long long)\)a2 \* \((?:int2|short)\)\(a4 &gt;&gt; 0x10\) \+ \((?:int8|long long)\)a1 \* \((?:int2|short)\)\(a3 &gt;&gt; 0x10\)\)) \* 2;</stringmatch>
+</decompilertest>

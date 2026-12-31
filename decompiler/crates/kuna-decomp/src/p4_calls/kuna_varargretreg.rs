@@ -27,7 +27,7 @@ use crate::{
     infra::architecture::Architecture,
 };
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
@@ -154,12 +154,9 @@ pub fn counted_float_entry(
     {
         return None;
     }
-    let (start, end) = (addr.get_offset(), addr.get_offset() + size as u64);
     let overlaps = |e: &Address| {
         e.get_space().is_some_and(|s| s.get_index() == space.get_index())
-            && e.get_offset() < end
-            && start < e.get_offset() + 8
-            && !(e.get_offset() == start && size == 8)
+            && overlaps_without_being(space, addr.get_offset(), size, e.get_offset())
     };
     let model_float = fc.proto().model().input().get_entry().iter().any(|e| {
         e.get_type() == type_class::TYPECLASS_FLOAT
@@ -279,4 +276,32 @@ fn vector_count(fd: &Funcdata, call: OpId) -> Option<u64> {
         cur = fd.op_previous_op(op);
     }
     None
+}
+
+/// Whether the `size` bytes from `start` in `space` share a byte with the
+/// 8-byte register at `entry` without being it. Taken in the space's own
+/// arithmetic, so a range at the top of a 64-bit space does not pass
+/// `u64::MAX`.
+fn overlaps_without_being(space: &AddrSpace, start: u64, size: int4, entry: u64) -> bool {
+    space.ranges_overlap(start, size.max(0) as u64, entry, 8) && !(entry == start && size == 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use kuna_base::space::{spacetype, AddrSpace};
+
+    use super::overlaps_without_being;
+
+    /// At the top of a 64-bit space the ranges are compared in the space's
+    /// arithmetic: a 16-byte range from -16 holds the register at -8, and
+    /// the register itself is not a range that overlaps it.
+    #[test]
+    fn a_range_at_the_top_of_a_space_overlaps_a_register() {
+        let space = AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 3, 0, 0, 0);
+        let (wide, reg) = (16u64.wrapping_neg(), 8u64.wrapping_neg());
+        assert!(overlaps_without_being(&space, wide, 16, reg));
+        assert!(!overlaps_without_being(&space, reg, 8, reg));
+        assert!(overlaps_without_being(&space, reg, 4, reg));
+        assert!(!overlaps_without_being(&space, 0, 8, reg));
+    }
 }

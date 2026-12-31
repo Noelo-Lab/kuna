@@ -1,8 +1,92 @@
-//! FID archive ingestion through the built CLI, without an external archive tool.
+//! FID database construction, queries and naming through the built CLI.
 
 use std::process::Command;
 
 use crate::common;
+
+#[test]
+fn signatures_name_array_functions_and_keep_the_slot_names_as_aliases() {
+    use kuna_analysis::flirt::kuna_flirtpat::{FuncPattern, Target};
+    use kuna_analysis::flirt::kuna_flirtsig::build_sig;
+    use object::{Object, ObjectSection};
+
+    let image = common::fixture("initarray_aarch64_lld");
+    let db = common::repo_root().join("tests/fixtures/fid/initarray.fid");
+
+    // FLIRT recognizes the same constructor under a different name.
+    let bytes = std::fs::read(&image).unwrap();
+    let elf = object::File::parse(&*bytes).unwrap();
+    let text = elf.section_by_name(".text").unwrap();
+    let pattern = FuncPattern {
+        bytes: text.data_range(0x10278, 20).unwrap().unwrap().iter().copied().map(Some).collect(),
+        publics: vec!["increment".into()],
+        refs: Vec::new(),
+    };
+    let target = Target { architecture: elf.architecture(), format: elf.format(), little_endian: true };
+    let scratch = tempfile::tempdir().unwrap();
+    let sig = scratch.path().join("array.sig");
+    let built = build_sig(&[pattern], &Default::default(), target, "array").unwrap();
+    std::fs::write(&sig, built.bytes).unwrap();
+
+    let run = |command: &str, path: &str, args: &[&str], fid: &str, flirt: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+            .arg(command)
+            .arg(path)
+            .args(args)
+            .arg("--json")
+            .args(["--option", "listing", "on", "--option", "fid", fid, "--option", "flirt", flirt])
+            .env("SLEIGHHOME", common::repo_root().join("specs"))
+            .env("kuna_fid_db", &db)
+            .env("KUNA_FLIRT_SIGS", &sig)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    for (fid, flirt, init, fini) in [
+        ("off", "off", "_INIT_0", "_FINI_0"),
+        ("strict", "off", "count_up", "count_down"),
+        ("off", "on", "increment", "_FINI_0"),
+        ("on", "on", "_INIT_0", "count_down"),
+    ] {
+        let listing = run("functions", &image, &[], fid, flirt);
+        for (addr, slot, name) in [(0x10278, "_INIT_0", init), (0x1028c, "_FINI_0", fini)] {
+            let row = listing["functions"].as_array().unwrap().iter().find(|f| f["address"] == addr).unwrap();
+            assert_eq!(row["name"], name, "fid {fid}, flirt {flirt}");
+            if name == slot {
+                assert_eq!(row["aliases"], serde_json::json!([]));
+                continue;
+            }
+            assert_eq!(row["aliases"], serde_json::json!([slot]));
+            for selector in [slot, name] {
+                let body = run("decompile", &image, &[selector], fid, flirt);
+                assert_eq!(body["functions"][0]["address"], addr);
+                assert_eq!(body["functions"][0]["error"], serde_json::Value::Null);
+            }
+        }
+    }
+
+    // The same code with real ELF function symbols that spell the slot names.
+    // Neither matcher should install a signature name, even as an alias.
+    let supplied = common::repo_root().join("tests/fixtures/fid/initarray_symbols");
+    for (fid, flirt) in [("strict", "off"), ("off", "on")] {
+        let listing = run("functions", supplied.to_str().unwrap(), &[], fid, flirt);
+        let rows = listing["functions"].as_array().unwrap();
+        for (addr, name) in [(0x10278, "_INIT_0"), (0x1028c, "_FINI_0")] {
+            let row = rows.iter().find(|f| f["address"] == addr).unwrap();
+            assert_eq!(row["name"], name);
+            let aliases = row["aliases"].as_array().unwrap();
+            assert!(aliases.iter().all(|a| a != "count_up" && a != "count_down" && a != "increment"));
+        }
+    }
+
+    // A user declaration takes precedence even if it spells a slot name.
+    let declared = run("functions", &image, &["--define-function", "0x10278=_INIT_0"], "on", "off");
+    let rows = declared["functions"].as_array().unwrap();
+    let init = rows.iter().find(|f| f["address"] == 0x10278).unwrap();
+    assert_eq!(init["name"], "_INIT_0");
+    assert_eq!(init["aliases"], serde_json::json!(["count_up"]));
+}
 
 fn archive_member(archive: &mut Vec<u8>, name: &str, bytes: &[u8]) {
     let header = format!(

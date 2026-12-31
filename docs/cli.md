@@ -817,6 +817,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
+| `entry-register <func> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -853,6 +854,23 @@ enumeration's constant, is a macro of the exported C's header (`NULL`), or is so
 says so; a global that starts inside a `data` object keeps its name. A later `data`,
 `import` or `function` that gives something else the name is rejected, and so is a C
 declaration that gives it to a type or an enumeration's constant.
+
+An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
+that function alone: its callers, its callees and every other function are decompiled as
+without it. It replaces a value the processor specification or the loader gives the same
+storage (x86's `DF = 0`). A register the function shares with the rest of the program as a
+variable is not assigned the value in the C, since it holds it already. A value stated for
+the register that holds the return address is what the code reads there, and a jump to it is
+still the function's return. On a target whose specification does not name that register
+(ARM, AArch64, MIPS64), this is so for the return instruction; an indirect jump through a
+copy of the register is a jump to the stated address. The directive is rejected, with why,
+for a function or register that does not exist, a register of more than 8 bytes, a value
+that does not fit, the stack pointer, a volatile register, a second value for the same
+storage, and a register that can pass an argument unless the function's parameters are
+declared (`prototype`), since the function would lose a parameter its callers pass. In a run
+of several functions the named one is decompiled a second time, without the value, for what
+the others learn of it. If the signature recovered under the value then takes or returns
+something else, the directive has a warning; declare the prototype.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The
@@ -921,8 +939,10 @@ The key is looked up in the decompile the directives are applied to, and binds
 only when exactly one local matches: none, or several, is `rejected`, never the
 nearest match. A key does not name a wider or narrower register (`%rbx` is not
 the local in `ebx`), a part of a stack object, or a value printed inside an
-expression, and it is `rejected` in a function whose code is addressed in words
-rather than bytes. A key after a directive that can split or merge variables (a
+expression. Use the instruction address in the listing, even on a processor
+that addresses code in words. For example, `%R24@0x100` names a write at
+AVR word `0x100`, not at word `0x200`. Stack offsets always count bytes.
+A key after a directive that can split or merge variables (a
 `type` that changes a local's width or kind, or an `isolate` of a printed
 local) is `rejected`: which variable it names is known only in the next
 decompile.
@@ -1543,8 +1563,15 @@ $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(cha
   (**v1)("%s %d %d",a1,(unsigned long)a0,(unsigned long)(a0 + 1),*v1); // jump-as-call
 $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(char *fmt, ...)' \
       --assert 'callproto 0x13b0 void f(char *fmt, char *s, int a, int b)'
-  (**v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
+  (*(void (*)(char *,char *,int,int))*v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
 ```
+
+In C output, `callproto` can also convert an indirect call's target at
+that one instruction. For example, with a slot declared `void (*hook)(void)`
+and `callproto 0x1009 int invoke(int)`, a call through the slot reads
+`(*(int (*)(int))hook)(0x11)`. The slot declaration and other calls through
+it keep their own types. This requires `calltargettype` and `ctypes`, and
+a signature C can pass in the storage used by the call.
 
 The call is laid out under the default calling convention, so a declaration
 naming any other (`__thiscall` on x86) is **rejected**; a name the compiler
@@ -1947,6 +1974,46 @@ with other segments in DS.
 `decompile-project` and the console support MZ input; `strings`, `xrefs`,
 `decompile-graph` and the graph-backed `--summary`/`--reachable-from` need an
 object-file view and refuse it with a capability error, as for a TE.
+
+### Intel HEX (AVR flash)
+
+Use `kuna targets` to check the records and list the AVR processors you can
+choose. A HEX file does not identify its processor. Pick the part you built
+for, not just the smallest one that fits: the size determines where relative
+branches wrap. No conversion, `--raw-image`, base or entry flag is needed.
+
+```sh
+file=integrations/web/test/fixtures/flash.hex
+kuna targets "$file" --json
+part=avr8:LE:16:default@32
+kuna functions "$file" --target "$part"
+kuna disassemble "$file" 0x100 --target "$part" --count 1
+kuna decompile "$file" 0x107 --target "$part"
+kuna read "$file" codebyte:0x221 --bytes 13 --target "$part"
+kuna xrefs "$file" --to mem:0x200 --target "$part"
+```
+
+`targets --json` gives the same `start`, `segments` and `targets` as the
+[browser](web-integration.md). The file uses **byte addresses**. `start` is
+null when there is no start record. The loader starts at the declared entry
+and reset vector when present, otherwise at the first complete word. Gaps
+stay unmapped. The text records have no linear file offset: `read --json`
+reports `intel-hex` provenance and a null `file_offset`.
+
+On the other commands, code addresses are **words**. Flash byte `0x200` is
+word `0x100`. Its `call 0x20e` names a byte offset in assembly, but the
+callee is at word `0x107`. Sizes and `--bytes` still count bytes. `read` can
+also name the byte view of flash (`codebyte`, up to the processor's `LPM`
+limit). `strings --json` adds `address_byte_offset` for a string starting
+inside a word. Data memory (`mem`) is separate: `xrefs` can show who reads
+`mem:0x200`, but those SRAM bytes are not in this file. In JSON, `to_space`
+qualifies such an edge and `space` qualifies a non-code target or result.
+For HEX, `xrefs --from 0x100` treats `0x100` as a function start even when
+only a reset jump reaches it. The project README reports its entry in words.
+
+The same `--target` works for `raw-pcode`, `decompile-all`,
+`decompile-project` and `decompile-graph`. `--raw-image` always requests the
+literal file bytes instead. No other processor profile is inferred from HEX.
 
 ### Headerless raw images
 
@@ -4082,7 +4149,8 @@ addresses, and span endpoints are in CODE units; `--bytes`, `size`, and file
 offsets are always bytes. A partial final word rounds the displayed exclusive
 end up, not the byte count. Operand text is the language's own rendering and is
 not rescaled: AVR prints branch targets as byte offsets, so a `rjmp 0x2` row at
-`0x0` jumps to the row at `0x1`. Reads have file provenance and no object fixups.
+`0x0` jumps to the row at `0x1`. The `.asm` of `decompile-project` adds that word
+after the instruction (`; to word 0x1`). Reads have file provenance and no object fixups.
 For raw ARM32, specify `--isa arm|thumb`. A single odd code address denotes a
 Thumb pointer; explicit ranges and data addresses are literal.
 

@@ -1,0 +1,27 @@
+<decompilertest>
+<!-- A caller that hands its own arguments on and fills the callee's last one.
+     tricore-gcc -mtc162 -O2 -fno-optimize-sibling-calls:
+       int keeps(int *a, int *b, int *c, int *d, int len, int n, int flag, int clip, int *user)
+       { volatile int k = flag; a[0] = len + clip; b[0] = n; c[1] = d[0]; *user = 1; return k; }
+       int hands(int *a, int *b, int *c, int len, int n, int flag)
+       { return keeps(a, b, c, a + 4, len, n, flag, 0, a + 1); }
+     keeps only stores flag (D6), and user is on the stack. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4247 2008 d802 7447 7455 4c70 6c61 821f 59a60400 19a20400 680f 0090
+2008 d94f0400 f800 8207 d9471000 6dffebff 0090
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="keeps"/>
+<symbol space="ram" offset="0x101c" name="hands"/>
+</binaryimage>
+<script>
+  <com>lo fu keeps</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu hands</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PASSLAST #1: every argument in front of the last one is passed" min="1" max="1">^  return keeps\(a0,a1,a2,&amp;a0\[4\],a3,a4,a5,0,&amp;a0\[1\]\);$</stringmatch>
+</decompilertest>

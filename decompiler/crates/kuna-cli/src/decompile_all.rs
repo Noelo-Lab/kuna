@@ -2190,13 +2190,12 @@ fn resolve_targets_with_policy(
     // loaded the image, and selecting on it would hide everything discovery
     // found from it.
     for selector in &args.addrs {
-        let selector = match (args.raw_image, selector) {
-            (true, EntrySelector::Numeric(entry)) => EntrySelector::Numeric(
+        let selector = match selector {
+            EntrySelector::Numeric(entry) => EntrySelector::Numeric(
                 prog.input_code_offset(*entry)
                     .map_err(|error| error.explain().to_string())?,
             ),
-            (true, _) => unreachable!("raw parser requires numeric entries"),
-            (false, selector) => selector.clone(),
+            selector => selector.clone(),
         };
         let entry = if require_body {
             prog.resolve_body_entry(&selector)
@@ -3037,6 +3036,7 @@ mod provenance_json_tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![LineMapping {
                 line_number: 3,
                 addresses: vec![0x401004, 0x401008],

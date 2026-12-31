@@ -164,6 +164,9 @@ destREG: "1"	is d=1 & srcREG							{ export srcREG; }
 D: "w"		is d=0										{ }
 D: "f"		is d=1										{ }
 
+# The hardware stack holds a word address, not the byte offset of inst_next in p-code.
+returnWord: nextWord is epsilon [ nextWord = inst_next + 0; ] { export *[const]:2 nextWord; }
+
 # Absolute addresses generated from k8 or k9 and STATUS.PA
 absAddr8: k8	is k8									{
 	addr:2 = (zext(PA) << 9) + k8;
@@ -388,11 +391,11 @@ status: "STATUS" 	is f5=0x03				{ export STATUS; }
 	if (Z != 0) goto skipInst;
 }
 
-:CALL absAddr8			is op4=0x9 & absAddr8							{
+:CALL absAddr8			is op4=0x9 & absAddr8 & returnWord				{
 	#  ---- 1001 kkkk kkkk
 	#  0000 1001 0010 0011	->	CALL 0x23
 	#  0000 1001 0001 0000	->	CALL 0x10
-	push(&:2 inst_next);
+	push(returnWord);
 	call [absAddr8];
 }
 
