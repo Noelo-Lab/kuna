@@ -200,10 +200,104 @@ pub(super) fn local_entries(file: &object::File) -> BTreeSet<u64> {
     }).collect()
 }
 
+/// All section-based proofs used for an unnamed entry must describe
+/// the loaded image. A stale record can also hide a bypass in .opd or
+/// supply a table pointer that the loader never writes.
+fn descriptor_layout(file: &object::File, relocs: &elfv1::WordRelocations) -> Option<()> {
+    use object::elf;
+    use object::read::elf::{ProgramHeader, SectionHeader};
+    let object::File::Elf64(image) = file else { return None };
+    let e = image.endian();
+    let mapped = |start: u64, offset, size| {
+        let end = start.checked_add(size)?;
+        if kuna_dynrelocs::mapped_flags(file, start, end)? & elf::PF_R == 0 { return None; }
+        let load = file.segments().find(|s| s.data_range(start, size).ok().flatten().is_some())?;
+        (load.file_range().0.checked_add(start - load.address())? == offset).then_some(())
+    };
+    let opd = file.section_by_name(".opd")?;
+    // An unresolved word is absent from the descriptor inventory.
+    // It could name a second entry past the comparison.
+    let end = opd.address().checked_add(opd.size())?;
+    for (&at, &(width, value)) in relocs.slots.range(opd.address().saturating_sub(23)..end) {
+        if at.checked_add(width)? > opd.address() && (at % 8 != 0 || width != 8 || value.is_none()) {
+            return None;
+        }
+    }
+    if !matches!(opd.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & u64::from(elf::SHF_ALLOC) != 0) {
+        return None;
+    }
+    let mut segments = image.elf_program_headers().iter().filter(|p| p.p_type(e) == elf::PT_DYNAMIC);
+    let dynamic = segments.next();
+    let entries = kuna_dynrelocs::dynamic_entries(file);
+    let tags = if let Some(segment) = dynamic {
+        let size = segment.p_filesz(e);
+        if segments.next().is_some() || size > segment.p_memsz(e) || size % 16 != 0 { return None; }
+        mapped(segment.p_vaddr(e), segment.p_offset(e), size)?;
+        &entries[..entries.iter().position(|&(t, _)| t == elf::DT_NULL)?]
+    } else { &[] };
+    let has = |tag| tags.iter().any(|&(t, _)| t == tag);
+    let get = |tag| {
+        let mut values = tags.iter().filter_map(|&(t, v)| (t == tag).then_some(v));
+        let value = values.next()?;
+        values.next().is_none().then_some(value)
+    };
+    if has(elf::DT_REL) || has(elf::DT_RELR) || has(elf::DT_ANDROID_RELR) { return None; }
+
+    // Match the same sections as dynamic_relocations(), in address
+    // order. With -z nocombreloc one array spans several sections.
+    let mut sections = Vec::new();
+    for s in image.elf_section_table().iter() {
+        if s.sh_size(e) == 0 { continue; }
+        // The walk also reads the call, instructions and case offsets
+        // through sections. They must describe the same file bytes.
+        if s.sh_flags(e) & u64::from(elf::SHF_ALLOC) != 0 && s.sh_type(e) != elf::SHT_NOBITS {
+            mapped(s.sh_addr(e), s.sh_offset(e), s.sh_size(e))?;
+        }
+        if s.link(e) != image.elf_dynamic_symbol_table().section() { continue; }
+        match s.sh_type(e) {
+            elf::SHT_REL | elf::SHT_CREL => return None,
+            elf::SHT_RELA => sections.push(s),
+            _ => {}
+        }
+    }
+    sections.sort_unstable_by_key(|s| s.sh_addr(e));
+    let mut sections = sections.into_iter();
+    let mut arrays = Vec::new();
+    for (addr, len) in [(elf::DT_RELA, elf::DT_RELASZ), (elf::DT_JMPREL, elf::DT_PLTRELSZ)] {
+        if !has(addr) && !has(len) { continue; }
+        let (start, size) = (get(addr)?, get(len)?);
+        if size == 0 { continue; }
+        if addr == elf::DT_RELA {
+            if get(elf::DT_RELAENT)? != 24 { return None; }
+        } else if get(elf::DT_PLTREL)? != elf::DT_RELA as u64 { return None; }
+        arrays.push((start, start.checked_add(size)?, addr));
+    }
+    arrays.sort_unstable();
+    let mut previous = 0;
+    for (mut at, end, tag) in arrays {
+        if at < previous || at % 8 != 0 || elfv1::writes_into(relocs, at, end) { return None; }
+        while at < end {
+            let s = sections.next()?;
+            if s.sh_addr(e) != at || s.sh_entsize(e) != 24 || s.sh_flags(e) & u64::from(elf::SHF_ALLOC) == 0 {
+                return None;
+            }
+            let (rows, _) = s.rela(e, image.data()).ok()??;
+            if tag == elf::DT_JMPREL && rows.iter().any(|r| r.r_type(e, false) == elf::R_PPC64_RELATIVE) {
+                return None;
+            }
+            at = at.checked_add(s.sh_size(e))?;
+        }
+        if at != end { return None; }
+        previous = end;
+    }
+    sections.next().is_none().then_some(())
+}
+
 /// Index possible writes once, on the first dispatch or mapped entry offset.
 pub(super) struct Image {
     relocs: elfv1::WordRelocations,
     relro: Option<(u64, u64)>,
+    descriptor_layout: std::cell::OnceCell<bool>,
 }
 
 impl Image {
@@ -234,7 +328,19 @@ impl Image {
         let large = file.segments().all(|s| (s.address() ^ s.file_range().0) & 0xffff == 0);
         let mask = if large { 0xffff } else { 0xfff };
         let relro = kuna_dynrelocs::relro_range(elf.data()).map(|(lo, hi)| (lo, hi & !mask));
-        Some(Self { relocs, relro })
+        Some(Self { relocs, relro, descriptor_layout: Default::default() })
+    }
+
+    /// A shared object's descriptor must follow the code and the TOC
+    /// when the image moves. Raw file words alone cannot establish this.
+    pub(super) fn descriptor(&self, file: &object::File, toc: &Toc, entry: u64) -> bool {
+        let Some(aliases) = toc.descriptors.get(&entry) else { return false };
+        if !*self.descriptor_layout.get_or_init(|| descriptor_layout(file, &self.relocs).is_some()) { return false; }
+        let valid = |slot, value| {
+            (file.kind() == object::ObjectKind::Executable || self.relocs.slots.contains_key(&slot))
+                && elfv1::relocated_word(&self.relocs, slot, value) == Some(value)
+        };
+        aliases.iter().all(|address| address.is_some_and(|at| valid(at, entry) && valid(at + 8, toc.value)))
     }
 
     fn word(&self, file: &object::File, at: u64) -> Option<u64> {

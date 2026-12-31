@@ -93,10 +93,11 @@ pub(super) fn stub_at(word: impl Fn(usize) -> Option<u32>, vma: u64, off: usize,
 
 /// [`single_toc`], declined as well when an ELFv1 function descriptor states
 /// another TOC base: GNU ld marks a multi-TOC image only under ELFv2.
-pub(crate) fn uniform_toc(file: &object::File) -> Option<u64> {
+/// Keep the descriptors for callers that also need their code addresses.
+pub(crate) fn uniform_toc(file: &object::File) -> Option<(u64, super::elfv1::Descriptors)> {
     let toc = single_toc(file)?;
     let stated = super::elfv1::Descriptors::read_every(file, &[]);
-    stated.0.iter().all(|d| d.toc.is_none_or(|other| other == toc)).then_some(toc)
+    stated.0.iter().all(|d| d.toc.is_none_or(|other| other == toc)).then_some((toc, stated))
 }
 
 /// An r2-relative load identifies a slot only if the linker permits using one
