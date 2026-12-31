@@ -1,5 +1,5 @@
 //! (kuna `structsynth`) Synthesize a structure type from the constant-offset
-//! dereferences of a pointer parameter, or of a pointer a call returned.
+//! dereferences of a parameter, a call result or a handle loaded through a parameter.
 //!
 //! # The gap
 //!
@@ -31,7 +31,9 @@
 //! engine believes is an integer may be an integer: `fmt`'s `get_line` takes the
 //! real `FILE *` typed `int8`, and synthesizing a two-field structure over it
 //! would lock a phantom layout onto a libc type that a named-type pass can still
-//! recover. So the base must already carry `TYPE_PTR`, and a pointee that is a
+//! recover. So parameters and call results must already carry `TYPE_PTR`.
+//! A loaded handle instead requires the pointer-from-use proof plus a field
+//! dereferenced in turn (see [`loaded_handle`]). In either case a pointee that is a
 //! *named* composite (DWARF, a parsed declaration, a libc shell, an earlier
 //! synthesized structure) always wins.
 //!
@@ -219,7 +221,7 @@ pub enum StructSynthMode {
     Off,
     /// Function parameters only.
     Param,
-    /// Function parameters, and the pointers calls return.
+    /// Function parameters, call results and handles read through parameters.
     Locals,
     /// Function parameters, and the records their pointer fields point at.
     Nest,
@@ -238,7 +240,7 @@ impl StructSynthMode {
         matches!(self, StructSynthMode::Nest | StructSynthMode::All)
     }
 
-    /// Is a pointer a call returned given a record?
+    /// Are call results and loaded handles eligible?
     pub fn locals(self) -> bool {
         matches!(self, StructSynthMode::Locals | StructSynthMode::All)
     }
@@ -337,6 +339,8 @@ impl Slot {
 /// Everything one candidate base accumulated.
 #[derive(Default, Clone)]
 struct Evidence {
+    /// At least one access is outside DATA; a default pointer cannot describe it.
+    nondefault: bool,
     /// Observed offset -> widest access.
     slots: BTreeMap<intb, Slot>,
     /// A dereference whose offset was not a constant (the array signal).
@@ -707,6 +711,7 @@ fn vn_type(data: &mut Funcdata, vn: VarnodeId) -> Option<Rc<Datatype>> {
 /// Walk the op bank once and accumulate the access evidence per base.
 fn collect(data: &mut Funcdata) -> BTreeMap<VarnodeId, Evidence> {
     let mut ev: BTreeMap<VarnodeId, Evidence> = BTreeMap::new();
+    let default = data.get_arch().manage().get_default_data_space().map(|s| s.get_index() as u64);
     let keep_values = data.get_arch().field_type || crate::kuna_fieldtype::trace_on();
 
     for opc in [OpCode::CPUI_LOAD, OpCode::CPUI_STORE] {
@@ -716,11 +721,14 @@ fn collect(data: &mut Funcdata) -> BTreeMap<VarnodeId, Evidence> {
             let Some(addr) = op.get_in(1) else { continue };
             let value = if opc == OpCode::CPUI_LOAD { op.get_out() } else { op.get_in(2) };
             let Some(value) = value else { continue };
+            let nondefault = !op.get_in(0).and_then(|id| data.vbank().get(id))
+                .is_some_and(|space| space.is_constant() && Some(space.get_offset()) == default);
             let Some((base, off)) = peel(data, addr, &mut ev, MAX_PEEL_DEPTH) else { continue };
             let Some(width) = data.vbank().get(value).map(|v| v.get_size()) else { continue };
             let ctype = vn_type(data, value);
             let stored = if opc == OpCode::CPUI_STORE { stored_text(data, value, width) } else { None };
             let e = ev.entry(base).or_default();
+            e.nondefault |= nondefault;
             e.record_access(off, width, ctype, keep_values.then_some(value));
             match stored {
                 Some(Some(true)) => e.text_store = true,
@@ -1199,10 +1207,8 @@ pub(crate) fn answer_frame(
 fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<VarnodeId, Evidence>) -> bool {
     let Some(v) = data.vbank().get(base) else { return false };
 
-    // A record is synthesized over a parameter, under `locals` over a pointer a
-    // call returned, and under `nest` over what a record's pointer fields hold
-    // ([`nest`]).
-    if !v.is_input() && !(data.get_arch().struct_synth.locals() && is_local_base(data, base, e)) {
+    let input = v.is_input();
+    if !input && !data.get_arch().struct_synth.locals() {
         return false;
     }
     // A user/DWARF/declared type is authoritative.
@@ -1213,6 +1219,9 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<Va
     // own machinery and a global's type is program-wide.
     if v.is_spacebase() || v.is_persist() || v.get_space().get_type() == spacetype::IPTR_SPACEBASE {
         return false;
+    }
+    if !input && !is_local_base(data, base, e) {
+        return loaded_handle(data, base, e, raw);
     }
     let Some(ct) = vn_type(data, base) else { return false };
     // (kuna `elfmain`) A `main`'s runtime `argv`/`envp` is the vector, however
@@ -1232,6 +1241,68 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<Va
             && (points_past(data, &[base], e.extent(), true)
                 || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), &input_layouts(data, raw))));
     accepts_record(data, &ct, e, lone, headless)
+}
+
+/// A handle passed by address: `p = *arg; ... *(p + k) ...`. Keep the view
+/// local to that load. Another read of *arg need not return the same pointer.
+/// Require a pointer field used as a base in turn, not just a run of stores.
+fn loaded_handle(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<VarnodeId, Evidence>) -> bool {
+    if e.slots.len() < 2 || e.loads.is_empty() || !data.get_arch().ptr_from_use.is_on() {
+        return false;
+    }
+    let Some(v) = data.vbank().get(base) else { return false };
+    let Some(load) = v.get_def().and_then(|id| data.obank().get(id)) else { return false };
+    if load.code() != OpCode::CPUI_LOAD || load.get_out() != Some(base) {
+        return false;
+    }
+    let Some(source) = load.get_in(1) else { return false };
+    let Some(arg) = data.vbank().get(source) else { return false };
+    // Don't reinterpret an enclosing record. Other reads can be elements
+    // of a flat vector of handles, but not fields of varying widths or gaps.
+    let Some(outer) = raw.get(&source) else { return false };
+    if e.nondefault || outer.nondefault || outer.dynamic_offset || !outer.unclaimed.is_empty()
+        || !outer.loads.contains_key(&0)
+        || outer.slots.iter().enumerate().any(|(i, (&offset, slot))| {
+            slot.width != v.get_size() || offset != i as intb * intb::from(slot.width)
+        })
+        || arg.get_type().get_ptr_to().is_some_and(|t| t.is_piece_structured())
+        || crate::kuna_inputhints::took_hint_type(data, source, arg.get_type())
+        || crate::kuna_calleevote::took_stated_type(data, source, arg.get_type())
+    {
+        return false;
+    }
+    let size = v.get_size();
+    if !arg.is_input() || arg.is_type_lock() || arg.is_spacebase() || arg.is_persist()
+        || !data.get_func_proto().possible_input_param(arg.get_addr(), arg.get_size())
+        || !data.get_arch().types().is_some_and(|types| types.get_size_of_pointer() == size)
+        // The synthesized pointer below counts bytes.
+        || !data.get_arch().manage().get_default_data_space().is_some_and(|s| s.get_word_size() == 1)
+    {
+        return false;
+    }
+    let mode = data.get_arch().struct_headless;
+    let headless = mode.fires() && (mode.open() || data.kuna_calleevote_closed());
+    if !accepts_layout(data, e, false, headless)
+        || !e.loads.iter().any(|(off, loads)| {
+            e.slots.get(off).is_some_and(|s| s.width == size && !s.reinterpreted())
+                && loads.iter().any(|&(width, id)| {
+                    width == size && raw.get(&id).is_some_and(|inner| !inner.nondefault && !inner.slots.is_empty())
+                })
+        })
+        || !crate::kuna_ptrfromuse::walk_is_base(data, base)
+    {
+        return false;
+    }
+    let Some(ct) = vn_type(data, base) else { return false };
+    if !matches!(ct.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN)
+        && !ct.get_ptr_to().is_some_and(|p| matches!(p.get_metatype(), type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN))
+    {
+        return false;
+    }
+    let rets = returned_values(data);
+    copies_alone(data, base, &rets).is_some_and(|copies| {
+        !rets.iter().any(|v| copies.contains(v)) && !points_past(data, &copies, e.extent(), true)
+    })
 }
 
 /// Does `locals` measure `base`: a value a call returned, alone in its
@@ -1447,6 +1518,10 @@ fn accepts_record(data: &Funcdata, ct: &Datatype, e: &Evidence, lone: bool, head
     if points_at_named_composite(ct) {
         return false;
     }
+    accepts_layout(data, e, lone, headless)
+}
+
+fn accepts_layout(data: &Funcdata, e: &Evidence, lone: bool, headless: bool) -> bool {
     // Negative evidence.
     if e.dynamic_offset || e.integer_use || e.phi_reached {
         return false;

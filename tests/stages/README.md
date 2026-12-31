@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`structsynth-handle.xml` loads a record pointer through a parameter and
+uses one of its fields as a pointer. Scalar-only reads and a variable
+index do not qualify for this recovery.
+
 `kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
 that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
