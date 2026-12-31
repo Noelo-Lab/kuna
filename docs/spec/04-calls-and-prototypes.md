@@ -7279,6 +7279,26 @@ copies of a `tbb` jump table decoded as code in betaflight. Lua 5.4 built for AR
 Thumb, i386, MIPS and RISC-V 32 by clang and gcc at O0 and O2 (12,503 functions)
 changes none.
 
+#### (kuna) A reloaded register is not a result (`kuna_restoredreturn.rs`)
+
+`decompiler/crates/kuna-decomp/src/p4_calls/kuna_restoredreturn.rs (drop_restored)` runs
+beside `drop_set_aside` below. TriCore's `RSLCX` reloads D2, D3 and A2 with
+thirteen other registers. Where every RETURN is an exception return
+(`returnFromException()`, from `RFE`), a value that comes straight from such an
+instruction belongs to the interrupted code and is no result. At an ordinary return
+D2 and D3 may hold a result from before the context was saved. A register is dropped only
+where no write of the function can have set it before a context save (`drop_unwritten`),
+since it still holds what the caller left there. For the high half of a pair such a write
+counts only if it covers the low half too or leaves a value nothing reads, because D3 may
+have been scratch. A register written after the reload stays.
+
+The same reload fills the argument registers, so a call after it would seem to pass them all.
+`reloaded_argument` scores such a trial as usual where the function set the register before the
+save, or the callee takes it. It drops the trial where the callee's body, followed on every
+path, never takes the register. Where nothing is known about the callee, the register counts
+for no more than an incoming one that the function never touched. A save counts only for the
+reload of its own kind: `SVLCX` for `RSLCX`, `STLCX` for `LDLCX`.
+
 #### (kuna) A register set for a system register is not a high word (`kuna_retsysreg.rs`)
 
 `int f(void) { int r = g(); __asm volatile("vmsr fpscr, %0" :: "r"(0x3000000));

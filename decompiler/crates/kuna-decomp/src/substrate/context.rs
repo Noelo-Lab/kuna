@@ -818,6 +818,12 @@ pub struct ArchContext {
     /// resolved from the program's user ops when the handle is built.
     pub retsysreg_userops: Vec<kuna_base::types::uint4>,
     pub retsysreg_cop_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) The user ops that [`crate::p4_calls::kuna_restoredreturn`] reads.
+    pub context_restore_userops: Vec<kuna_base::types::uint4>,
+    pub context_save_userops: Vec<kuna_base::types::uint4>,
+    pub context_load_userops: Vec<kuna_base::types::uint4>,
+    pub context_store_userops: Vec<kuna_base::types::uint4>,
+    pub exception_return_userops: Vec<kuna_base::types::uint4>,
     /// Retain register trials carrying proven stack addresses.
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
@@ -1933,6 +1939,11 @@ impl ArchContext {
             return_single: false,
             retsysreg_userops: Vec::new(),
             retsysreg_cop_userops: Vec::new(),
+            context_restore_userops: Vec::new(),
+            context_save_userops: Vec::new(),
+            context_load_userops: Vec::new(),
+            context_store_userops: Vec::new(),
+            exception_return_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,

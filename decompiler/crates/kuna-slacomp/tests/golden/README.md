@@ -277,6 +277,9 @@ replacement.
 The TriCore entry includes the results of its float conversions, `QSEED.F` among
 them. `slacomp` reproduced the previous digest on the unmodified sources and
 generated the replacement.
+sets, and the registers that the context instructions reload. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement, which the pinned C++ compiler matches.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both

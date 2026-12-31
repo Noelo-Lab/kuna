@@ -4384,6 +4384,11 @@ impl Architecture {
         ctx.x87_empty_storage = crate::p4_calls::kuna_x87emptyreturn::storage(self);
         ctx.retsysreg_userops = ids(crate::kuna_retsysreg::STATE_USEROP_NAMES);
         ctx.retsysreg_cop_userops = ids(crate::kuna_retsysreg::COP_USEROP_NAMES);
+        ctx.context_restore_userops = ids(crate::p4_calls::kuna_restoredreturn::RESTORE_USEROP_NAMES);
+        ctx.context_save_userops = ids(crate::p4_calls::kuna_restoredreturn::SAVE_USEROP_NAMES);
+        ctx.context_load_userops = ids(crate::p4_calls::kuna_restoredreturn::LOAD_USEROP_NAMES);
+        ctx.context_store_userops = ids(crate::p4_calls::kuna_restoredreturn::STORE_USEROP_NAMES);
+        ctx.exception_return_userops = ids(crate::p4_calls::kuna_restoredreturn::EXCEPTION_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);

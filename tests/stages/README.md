@@ -72,6 +72,19 @@ print as before.
 `kuna-syscallregs-hexagon.xml` checks option `syscallregs` on clang -O2 Hexagon code:
 `trap0(#1)` prints the system call number and arguments and returns the kernel's
 result. Without the option, and for `trap0(#9)` always, a trap stays an unknown call.
+`kuna-tricore-context.xml` checks TriCore's context instructions: a register that `rslcx`
+or `ldlcx` reloads no longer keeps the caller's stale value, nested pairs read
+separate areas, and an interrupt handler that ends in `rslcx; rfe` returns nothing.
+
+`kuna-tricore-context-pairs.xml` checks that an eight-byte result computed before `svlcx` keeps
+both halves on every returning path, and that a D3 used as scratch is no high half.
+
+`kuna-tricore-context-arguments.xml` checks that a call after `rslcx` passes only the registers its
+callee takes, and that saving the upper context keeps no argument or result.
+`kuna-tricore-context-forwarding.xml` checks a callee that only jumps to the one that reads it.
+
+`kuna-tricore-context-external.xml` checks the same call where the callee is unknown: it passes what
+it would without the save and the restore.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
