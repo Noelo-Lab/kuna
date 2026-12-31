@@ -17,6 +17,7 @@
 </binaryimage>
 <script>
   <com>disassemble 0x100 0x109</com>
+  <com>parse line extern void callee(void *p);</com>
   <com>load function call_with_short_slot</com>
   <com>decompile</com>
   <com>print C</com>

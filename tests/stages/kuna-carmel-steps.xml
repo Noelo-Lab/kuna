@@ -29,6 +29,7 @@
 <script>
   <com>set track ecfg 0 0x40 0x42</com>
   <com>disassemble 0x0 0xb</com>
+  <com>parse line extern void consume(int value);</com>
   <com>load function parallel_steps</com>
   <com>decompile</com>
   <com>print C</com>
