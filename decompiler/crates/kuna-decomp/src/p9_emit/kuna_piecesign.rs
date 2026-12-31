@@ -31,6 +31,28 @@ pub(crate) fn changes_sign(value: &Datatype, member: &Datatype) -> bool {
     value.get_size() == member.get_size() && matches!((v, m), (TYPE_INT, TYPE_UINT) | (TYPE_UINT, TYPE_INT))
 }
 
+/// Does the result of `code` in C depend on whether an operand is signed? A sum, a product or a mask
+/// has the same bits either way.
+pub(crate) fn reads_sign(code: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        code,
+        CPUI_INT_RIGHT
+            | CPUI_INT_SRIGHT
+            | CPUI_INT_DIV
+            | CPUI_INT_SDIV
+            | CPUI_INT_REM
+            | CPUI_INT_SREM
+            | CPUI_INT_LESS
+            | CPUI_INT_LESSEQUAL
+            | CPUI_INT_SLESS
+            | CPUI_INT_SLESSEQUAL
+            | CPUI_INT_ZEXT
+            | CPUI_INT_SEXT
+            | CPUI_FLOAT_INT2FLOAT
+    )
+}
+
 /// The pointer type a read of a member declared `member` must be cast to, as
 /// input `slot` of `op`: a pointer to the value a LOAD reads or a STORE writes
 /// through it, and the variable's own pointer type where a PTRADD or PTRSUB
@@ -81,5 +103,11 @@ mod tests {
         assert!(!changes_sign(&uint, &schar));
         assert!(!changes_sign(&unknown, &schar));
         assert!(!changes_sign(&uchar, &unknown));
+    }
+
+    #[test]
+    fn a_shift_or_a_comparison_reads_the_sign_and_a_sum_does_not() {
+        assert!(reads_sign(OpCode::CPUI_INT_RIGHT) && reads_sign(OpCode::CPUI_INT_SLESS));
+        assert!(!reads_sign(OpCode::CPUI_INT_ADD) && !reads_sign(OpCode::CPUI_INT_LEFT));
     }
 }

@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="RISCV:LE:32:AndeStar_v5:gcc">
+<!--
+    Andes EXEC.IT has a register-selected instruction table. Without its
+    address the first use leads out of the loaded image. With the table
+    stated, two short instructions load a constant in a0 and return.
+
+    Stage: P2 lift (RISCV SLEIGH spec, andestar_v5.exectable.sinc).
+    No option. The context field uitb counts four-byte entries.
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">008010808280</bytechunk>
+<bytechunk space="ram" offset="0x10008" readonly="true">3755341213058567</bytechunk>
+<bytechunk space="ram" offset="0x10020" readonly="true">008010808280</bytechunk>
+<symbol space="ram" offset="0x10000" name="unknown_table"/>
+<symbol space="ram" offset="0x10020" name="known_table"/>
+</binaryimage>
+<script>
+  <com>lo fu unknown_table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set context xtable 1 [ram,0x10020] [ram,0x10026]</com>
+  <com>set context uitb 0x4002 [ram,0x10020] [ram,0x10026]</com>
+  <com>lo fu known_table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Andes EXEC.IT #1: unknown table stops the function" min="1" max="1">halt_missing\(</stringmatch>
+<stringmatch name="Andes EXEC.IT #2: the two entries build the returned constant" min="1" max="1">return 0x12345678;</stringmatch>
+</decompilertest>

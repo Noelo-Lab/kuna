@@ -1,0 +1,99 @@
+<decompilertest>
+<!--
+  PA-RISC nullification. An instruction that the one before it can nullify
+  branches past its own last op. When it calls a function that does not
+  return, or leaves by a tail jump, the end planted behind that transfer
+  must not become the target of the branch: the code that follows would
+  vanish from the C.
+-->
+<binaryimage arch="pa-risc:BE:32:default">
+<!-- skip_fatal: cmpclr,= x,0; b,l,n fatal,rp; ldi 101,ret0; bv r0(rp); nop. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">081a2880e8400fea341c00cae840c00008000240</bytechunk>
+<!-- skip_to_fatal2: the same, but the code behind it is b,l,n fatal2,rp: no path returns. -->
+<bytechunk space="ram" offset="0x1100" readonly="true">081a2880e8400deae8400e4208000240</bytechunk>
+<!-- skip_tail: cmpclr,= x,0; b,n other: a skipped tail jump. -->
+<bytechunk space="ram" offset="0x1200" readonly="true">081a2880e8000c2a341c00cee840c00008000240</bytechunk>
+<!-- skip_helper: control: the skipped callee returns. -->
+<bytechunk space="ram" offset="0x1300" readonly="true">081a2880e8400a0a341c00d0e840c00008000240</bytechunk>
+<!-- skip_delayed: b,l fatal,rp with a delay slot: the branch goes to the last op of the slot. -->
+<bytechunk space="ram" offset="0x1400" readonly="true">081a2880e84007e808000240341c00d2e840c00008000240</bytechunk>
+<!-- skip_plain: control: ldi 3; cmpclr,=; ldi 106 skipped. -->
+<bytechunk space="ram" offset="0x1500" readonly="true">341c0006081a2880341c00d4e840c00008000240</bytechunk>
+<!-- always_fatal: control: an unconditional b,l,n fatal,rp hides the code behind it. -->
+<bytechunk space="ram" offset="0x1600" readonly="true">e84003f2341c00d6e840c00008000240</bytechunk>
+<!-- fatal: bv r0(rp); nop. -->
+<bytechunk space="ram" offset="0x1800" readonly="true">e840c00008000240</bytechunk>
+<!-- helper: bv r0(rp); nop. -->
+<bytechunk space="ram" offset="0x1810" readonly="true">e840c00008000240</bytechunk>
+<!-- other: bv r0(rp); nop. -->
+<bytechunk space="ram" offset="0x1820" readonly="true">e840c00008000240</bytechunk>
+<!-- fatal2: bv r0(rp); nop. -->
+<bytechunk space="ram" offset="0x1830" readonly="true">e840c00008000240</bytechunk>
+<symbol space="ram" offset="0x1000" name="skip_fatal"/>
+<symbol space="ram" offset="0x1100" name="skip_to_fatal2"/>
+<symbol space="ram" offset="0x1200" name="skip_tail"/>
+<symbol space="ram" offset="0x1300" name="skip_helper"/>
+<symbol space="ram" offset="0x1400" name="skip_delayed"/>
+<symbol space="ram" offset="0x1500" name="skip_plain"/>
+<symbol space="ram" offset="0x1600" name="always_fatal"/>
+<symbol space="ram" offset="0x1800" name="fatal"/>
+<symbol space="ram" offset="0x1810" name="helper"/>
+<symbol space="ram" offset="0x1820" name="other"/>
+<symbol space="ram" offset="0x1830" name="fatal2"/>
+</binaryimage>
+<script>
+  <com>function bounds 0x1000 0x1014 as skip_fatal</com>
+  <com>function bounds 0x1100 0x1110 as skip_to_fatal2</com>
+  <com>function bounds 0x1200 0x1214 as skip_tail</com>
+  <com>function bounds 0x1300 0x1314 as skip_helper</com>
+  <com>function bounds 0x1400 0x1418 as skip_delayed</com>
+  <com>function bounds 0x1500 0x1514 as skip_plain</com>
+  <com>function bounds 0x1600 0x1610 as always_fatal</com>
+  <com>function bounds 0x1800 0x1808 as fatal</com>
+  <com>function bounds 0x1810 0x1818 as helper</com>
+  <com>function bounds 0x1820 0x1828 as other</com>
+  <com>function bounds 0x1830 0x1838 as fatal2</com>
+  <com>parse line extern void fatal(void);</com>
+  <com>parse line extern void fatal2(void);</com>
+  <com>parse line extern void helper(void);</com>
+  <com>parse line extern int other(int x);</com>
+  <com>parse line extern int skip_fatal(int x);</com>
+  <com>parse line extern int skip_to_fatal2(int x);</com>
+  <com>parse line extern int skip_tail(int x);</com>
+  <com>parse line extern int skip_helper(int x);</com>
+  <com>parse line extern int skip_delayed(int x);</com>
+  <com>parse line extern int skip_plain(int x);</com>
+  <com>parse line extern int always_fatal(int x);</com>
+  <com>option noreturn fatal</com>
+  <com>option noreturn fatal2</com>
+  <com>load function skip_fatal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_to_fatal2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_helper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_delayed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function always_fatal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PA-RISC nullification: code behind a skipped no-return call" min="1" max="1">return 0x65;</stringmatch>
+<stringmatch name="PA-RISC nullification: a second no-return call behind a skipped one" min="1" max="1">fatal2\(\);</stringmatch>
+<stringmatch name="PA-RISC nullification: code behind a skipped tail jump" min="1" max="1">return 0x67;</stringmatch>
+<stringmatch name="PA-RISC nullification: code behind a skipped call that returns" min="1" max="1">return 0x68;</stringmatch>
+<stringmatch name="PA-RISC nullification: code behind a skipped no-return call with a delay slot" min="1" max="1">return 0x69;</stringmatch>
+<stringmatch name="PA-RISC nullification: a skipped load" min="1" max="1">return 0x6a;</stringmatch>
+<stringmatch name="PA-RISC nullification: no code behind an unconditional no-return call" min="0" max="0">0x6b</stringmatch>
+</decompilertest>

@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- Hand-written; each function sets rdx = rsp-8, then "xor ecx,ecx; test
+     ecx,ecx; je" skips "mov rdx,rsi", stores through rdx and loads the slot.
+     The merge of rdx collapses after the load was linked.
+     whole:  mov [rdx],edi;    mov eax,[rsp-8]
+     inside: mov [rdx],edi;    movzx eax,word [rsp-6]
+     high:   mov dword [rsp-8],0x44332211 first; mov [rdx+2],di; mov eax,[rsp-8]
+     apart:  mov dword [rsp-8],0x44332211 first; mov [rdx+4],edi; mov eax,[rsp-8]
+     param:  jne instead of je, so rdx is always rsi; initialized slot
+     either: branches on the incoming ecx; initialized slot
+     spilled: int x = a, y = b; int *p = a > b ? &x : &y; *p += 7;
+              return x * 3 + y; with p stored to and loaded from [rsp-24]
+     chain:   int x = a; int *p = &x, **q = &p; **q = b; return x; all in the frame -->
+<bytechunk space="ram" offset="0x1000">488d5424f831c985c974034889f2893a8b4424f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1040">488d5424f831c985c974034889f2893a0fb74424fac3</bytechunk>
+<bytechunk space="ram" offset="0x1080">c74424f811223344488d5424f831c985c974034889f266897a028b4424f8c3</bytechunk>
+<bytechunk space="ram" offset="0x10c0">c74424f811223344488d5424f831c985c974034889f2897a048b4424f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1100">c74424f811223344488d5424f831c985c975034889f2893a8b4424f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1140">c74424f811223344488d5424f885c974034889f2893a8b4424f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1180">897c24f8897424f4488d4424f839f77f05488d4424f448894424e8488b4c24e88301078b4424f88d0440034424f4c3</bytechunk>
+<bytechunk space="ram" offset="0x11c0">897c24f8488d4424f848894424f0488d4424f048894424e8488b4424e8488b0089308b4424f8c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="whole"/>
+<symbol space="ram" offset="0x1040" name="inside"/>
+<symbol space="ram" offset="0x1080" name="high"/>
+<symbol space="ram" offset="0x10c0" name="apart"/>
+<symbol space="ram" offset="0x1100" name="param"/>
+<symbol space="ram" offset="0x1140" name="either"/>
+<symbol space="ram" offset="0x1180" name="spilled"/>
+<symbol space="ram" offset="0x11c0" name="chain"/>
+</binaryimage>
+<script>
+<com>parse line extern unsigned int whole(unsigned int a, unsigned int *p);</com>
+<com>parse line extern unsigned int inside(unsigned int a, unsigned int *p);</com>
+<com>parse line extern unsigned int high(unsigned int a, unsigned int *p);</com>
+<com>parse line extern unsigned int apart(unsigned int a, unsigned int *p);</com>
+<com>parse line extern unsigned int param(unsigned int a, unsigned int *p);</com>
+<com>parse line extern unsigned int either(unsigned int a, unsigned int *p, unsigned long n, unsigned int c);</com>
+<com>parse line extern int spilled(int a, int b);</com>
+<com>parse line extern int chain(int x, int y);</com>
+<com>load function whole</com><com>decompile</com><com>print C</com>
+<com>load function inside</com><com>decompile</com><com>print C</com>
+<com>load function high</com><com>decompile</com><com>print C</com>
+<com>load function apart</com><com>decompile</com><com>print C</com>
+<com>load function param</com><com>decompile</com><com>print C</com>
+<com>load function either</com><com>decompile</com><com>print C</com>
+<com>load function spilled</com><com>decompile</com><com>print C</com>
+<com>load function chain</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="MERGED FRAME STORE #1: the load reads the stored value" min="1" max="1">return a;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #2: a load inside the store reads its upper half" min="1" max="1">return a &gt;&gt; 0x10;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #3: a store inside the load keeps the other half" min="1" max="1">CONCAT22\([^;]*\ba\b[^;]*,0x2211\)</stringmatch>
+<stringmatch name="MERGED FRAME STORE #4: a store beside the slot and one through the parameter leave it alone" min="2" max="2">return 0x44332211;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #5: the parameter arm still writes memory" min="1" max="1">\*p = a;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #6: a pointer chosen at run time stays a pointer" min="1" max="1">\*v[0-9]+ = a;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #7: locals written through a spilled pointer are read again" min="1" max="1">return v[0-9]+(\[0\])? \* 3 \+ v[0-9]+(\[0\])?;</stringmatch>
+<stringmatch name="MERGED FRAME STORE #8: a store through a pointer loaded from the frame is read back" min="1" max="1">return y;</stringmatch>
+</decompilertest>

@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!-- gcc 13 -m32 -O2 of
+       int shift(u16 a, u16 b) { int v = (u32)a << 16 | b; return v >> 5; }
+       int logical(u16 a, u16 b) { u32 v = (u32)a << 16 | b; return v >> 5; }
+       double number(u32 a, u32 b) { long long v = (u64)a << 32 | b; return v; }
+     CONCAT22 and CONCAT44 are unsigned, so a signed use needs a cast. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">0fb7442404 0fb7542408 c1e010 09d0 c1f805 c3</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">0fb7442404 0fb7542408 c1e010 09d0 c1e805 c3</bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">83ec0c 8b442414 8b542410 890424 89542404 df2c24 83c40c c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="shift"/>
+<symbol space="ram" offset="0x1020" name="logical"/>
+<symbol space="ram" offset="0x1040" name="number"/>
+</binaryimage>
+<script>
+  <com>lo fu shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu logical</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu number</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PAIRSIGN #1: an arithmetic shift of a pair is cast" min="1" max="1">return \(int4\)CONCAT22\(a0,a1\) &gt;&gt; 5;</stringmatch>
+<stringmatch name="PAIRSIGN #2: a logical shift is not" min="1" max="1">return CONCAT22\(a0,a1\) &gt;&gt; 5;</stringmatch>
+<stringmatch name="PAIRSIGN #3: a signed conversion is cast" min="1" max="1">\(int8\)CONCAT44\(a0,a1\);</stringmatch>
+</decompilertest>

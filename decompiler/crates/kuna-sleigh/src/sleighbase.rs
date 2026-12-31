@@ -941,14 +941,22 @@ impl SleighBase {
         self.num_sections
     }
 
-    /// C++ `maxdelayslotbytes`: the largest number of bytes any constructor's
-    /// delay slots add to an instruction, `0` for a language with none.
+    /// C++ `maxdelayslotbytes`: the largest byte count any constructor gives
+    /// `delayslot`, `0` for a language with none. Slots counted in instructions
+    /// are not in it; see [`Self::has_delay_slots`].
+    pub fn max_delay_slot_bytes(&self) -> u32 {
+        self.maxdelayslotbytes
+    }
+
+    /// Does any constructor use `delayslot` or `delayslot_issues`?
     ///
     /// A decode on a delay-slot language reaches past the instruction it was
     /// asked for -- `one_instruction` decodes the slot too, inside the same call
     /// -- so an address-range partition of the program is not a clean cut there.
-    pub fn max_delay_slot_bytes(&self) -> u32 {
-        self.maxdelayslotbytes
+    pub fn has_delay_slots(&self) -> bool {
+        // Only crossbuilds and issue-counted groups reserve address bits.
+        self.maxdelayslotbytes != 0
+            || (self.unique_allocatemask != 0 && self.templates.iter().any(|tpl| tpl.delay_issues() != 0))
     }
 
     /// (kuna) Does the loaded language contain a SLEIGH `globalset`?
