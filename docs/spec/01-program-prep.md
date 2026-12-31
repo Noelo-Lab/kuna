@@ -89,7 +89,8 @@ qualified name is a function of its own (`engine.rs (register_overload)`); sized
 **address** first (`find_function_across_scopes` — stable across demangling, which
 renames the funcsym before install) with a name fallback for imports, and rename
 facts (FID, ObjC, PDB) pass a **label gate** (`engine.rs (is_generic_placeholder_name)`)
-that only ever overwrites an engine `sub_*`/`func_*`/`FUN_*`/`LAB_*` placeholder. Two fact
+for engine `sub_*`/`func_*`/`FUN_*`/`LAB_*` placeholders. Code signatures can also
+name a function discovered through an ELF init or fini array (§1.4). Two fact
 kinds are not installed globally: DWARF stack locals are parked per function and
 re-seeded into each freshly-rebuilt `Funcdata`'s `ScopeLocal` at decompile time (the
 `map addr`/`seed_mapped_symbols` path), and the `error(nonzero,…)` call-site list is
@@ -269,7 +270,13 @@ re-map, kuna resolves the SLEIGH language id directly off the object header
 (machine + endianness + class → e.g. `x86:LE:64:default:gcc`). An `EM_BPF` (247)
 object takes `eBPF:LE:64:default` or `eBPF:BE:64:default` by its byte order, the
 same two ids the vendored `eBPF.opinion` declares, so a `clang --target=bpf -c`
-program loads without `--target`.
+program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) takes
+`tricore:LE:32:default`, as `tricore.opinion` declares
+(`decompiler/crates/kuna-analysis/src/loader/kuna_tricoretarget.rs`). Its derivatives
+(`tc29x`, `tc172x`, `tc176x`) share the decoder and differ in peripheral memory, which
+the header does not name, so they need `--target`.
+A little-endian `EM_HEXAGON` (164) ELF takes
+`Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
@@ -466,6 +473,14 @@ register that a function only hands on to a call is not shown as its parameter. 
 method declared `stdcall` whose caller has registers in use can show those too. A
 record of more than 4 bytes, which Delphi passes by its address in a register, goes
 on the stack where a prototype declares it by value. A delayed import has no name.
+
+One more limit is older than this rule and holds for every 32-bit PE. A call through an
+import's thunk (`jmp [slot]`) whose import has no declaration is taken to pop nothing,
+because the guess that counts the caller's pushes (`kuna_calleepopslot.rs
+(guess_extra_pop)`) is made for a call through the slot itself. Only a function whose own
+returns prove every pop in it escapes this (chapter 04, `kuna_callerbalance.rs
+(correct_guesses)`). Using the guess for thunks is no fix: it takes the outgoing arguments
+a GCC frame stores before a `__cdecl` import for pushes that the import pops.
 
 (kuna) **A Go image composes the `:golang` compiler field instead**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (language_id_for)`,
@@ -1118,7 +1133,11 @@ the section-flag translation, import resolution (§1.3), and extra constant rang
   branches, the absolute (`ADDR16*`, including the 64-bit `DS`, `HIGHER` and
   `HIGHEST` forms), PC-relative (`REL16*`) and TOC-relative halves, and the
   `REL32`/`REL64`/`UADDR*` data words, and 32-bit SPARC `WDISP30`/`WPLT30`/
-  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. A PowerPC64 ELFv1 object names each
+  `HI22`/`LO10`/`PC22`/`PC10`/`DISP32` forms. Hexagon objects take branches, 16-bit halves,
+  data words, and constants split between an `immext` and the instruction it
+  extends (`reloc_hexagon.rs`); references through the global offset table use a
+  synthetic one behind the sections. The small-data forms (`GPREL16`) are left
+  alone, since only the linker places the area they count from. A PowerPC64 ELFv1 object names each
   function by its `.opd` descriptor: the function symbol is registered at the
   code the descriptor's `R_PPC64_ADDR64` points at, a branch relocated against a
   descriptor's symbol, or against `.opd` plus a descriptor's offset (a call to a
@@ -1902,7 +1921,10 @@ container and is painted as such; `ARM` may interwork on every container; and
 machine `0x1c2` is read as its container family names it — `THUMB` on a PE,
 painted wholly Thumb, and `ARMTHUMB_MIXED` on a TE, interworking — a decision
 made once there rather than in each loader. Where the policy leaves the mode to
-the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk
+the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk,
+and so does an ELF's odd `e_entry` where no function or mapping symbol states an
+instruction set, the image is not Thumb throughout, and no Thumb `main` lies before
+the entry, whose own paint reaches it (`elf_bare_thumb_entry` there),
 (`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_thumb_flow)`,
 always on), run at the deferred analysis commit after image-scoped overlays so
 it follows the effective instruction stream: it seeds `TMode=1` over each
@@ -5033,7 +5055,11 @@ moves.
 
   Every park clears the source, so a prototype that was recovered, copied to a thunk
   or bound by name alone has none
-  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`).
+  (`decompiler/crates/kuna-console/tests/verify_dwarf_prototypes.rs`). Taking a
+  parked prototype back via `Database::clear_function_proto_pieces` or
+  `Architecture::clear_function_prototype_pieces_at` clears the stated source with
+  the pieces (`decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs`,
+  `decompiler/crates/kuna-console/tests/verify_protoclear.rs`).
 - **DWARF** (`dwarf`, the `DWARFAnalyzer` port,
   `decompiler/crates/kuna-analysis/src/analyzers/dwarf/mod.rs (DwarfPass)`), the
   parser wholesale-substituted by `gimli` (the same dependency-substitution loss as
@@ -7850,9 +7876,16 @@ every other binary's pass list is byte-identical to before the pass existed):
   strict kept 12 of the 390 correct names `on` gives a stripped static program
   and did not remove its one wrong name, and against a database built from
   another static program linked with the same `libc.a` it kept 8 of 432 and
-  removed both wrong names. Renames are only through the placeholder label
-  gate: the stripped-static-library recovery (`sub_4017c0` → `kuna_crc32`) with no
-  way to clobber a real name.
+  removed both wrong names.
+
+  FID and FLIRT can replace an engine placeholder or a generated ELF array
+  name. For `_INIT_<i>` and `_FINI_<i>` the record at that address must have
+  source `Composed`. A supplied symbol with that spelling stays protected.
+  An accepted signature becomes the primary name. The slot remains in
+  `functions --json` as an alias, so either name selects the same body.
+  This rule leaves `_DT_INIT`, `_DT_FINI`, inferred `main` and virtual slots
+  alone. With no accepted signature the array name remains primary.
+
   Build and lookup share a reachable instruction walk
   (`decompiler/crates/kuna-analysis/src/analyzers/fid/extent.rs (decode_extent)`).
   It follows fall-through and in-body direct branches up to the next function
@@ -8158,23 +8191,22 @@ every other binary's pass list is byte-identical to before the pass existed):
   function matches every empty-function module), a name found at two
   entries goes only to the strictly best scored one or to none, and a name the
   binary already carries is not given again. The names go out through the FID
-  rename stream and its placeholder label gate. FID and FLIRT names are code
+  rename stream and its label gate. FID and FLIRT names are code
   signature guesses (`FidMatch::by_signature`): the commit applies the metadata
   renames (PDB, Objective-C, Swift) first, so a guess never replaces one, and
   applies a guess only when every FID and FLIRT name at that address agrees.
   A supplied function name is protected even when it resembles a `sub_` or
-  `FUN_` placeholder. Before replacing a discovery placeholder, the engine
+  `FUN_` placeholder. Before replacing a generated name, the engine
   checks both the signature spelling and its loader-style canonical spelling
-  for existing name ownership. A collision leaves the placeholder and the
+  for existing name ownership. A collision leaves the generated name and the
   established name available at their original addresses.
   A defined ELF object label inside an allocated, mapped section reserves its
   spelling for this check even when its declared size is zero. Its name
   provides ownership evidence only and supplies no data object extent.
   Eligible signature proposals at different entries that share a raw or
-  canonical spelling all keep their placeholders. Ownership is checked before
+  canonical spelling all keep their original names. Ownership is checked before
   any of the proposals are installed, so traversal order cannot choose an owner.
-  When the two passes disagree, the function keeps its placeholder rather than
-  taking whichever name sorts first.
+  When the two passes disagree, the function keeps its original name.
   Measured on stripped static programs against their unstripped twins (right/wrong
   names): x86-64 against Debian 12 `libc.a` with `glibc_amd64.sig` 338/0, Debian 13
   337/1, i386 with `glibc_i386.sig` 227/4, AArch64 Debian 13 with `glibc_arm64.sig`
@@ -10648,7 +10680,11 @@ call-target sweep** decodes each executable range end to end and collects the
 statically derivable target of every direct call, dropping targets outside the
 executable ranges; on a failed or zero-length decode it advances to the next
 instruction-alignment boundary rather than stopping, so a run of data costs
-resynchronization instead of the rest of the range. Those targets join the
+resynchronization instead of the rest of the range. When the sweep needs
+only direct calls, SLEIGH can omit non-call operations whose operands are
+all fixed. It still resolves the same constructors, context changes, labels
+and delay slots. Delayed instructions and the recursive descent get full
+p-code. Those targets join the
 caller's seeds as roots of the ordinary recursive descent, which decodes each
 for real and promotes the direct-call closure. Seeds are never dropped, so the
 inventory can only grow.
@@ -11190,6 +11226,15 @@ for `tailcallentry`), or when the bracket rule above refuses it; then nothing is
 and its body is consumed, as for the undecoded exception filters and handlers between
 the blocks of an MSVC function. The block is real code all the same, so the resumed walk
 (above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
+
+**(kuna) A candidate inside a Hexagon packet starts where its packet does**
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_packetstart.rs (start)`, always on
+with `aif`). The instructions of a packet run together, so none but the first can be an
+entry. The last instruction of each packet notes in `ReturnAddr` where the packet ends;
+an instruction in front of the candidate that does not is part of its packet. The entry
+goes to the first of them. If one is already part of another function, the candidate is
+refused. A packet has at most four instructions; a longer one is data, and the candidate
+stays.
 
 Compilers also keep data in `.text` in front of a function, and most of it decodes as
 code that runs into the function: switch tables, strings, the floating-point factors
@@ -11854,12 +11899,21 @@ surviving entry, reaches a conditional branch or a switch case (the walk's resol
 tables, or the run of Thumb code pointers stored right after an `ldr.w pc,[rN,rM,lsl
 #2]`) that targets it. (3) That flow runs into it and also branches past it, at or
 before the next surviving entry: a shrink-wrapped function whose real entry only a
-speculative oracle found. Facts 2 and 3 read the preceding entry's own flow, so a
+speculative oracle found. On i386 the walk leaves the cases out unless
+`x86listingswitch` is on. There the targets that the dispatch's table names are live
+code for fact 1, but no cases for facts 2 and 3: a bounded jump through a table of
+functions reads the same. Facts 2 and 3 read the preceding entry's own flow, so a
 function whose first instruction heads a loop keeps its entry — its loop branch is
 reached only through it. When the code that runs into an interior entry is reached
 only from a code pointer no oracle accepted (the pointer-entry scan needs an
 undefined gap, and the planted entry splits it), that pointer target is emitted as an
-entry in its place, unless live code runs into it too. Measured on the 63 stripped
+entry in its place, unless live code runs into it too. The same holds for the target
+of a direct call that no oracle listed, unless it is the address right after that call,
+which only reads the program counter. An i386 function that only the cases of a
+`switch` call depends on both: `mov ebx,eax` (`89 c3`) ends in the byte of a `ret`, and
+the pattern scan took the `sub esp,N` behind it for a prologue. A function that nothing
+calls and no pointer names can still be cut there, because nothing says that its first
+part is code. Measured on the 63 stripped
 ARM decbench binaries against their unstripped twins (34,019 symbol starts), entries
 at no symbol fall from 1,616 to 708, no symbol start is dropped and the ten entries
 added are symbol starts. On the fixture `cortexm_falseentry_le32` the push after a
@@ -12910,12 +12964,51 @@ not seen, and neither is a store to the save slot through anything but r1 plus
 its offset while r2 is at the base. In practice the refused bodies are
 hand-written: the `setjmp`, `longjmp` and start-up code of the C library and the
 loader. An update-form access (`lwzu`) is one reference, not also the address it
-leaves. Only the access is filed: a load of a TOC word is a read of the word,
-and nothing is said of what the loaded pointer points at. The walk that orders a
+leaves. A load of a TOC word files a read of the word itself. The walk that orders a
 whole-program decompilation does not run the rule, so decompiled text and its
 call graph are what they were without it. A function reached only through an
 ELFv1 descriptor whose words the file leaves to its relocations (an LLD-linked
 ELFv1 library) is not found by name, as before.
+
+(kuna) **PowerPC64 TOC switches** (reference queries only,
+`decompiler/crates/kuna-analysis/src/listing/kuna_ppc64switch.rs`).
+A checked switch can use the loaded pointer to reach code. GCC loads the
+table address with `ld` from a read-only or RELRO-protected word in `.got`
+or `.toc`, or forms it with `addis` and `addi` from r2. A slot must be
+protected even on a 64 KiB page system if the load segments permit
+that layout. The reader applies an explicit relative relocation to the
+word and declines ambiguous, packed or unresolved writes. A shared
+object needs that relocation even when the raw slot looks like a valid
+address. The load still files just the read of the slot. The table
+itself must lie in a read-only segment. A loader write to any executable
+segment can affect the code that establishes r2. Such a write, a write
+to the table, incomplete relocation coverage or a symbol-sized copy
+relocation prevents recovery.
+
+The walk follows an unsigned immediate comparison and `bgt` on the same
+condition field. The selector scales by four, retaining all in-range
+values. A doubleword comparison, or a word comparison with a scale
+that discards the high half, suffices. With `switchextent` on (the
+default), the walk also accepts GCC's inline table immediately after
+`bctr` when the word comparison checks an incoming argument at function
+entry, optionally after the ELFv2 TOC setup. This assumes the ABI's
+extension of an unsigned int argument. The function entry must be in
+the original inventory. A query address alone cannot establish it.
+A local-entry call is allowed. A jump back to either entry or a
+fall-through from preceding code invalidates the assumption. Use
+`--option switchextent off` for code that may pass a wider value.
+
+The signed word loaded by `lwax` is added to the same table base and
+passed through `mtctr` to `bctr`. Each target read up to `jumptablemax` must be aligned
+code in the dispatch's section, outside the table. The usual call-table
+vote applies. Cases extend the same walk, so their references become
+visible to queries by instruction, function and import name.
+
+A later edge may bypass the guard or invalidate the TOC reference. Before
+publishing any rows, the walk checks the whole run for joins and the exact
+base reference against the final TOC results. If either fails it repeats
+the walk without the rejected sites. A second failure disables this
+recovery for the image, bounding the number of walks.
 
 (kuna) **PPC32 GOT pointers** (PPC32 only, always on,
 `decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).
@@ -14257,6 +14350,29 @@ the default walk reads 1024 entries and reports the switch; with `jumptablemax
 100000` it reads the whole table, and the body the cases reach is over the
 100000-instruction budget.
 
+(kuna) Two read-only accessors expose data the reference walk already computes
+during descent without a second pass over the image, across every `build*`
+constructor (including `build_in` over an `ImageView`). The walk records each
+decoded instruction's `Translate::one_instruction` byte span beside the decoded
+set, and `XrefIndex::decoded_instructions`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::decoded_instructions)`)
+yields `(vma, length)` in strictly ascending address order for the exact set of
+addresses `is_decoded` accepts, matching `instruction_count`. Each `vma` is an
+aligned default-code-space byte offset (already scaled by `code_space.get_word_size()`
+on word-addressed targets, with no ISA mode bit), and `length` includes any
+folded delay-slot instruction(s) on delay-slot architectures (MIPS, SPARC,
+SuperH). When prefix reuse discards a replaced body (on ARM,
+`kuna_prefixreuse::discard_bodies`) or an interior walk into `$d` data is
+withdrawn (on ARM/AArch64, `State::withdraw_interior_data`), those instructions
+drop their lengths; if prefix reuse decodes an address again afterward, the last
+decode's length wins. `XrefIndex::indirect_call_sites`
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (XrefIndex::indirect_call_sites)`)
+retains the deduplicated default-code-space byte offsets of all decoded
+`CALLIND` instructions in strictly ascending address order — the exact sites
+`has_indirect_calls` folds onto their containing functions (with sites that have
+no containing function, such as outside every reachable body under
+`preserve_bodies`, still listed and satisfying `is_decoded`) — filtered against
+the final decoded set so withdrawn or discarded bodies never remain.
 
 (kuna) The same pool word is a second defect one surface over, in the **listing**
 rather than the reference walk. A function's extent contains its pool, so a
@@ -14502,7 +14618,10 @@ from the Known-flagged functions, then sweep the call graph to a fixpoint with
 no-return only when its last *real* instruction — trailing NOP padding skipped,
 closing exactly the blind spot above — is a CALL or tail JMP to a terminal-set
 member, AND no RETURN exists in the body, AND no computed jump exists, AND every
-static branch target stays inside the reachable body or is itself terminal. A
+static branch target stays inside the reachable body or is itself terminal, AND no
+path goes on in code the Listing has not read. It reads nothing after a wait for an
+interrupt (x86 `HLT`) or from bytes it cannot decode, so a return there does not
+show, and the reachability walk below decides. A
 conditional last instruction (a `jcc`, a predicated call), or one that both calls
 and branches (a SPARC call and its continuation), does not qualify: only direct
 call targets are callees, and the rule cannot tell whether a branch edge bypasses
@@ -14514,7 +14633,7 @@ which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
 
-On Go AMD64 ELF, `pclntab/kuna_gomcall.rs` independently identifies the
+In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that
 the entry lies within the Listing's executable ranges. The saved goroutine
 context can resume its caller. The propagation sweep skips that address

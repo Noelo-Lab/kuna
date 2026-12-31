@@ -105,6 +105,9 @@ pub struct FuncResult {
     /// (kuna `calltargettype`) The calls through fields of synthesized records,
     /// which the project header declares where they all agree.
     pub field_calls: Vec<kuna_decomp::kuna_calltargettype::FieldDecl>,
+    /// (kuna `structheadless`) The records a call argument is cast from or to,
+    /// whose definitions the project header marks as aliased.
+    pub viewed_records: Vec<String>,
     pub line_mappings: Vec<LineMapping>,
     /// (kuna, issue #197) Every OTHER name this entry carries — a generic
     /// `sub_<addr>` placeholder, an ELF weak/strong twin, a PE
@@ -303,6 +306,79 @@ pub struct DecompileOptions {
     /// returns its results ([`decompile_targets_with`]) reconciles them itself;
     /// a pulled caller owns that step.
     pub want_pointer_arguments: bool,
+}
+
+/// Record what the decompile `fd` of the function at `entry` found that the
+/// decompiles of other functions read.
+fn record_for_others(
+    prog: &mut ConsoleProgram,
+    entry: &Address,
+    name: &str,
+    byte_address: u64,
+    fd: &mut Funcdata,
+    opts: &DecompileOptions,
+) {
+    // (kuna `narrowargs callers`) Record what this function passes at each call.
+    if prog.arch().kuna_callerargs.recording {
+        kuna_decomp::kuna_callerargs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleereginputs custom`) Record what this function read on
+    // entry and the calls it printed, for the two-sided decision.
+    if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
+        kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `protoorder`) State what this function's recovery found for its callers.
+    if opts.park_recovered_proto {
+        let mode = prog.arch().protoorder;
+        let outcome = kuna_decomp::kuna_protoorder::park_recovered(
+            prog.arch_mut(),
+            entry,
+            name,
+            fd,
+            fd.get_func_proto(),
+            mode,
+        );
+        if protoorder_trace() {
+            match &outcome {
+                Ok(r) => eprintln!(
+                    "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
+                    r.pieces.intypes.len(),
+                    r.trimmed
+                ),
+                Err(reason) => eprintln!(
+                    "[protoorder] decline {name} @0x{byte_address:x} {}",
+                    reason.as_str()
+                ),
+            }
+        }
+    }
+    // (kuna `callrettype`) State what this function returns for its callers.
+    if opts.park_recovered_proto {
+        kuna_decomp::kuna_callrettype::record(prog.arch_mut(), entry, fd);
+        // (kuna `narrowret`) And the narrow value it returns zero-extended.
+        kuna_decomp::kuna_narrowret::record(prog.arch_mut(), entry, fd);
+        // (kuna `voidret`) And whether it returns nothing a caller reads.
+        kuna_decomp::kuna_voidret::record(prog.arch_mut(), entry, fd);
+        // (kuna `elemptr`) And which of its pointers are indexed buffers.
+        kuna_decomp::kuna_elemptr::state(prog.arch_mut(), entry, fd);
+        // (kuna `gottailcall`) And whether a tail call to it loses nothing.
+        kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `calleevote`) Record what this function passes at each call.
+    if prog.arch().kuna_calleevote.recording {
+        kuna_decomp::kuna_calleevote::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `structmerge flow`) And which pointers it passes on unchanged.
+    if prog.arch().kuna_structflow.recording {
+        kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `callbacktype`) Record every constant it hands to a
+    // declared callback slot.
+    if prog.arch().kuna_callbacktype.recording {
+        kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), entry, fd);
+    }
+    // (kuna `elemptr`) Record what this function said about each global.
+    kuna_decomp::kuna_elemptr::record(prog.arch_mut(), fd);
 }
 
 /// Decompile each `(name, entry)` target in turn against the already-loaded
@@ -736,6 +812,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -782,6 +859,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -816,6 +894,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -858,10 +937,7 @@ pub fn decompile_pulled(
         // decompile below; the park needs the address afterwards.
         let park_entry = entry.clone();
         let replay = crate::assertions::has_symbol_scoped(prog, &name, single_target);
-        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
-        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
-        prog.arch_mut().kuna_record_names = replay;
-        let step = {
+        let drive = |prog: &mut ConsoleProgram| {
             let (arch, extent) = prog.arch_and_declared_extents();
             crate::decompile_step::decompile_one_prefollowed(
                 arch,
@@ -883,6 +959,21 @@ pub fn decompile_pulled(
                 &|vma, _| raw_return_override_owners.binary_search(&vma).is_err().then(|| extent(vma)),
             )
         };
+        // What other functions learn of this one is what holds without the register
+        // values stated for its entry, so with other functions in the run it is
+        // decompiled without them first.
+        let unstated = (!single_target)
+            .then(|| prog.arch_mut().stated_entry_registers.remove(&entry))
+            .flatten()
+            .map(|stated| {
+                let plain = drive(prog).result.ok();
+                prog.arch_mut().stated_entry_registers.insert(entry.clone(), stated);
+                plain
+            });
+        // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
+        let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        prog.arch_mut().kuna_record_names = replay;
+        let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
         // (kuna `--assert`) The symbol-scoped second pass. `name`/`type` name a
         // LOCAL, and a local does not exist until a decompile has produced it --
@@ -979,67 +1070,15 @@ pub fn decompile_pulled(
                 // would otherwise abort the WHOLE binary and discard every function
                 // already decompiled. Containing it here honors the per-function
                 // isolation contract (one bad function → one `error` record).
-                // (kuna `narrowargs callers`) Record what this function passes at each call.
-                if prog.arch().kuna_callerargs.recording {
-                    kuna_decomp::kuna_callerargs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleereginputs custom`) Record what this function read on
-                // entry and the calls it printed, for the two-sided decision.
-                if kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
-                    kuna_decomp::kuna_calleereginputs::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `protoorder`) State what this function's recovery found for its callers.
-                if opts.park_recovered_proto {
-                    let mode = prog.arch().protoorder;
-                    let outcome = kuna_decomp::kuna_protoorder::park_recovered(
-                        prog.arch_mut(),
-                        &park_entry,
-                        &name,
-                        &fd,
-                        fd.get_func_proto(),
-                        mode,
-                    );
-                    if protoorder_trace() {
-                        match &outcome {
-                            Ok(r) => eprintln!(
-                                "[protoorder] state {name} @0x{byte_address:x} params={} trimmed={}",
-                                r.pieces.intypes.len(),
-                                r.trimmed
-                            ),
-                            Err(reason) => eprintln!(
-                                "[protoorder] decline {name} @0x{byte_address:x} {}",
-                                reason.as_str()
-                            ),
-                        }
+                match unstated {
+                    None => record_for_others(prog, &park_entry, &name, byte_address, &mut fd, opts),
+                    Some(Some(mut plain)) => {
+                        crate::kuna_entryregister::check_signature(prog, &park_entry, &plain, &fd);
+                        record_for_others(prog, &park_entry, &name, byte_address, &mut plain, opts);
                     }
+                    // As for a function that does not decompile, there is nothing to record.
+                    Some(None) => {}
                 }
-                // (kuna `callrettype`) State what this function returns for its callers.
-                if opts.park_recovered_proto {
-                    kuna_decomp::kuna_callrettype::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `narrowret`) And the narrow value it returns zero-extended.
-                    kuna_decomp::kuna_narrowret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `voidret`) And whether it returns nothing a caller reads.
-                    kuna_decomp::kuna_voidret::record(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `elemptr`) And which of its pointers are indexed buffers.
-                    kuna_decomp::kuna_elemptr::state(prog.arch_mut(), &park_entry, &fd);
-                    // (kuna `gottailcall`) And whether a tail call to it loses nothing.
-                    kuna_decomp::kuna_gottailcall::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `calleevote`) Record what this function passes at each call.
-                if prog.arch().kuna_calleevote.recording {
-                    kuna_decomp::kuna_calleevote::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `structmerge flow`) And which pointers it passes on unchanged.
-                if prog.arch().kuna_structflow.recording {
-                    kuna_decomp::kuna_structflow::record(prog.arch_mut(), &park_entry, &mut fd);
-                }
-                // (kuna `callbacktype`) Record every constant it hands to a
-                // declared callback slot.
-                if prog.arch().kuna_callbacktype.recording {
-                    kuna_decomp::kuna_callbacktype::record(prog.arch_mut(), &park_entry, &fd);
-                }
-                // (kuna `elemptr`) Record what this function said about each global.
-                kuna_decomp::kuna_elemptr::record(prog.arch_mut(), &fd);
                 let original_display = fd.get_display_name().to_string();
                 if header_carries_types {
                     if let Some(display) = crate::kuna_projectfunctionnames::display(prog.arch(), &fd) {
@@ -1103,6 +1142,7 @@ pub fn decompile_pulled(
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
+                    let viewed_records = kuna_decomp::kuna_structheadless::viewed_records(&fd);
                     let mut variables =
                         if no_vars { Vec::new() } else { extract_variables(prog.arch(), &fd) };
                     // (kuna `structdefs`) The layout side of the same function:
@@ -1154,7 +1194,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1167,7 +1207,7 @@ pub fn decompile_pulled(
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 let flow = crate::kuna_coverage::output_flow(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1201,6 +1241,7 @@ pub fn decompile_pulled(
                         types,
                         globals,
                         field_calls,
+                        viewed_records,
                         line_mappings,
                         aliases,
                         object_location,
@@ -1233,6 +1274,7 @@ pub fn decompile_pulled(
                         stack_objects: Vec::new(),
                         globals: Vec::new(),
                         field_calls: Vec::new(),
+                        viewed_records: Vec::new(),
                         line_mappings: Vec::new(),
                         aliases,
                         object_location,
@@ -1266,6 +1308,7 @@ pub fn decompile_pulled(
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
                 field_calls: Vec::new(),
+                viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1928,7 +1971,7 @@ pub fn build_header_with_names(
     names: &GlobalAliasNames,
 ) -> Result<String, String> {
     let guard = sanitize_guard(file_name);
-    let types = &declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let types = &mark_viewed_records(declare_called_fields(&prune_unreferenced_synth_types(types, results), results), results);
     validate_callwide_header(prelude, types, results.iter())?;
     let globals = global_declarations(results, names, &[prelude, types]);
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
@@ -2345,6 +2388,37 @@ fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
     out
 }
 
+/// (kuna `structheadless`) Mark the records that a call argument is cast from or
+/// to. The callee then accesses the caller's object as another type, and gcc and
+/// clang reorder such accesses at -O2 once the call is inlined, unless one of the
+/// two types is allowed to alias. The attribute counts only on the definition.
+fn mark_viewed_records(types: String, results: &[FuncResult]) -> String {
+    let viewed: BTreeSet<&str> = results.iter().flat_map(|r| r.viewed_records.iter().map(String::as_str)).collect();
+    if viewed.is_empty() {
+        return types;
+    }
+    let mut out = String::with_capacity(types.len() + 160);
+    let mut marking = false;
+    for line in types.split_inclusive('\n') {
+        let head = line.strip_prefix("struct ").or_else(|| line.strip_prefix("union "));
+        if let Some(name) = head.and_then(|l| l.trim_end().strip_suffix(" {")) {
+            marking = viewed.contains(name);
+        }
+        match line.strip_prefix('}').and_then(|l| l.trim_end().strip_suffix(';')).filter(|_| std::mem::take(&mut marking)) {
+            Some(rest) => {
+                out.push('}');
+                out.push_str(rest);
+                out.push_str(" KUNA_ALIASED;\n");
+            }
+            None => out.push_str(line),
+        }
+    }
+    if out.len() == types.len() {
+        return types;
+    }
+    format!("/* a call passes one of these where another type of pointer is expected */\n#if defined(__GNUC__)\n#define KUNA_ALIASED __attribute__((may_alias))\n#else\n#define KUNA_ALIASED\n#endif\n{out}")
+}
+
 /// (kuna `structsynth`) Drop the `struct_N` definitions this export does not use.
 ///
 /// The type block is the whole factory in dependency order, and the factory
@@ -2659,7 +2733,7 @@ fn finish_asm(
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_identifier, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
+        contains_identifier, mark_viewed_records, prune_unreferenced_synth_types, redo_replaces, AssemblyScratch,
         FuncResult,
     };
 
@@ -4048,6 +4122,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: vec![],
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![],
             aliases: vec![],
             object_location: None,
@@ -4214,6 +4289,26 @@ mod tests {
             &[streamed("void sub_1000(long a0);", "long")],
         );
         assert!(!none.contains("struct struct_0 {"), "{none}");
+    }
+
+    /// (kuna `structheadless`) Only the definition of a record that a call
+    /// argument is cast from or to takes the attribute, after any it has.
+    #[test]
+    fn a_viewed_record_is_marked_on_its_definition() {
+        let types = concat!(
+            "typedef struct struct_0 struct_0;\n",
+            "struct struct_0 {\n    int field_0x0;\n};\n\n",
+            "struct struct_10 {\n    struct_0 *field_0x0;\n};\n\n",
+            "union both {\n    int a;\n} __attribute__((packed));\n",
+        );
+        let mut result = streamed("void sub_1000(struct_0 *a0);", "struct_0 *");
+        assert_eq!(mark_viewed_records(types.into(), std::slice::from_ref(&result)), types);
+        result.viewed_records = vec!["struct_0".into(), "both".into(), "opaque".into()];
+        let marked = mark_viewed_records(types.into(), &[result]);
+        assert!(marked.contains("struct struct_0 {\n    int field_0x0;\n} KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.contains("struct struct_10 {\n    struct_0 *field_0x0;\n};\n"), "{marked}");
+        assert!(marked.contains("} __attribute__((packed)) KUNA_ALIASED;\n"), "{marked}");
+        assert!(marked.find("#define KUNA_ALIASED").unwrap() < marked.find("typedef struct").unwrap(), "{marked}");
     }
 
     /// (kuna `structsynth`) The one-pass prune keeps and drops exactly what the

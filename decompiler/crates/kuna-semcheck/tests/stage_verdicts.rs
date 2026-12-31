@@ -41,6 +41,155 @@ fn an_alternative_for_omitted_register_bytes_can_prove_a_difference() {
     assert_eq!(of(&v, &["vsend", "vsendz"]), ["DIFFERS"; 2]);
 }
 
+/// The machine starts with the value an `entry-register` directive states, and
+/// the function with the same body and no directive still gets any value.
+#[test]
+fn a_stated_entry_register_holds_on_both_sides() {
+    let v = verdicts("kuna-entry-register");
+    assert_eq!(of(&v, &["worker", "twin"]), ["AGREES(256)"; 2]);
+}
+
+/// The value stated for the return register is what both sides read there, and
+/// a jump to it, straight or through a copy, returns on both.
+#[test]
+fn a_stated_return_address_is_the_one_both_sides_return_to() {
+    let specs = repo().join("specs").to_string_lossy().into_owned();
+    let dir = std::env::temp_dir().join(format!("kuna-semcheck-return-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // move v0,ra; jr ra; nop, then move t9,ra; jr t9; li v0,7, in each byte order. Last
+    // mv t3,ra; li ra,0x1018; mv t1,ra; li a0,7; jr t1, whose target adds 1 and does
+    // jr t3: a jump to another known address is no return on either side.
+    for (n, (arch, body)) in [
+        ("MIPS:BE:32:default", "03e0102503e0000800000000"),
+        ("MIPS:LE:32:default", "2510e0030800e00300000000"),
+        ("MIPS:BE:32:default", "03e0c8250320000824020007"),
+        ("MIPS:LE:32:default", "25c8e0030800200307000224"),
+        ("RISCV:LE:64:default", "138e0000b7100000938080011383000013057000670003001305150067000e00"),
+    ].into_iter().enumerate() {
+        let path = dir.join(format!("{n}.xml"));
+        std::fs::write(&path, format!(
+            "<decompilertest><binaryimage arch=\"{arch}\"><bytechunk space=\"ram\" offset=\"0x1000\">{body}</bytechunk>\
+             <symbol space=\"ram\" offset=\"0x1000\" name=\"f\"/></binaryimage><script><com>map entry-register f ra 0x2000</com>\
+             <com>lo fu f</com><com>decompile</com><com>quit</com></script></decompilertest>"
+        )).unwrap();
+        let res = check_datatest(&path.to_string_lossy(), &[specs.clone()], &Options::default());
+        assert_eq!(res.error, None);
+        let labels: Vec<_> = res.reports.iter().map(|r| r.verdict.label()).collect();
+        assert_eq!(labels, ["AGREES(256)"], "{arch} {n}: {}", res.reports[0].render());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Where a function returns to is the same whether or not something is stated of
+/// another register.
+#[test]
+fn another_stated_register_leaves_the_return_address_alone() {
+    let specs = repo().join("specs").to_string_lossy().into_owned();
+    let dir = std::env::temp_dir().join(format!("kuna-semcheck-other-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // move v0,s0; jr ra; nop, twice.
+    for (order, body) in [("BE", "0200102503e0000800000000"), ("LE", "251000020800e00300000000")] {
+        let path = dir.join(format!("{order}.xml"));
+        std::fs::write(&path, format!(
+            "<decompilertest><binaryimage arch=\"MIPS:{order}:32:default\"><bytechunk space=\"ram\" offset=\"0x1000\">{body}{body}</bytechunk>\
+             <symbol space=\"ram\" offset=\"0x1000\" name=\"stated\"/><symbol space=\"ram\" offset=\"0x100c\" name=\"plain\"/></binaryimage>\
+             <script><com>map entry-register stated s0 0x2000</com><com>lo fu stated</com><com>decompile</com>\
+             <com>lo fu plain</com><com>decompile</com><com>quit</com></script></decompilertest>"
+        )).unwrap();
+        let (prog, commands, _env) =
+            kuna_semcheck::session::load_datatest(&path.to_string_lossy(), &[specs.clone()]).unwrap();
+        let mut held = Vec::new();
+        kuna_semcheck::session::run(commands, Some(prog), &[specs.clone()], false, None, |prog, fd| {
+            let prepared = kuna_semcheck::check::prepare(prog, fd, &Options::default(), false).unwrap_or_else(|r| panic!("{}", r.render()));
+            let loc = prog.arch().get_register_varnode(b"ra").unwrap();
+            let space = loc.space.unwrap();
+            let bytes: [u8; 4] = std::array::from_fn(|i| prepared.env().initial_byte(0, &space, loc.offset + i as u64));
+            let ra = if order == "BE" { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) };
+            assert_eq!(prepared.env().ret_addr, Some(u64::from(ra)), "{order} {}", fd.get_name());
+            held.push(ra);
+        })
+        .unwrap();
+        assert!(held.len() == 2 && held[0] == held[1], "{order}: {held:x?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A directive for half of a register the whole program tracks. In the function
+/// it names, the register holds the default with that half replaced, whichever
+/// end the half is at; the same body elsewhere has the default; and a register
+/// nothing states is chosen anew for each run.
+#[test]
+fn a_stated_half_and_a_wider_default_make_one_value() {
+    // `return r12;` twice and `return r13;`, then the same of s0 and s1, and of t9
+    // and s1 where the loader's probe gives t9, whose low half starts where t9 does.
+    let x64 = ("x86:LE:64:default:gcc", ["4c89e0c3", "4c89e0c3", "4c89e8c3"], ["R12", "R12D", "R13"]);
+    let mips = (
+        "MIPS:BE:64:default",
+        ["0200102503e0000800000000", "0200102503e0000800000000", "0220102503e0000800000000"],
+        ["s0", "s0_lo", "s1"],
+    );
+    let probed = (
+        "MIPS:LE:64:default",
+        ["251020030800e00300000000", "251020030800e00300000000", "251020020800e00300000000"],
+        ["t9", "t9_lo", "s1"],
+    );
+    let specs = repo().join("specs").to_string_lossy().into_owned();
+    let dir = std::env::temp_dir().join(format!("kuna-semcheck-entry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (n, (arch, bodies, [whole, half, free])) in [x64, mips, probed].into_iter().enumerate() {
+        let names = ["worker", "twin", "other"];
+        let mut image = String::new();
+        let mut script = format!("<com>map entry-register worker {half} 5</com>");
+        if whole != "t9" {
+            // A range, since x86-64's specification tracks DF over all of `ram`,
+            // which hides a value without one.
+            script = format!("<com>set track {whole} 0x1111111122222222 0x1000 0x1030</com>{script}");
+        }
+        for (i, (name, body)) in names.iter().zip(bodies).enumerate() {
+            let at = 0x1000 + 0x10 * i;
+            image += &format!("<bytechunk space=\"ram\" offset=\"{at:#x}\">{body}</bytechunk><symbol space=\"ram\" offset=\"{at:#x}\" name=\"{name}\"/>");
+            script += &format!("<com>lo fu {name}</com><com>decompile</com>");
+        }
+        let path = dir.join(format!("{n}.xml"));
+        std::fs::write(&path, format!(
+            "<decompilertest><binaryimage arch=\"{arch}\">{image}</binaryimage><script>{script}<com>quit</com></script></decompilertest>"
+        )).unwrap();
+        let (mut prog, commands, _env) =
+            kuna_semcheck::session::load_datatest(&path.to_string_lossy(), &[specs.clone()]).unwrap();
+        if whole == "t9" {
+            let loc = prog.arch().get_register_varnode(b"t9").unwrap();
+            prog.arch_mut().loader_mips_t9 = Some((loc, std::rc::Rc::new(|_| Some(0x1111_1111_2222_2222))));
+        }
+        let mut seen = Vec::new();
+        let opts = Options::default();
+        kuna_semcheck::session::run(commands, Some(prog), &[specs.clone()], false, None, |prog, fd| {
+            let prepared = kuna_semcheck::check::prepare(prog, fd, &opts, false).unwrap_or_else(|r| panic!("{}", r.render()));
+            let register = |name: &str, run: u32| {
+                let loc = prog.arch().get_register_varnode(name.as_bytes()).unwrap();
+                let space = loc.space.unwrap();
+                let byte = |i| prepared.env().initial_byte(run, &space, loc.offset + i);
+                let bytes: [u8; 8] = std::array::from_fn(|i| byte(i as u64));
+                if space.is_big_endian() { u64::from_be_bytes(bytes) } else { u64::from_le_bytes(bytes) }
+            };
+            let known = if fd.get_name() == "worker" { 0x1111_1111_0000_0005 } else { 0x1111_1111_2222_2222 };
+            assert!((0..256).all(|run| register(whole, run) == known), "{arch} {}: {:#x}", fd.get_name(), register(whole, 0));
+            // Some runs take their values from a short list of edge cases, so they repeat.
+            let random: std::collections::BTreeSet<u64> = (0..256).map(|run| register(free, run)).collect();
+            assert!(random.len() > 128, "{arch} {}: {}", fd.get_name(), random.len());
+            for (name, chosen) in [(whole, false), (free, true)] {
+                let loc = prog.arch().get_register_varnode(name.as_bytes()).unwrap();
+                let space = loc.space.unwrap();
+                assert!((0..8).all(|i| prepared.env().input_place(&space, loc.offset + i).is_some() == chosen), "{arch} {name}");
+            }
+            let report = kuna_semcheck::check::check_function(prog, fd, None, &opts);
+            seen.push((fd.get_name().to_string(), report.verdict.label()));
+        })
+        .unwrap();
+        assert_eq!(seen, names.map(|name| (name.to_string(), "AGREES(256)".to_string())), "{arch}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A 32-bit `int` argument in a 64-bit RISC-V register arrives sign-extended.
 #[test]
 fn riscv_arguments_keep_their_abi_extension() {

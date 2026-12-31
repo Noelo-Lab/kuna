@@ -719,7 +719,7 @@ fn a_libc_record_keeps_a_shared_slot_only_where_a_call_takes_it_by_name() {
             dirs.contains("*(unsigned int *)&buf,"),
             "{fixture}: the descriptor open_pair filled is no st_dev:\n{dirs}"
         );
-        assert!(text_of("member_out").contains("show_ts(&buf.st_mtim)"), "{}", text_of("member_out"));
+        assert!(text_of("member_out").contains("show_ts((struct_1 *)&buf.st_mtim)"), "{}", text_of("member_out"));
         let times = text_of("times_out");
         assert!(times.contains("&buf.st_atim") && times.contains("buf.st_mode"), "{times}");
     }
@@ -2284,7 +2284,7 @@ fn synthesized_structs(text: &str) -> std::collections::BTreeMap<String, String>
     while let Some(at) = rest.find("\nstruct struct_") {
         let body = &rest[at + 1..];
         let Some(open) = body.find(" {\n") else { break };
-        let Some(close) = body.find("\n};") else { break };
+        let Some(close) = body.find("\n}") else { break };
         if close > open {
             out.entry(body["struct ".len()..open].to_string())
                 .or_insert_with(|| body[open + 3..close].to_string());

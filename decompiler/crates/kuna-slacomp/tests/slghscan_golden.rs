@@ -152,6 +152,7 @@ fn token_name(kind: TokenKind) -> Option<&'static str> {
         IsKey => "IS_KEY",
         LocalKey => "LOCAL_KEY",
         DelayslotKey => "DELAYSLOT_KEY",
+        DelayslotIssuesKey => "DELAYSLOT_ISSUES_KEY",
         CrossbuildKey => "CROSSBUILD_KEY",
         ExportKey => "EXPORT_KEY",
         BuildKey => "BUILD_KEY",

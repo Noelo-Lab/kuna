@@ -236,10 +236,9 @@ define pcodeop BitPermuteDoubleword;
 # binutils: power7.d:  94:      7d 4b 66 2a     lwzcix  r10,r11,r12
 # name	 lwzcix	 code	 7c00062a	 mask	 ff0700fc00000000	 flags	 @POWER6 	 operands	 3b	32	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
 define pcodeop LoadWordAndZeroCachingInhibited;
-:lwzcix TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & XOP_1_10=789 & 	BIT_0=0 {  #   PCODE-YES
-    tmp:8 = *(A + B);
-    tmp = tmp << 32;
-    TH = tmp;
+:lwzcix TH,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & TH & RA_OR_ZERO & B & XOP_1_10=789 & 	BIT_0=0 {  #   PCODE-YES
+    ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+    TH = zext(*:4 ea);
 }
 
 # =======================================================================
@@ -1342,9 +1341,9 @@ define pcodeop lbarxOp;
 # binutils: power7.d:  14c:	7d 4b 60 68 	lbarx   r10,r11,r12
 # binutils: power7.d:  150:	7d 4b 60 68 	lbarx   r10,r11,r12
 # binutils: power7.d:  154:	7d 4b 60 69 	lbarx   r10,r11,r12,1
-:lbarx RT,A,B,BIT_0 is OP=31 & XOP_1_10=52 & RT & A & B & BIT_0  { 
-	A = A + B;
-	RT = *:1 A;
+:lbarx RT,RA_OR_ZERO,B,BIT_0 is OP=31 & XOP_1_10=52 & RT & RA_OR_ZERO & B & BIT_0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:1 ea);
 } 
 
 # binutils-descr: "lharx",	X(31,116),	XEH_MASK,    POWER7,	PPCNONE,	{RT, RA0, RB, EH}
@@ -1354,9 +1353,9 @@ define pcodeop lharxOp;
 # binutils: power7.d:  158:	7e 95 b0 e8 	lharx   r20,r21,r22
 # binutils: power7.d:  15c:	7e 95 b0 e8 	lharx   r20,r21,r22
 # binutils: power7.d:  160:	7e 95 b0 e9 	lharx   r20,r21,r22,1
-:lharx RT,A,B,BIT_0 is OP=31 & XOP_1_10=116 & RT & A & B & BIT_0  { 
-	A = A + B;
-	RT = *:2 A;
+:lharx RT,RA_OR_ZERO,B,BIT_0 is OP=31 & XOP_1_10=116 & RT & RA_OR_ZERO & B & BIT_0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:2 ea);
 } 
 
 # binutils-descr: "ehpriv",	X(31,270),	0xffffffff, E500MC|PPCA2, PPCNONE,	{0}
@@ -1490,9 +1489,9 @@ define pcodeop lhzcixOp;
 # ISA-cmt: lhzcix - Load Halfword and Zero Caching Inhibited Indexed
 # ISA-info: lhzcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   18:	7c 64 2e 6a 	lhzcix  r3,r4,r5
-:lhzcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=821 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:2 A;
+:lhzcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=821 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:2 ea);
 } 
 
 # binutils-descr: "lbzcix",	X(31,853),	X_MASK,      POWER6,	PPCNONE,	{RT, RA0, RB}
@@ -1500,18 +1499,18 @@ define pcodeop lbzcixOp;
 # ISA-cmt: lbzcix - Load Byte and Zero Caching Inhibited Indexed
 # ISA-info: lbzcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   1c:	7c 64 2e aa 	lbzcix  r3,r4,r5
-:lbzcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=853 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:1 A;
+:lbzcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=853 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:1 ea);
 } 
 
 # binutils-descr: "ldcix",	X(31,885),	X_MASK,      POWER6,	PPCNONE,	{RT, RA0, RB}
 # ISA-cmt: ldcix - Load Doubleword Caching Inhibited Indexed
 # ISA-info: ldcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   24:	7c 64 2e ea 	ldcix   r3,r4,r5
-:ldcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=885 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:8 A;
+:ldcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=885 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = *:8 ea;
 } 
 
 # binutils-descr: "divdeuo",	XO(31,393,1,0),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
@@ -1535,9 +1534,9 @@ define pcodeop stwcixOp;
 # ISA-cmt: stwcix - Store Word Caching Inhibited Indexed
 # ISA-info: stwcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   30:	7c 64 2f 2a 	stwcix  r3,r4,r5
-:stwcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=917 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:4 A = S;
+:stwcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=917 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:4 ea = S:4;
 } 
 
 # binutils-descr: "stfdpx",	X(31,919),	X_MASK,      POWER6,	PPCNONE,	{FRS, RA, RB}
@@ -1577,9 +1576,9 @@ define pcodeop divdeoDotOp;
 define pcodeop sthcixOp;
 # ISA-info: sthcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   40:	7c 64 2f 6a 	sthcix  r3,r4,r5
-:sthcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=949 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:2 A = S;
+:sthcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=949 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:2 ea = S:2;
 } 
 
 define pcodeop slbfeeDotOp;
@@ -1590,18 +1589,18 @@ define pcodeop slbfeeDotOp;
 define pcodeop stbcixOp;
 # ISA-info: stbcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   44:	7c 64 2f aa 	stbcix  r3,r4,r5
-:stbcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=981 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:1 A = A;
+:stbcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=981 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:1 ea = S:1;
 } 
 
 # binutils-descr: "stdcix",	X(31,1013),	X_MASK,      POWER6,	PPCNONE,	{RS, RA0, RB}
 define pcodeop stdcixOp;
 # ISA-info: stdcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   48:	7c 64 2f ea 	stdcix  r3,r4,r5
-:stdcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=1013 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:8 A = S;
+:stdcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=1013 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:8 ea = S;
 } 
 
 # binutils-descr: "lq",		OP(56),		OP_MASK,     POWER4,	PPC476,		{RTQ, DQ, RAQ}

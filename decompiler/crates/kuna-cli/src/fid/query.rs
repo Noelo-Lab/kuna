@@ -7,14 +7,15 @@ use kuna_analysis::fid::{fingerprint_function, fingerprint_raw_function};
 use kuna_analysis::listing::CodeUnit;
 use kuna_analysis::listing::Listing;
 use kuna_analysis::loadimage_object::ObjectLoadImage;
-use kuna_console::engine::{bootstrap_from_object, bootstrap_from_raw, ArmIsa, ConsoleProgram};
+use kuna_console::engine::{bootstrap_from_object, ArmIsa, Bootstrap, ConsoleProgram};
+use crate::decompile_all::{load_raw, RawRegion};
 use object::Object;
 use serde_json::json;
 
 fn usage() {
     eprintln!(
         "usage: kuna fid query <binary> --db <file.fid|file.fidbf|file.fidb> --addr <address|@FILE> [--addr <address|@FILE> ...] --json\n\
-         \x20                   [--raw-image --target <language-id> --base <address> [--isa arm|thumb]]\n\
+         \x20                   [--raw-image --target <language-id> --base <address> [--isa arm|thumb] [--raw-region SPACE:BASE:MODE:FILE]...]\n\
          Raw --base is the address of file offset zero; --addr values seed discovery. ARM32 raw input requires an explicit --isa.\n\
          --addr @FILE reads one address per line (# comments).\n\
          --json emits {{binary, database, address, status, ...}} or {{binary, database, queries, ...}} for multiple addresses; addresses are hex (0x optional); single_candidate is an unverified name"
@@ -69,6 +70,7 @@ struct RawImage<'a> {
     target: &'a str,
     base: u64,
     isa: Option<ArmIsa>,
+    regions: Vec<RawRegion>,
 }
 
 fn parse_args(args: &[String]) -> Result<QueryArgs<'_>, String> {
@@ -78,6 +80,7 @@ fn parse_args(args: &[String]) -> Result<QueryArgs<'_>, String> {
     let mut lists = crate::listfile::ListReader::default();
     let mut json_output = false;
     let mut raw_image = false;
+    let mut regions = Vec::new();
     let mut target = None;
     let mut base = None;
     let mut isa = None;
@@ -106,6 +109,10 @@ fn parse_args(args: &[String]) -> Result<QueryArgs<'_>, String> {
                 }
             }
             "--raw-image" => raw_image = true,
+            "--raw-region" => {
+                i += 1;
+                regions.push(RawRegion::parse(args.get(i).ok_or("missing value for --raw-region")?)?);
+            }
             "--json" => json_output = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             path => {
@@ -129,8 +136,11 @@ fn parse_args(args: &[String]) -> Result<QueryArgs<'_>, String> {
             .ok_or("--raw-image requires --target <SLEIGH-language-id>")?;
         let base = parse_address(base.ok_or("--raw-image requires --base <address>")?.trim())?;
         let isa = isa.map(ArmIsa::parse).transpose()?.flatten();
-        Some(RawImage { target, base, isa })
+        Some(RawImage { target, base, isa, regions })
     } else {
+        if !regions.is_empty() {
+            return Err("--raw-region requires --raw-image".into());
+        }
         if target.is_some() || base.is_some() || isa.is_some() {
             return Err("--target, --base and --isa require --raw-image for FID query".into());
         }
@@ -217,7 +227,10 @@ fn query_raw(
     addresses: &[u64],
     raw: RawImage<'_>,
 ) -> Result<serde_json::Value, String> {
-    let prog = bootstrap_from_raw(binary, raw.target, raw.base, addresses, raw.isa, &super::spec_roots())
+    let prog = load_raw(
+        Bootstrap::new(super::spec_roots().as_slice()).target(raw.target).arm_isa(raw.isa),
+        binary, raw.base, &raw.regions, Some(addresses),
+    )
         .map_err(|e| format!("bootstrap: {}", e.explain()))?;
     let (db, format) = load_database(db_path, &prog)?;
     let (listing, mode_paints) = prog.pending_raw_listing_for_fid().map_err(|e| e.explain().to_owned())?;
