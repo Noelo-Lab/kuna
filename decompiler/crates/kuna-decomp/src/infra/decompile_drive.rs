@@ -453,6 +453,13 @@ impl FlowEnvironment for ArchFlowEnv {
         if op.get_type() != crate::userop::userop_type::injected {
             return false;
         }
+        // (kuna `syscallregs`) A system call the pass models keeps its user-op.
+        if arch.syscall_regs.fires(arch.image_os_userland)
+            && crate::kuna_syscallregs::SyscallFamily::from_archid(&arch.archid)
+                .is_some_and(|f| f.replaces_fixup() && op.get_name() == f.userop().as_bytes())
+        {
+            return false;
+        }
         if let Some(id) = op.get_inject_id() {
             if arch.octeon_upstream_inject.contains(&(id as int4)) {
                 return arch.octeon_effects == crate::kuna_octeoneffects::OcteonEffectsMode::Off;

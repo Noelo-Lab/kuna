@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:tc29x:default">
+<!-- P2: both reads of a TC29x timer register and both writes of a bus register
+     stay. The same two reads of data RAM still fold. -->
+<bytechunk space="ram" offset="0x0">910000ff19f2108019ff108052220090</bytechunk>
+<bytechunk space="ram" offset="0x20">913000ff821f680f822f680f0090</bytechunk>
+<bytechunk space="ram" offset="0x40">910000f719f2108019ff108052220090</bytechunk>
+<symbol space="ram" offset="0x0" name="dev2"/>
+<symbol space="ram" offset="0x20" name="devw"/>
+<symbol space="ram" offset="0x40" name="ram2"/>
+</binaryimage>
+<script>
+  <com>lo fu dev2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu devw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ram2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore TC29x registers #1: a timer register is read twice" min="1" max="1">^  return dat_f0000210 - v1;</stringmatch>
+<stringmatch name="TriCore TC29x registers #2: the first register write stays" min="1" max="1">^  dat_f0030000 = 1;</stringmatch>
+<stringmatch name="TriCore TC29x registers #3: two reads of data RAM fold" min="1" max="1">^  return 0;</stringmatch>
+</decompilertest>
