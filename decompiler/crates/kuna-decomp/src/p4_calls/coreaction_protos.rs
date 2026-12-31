@@ -1902,7 +1902,7 @@ impl Action for ActionReturnRecovery {
         }
         Some(Box::new(ActionReturnRecovery { base: self.base.clone() }))
     }
-    fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+    fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:1954 — ActionReturnRecovery::apply.  Gather the active
         // output trials at each RETURN, run ancestor-realism, and (once fully
         // checked) rewrite the RETURN ops to carry the recovered return value.
@@ -2017,6 +2017,11 @@ impl Action for ActionReturnRecovery {
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
             crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
+            if let Err(error) = crate::p4_calls::kuna_pairleftover::narrow_returns(data, &mut active, &return_ops) {
+                data.restore_active_output(active);
+                ctx.error = Some(error);
+                return -1;
+            }
             crate::kuna_retsysreg::drop_set_aside(data, &mut active, &return_ops);
             crate::p4_calls::kuna_x87emptyreturn::drop_empty(data, &mut active, &return_ops);
             crate::p4_calls::kuna_quotientreturn::drop_quotient(data, &mut active, &return_ops);
