@@ -1921,7 +1921,10 @@ container and is painted as such; `ARM` may interwork on every container; and
 machine `0x1c2` is read as its container family names it — `THUMB` on a PE,
 painted wholly Thumb, and `ARMTHUMB_MIXED` on a TE, interworking — a decision
 made once there rather than in each loader. Where the policy leaves the mode to
-the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk
+the entry bit, on a TE or a PE alike, an odd entry arms the entry-reachable Thumb walk,
+and so does an ELF's odd `e_entry` where no function or mapping symbol states an
+instruction set, the image is not Thumb throughout, and no Thumb `main` lies before
+the entry, whose own paint reaches it (`elf_bare_thumb_entry` there),
 (`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_thumb_flow)`,
 always on), run at the deferred analysis commit after image-scoped overlays so
 it follows the effective instruction stream: it seeds `TMode=1` over each
