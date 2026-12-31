@@ -56,6 +56,8 @@ mod tricore_arithmetic;
 
 #[path = "tricore_shifts.rs"]
 mod tricore_shifts;
+#[path = "tricore_products.rs"]
+mod tricore_products;
 
 #[path = "verify_context_commits.rs"]
 mod verify_context_commits;

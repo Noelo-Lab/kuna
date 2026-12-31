@@ -497,6 +497,12 @@ the output of the operation. A variable
 shift computes both directions, each with a count from 0 to 31, so the printed C never
 shifts by a negative count or by 32.
 
+TriCore `MUL`, `MADD` and `MSUB` extend both factors before they multiply. Shift,
+rounding, accumulation and saturation then work on the exact value: 64 bits for a word
+product, 32 for a halfword product. In a fractional product (`n` = 1) only -1 times -1
+saturates. `MSUB.Q` with a 32-bit result subtracts before it shifts, as the 2017 revision
+of the manual states.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

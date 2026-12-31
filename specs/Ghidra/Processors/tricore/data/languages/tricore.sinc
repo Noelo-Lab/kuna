@@ -545,20 +545,6 @@ define pcodeop reverse16;
 #       dst[15,1]=src[0,1];
 # }
 
-macro overflowflagsd(r) {
-        $(PSW_V) = r[63,1];
-        $(PSW_SV) = $(PSW_V) | $(PSW_SV);
-        $(PSW_AV) = r[63,1] ^ r[62,1];
-        $(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
-}
-
-macro overflowflagsww(r1, r0) {
-        $(PSW_V) = r1[31,1] | r0[31,1];
-        $(PSW_SV) = $(PSW_V) | $(PSW_SV);
-        $(PSW_AV) = (r1[31,1] ^ r1[30,1]) | (r0[31,1] ^ r0[30,1]);
-        $(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
-}
-
 macro advoverflowflagsww(r1, r0) {
         $(PSW_V) = 0;
         $(PSW_AV) = (r1[31,1] ^ r1[30,1]) | (r0[31,1] ^ r0[30,1]);
@@ -585,14 +571,6 @@ macro ssov(res,x,y) {
 	local sc1 = x s> max_pos;
 	local sc2 = x s< max_neg;
 	res = (max_pos * zext(sc1 != 0)) + (max_neg * zext(sc1 == 0 && sc2 != 0)) + (x * zext(sc1 == 0 && sc2 == 0));
-}
-
-#define pcodeop suov;
-macro suov(res,x,y) {
-        local max_pos = (1 << y) - 1;
-	local sc1 = x s> max_pos;
-	local sc2 = x s< 0;
-	res = (max_pos * zext(sc1 != 0)) + (x * zext(sc1 == 0 && sc2 == 0));
 }
 
 macro int_abs(res, val) {
@@ -702,6 +680,65 @@ macro arithshift(r, n, v, count) {
 	r = (left * zext(!right)) | (((v s>> (~n & 31)) s>> 1) * zext(right));
 	$(PSW_V) = !right && ((left s>> (n & 31)) != v);
 	stickyflags(r);
+}
+
+macro advflags64(r) {
+	$(PSW_V) = 0;
+	$(PSW_AV) = r[63,1] ^ r[62,1];
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+# A 64-bit result, and whether it overflowed
+macro result64(res, exact, over) {
+	local r:8 = exact;
+	$(PSW_V) = over;
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = r[63,1] ^ r[62,1];
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+	res = r;
+}
+
+# The same, saturated towards the sign of the accumulator
+macro result64s(res, exact, over, acc) {
+	local v:1 = over;
+	local down = acc s< 0;
+	local r:8;
+	result64(r, exact, v);
+	res = (r * zext(!v)) | (0x7fffffffffffffff * zext(v && !down)) | (0x8000000000000000 * zext(v && down));
+}
+
+# Two words, each from its exact value
+macro wordflags(w1, w0) {
+	$(PSW_V) = (w1 s> 0x7fffffff) || (w1 s< -0x80000000) || (w0 s> 0x7fffffff) || (w0 s< -0x80000000);
+	$(PSW_SV) = $(PSW_V) | $(PSW_SV);
+	$(PSW_AV) = (w1[31,1] ^ w1[30,1]) | (w0[31,1] ^ w0[30,1]);
+	$(PSW_SAV) = $(PSW_AV) | $(PSW_SAV);
+}
+
+macro resultww(res1, res0, exact1, exact0) {
+	local w1:8 = exact1;
+	local w0:8 = exact0;
+	wordflags(w1, w0);
+	res1 = w1:4;
+	res0 = w0:4;
+}
+
+macro resultwws(res1, res0, exact1, exact0) {
+	local w1:8 = exact1;
+	local w0:8 = exact0;
+	wordflags(w1, w0);
+	ssat32(res1, w1);
+	ssat32(res0, w0);
+}
+
+# The high halves of two rounded words
+macro packhigh(res, r1, r0) {
+	res = (r1 & 0xffff0000) | (r0 >> 16);
+}
+
+# Round a product. A saturated one stays.
+macro roundproduct(m) {
+	m = m + (0x8000 * zext(m != 0x7fffffff));
 }
 
 @if defined(TRICORE_VERBOSE)
@@ -3922,23 +3959,27 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # MADD D[c], D[d], D[a], D[b] (RRR2)
 :madd Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Rd2427 & Rd2831 & op1623=0xa
 {
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local w:8 = sext(Rd2427) + p;
 	Rd2831 = Rd2427 + (Rd0811 * Rd1215);
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # MADD D[c], D[d], D[a], const9 (RCR)
 :madd Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Rd2427 & Rd2831 & op2123=0x1 ) & const1220S
 {
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	local w:8 = sext(Rd2427) + p;
 	Rd2831 = Rd2427 + (Rd0811 * const1220S);
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MADD E[c], E[d], D[a], const9 (RCR)
 :madd Re2831,Re2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Re2427 & Re2831 & op2123=0x3 ) & const1220S
 {
-	Re2831 = Re2427 + sext(Rd0811 * const1220S);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -3946,8 +3987,8 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 # MADD E[c], E[d], D[a], D[b] (RRR2)
 :madd Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Re2427 & Re2831 & op1623=0x6a
 {
-	Re2831 = Re2427 + sext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -3964,54 +4005,52 @@ SC: [a10]const0815Z10zz is PCPMode=0 & a10 & const0815Z10zz & op0003=8 & op0404=
 macro packed_multiply_ul(mres1, mres0, rega, regb, n) {
 	local sc1 = (rega[16,16] == 0x8000) && (regb[16,16] == 0x8000) && (n == 1);
 	local sc0 = (rega[0,16] == 0x8000) && (regb[0,16] == 0x8000) && (n == 1);
-	ternary(mres1, sc1, 0x7FFFFFFF, sext((rega[16,16] * regb[16,16]) << n));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[0,16] * regb[0,16]) << n));
+	ternary(mres1, sc1, 0x7FFFFFFF, (sext(rega[16,16]) * sext(regb[16,16])) << n);
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[0,16]) * sext(regb[0,16])) << n);
 }
 
 macro packed_multiply_lu(mres1, mres0, rega, regb, n) {
 	local sc1 = (rega[16,16] == 0x8000) && (regb[0,16] == 0x8000) && (n == 1);
 	local sc0 = (rega[0,16] == 0x8000) && (regb[16,16] == 0x8000) && (n == 1);
-	ternary(mres1, sc1, 0x7FFFFFFF, sext((rega[16,16] * regb[0,16]) << n));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[0,16] * regb[16,16]) << n));
+	ternary(mres1, sc1, 0x7FFFFFFF, (sext(rega[16,16]) * sext(regb[0,16])) << n);
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[0,16]) * sext(regb[16,16])) << n);
 }
 
 macro packed_multiply_ll(mres1, mres0, rega, regb, n) {
 	local sc1 = (rega[16,16] == 0x8000) && (regb[0,16] == 0x8000) && (n == 1);
 	local sc0 = (rega[0,16] == 0x8000) && (regb[0,16] == 0x8000) && (n == 1);
-	ternary(mres1, sc1, 0x7FFFFFFF, sext((rega[16,16] * regb[0,16]) << n));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[0,16] * regb[0,16]) << n));
+	ternary(mres1, sc1, 0x7FFFFFFF, (sext(rega[16,16]) * sext(regb[0,16])) << n);
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[0,16]) * sext(regb[0,16])) << n);
 }
 
 macro packed_multiply_uu(mres1, mres0, rega, regb, n) {
 	local sc1 = (rega[0,16] == 0x8000) && (regb[16,16] == 0x8000) && (n == 1);
 	local sc0 = (rega[16,16] == 0x8000) && (regb[16,16] == 0x8000) && (n == 1);
-	ternary(mres1, sc1, 0x7FFFFFFF, sext((rega[0,16] * regb[16,16]) << n));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[16,16] * regb[16,16]) << n));
+	ternary(mres1, sc1, 0x7FFFFFFF, (sext(rega[0,16]) * sext(regb[16,16])) << n);
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[16,16]) * sext(regb[16,16])) << n);
 }
 
 
 macro multiply_l_l(mres0, rega, regb, n) {
 	local sc0 = (rega[0,16] == 0x8000) && (regb[0,16] == 0x8000) && (n == 1);
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[0,16] * regb[0,16]) << n));
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[0,16]) * sext(regb[0,16])) << n);
 }
 
 macro multiply_u_u(mres0, rega, regb, n) {
 	local sc0 = (rega[16,16] == 0x8000) && (regb[16,16] == 0x8000) && (n == 1);
-	ternary(mres0, sc0, 0x7FFFFFFF, sext((rega[16,16] * regb[16,16]) << n));
+	ternary(mres0, sc0, 0x7FFFFFFF, (sext(rega[16,16]) * sext(regb[16,16])) << n);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MADD.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :madd.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x18
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4019,14 +4058,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :madd.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x19
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4034,14 +4071,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :madd.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4049,14 +4084,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :madd.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4064,10 +4097,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :madd.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x4
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	Rd2831 = Rd2427 + mres;
-	overflowflags(Rd2831);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) + sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -4075,10 +4108,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q D[c], D[d], D[a], D[b] U, n (RRR1)
 :madd.q Rd2831,Rd2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x0
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[16,16]));
-	tmp = (tmp << const1617Z) s>> 16;
-	Rd2831 = Rd2427 + tmp[0,32];
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	result32(Rd2831, sext(Rd2427) + (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -4086,10 +4117,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q D[c], D[d], D[a], D[b] L, n (RRR1)
 :madd.q Rd2831,Rd2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x1
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[0,16]));
-	tmp = (tmp << const1617Z) s>> 16;
-	Rd2831 = Rd2427 + tmp[0,32];
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	result32(Rd2831, sext(Rd2427) + (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -4097,10 +4126,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q D[c], D[d], D[a], D[b], n (RRR1)
 :madd.q Rd2831,Rd2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2
 {
-	local tmp:8 = sext(Rd0811 * Rd1215);
-	tmp = (tmp << const1617Z) s>> 32;
-	Rd2831 = Rd2427 + tmp[0,32];
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result32(Rd2831, sext(Rd2427) + (p s>> (32 - const1617Z)));
 }
 @endif
 
@@ -4108,10 +4135,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :madd.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x5
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	Rd2831 = Rd2427 + mres;
-	overflowflags(Rd2831);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) + sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -4119,9 +4146,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q E[c], E[d], D[a], D[b] U, n (RRR1)
 :madd.q Re2831,Re2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x18
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[16,16]));
-	Re2831 = Re2427 + (tmp << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4129,9 +4156,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q E[c], E[d], D[a], D[b] L, n (RRR1)
 :madd.q Re2831,Re2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x19
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[0,16]));
-	Re2831 = Re2427 + (tmp << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4139,9 +4166,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q E[c], E[d], D[a], D[b], n (RRR1)
 :madd.q Re2831,Re2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x1b
 {
-	local tmp:8 = sext(Rd0811 * Rd1215);
-	Re2831 = Re2427 + (tmp << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local top = (p == 0x4000000000000000) && (const1617Z == 1);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p) ^^ top);
 }
 @endif
 
@@ -4149,10 +4177,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q E[c], E[d], D[a] U, D[b] U, n (RRR1)
 :madd.q Re2831,Re2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext(mres << 16);
-	overflowflagsd(Re2831);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4160,10 +4188,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.Q E[c], E[d], D[a] L, D[b] L, n (RRR1)
 :madd.q Re2831,Re2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + (sext(mres) << 16);
-	overflowflagsd(Re2831);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4171,8 +4199,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.U E[c], E[d], D[a], const9 (RCR)
 :madd.u Re2831,Re2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Re2427 & Re2831 & op2123=0x2 ) & const1220Z
 {
-	Re2831 = Re2427 + zext(Rd0811 * const1220Z);
-	overflowflagsd(Re2831);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	result64(Re2831, Re2427 + p, carry(Re2427, p));
 }
 @endif
 
@@ -4180,8 +4208,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADD.U E[c], E[d], D[a], D[b] (RRR2)
 :madd.u Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Re2427 & Re2831 & op1623=0x68
 {
-	Re2831 = Re2427 + zext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	result64(Re2831, Re2427 + p, carry(Re2427, p));
 }
 @endif
 
@@ -4189,11 +4217,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDM.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddm.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 + mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4201,11 +4229,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDM.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddm.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 + mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4213,11 +4241,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDM.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddm.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 + mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4225,11 +4253,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDM.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddm.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x1f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 + mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4237,12 +4265,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDMS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddms.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 + mres0) << 16);
-	ssov(Re2831, result, 64);
-	overflowflagsd(result);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4250,12 +4277,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDMS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddms.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 + mres0) << 16);
-	ssov(Re2831, result, 64);
-	overflowflagsd(result);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4263,12 +4289,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDMS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddms.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 + mres0) << 16);
-	ssov(Re2831, result, 64);
-	overflowflagsd(result);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4276,12 +4301,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDMS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddms.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Re2427 & Re2831 & const1617Z & op1823=0x3f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 + mres0) << 16);
-	ssov(Re2831, result, 64);
-	overflowflagsd(result);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4289,13 +4313,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.H D[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddr.h Rd2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2831 & Ree2427 & Reo2427 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 + mres1 + 0x8000;
-	local res0:4 = Ree2427 + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1) + 0x8000, sext(Ree2427) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4303,13 +4325,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :maddr.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0xc
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4317,13 +4337,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :maddr.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0xd
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4331,13 +4349,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :maddr.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0xe
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4345,13 +4361,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :maddr.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0xf
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4359,11 +4373,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :maddr.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x6
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 + mres + 0x8000;
-	Rd2831 = zext(res[16,16]) << 16;
-	overflowflags(res);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) + sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -4371,11 +4384,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDR.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :maddr.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x7
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 + mres + 0x8000;
-	Rd2831 = zext(res[16,16]) << 16;
-	overflowflags(res);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) + sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -4383,15 +4395,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.H D[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddrs.h Rd2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2831 & Ree2427 & Reo2427 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 + mres1 + 0x8000;
-	local res0:4 = Ree2427 + mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1) + 0x8000, sext(Ree2427) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4399,17 +4407,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :maddrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = mres1 + 0x8000;
-	local res0:4 = mres0 + 0x8000;
-	res1[16,16] = res1[16,16] + Rd2427[16,16];
-	res0[16,16] = res0[16,16] + Rd2427[0,16];
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4417,17 +4419,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :maddrs.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = mres1 + 0x8000;
-	local res0:4 = mres0 + 0x8000;
-	res1[16,16] = res1[16,16] + Rd2427[16,16];
-	res0[16,16] = res0[16,16] + Rd2427[0,16];
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4435,17 +4431,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :maddrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = mres1 + 0x8000;
-	local res0:4 = mres0 + 0x8000;
-	res1[16,16] = res1[16,16] + Rd2427[16,16];
-	res0[16,16] = res0[16,16] + Rd2427[0,16];
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4453,17 +4443,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :maddrs.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = mres1 + 0x8000;
-	local res0:4 = mres0 + 0x8000;
-	res1[16,16] = res1[16,16] + Rd2427[16,16];
-	res0[16,16] = res0[16,16] + Rd2427[0,16];
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4471,12 +4455,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :maddrs.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x26
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 + mres + 0x8000;
-	overflowflags(res);
-	ssov(res, res, 32);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) + sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -4484,38 +4466,31 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDRS.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :maddrs.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x27
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 + mres + 0x8000;
-	overflowflags(res);
-	ssov(res, res, 32);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) + sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
 # MADDS D[c], D[d], D[a], D[b] (RRR2)
 :madds Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Rd2427 & Rd2831 & op1623=0x8a
 {
-	local result:4 = Rd2427 + (Rd0811 * Rd1215);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd2427) + (sext(Rd0811) * sext(Rd1215)));
 }
 
 # MADDS D[c], D[d], D[a], const9 (RCR)
 :madds Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Rd2427 & Rd2831 & op2123=0x5 ) & const1220S
 {
-	local result:4 = Rd2427 + (Rd0811 * const1220S);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd2427) + (sext(Rd0811) * sext(const1220S)));
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MADDS E[c], E[d], D[a], const9 (RCR)
 :madds Re2831,Re2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Re2427 & Re2831 & op2123=0x7 ) & const1220S
 {
-	local result:8 = Re2427 + sext(Rd0811 * const1220S);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4523,9 +4498,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS E[c], E[d], D[a], D[b] (RRR2)
 :madds Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Re2427 & Re2831 & op1623=0xea
 {
-	local result:8 = Re2427 + sext(Rd0811 * Rd1215);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4533,14 +4507,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :madds.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x38
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4548,14 +4520,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :madds.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x39
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4563,14 +4533,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :madds.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4578,14 +4546,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :madds.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x83 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 + mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4593,11 +4559,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :madds.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x24
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local result:4 = Rd2427 + mres;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) + sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -4605,11 +4570,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q D[c], D[d], D[a], D[b] U, n (RRR1)
 :madds.q Rd2831,Rd2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x20
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[16,16]));
-	tmp = (tmp << const1617Z) s>> 16;
-	local result:4 = Rd2427 + tmp[0,32];
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	result32s(Rd2831, sext(Rd2427) + (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -4617,11 +4579,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q D[c], D[d], D[a], D[b] L, n (RRR1)
 :madds.q Rd2831,Rd2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x21
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[0,16]));
-	tmp = (tmp << const1617Z) s>> 16;
-	local result:4 = Rd2427 + tmp[0,32];
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	result32s(Rd2831, sext(Rd2427) + (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -4629,11 +4588,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q D[c], D[d], D[a], D[b], n (RRR1)
 :madds.q Rd2831,Rd2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x22
 {
-	local tmp:8 = sext(Rd0811 * Rd1215);
-	tmp = (tmp << const1617Z) s>> 32;
-	local result:4 = Rd2427 + tmp[0,32];
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result32s(Rd2831, sext(Rd2427) + (p s>> (32 - const1617Z)));
 }
 @endif
 
@@ -4641,11 +4597,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :madds.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Rd2427 & Rd2831 & const1617Z & op1823=0x25
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local result:4 = Rd2427 + mres;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) + sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -4653,10 +4608,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.QE[c], E[d], D[a], D[b] U, n (RRR1)
 :madds.q Re2831,Re2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x38
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[16,16]));
-	local result:8 = Re2427 + (tmp << const1617Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4664,10 +4618,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q E[c], E[d], D[a], D[b] L, n (RRR1)
 :madds.q Re2831,Re2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x39
 {
-	local tmp:8 = sext(Rd0811 * sext(Rd1215[0,16]));
-	local result:8 = Re2427 + (tmp << const1617Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4675,11 +4628,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q E[c], E[d], D[a], D[b], n (RRR1)
 :madds.q Re2831,Re2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x3b
 {
-	local tmp:8 = sext(Rd0811 * Rd1215);
-	tmp = tmp << const1617Z;
-	local result:8 = Re2427 + tmp;
-	overflowflags(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local top = (p == 0x4000000000000000) && (const1617Z == 1);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p) ^^ top, Re2427);
 }
 @endif
 
@@ -4687,11 +4639,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q E[c], E[d], D[a] U, D[b] U, n (RRR1)
 :madds.q Re2831,Re2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext(mres << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4699,37 +4650,42 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.Q E[c], E[d], D[a] L, D[b] L, n (RRR1)
 :madds.q Re2831,Re2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x43 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext(mres << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
 # MADDS.U D[c], D[d], D[a], const9 (RCR)
 :madds.u Rd2831,Rd2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Rd2427 & Rd2831 & op2123=0x4 ) & const1220Z
 {
-	local result:4 = Rd2427 + (Rd0811 * const1220Z);
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	local w:8 = zext(Rd2427) + p;
+	local r:4 = w:4 | (0xffffffff * zext((w >> 32) != 0));
+	exactflagsu(w);
+	Rd2831 = r;
 }
 
 # MADDS.U D[c], D[d], D[a], D[b] (RRR2)
 :madds.u Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Rd2427 & Rd2831 & op1623=0x88
 {
-	local result:4 = Rd2427 + (Rd0811 * Rd1215);
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	local w:8 = zext(Rd2427) + p;
+	local r:4 = w:4 | (0xffffffff * zext((w >> 32) != 0));
+	exactflagsu(w);
+	Rd2831 = r;
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MADDS.U E[c], E[d], D[a], const9 (RCR)
 :madds.u Re2831,Re2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x13 ; Re2427 & Re2831 & op2123=0x6 ) & const1220Z
 {
-	local result:8 = Re2427 + zext(Rd0811 * const1220Z);
-	overflowflagsd(result);
-	suov(Re2831, result, 64);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	local v = carry(Re2427, p);
+	local r:8;
+	result64(r, Re2427 + p, v);
+	Re2831 = r | (0xffffffffffffffff * zext(v));
 }
 @endif
 
@@ -4737,9 +4693,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDS.U E[c], E[d], D[a], D[b] (RRR2)
 :madds.u Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x3 ; Re2427 & Re2831 & op1623=0xe8
 {
-	local result:8 = Re2427 + zext(Rd0811 * Rd1215);
-	overflowflags(result);
-	suov(Re2831, result, 64);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	local v = carry(Re2427, p);
+	local r:8;
+	result64(r, Re2427 + p, v);
+	Re2831 = r | (0xffffffffffffffff * zext(v));
 }
 @endif
 
@@ -4747,14 +4705,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSU.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddsu.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x18
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4762,14 +4718,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSU.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddsu.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x19
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4777,14 +4731,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSU.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddsu.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4792,14 +4744,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSU.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddsu.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -4807,11 +4757,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUM.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddsum.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4819,11 +4769,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUM.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddsum.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4831,11 +4781,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUM.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddsum.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4843,11 +4793,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUM.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddsum.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x1f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 + p, scarry(Re2427, p));
 }
 @endif
 
@@ -4855,12 +4805,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUMS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddsums.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4868,12 +4817,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUMS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddsums.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4881,12 +4829,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUMS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddsums.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4894,12 +4841,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUMS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddsums.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Re2427 & Re2831 & const1617Z & op1823=0x3f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 + sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 + p, scarry(Re2427, p), Re2427);
 }
 @endif
 
@@ -4907,13 +4853,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUR.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :maddsur.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xc
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4921,13 +4865,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUR.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :maddsur.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xd
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4935,13 +4877,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUR.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :maddsur.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xe
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4949,13 +4889,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUR.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :maddsur.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xf
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4963,15 +4901,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSURS.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :maddsurs.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4979,15 +4913,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSURS.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :maddsurs.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -4995,15 +4925,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSURS.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :maddsurs.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5011,15 +4937,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSURS.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :maddsurs.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) + mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) + sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5027,14 +4949,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :maddsus.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x38
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5042,12 +4962,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :maddsus.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x39
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	ssov(Reo2831, Reo2427 + mres1, 32);
-	ssov(Ree2831, Ree2427 - mres0, 32);
-	overflowflagsww(Reo2427 + mres1, Ree2427 - mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5055,14 +4975,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :maddsus.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5070,14 +4988,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MADDSUS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :maddsus.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xc3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 + mres1;
-	local result0:4 = Ree2427 - mres0;
-	ssov(Reo2831, result1, 32);
-	ssov(Ree2831, result0, 32);
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) + sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5377,23 +5293,27 @@ macro multiply_u_u(mres0, rega, regb, n) {
 #MSUB D[c], D[d], D[a], D[b] (RRR2)
 :msub Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Rd2427 & Rd2831 & op1623=0xa
 {
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local w:8 = sext(Rd2427) - p;
 	Rd2831 = Rd2427 - (Rd0811 * Rd1215);
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 # MSUB D[c], D[d], D[a], const9 (RCR)
 :msub Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Rd2427 & Rd2831 & op2123=0x1 ) & const1220S
 {
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	local w:8 = sext(Rd2427) - p;
 	Rd2831 = Rd2427 - (Rd0811 * const1220S);
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MSUB E[c], E[d], D[a], const9 (RCR)
 :msub Re2831,Re2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Re2427 & Re2831 & op2123=0x3 ) & const1220S
 {
-	Re2831 = Re2427 - sext(Rd0811 * const1220S);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5401,8 +5321,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB E[c], E[d], D[a], D[b] (RRR2)
 :msub Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Re2427 & Re2831 & op1623=0x6a
 {
-	Re2831 = Re2427 - sext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5420,14 +5340,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msub.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x18
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 - mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5435,14 +5353,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msub.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x19
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 - mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5450,14 +5366,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msub.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 - mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5465,14 +5379,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msub.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result1:4 = Reo2427 - mres1;
-	local result0:4 = Ree2427 - mres0;
-	Reo2831 = result1;
-	Ree2831 = result0;
-	overflowflagsww(result1, result0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5480,10 +5392,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :msub.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x4
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	Rd2831 = Rd2427 - mres;
-	overflowflags(Rd2831);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) - sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -5491,8 +5403,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q D[c], D[d], D[a], D[b] U, n (RRR1)
 :msub.q Rd2831,Rd2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x0
 {
-	Rd2831 = Rd2427 - (((Rd0811 * sext(Rd1215[16,16])) << const1617Z) s>> 16);
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	result32(Rd2831, sext(Rd2427) + (-p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -5500,8 +5412,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q D[c], D[d], D[a], D[b] L, n (RRR1)
 :msub.q Rd2831,Rd2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x1
 {
-	Rd2831 = Rd2427 - (((Rd0811 * sext(Rd1215[0,16])) << const1617Z) s>> 16);
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	result32(Rd2831, sext(Rd2427) + (-p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -5509,8 +5421,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q D[c], D[d], D[a], D[b], n (RRR1)
 :msub.q Rd2831,Rd2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2
 {
-	Rd2831 = Rd2427 - (((Rd0811 * Rd1215) << const1617Z) s>> 32);
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result32(Rd2831, sext(Rd2427) + (-p s>> (32 - const1617Z)));
 }
 @endif
 
@@ -5518,10 +5430,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :msub.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x5
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	Rd2831 = Rd2427 - mres;
-	overflowflags(Rd2831);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) - sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -5529,8 +5441,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q E[c], E[d], D[a], D[b] U, n (RRR1)
 :msub.q Re2831,Re2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x18
 {
-	Re2831 = Re2427 - sext((Rd0811 * sext(Rd1215[16,16])) << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5538,8 +5451,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q E[c], E[d], D[a], D[b] L, n (RRR1)
 :msub.q Re2831,Re2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x19
 {
-	Re2831 = Re2427 - sext((Rd0811 * sext(Rd1215[0,16])) << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5547,8 +5461,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q E[c], E[d], D[a], D[b], n (RRR1)
 :msub.q Re2831,Re2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x1b
 {
-	Re2831 = Re2427 - sext((Rd0811 * Rd1215) << const1617Z);
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local top = (p == 0x4000000000000000) && (const1617Z == 1);
+	p = p << const1617Z;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p) ^^ top);
 }
 @endif
 
@@ -5556,10 +5472,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.Q E[c], E[d], D[a] U, D[b] U, n (RRR1)
 :msub.q Re2831,Re2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext(mres << 16);
-	overflowflagsd(Re2831);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5567,10 +5483,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # SUB.Q E[c], E[d], D[a] L, D[b] L, n (RRR1)
 :msub.q Re2831,Re2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext(mres << 16);
-	overflowflagsd(Re2831);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5578,8 +5494,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.U E[c], E[d], D[a], const9 (RCR)
 :msub.u Re2831,Re2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Re2427 & Re2831 & op2123=0x2 ) & const1220Z
 {
-	Re2831 = Re2427 - zext(Rd0811 * const1220Z);
-	overflowflagsd(Re2831);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	result64(Re2831, Re2427 - p, Re2427 < p);
 }
 @endif
 
@@ -5587,8 +5503,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUB.U E[c], E[d], D[a], D[b] (RRR2)
 :msub.u Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Re2427 & Re2831 & op1623=0x68
 {
-	Re2831 = Re2427 - zext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	result64(Re2831, Re2427 - p, Re2427 < p);
 }
 @endif
 
@@ -5596,14 +5512,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBAD.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubad.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x18
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	Reo2831 = res1;
-	Ree2831 = res0;
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5611,14 +5525,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBAD.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubad.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x19
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	Reo2831 = res1;
-	Ree2831 = res0;
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5626,14 +5538,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBAD.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubad.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	Reo2831 = res1;
-	Ree2831 = res0;
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5641,14 +5551,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBAD.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubad.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x1b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	Reo2831 = res1;
-	Ree2831 = res0;
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5656,11 +5564,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADM.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubadm.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5668,11 +5576,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADM.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubadm.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5680,11 +5588,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADM.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubadm.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5692,11 +5600,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADM.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubadm.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x1f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(Re2831);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5704,12 +5612,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADMS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubadms.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -5717,12 +5624,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADMS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubadms.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -5730,12 +5636,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADMS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubadms.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -5743,12 +5648,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADMS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubadms.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Re2427 & Re2831 & const1617Z & op1823=0x3f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local result:8 = Re2427 - sext((mres1 - mres0) << 16);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) - sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -5756,26 +5660,22 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADR.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :msubadr.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xc
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 :msubadr.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xd
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5783,13 +5683,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADR.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :msubadr.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xe
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5797,13 +5695,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADR.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :msubadr.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xf
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
-	overflowflagsww(res1, res0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5811,15 +5707,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADRS.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :msubadrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5827,15 +5719,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADRS.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :msubadrs.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5843,15 +5731,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADRS.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :msubadrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5859,15 +5743,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADRS.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :msubadrs.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) + mres0 + 0x8000;
-	overflowflagsww(res1, res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) + sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -5875,14 +5755,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubads.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x38
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5890,14 +5768,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubads.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x39
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5905,14 +5781,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubads.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5920,14 +5794,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBADS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubads.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 + mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) + sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -5935,12 +5807,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBM.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubm.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x1c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	Re2831 = res;
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5948,12 +5819,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBM.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubm.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x1d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	Re2831 = res;
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5961,12 +5831,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBM.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubm.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	Re2831 = res;
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5974,12 +5843,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBM.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubm.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x1f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	Re2831 = res;
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64(Re2831, Re2427 - p, sborrow(Re2427, p));
 }
 @endif
 
@@ -5987,12 +5855,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBMS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubms.h Re2831,Re2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	ssov(Re2427, res, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6000,12 +5867,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBMS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubms.h Re2831,Re2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	ssov(Re2427, res, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6013,12 +5879,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBMS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubms.h Re2831,Re2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	ssov(Re2427, res, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6026,12 +5891,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBMS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubms.h Re2831,Re2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Re2427 & Re2831 & const1617Z & op1823=0x3f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - (sext(mres1 + mres0) << 16);
-	overflowflagsd(res);
-	ssov(Re2427, res, 64);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	local p:8 = (sext(m1) + sext(m0)) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6039,13 +5903,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.H D[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubr.h Rd2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2831 & Ree2427 & Reo2427 & const1617Z & op1823=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1 + 0x8000;
-	local res0:4 = Ree2427 - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Reo2427) - sext(m1) + 0x8000, sext(Ree2427) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6053,13 +5915,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :msubr.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xc
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6067,13 +5927,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :msubr.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xd
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6081,13 +5939,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :msubr.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xe
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6095,13 +5951,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :msubr.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0xf
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultww(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6109,11 +5963,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :msubr.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x6
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres + 0x8000;
-	overflowflags(res);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) - sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -6121,11 +5974,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBR.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :msubr.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x7
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres + 0x8000;
-	overflowflags(res);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32(m, sext(Rd2427) - sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -6133,15 +5985,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.H D[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubrs.h Rd2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2831 & Ree2427 & Reo2427 & const1617Z & op1823=0x3e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1 + 0x8000;
-	local res0:4 = Ree2427 - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1) + 0x8000, sext(Ree2427) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6149,15 +5997,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.H D[c], D[d], D[a], D[b] UL, n (RRR1)
 :msubrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6165,15 +6009,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.H D[c], D[d], D[a], D[b] LU, n (RRR1)
 :msubrs.h Rd2831,Rd2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6181,15 +6021,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.H D[c], D[d], D[a], D[b] LL, n (RRR1)
 :msubrs.h Rd2831,Rd2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6197,15 +6033,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.H D[c], D[d], D[a], D[b] UU, n (RRR1)
 :msubrs.h Rd2831,Rd2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Rd2427 & Rd2831 & const1617Z & op1823=0x2f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = sext(Rd2427[16,16] << 16) - mres1 + 0x8000;
-	local res0:4 = sext(Rd2427[0,16] << 16) - mres0 + 0x8000;
-	overflowflagsww(res1,res0);
-	ssov(res1, res1, 32);
-	ssov(res0, res0, 32);
-	Rd2831 = (zext(res1[16,16]) << 16) | zext(res0[16,16]);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Rd2427 & 0xffff0000) - sext(m1) + 0x8000, sext(Rd2427 << 16) - sext(m0) + 0x8000);
+	packhigh(Rd2831, m1, m0);
 }
 @endif
 
@@ -6213,12 +6045,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :msubrs.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x26
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres + 0x8000;
-	overflowflags(res);
-	ssov(res, res, 32);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) - sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
@@ -6226,38 +6056,31 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBRS.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :msubrs.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x27
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres + 0x8000;
-	overflowflags(res);
-	ssov(res, res, 32);
-	Rd2831 = zext(res[16,16]) << 16;
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) - sext(m) + 0x8000);
+	Rd2831 = m & 0xffff0000;
 }
 @endif
 
 # MSUBS D[c], D[d], D[a], D[b] (RRR2)
 :msubs Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Rd2427 & Rd2831 & op1623=0x8a
 {
-	Rd2831 = Rd2427 - (Rd0811 - Rd1215);
-	overflowflags(Rd2831);
-	ssov(Rd2831, Rd2831, 32);
+	result32s(Rd2831, sext(Rd2427) - (sext(Rd0811) * sext(Rd1215)));
 }
 
 # MSUBS D[c], D[d], D[a], const9 (RCR)
 :msubs Rd2831,Rd2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Rd2427 & Rd2831 & op2123=0x5 ) & const1220S
 {
-	local result:4 = Rd2427 - (Rd0811 - const1220S);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd2427) - (sext(Rd0811) * sext(const1220S)));
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MSUBS E[c], E[d], D[a], const9 (RCR)
 :msubs Re2831,Re2427,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Re2427 & Re2831 & op2123=0x7 ) & const1220S
 {
-	local result:8 = Re2427 - sext(Rd0811 - const1220S);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(const1220S);
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6265,9 +6088,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS E[c], E[d], D[a], D[b] (RRR2)
 :msubs Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Re2427 & Re2831 & op1623=0xea
 {
-	local result:8 = Re2427 - sext(Rd0811 - Rd1215);
-	overflowflags(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6275,14 +6097,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.H E[c], E[d], D[a], D[b] UL, n (RRR1)
 :msubs.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x38
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 - mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -6290,14 +6110,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.H E[c], E[d], D[a], D[b] LU, n (RRR1)
 :msubs.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x39
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 - mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -6305,14 +6123,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.H E[c], E[d], D[a], D[b] LL, n (RRR1)
 :msubs.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 - mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -6320,14 +6136,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.H E[c], E[d], D[a], D[b] UU, n (RRR1)
 :msubs.h Ree2831/Reo2831,Ree2427/Reo2427,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xa3 ; Ree2427 & Reo2427 & Ree2831 & Reo2831 & const1617Z & op1823=0x3b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	local res1:4 = Reo2427 - mres1;
-	local res0:4 = Ree2427 - mres0;
-	overflowflagsww(res1, res0);
-	ssov(Reo2831, res1, 32);
-	ssov(Ree2831, res0, 32);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	resultwws(m1, m0, sext(Reo2427) - sext(m1), sext(Ree2427) - sext(m0));
+	Reo2831 = m1;
+	Ree2831 = m0;
 }
 @endif
 
@@ -6335,11 +6149,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q D[c], D[d], D[a] U, D[b] U, n (RRR1)
 :msubs.q Rd2831,Rd2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x24
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres;
-	overflowflags(res);
-	ssov(Rd2831, res, 32);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) - sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -6347,9 +6160,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q D[c], D[d], D[a], D[b] U, n (RRR1)
 :msubs.q Rd2831,Rd2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x20
 {
-	local result:4 = Rd2427 - (((Rd0811 * sext(Rd1215[16,16])) << const1617Z) s>> 16);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	result32s(Rd2831, sext(Rd2427) + (-p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -6357,9 +6169,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q D[c], D[d], D[a], D[b] L, n (RRR1)
 :msubs.q Rd2831,Rd2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x21
 {
-	local result:4 = Rd2427 - (((Rd0811 * sext(Rd1215[0,16])) << const1617Z) s>> 16);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	result32s(Rd2831, sext(Rd2427) + (-p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -6367,9 +6178,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q D[c], D[d], D[a], D[b], n (RRR1)
 :msubs.q Rd2831,Rd2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x22
 {
-	local result:4 = Rd2427 - (((Rd0811 * Rd1215) << const1617Z) s>> 32);
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result32s(Rd2831, sext(Rd2427) + (-p s>> (32 - const1617Z)));
 }
 @endif
 
@@ -6377,11 +6187,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q D[c], D[d], D[a] L, D[b] L, n (RRR1)
 :msubs.q Rd2831,Rd2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Rd2427 & Rd2831 & const1617Z & op1823=0x25
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:4 = Rd2427 - mres;
-	overflowflags(res);
-	ssov(Rd2831, res, 32);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	result32s(m, sext(Rd2427) - sext(m));
+	Rd2831 = m;
 }
 @endif
 
@@ -6389,9 +6198,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q E[c], E[d], D[a], D[b] U, n (RRR1)
 :msubs.q Re2831,Re2427,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x38
 {
-	local result:8 = Re2427 - sext((Rd0811 * sext(Rd1215[16,16])) << const1617Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6399,9 +6208,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q E[c], E[d], D[a], D[b] L, n (RRR1)
 :msubs.q Re2831,Re2427,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x39
 {
-	local result:8 = Re2427 - sext((Rd0811 * sext(Rd1215[0,16])) << const1617Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6409,9 +6218,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q E[c], E[d], D[a], D[b], n (RRR1)
 :msubs.q Re2831,Re2427,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x3b
 {
-	local result:8 = Re2427 - sext((Rd0811 * Rd1215) << const1617Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local top = (p == 0x4000000000000000) && (const1617Z == 1);
+	p = p << const1617Z;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p) ^^ top, Re2427);
 }
 @endif
 
@@ -6419,11 +6229,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q E[c], E[d], D[a] U, D[b] U, n (RRR1)
 :msubs.q Re2831,Re2427,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x3c
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - sext(mres << 16);
-	overflowflagsd(res);
-	ssov(Re2831, res, 64);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
@@ -6431,37 +6240,42 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.Q E[c], E[d], D[a] L, D[b] L, n (RRR1)
 :msubs.q Re2831,Re2427,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x63 ; Re2427 & Re2831 & const1617Z & op1823=0x3d
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	local res:8 = Re2427 - sext(mres << 16);
-	overflowflagsd(res);
-	ssov(Re2831, res, 64);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	local p:8 = sext(m) << 16;
+	result64s(Re2831, Re2427 - p, sborrow(Re2427, p), Re2427);
 }
 @endif
 
 # MSUBS.U D[c], D[d], D[a], const9 (RCR)
 :msubs.u Rd2831,Rd2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Rd2427 & Rd2831 & op2123=0x4 ) & const1220Z
 {
-	local result:4 = Rd2427 - (Rd0811 - const1220Z);
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	local w:8 = zext(Rd2427) - p;
+	local r:4 = w:4 * zext(zext(Rd2427) >= p);
+	exactflagsu(w);
+	Rd2831 = r;
 }
 
 # MSUBS.U D[c], D[d], D[a], D[b] (RRR2)
 :msubs.u Rd2831,Rd2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Rd2427 & Rd2831 & op1623=0x88
 {
-	local result:4 = Rd2427 - (Rd0811 - Rd1215);
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	local w:8 = zext(Rd2427) - p;
+	local r:4 = w:4 * zext(zext(Rd2427) >= p);
+	exactflagsu(w);
+	Rd2831 = r;
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MSUBS.U E[c], E[d], D[a], const9 (RCR)
 :msubs.u Re2831,Re2427,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x33 ; Re2427 & Re2831 & op2123=0x6 ) & const1220Z
 {
-	local result:8 = Re2427 - zext(Rd0811 - const1220Z);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = zext(Rd0811) * zext(const1220Z);
+	local v = Re2427 < p;
+	local r:8;
+	result64(r, Re2427 - p, v);
+	Re2831 = r * zext(!v);
 }
 @endif
 
@@ -6469,9 +6283,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MSUBS.U E[c], E[d], D[a], D[b] (RRR2)
 :msubs.u Re2831,Re2427,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x23 ; Re2427 & Re2831 & op1623=0xe8
 {
-	local result:8 = Re2427 - zext(Rd0811 - Rd1215);
-	overflowflagsd(result);
-	ssov(Re2831, result, 64);
+	local p:8 = zext(Rd0811) * zext(Rd1215);
+	local v = Re2427 < p;
+	local r:8;
+	result64(r, Re2427 - p, v);
+	Re2831 = r * zext(!v);
 }
 @endif
 
@@ -6491,23 +6307,26 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL D[a], D[b] (SRR)
 :mul Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xe2
 {
+	local w:8 = sext(Rd0811) * sext(Rd1215);
 	Rd0811 = Rd0811 * Rd1215;
-	overflowflags(Rd0811);
+	exactflags(w);
 }
 
 # MUL D[c], D[a], const9 (RC)
 :mul Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x53 ; Rd2831 & op2127=0x1 ) & const1220S
 {
+	local w:8 = sext(Rd0811) * sext(const1220S);
 	Rd2831 = Rd0811 * const1220S;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MUL D[c], D[a], D[b] (RR2)
 :mul Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x73 ; Rd2831 & op1627=0xa
 {
+	local w:8 = sext(Rd0811) * sext(Rd1215);
 	Rd2831 = Rd0811 * Rd1215;
-	overflowflags(Rd2831);
+	exactflags(w);
 }
 @endif
 
@@ -6515,8 +6334,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL E[c], D[a], const9 (RC)
 :mul Re2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x53 ; Re2831 & op2127=0x3 ) & const1220S
 {
-	Re2831 = sext(Rd0811 * const1220S);
-	overflowflagsd(Re2831);
+	local w:8 = sext(Rd0811) * sext(const1220S);
+	advflags64(w);
+	Re2831 = w;
 }
 @endif
 
@@ -6524,8 +6344,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL E[c], D[a], D[b] (RR2)
 :mul Re2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x73 ; Re2831 & op1627=0x6a
 {
-	Re2831 = sext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local w:8 = sext(Rd0811) * sext(Rd1215);
+	advflags64(w);
+	Re2831 = w;
 }
 @endif
 
@@ -6543,12 +6364,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.H E[c], D[a], D[b] UL, n (RR1)
 :mul.h Ree2831/Reo2831,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Ree2831 & Reo2831 & const1617Z & op1827=0x18
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Reo2831 = mres1;
-	Ree2831 = mres0;
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	Reo2831 = m1;
+	Ree2831 = m0;
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6556,12 +6377,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.H E[c], D[a], D[b] LU, n (RR1)
 :mul.h Ree2831/Reo2831,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Ree2831 & Reo2831 & const1617Z & op1827=0x19
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Reo2831 = mres1;
-	Ree2831 = mres0;
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	Reo2831 = m1;
+	Ree2831 = m0;
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6569,12 +6390,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.H E[c], D[a], D[b] LL, n (RR1)
 :mul.h Ree2831/Reo2831,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Ree2831 & Reo2831 & const1617Z & op1827=0x1a
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Reo2831 = mres1;
-	Ree2831 = mres0;
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	Reo2831 = m1;
+	Ree2831 = m0;
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6582,12 +6403,12 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.H E[c], D[a], D[b] UU, n (RR1)
 :mul.h Ree2831/Reo2831,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Ree2831 & Reo2831 & const1617Z & op1827=0x1b
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Reo2831 = mres1;
-	Ree2831 = mres0;
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	Reo2831 = m1;
+	Ree2831 = m0;
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6595,8 +6416,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q D[c], D[a], D[b] U, n (RR1)
 :mul.q Rd2831,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x0
 {
-	Rd2831 = ((Rd0811 * sext(Rd1215[16,16])) << const1617Z) s>> 16;
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	result32(Rd2831, (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -6604,8 +6425,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q D[c], D[a], D[b] L, n (RR1)
 :mul.q Rd2831,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x1
 {
-	Rd2831 = ((Rd0811 * sext(Rd1215[0,16])) << const1617Z) s>> 16;
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	result32(Rd2831, (p s>> (16 - const1617Z)));
 }
 @endif
 
@@ -6613,8 +6434,8 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q D[c], D[a], D[b], n (RR1)
 :mul.q Rd2831,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x2
 {
-	Rd2831 = ((Rd0811 * Rd1215) << const1617Z) s>> 32;
-	overflowflags(Rd2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	result32(Rd2831, (p s>> (32 - const1617Z)));
 }
 @endif
 
@@ -6622,10 +6443,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q D[c], D[a] U, D[b] U, n (RR1)
 :mul.q Rd2831,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x4
 {
-	local mres:4;
-	multiply_u_u(mres, Rd0811, Rd1215, const1617Z);
-	overflowflags(mres);
-	Rd2831 = mres;
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	Rd2831 = m;
+	advoverflowflags(m);
 }
 @endif
 
@@ -6633,10 +6454,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q D[c], D[a] L, D[b] L, n (RR1)
 :mul.q Rd2831,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x5
 {
-	local mres:4;
-	multiply_l_l(mres, Rd0811, Rd1215, const1617Z);
-	overflowflags(mres);
-	Rd2831 = mres;
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	Rd2831 = m;
+	advoverflowflags(m);
 }
 @endif
 
@@ -6644,8 +6465,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q E[c], D[a], D[b] U, n (RR1)
 :mul.q Re2831,Rd0811,Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Re2831 & const1617Z & op1827=0x18
 {
-	Re2831 = sext(Rd0811 * sext(Rd1215[16,16])) << const1617Z;
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[16,16]);
+	p = p << const1617Z;
+	advflags64(p);
+	Re2831 = p;
 }
 @endif
 
@@ -6653,8 +6476,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q E[c], D[a], D[b] L, n (RR1)
 :mul.q Re2831,Rd0811,Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Re2831 & const1617Z & op1827=0x19
 {
-	Re2831 = sext(Rd0811 * sext(Rd1215[0,16])) << const1617Z;
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215[0,16]);
+	p = p << const1617Z;
+	advflags64(p);
+	Re2831 = p;
 }
 @endif
 
@@ -6662,8 +6487,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.Q E[c], D[a], D[b], n (RR1)
 :mul.q Re2831,Rd0811,Rd1215,const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Re2831 & const1617Z & op1827=0x1b
 {
-	Re2831 = sext(Rd0811 * Rd1215) << const1617Z;
-	overflowflagsd(Re2831);
+	local p:8 = sext(Rd0811) * sext(Rd1215);
+	local top = (p == 0x4000000000000000) && (const1617Z == 1);
+	p = p << const1617Z;
+	result64(Re2831, p, top);
 }
 @endif
 
@@ -6671,8 +6498,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.U E[c], D[a], const9 (RC)
 :mul.u Re2831,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x53 ; Re2831 & op2127=0x2 ) & const1220Z
 {
-	Re2831 = zext(Rd0811 * const1220Z);
-	overflowflagsd(Re2831);
+	local w:8 = zext(Rd0811) * zext(const1220Z);
+	advflags64(w);
+	Re2831 = w;
 }
 @endif
 
@@ -6680,8 +6508,9 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MUL.U E[c], D[a], D[b] (RR2)
 :mul.u Re2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x73 ; Re2831 & op1627=0x68
 {
-	Re2831 = zext(Rd0811 * Rd1215);
-	overflowflagsd(Re2831);
+	local w:8 = zext(Rd0811) * zext(Rd1215);
+	advflags64(w);
+	Re2831 = w;
 }
 @endif
 
@@ -6689,10 +6518,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULM.H E[c], D[a], D[b] UL, n (RR1)
 :mulm.h Re2831,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Re2831 & const1617Z & op1827=0x1c
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ul(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = sext(mres1 + mres0) << 16;
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	Re2831 = (sext(m1) + sext(m0)) << 16;
 	$(PSW_V) = 0;
 	$(PSW_AV) = 0;
 }
@@ -6702,10 +6531,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULM.H E[c], D[a], D[b] LU, n (RR1)
 :mulm.h Re2831,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Re2831 & const1617Z & op1827=0x1d
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_lu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = sext(mres1 + mres0) << 16;
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	Re2831 = (sext(m1) + sext(m0)) << 16;
 	$(PSW_V) = 0;
 	$(PSW_AV) = 0;
 }
@@ -6715,10 +6544,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULM.H E[c], D[a], D[b] LL, n (RR1)
 :mulm.h Re2831,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Re2831 & const1617Z & op1827=0x1e
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_ll(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = sext(mres1 + mres0) << 16;
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	Re2831 = (sext(m1) + sext(m0)) << 16;
 	$(PSW_V) = 0;
 	$(PSW_AV) = 0;
 }
@@ -6728,10 +6557,10 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULM.H E[c], D[a], D[b] UU, n (RR1)
 :mulm.h Re2831,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Re2831 & const1617Z & op1827=0x1f
 {
-	local mres1:4;
-	local mres0:4;
-	packed_multiply_uu(mres1, mres0, Rd0811, Rd1215, const1617Z);
-	Re2831 = sext(mres1 + mres0) << 16;
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	Re2831 = (sext(m1) + sext(m0)) << 16;
 	$(PSW_V) = 0;
 	$(PSW_AV) = 0;
 }
@@ -6741,14 +6570,13 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULR.H D[c], D[a], D[b] UL, n (RR1)
 :mulr.h Rd2831,Rd0811,Rd1215^"ul",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Rd2831 & const1617Z & op1827=0xc
 {
-	local sc1 = (Rd0811[16,16] == 0x8000) && (Rd1215[16,16] == 0x8000) && (const1617Z == 1);
-	local sc0 = (Rd0811[0,16] == 0x8000) && (Rd1215[0,16] == 0x8000) && (const1617Z == 1);
-	local mres1:4;
-	local mres0:4;
-	ternary(mres1, sc1, 0x7FFFFFFF, sext(((Rd0811[16,16] * Rd1215[16,16]) << const1617Z) + 0x8000));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext(((Rd0811[0,16] * Rd1215[0,16]) << const1617Z) + 0x8000));
-	Rd2831 = (zext(mres1[16,16]) << 16) | zext(mres0[16,16]);
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ul(m1, m0, Rd0811, Rd1215, const1617Z);
+	roundproduct(m1);
+	roundproduct(m0);
+	packhigh(Rd2831, m1, m0);
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6756,14 +6584,13 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULR.H D[c], D[a], D[b] LU, n (RR1)
 :mulr.h Rd2831,Rd0811,Rd1215^"lu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Rd2831 & const1617Z & op1827=0xd
 {
-	local sc1 = (Rd0811[16,16] == 0x8000) && (Rd1215[0,16] == 0x8000) && (const1617Z == 1);
-	local sc0 = (Rd0811[0,16] == 0x8000) && (Rd1215[16,16] == 0x8000) && (const1617Z == 1);
-	local mres1:4;
-	local mres0:4;
-	ternary(mres1, sc1, 0x7FFFFFFF, sext(((Rd0811[16,16] * Rd1215[0,16]) << const1617Z) + 0x8000));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext(((Rd0811[0,16] * Rd1215[16,16]) << const1617Z) + 0x8000));
-	Rd2831 = (zext(mres1[16,16]) << 16) | zext(mres0[16,16]);
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_lu(m1, m0, Rd0811, Rd1215, const1617Z);
+	roundproduct(m1);
+	roundproduct(m0);
+	packhigh(Rd2831, m1, m0);
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6771,14 +6598,13 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # # MULR.H D[c], D[a], D[b] LL, n (RR1)
 :mulr.h Rd2831,Rd0811,Rd1215^"ll",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Rd2831 & const1617Z & op1827=0xe
 {
-	local sc1 = (Rd0811[16,16] == 0x8000) && (Rd1215[0,16] == 0x8000) && (const1617Z == 1);
-	local sc0 = (Rd0811[0,16] == 0x8000) && (Rd1215[0,16] == 0x8000) && (const1617Z == 1);
-	local mres1:4;
-	local mres0:4;
-	ternary(mres1, sc1, 0x7FFFFFFF, sext(((Rd0811[16,16] * Rd1215[0,16]) << const1617Z) + 0x8000));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext(((Rd0811[0,16] * Rd1215[0,16]) << const1617Z) + 0x8000));
-	Rd2831 = (zext(mres1[16,16]) << 16) | zext(mres0[16,16]);
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_ll(m1, m0, Rd0811, Rd1215, const1617Z);
+	roundproduct(m1);
+	roundproduct(m0);
+	packhigh(Rd2831, m1, m0);
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6786,14 +6612,13 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULR.H D[c], D[a], D[b] UU, n (RR1)
 :mulr.h Rd2831,Rd0811,Rd1215^"uu",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0xb3 ; Rd2831 & const1617Z & op1827=0xf
 {
-	local sc1 = (Rd0811[0,16] == 0x8000) && (Rd1215[16,16] == 0x8000) && (const1617Z == 1);
-	local sc0 = (Rd0811[16,16] == 0x8000) && (Rd1215[16,16] == 0x8000) && (const1617Z == 1);
-	local mres1:4;
-	local mres0:4;
-	ternary(mres1, sc1, 0x7FFFFFFF, sext(((Rd0811[0,16] * Rd1215[16,16]) << const1617Z) + 0x8000));
-	ternary(mres0, sc0, 0x7FFFFFFF, sext(((Rd0811[16,16] * Rd1215[16,16]) << const1617Z) + 0x8000));
-	Rd2831 = (zext(mres1[16,16]) << 16) | zext(mres0[16,16]);
-	advoverflowflagsww(mres1, mres0);
+	local m1:4;
+	local m0:4;
+	packed_multiply_uu(m1, m0, Rd0811, Rd1215, const1617Z);
+	roundproduct(m1);
+	roundproduct(m0);
+	packhigh(Rd2831, m1, m0);
+	advoverflowflagsww(m1, m0);
 }
 @endif
 
@@ -6801,11 +6626,11 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULR.Q D[c], D[a] U, D[b] U, n (RR1)
 :mulr.q Rd2831,Rd0811^"u",Rd1215^"u",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x6
 {
-	local sc = (Rd0811[16,16] == 0x8000) && (Rd1215[16,16] == 0x8000) && (const1617Z == 1);
-	local res:4;
-	ternary(res, sc, 0x7FFFFFFF, ((sext(Rd0811[16,16] * Rd1215[16,16]) << const1617Z) + 0x8000));
-	Rd2831 = zext(res[16,16] << 16);
-	advoverflowflags(res);
+	local m:4;
+	multiply_u_u(m, Rd0811, Rd1215, const1617Z);
+	roundproduct(m);
+	Rd2831 = m & 0xffff0000;
+	advoverflowflags(m);
 }
 @endif
 
@@ -6813,47 +6638,43 @@ macro multiply_u_u(mres0, rega, regb, n) {
 # MULR.Q D[c], D[a] L, D[b] L, n (RR1)
 :mulr.q Rd2831,Rd0811^"l",Rd1215^"l",const1617Z is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x93 ; Rd2831 & const1617Z & op1827=0x7
 {
-	local sc = (Rd0811[0,16] == 0x8000) && (Rd1215[0,16] == 0x8000) && (const1617Z == 1);
-	local res:4;
-	ternary(res, sc, 0x7FFFFFFF, ((sext(Rd0811[0,16] * Rd1215[0,16]) << const1617Z) + 0x8000));
-	Rd2831 = zext(res[16,16] << 16);
-	advoverflowflags(res);
+	local m:4;
+	multiply_l_l(m, Rd0811, Rd1215, const1617Z);
+	roundproduct(m);
+	Rd2831 = m & 0xffff0000;
+	advoverflowflags(m);
 }
 @endif
 
 # MULS D[c], D[a], const9 (RC)
 :muls Rd2831,Rd0811,const1220S is PCPMode=0 & ( Rd0811 & op0007=0x53 ; Rd2831 & op2127=0x5 ) & const1220S
 {
-	local result:4 = Rd0811 * const1220S;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd0811) * sext(const1220S));
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MULS D[c], D[a], D[b] (RR2)
 :muls Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x73 ; Rd2831 & op1627=0x8a
 {
-	local result:4 = Rd0811 * Rd1215;
-	overflowflags(result);
-	ssov(Rd2831, result, 32);
+	result32s(Rd2831, sext(Rd0811) * sext(Rd1215));
 }
 @endif
 
 # MULS.U D[c], D[a], const9 (RC)
 :muls.u Rd2831,Rd0811,const1220Z is PCPMode=0 & ( Rd0811 & op0007=0x53 ; Rd2831 & op2127=0x4 ) & const1220Z
 {
-	local result:4 = Rd0811 * const1220Z;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(Rd0811) * zext(const1220Z);
+	exactflagsu(w);
+	Rd2831 = w:4 | (0xffffffff * zext((w >> 32) != 0));
 }
 
 @if defined(TRICORE_RIDER_B) || defined(TRICORE_RIDER_D) || defined(TRICORE_V2)
 # MULS.U D[c], D[a], D[b] (RR2)
 :muls.u Rd2831,Rd0811,Rd1215 is PCPMode=0 & Rd0811 & Rd1215 & op0007=0x73 ; Rd2831 & op1627=0x88
 {
-	local result:4 = Rd0811 * Rd1215;
-	overflowflags(result);
-	suov(Rd2831, result, 32);
+	local w:8 = zext(Rd0811) * zext(Rd1215);
+	exactflagsu(w);
+	Rd2831 = w:4 | (0xffffffff * zext((w >> 32) != 0));
 }
 @endif
 
