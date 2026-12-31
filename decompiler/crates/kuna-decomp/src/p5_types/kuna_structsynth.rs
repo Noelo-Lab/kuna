@@ -96,8 +96,7 @@
 //! header does not declare -- and holes are reachable, because address
 //! arithmetic gets there without a dereference: `p + 8` handed to a callee
 //! prints `&p->field_0x8`. So the layout covers every byte from 0 to its end, a
-//! gap becoming an `undefined1 field_0x<hex>[N]` member of alignment 1 at the
-//! offset it is named for.
+//! gap becoming a named array of whole target characters where possible.
 //!
 //! # Why the size is rounded
 //!
@@ -152,7 +151,7 @@
 //!   0x10001 of a 16-byte layout. That compiles and computes the right address;
 //!   it is readable only by accident.
 //! * Offsets nobody dereferenced, and the offsets the layout prune dropped, are
-//!   `undefined1` filler: named and declared at their own offset, but carrying
+//!   array filler: named and declared at their own offset, but carrying
 //!   no type.
 //! * A buffer whose *last* element is written wider than the rest escapes both
 //!   the uniform-run rule (the widths differ) and the prune (the wide access is
@@ -172,7 +171,7 @@ use std::rc::Rc;
 
 use kuna_base::types::{int4, intb, uintb};
 use kuna_base::error::{KunaError, KunaResult};
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 
 use kuna_num::opcodes::OpCode;
 
@@ -180,6 +179,7 @@ use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyRes
 use crate::context::VarnodeId;
 use crate::dtype::{type_metatype, Datatype, DatatypeKind, TypeFactory, TypeField};
 use crate::funcdata::Funcdata;
+use crate::op::PcodeOp;
 
 /// (kuna `structsynth`) The program-wide layout ledger: which minted `struct_N`
 /// a freshly measured layout is, and which ones a later layout took over.
@@ -359,9 +359,22 @@ struct Evidence {
     text_store: bool,
     /// An access that is neither such a store nor a store of zero.
     other_access: bool,
+    /// Bytes per address in the space accessed, 0 before the first access.
+    unit: u32,
+    /// The accesses reach spaces whose addresses cover different byte counts.
+    mixed_units: bool,
 }
 
 impl Evidence {
+    /// Bytes per address of this base.
+    fn unit(&self) -> u32 {
+        self.unit.max(1)
+    }
+
+    fn note_unit(&mut self, unit: u32) {
+        self.mixed_units |= self.unit != 0 && unit != 0 && self.unit != unit;
+        self.unit = self.unit.max(unit);
+    }
     /// Record one access, with the value it loaded or stored when known.
     ///
     /// A field's type is the one every access of its width agrees on. A signed
@@ -424,6 +437,8 @@ impl Evidence {
         self.text_store |= other.text_store;
         self.other_access |= other.other_access;
         self.derived_walk |= other.derived_walk;
+        self.mixed_units |= other.mixed_units;
+        self.note_unit(other.unit);
         for (off, vs) in other.loads.iter() {
             self.loads.entry(*off).or_default().extend(vs.iter().copied());
         }
@@ -453,7 +468,7 @@ impl Evidence {
     ///   minting a second field there moves every later field by its width.
     ///
     /// Each is therefore dropped rather than minted as a field at a lie of an
-    /// offset; the byte range it covered becomes `undefined1` filler.
+    /// offset; the range it covered becomes filler in whole target characters.
     ///
     /// What is left is naturally aligned and power-of-two wide, and two such
     /// ranges either nest or are disjoint, so the surviving layout cannot
@@ -461,7 +476,9 @@ impl Evidence {
     fn prune(&mut self) {
         let mut dropped: Vec<(intb, int4)> = Vec::new();
         self.slots.retain(|off, s| {
-            let keep = FIELD_WIDTHS.contains(&s.width) && off.rem_euclid(s.width as intb) == 0;
+            let keep = FIELD_WIDTHS.contains(&s.width)
+                && s.width as i64 % i64::from(self.unit.max(1)) == 0
+                && off.rem_euclid(s.width as intb) == 0;
             if !keep {
                 dropped.push((*off, s.width));
             }
@@ -499,8 +516,29 @@ impl Evidence {
     }
 }
 
+/// Bytes per address in the space the `LOAD` or `STORE` `op` accesses. Constants
+/// in address arithmetic count addresses; the offsets of a record's fields
+/// count bytes.
+pub(crate) fn access_unit(data: &Funcdata, op: &PcodeOp) -> u32 {
+    let index = op.get_in(0).and_then(|v| data.vbank().get(v)).map(|v| v.get_offset());
+    let manage = data.get_arch().manage();
+    index
+        .filter(|&i| i < manage.num_spaces() as u64)
+        .and_then(|i| manage.get_space(i as int4))
+        .map_or(1, |s| s.get_word_size())
+}
+
+/// `size` bytes no reader claimed, as an array of the smallest object C has: a
+/// compiler whose `char` is a whole word would give each `undefined1` a word.
+pub(crate) fn filler(types: &dyn TypeFactory, size: int4) -> Option<Rc<Datatype>> {
+    let unit = Some(types.get_size_of_char()).filter(|u| *u > 0 && size % u == 0).unwrap_or(1);
+    let element = types.get_base(unit, type_metatype::TYPE_UNKNOWN).ok()?;
+    types.get_type_array(size / unit, element).ok()
+}
+
 /// The `(base, offset)` an address varnode peels to, or `None` when the peel hit
-/// something that is not constant pointer arithmetic over a single root.
+/// something that is not constant pointer arithmetic over a single root. The
+/// offset counts addresses.
 ///
 /// `budget` bounds the whole walk, the re-entry that records a non-constant term
 /// against its own root included, so a pathological chain cannot recurse deeply.
@@ -560,7 +598,7 @@ fn peel(
     None
 }
 
-/// The pointer root, whether any index is dynamic, and the common known stride.
+/// The pointer root, whether any index is dynamic, and the common known stride in addresses.
 /// Every dynamic term must agree; an unknown or conflicting term stays unknown.
 pub(crate) fn peel_base_stride(
     data: &Funcdata,
@@ -656,7 +694,9 @@ pub(crate) fn every_access_through(data: &Funcdata, base: VarnodeId, width: int4
                     if root != base {
                         return false;
                     }
-                    if indexed && stride != Some(width) {
+                    if indexed && stride.map(|s| AddrSpace::address_to_byte_int(i64::from(s), access_unit(data, op)))
+                        != Some(i64::from(width))
+                    {
                         return false;
                     }
                     any = true;
@@ -716,11 +756,14 @@ fn collect(data: &mut Funcdata) -> BTreeMap<VarnodeId, Evidence> {
             let Some(addr) = op.get_in(1) else { continue };
             let value = if opc == OpCode::CPUI_LOAD { op.get_out() } else { op.get_in(2) };
             let Some(value) = value else { continue };
+            let unit = access_unit(data, op);
             let Some((base, off)) = peel(data, addr, &mut ev, MAX_PEEL_DEPTH) else { continue };
+            let off = AddrSpace::address_to_byte_int(off, unit);
             let Some(width) = data.vbank().get(value).map(|v| v.get_size()) else { continue };
             let ctype = vn_type(data, value);
             let stored = if opc == OpCode::CPUI_STORE { stored_text(data, value, width) } else { None };
             let e = ev.entry(base).or_default();
+            e.note_unit(unit);
             e.record_access(off, width, ctype, keep_values.then_some(value));
             match stored {
                 Some(Some(true)) => e.text_store = true,
@@ -895,7 +938,9 @@ pub(crate) fn points_at_named_composite(ct: &Datatype) -> bool {
 /// that evidence outright. Two is weak either way, so it counts only for an
 /// element narrower than a pointer -- `int pipefds[2]` and `arg[0]`/`arg[1]`
 /// over a `char *` are arrays, while a pair of pointer-sized fields is far more
-/// often a record than a `long[2]` parameter.
+/// often a record than a `long[2]` parameter -- or for one that fills a single
+/// address: where an address is a word, so is a pointer, and two adjacent words
+/// say no more than two adjacent `char`s do elsewhere.
 ///
 /// A run need not be contiguous. One element the function never touches is
 /// ordinary -- `strmode` writes ten of its twelve bytes -- and demanding exact
@@ -905,7 +950,8 @@ pub(crate) fn points_at_named_composite(ct: &Datatype) -> bool {
 /// untouched field between them is the common case (`gnulib`'s
 /// `struct hash_table` is ten pointer-sized members and its readers touch
 /// different subsets of them, most three or four wide).
-fn is_array_shaped(slots: &BTreeMap<intb, Slot>, ptr_size: int4) -> bool {
+fn is_array_shaped(e: &Evidence, ptr_size: int4) -> bool {
+    let slots = &e.slots;
     if slots.len() < 2 {
         return false;
     }
@@ -926,7 +972,7 @@ fn is_array_shaped(slots: &BTreeMap<intb, Slot>, ptr_size: int4) -> bool {
         expect = *off + width as intb;
     }
     if contiguous {
-        slots.len() >= 3 || width < ptr_size
+        slots.len() >= 3 || width < ptr_size || width as i64 == i64::from(e.unit())
     } else {
         // A gap weakens the evidence, so only the outright tier counts.
         slots.len() >= 3 && width < ptr_size
@@ -964,7 +1010,7 @@ fn spells_its_own_width(ct: &Datatype) -> bool {
 ///
 /// So a gap becomes a real member: `undefined1 field_0x<hex>[N]`, alignment 1 at
 /// the offset it is named for, which is what the compiler reading the header
-/// back puts there. Past the last field there is no member and no invented name:
+/// back puts there ([`filler`]). Past the last field there is no member and no invented name:
 /// the printer spells the address as an element of the structure array plus a
 /// byte offset, which is still the address the access meant.
 fn fields_for(
@@ -972,13 +1018,12 @@ fn fields_for(
     ev: &Evidence,
 ) -> Option<(Vec<TypeField>, int4)> {
     let (plan, size) = layout_plan(&ev.slots)?;
-    let byte = types.get_base(1, type_metatype::TYPE_UNKNOWN).ok()?;
     let mut fields: Vec<TypeField> = Vec::with_capacity(plan.len());
     for (i, (off, width, filled)) in plan.iter().enumerate() {
         let ct = if *filled {
             // Always an array, even for one byte: a member of array type is how
             // the instruments tell filler from a field the pass actually claims.
-            types.get_type_array(*width, Rc::clone(&byte)).ok()?
+            filler(types, *width)?
         } else {
             match ev.slots.get(&(*off as intb)).and_then(Slot::committed) {
                 // A value type wider or narrower than the access is not this
@@ -1063,7 +1108,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         } else {
             Vec::new()
         };
-        asks.push((*base, e.slots.len(), fields, size, e.unclaimed_ranges(), selfs));
+        asks.push((*base, e.slots.len(), fields, size, e.unclaimed_ranges(), selfs, e.unit()));
     }
     // A function whose own later layout contains its earlier one would see its
     // earlier answer superseded, which a `--jobs` replay cannot reproduce; asked
@@ -1074,13 +1119,13 @@ fn synthesize(data: &mut Funcdata) -> bool {
     }
 
     let mut installs: Vec<(VarnodeId, Rc<Datatype>)> = Vec::new();
-    for (base, _, fields, size, unclaimed, selfs) in asks {
+    for (base, _, fields, size, unclaimed, selfs, unit) in asks {
         // (kuna `structmerge flow`) A parameter whose record was merged with the
         // records of the values passed to it takes the union where it fits.
         let flowed = data.kuna_structflow_unions().and_then(|_| {
             let want = ledger::layout_of_fields(&fields, size, &selfs);
             let own: Vec<ledger::Member> = fields.iter().map(|f| ledger::Member::of_with(f, &selfs)).collect();
-            crate::kuna_structflow::fits(data, base, &want, &own, &unclaimed)
+            crate::kuna_structflow::fits(data, base, &want, &own, &unclaimed, unit)
         });
         let Some(st) = flowed.or_else(|| answer(data, types.as_ref(), fields, size, &unclaimed, &selfs)) else {
             continue;
@@ -1088,7 +1133,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         // The pointer is taken only once the structure is COMPLETE: completing a
         // structure mints a fresh `Rc`, and merge compares high types by `Rc`
         // identity, so a pointer to the incomplete shell would never match.
-        let Ok(ptr) = types.get_type_pointer(ptrsize, st, 1) else { continue };
+        let Ok(ptr) = types.get_type_pointer(ptrsize, st, unit) else { continue };
         installs.push((base, ptr));
     }
 
@@ -1229,7 +1274,7 @@ fn accepts(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTreeMap<Va
     let headless = own
         && crate::kuna_structheadless::admits(data, base, &ct)
         && !(crate::kuna_structheadless::is_headless(e.slots.keys())
-            && (points_past(data, &[base], e.extent(), true)
+            && (points_past(data, &[base], e.extent(), e.unit(), true)
                 || crate::kuna_structheadless::mirrors_a_sibling(data, base, &layout_of(e), &input_layouts(data, raw))));
     accepts_record(data, &ct, e, lone, headless)
 }
@@ -1244,7 +1289,7 @@ fn is_local_base(data: &Funcdata, base: VarnodeId, e: &Evidence) -> bool {
     let rets = returned_values(data);
     let Some(copies) = copies_alone(data, base, &rets) else { return false };
     let before = data.get_arch().struct_headless.fires();
-    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent(), before)
+    !returned_beside_others(data, &copies, &rets) && !points_past(data, &copies, e.extent(), e.unit(), before)
 }
 
 /// Is `vn` the value a `CALL` or `CALLIND` returned, and did the callee's
@@ -1319,8 +1364,9 @@ pub(crate) fn copies_alone(data: &Funcdata, vn: VarnodeId, rets: &[VarnodeId]) -
 /// record too. An address before the base (`(char *)n - 8`, a header the
 /// pointer is past) says the pointer is into the middle of something, and
 /// would print as an element of the record array before it, `&a0[-1]`; that
-/// is asked only with `before`, under `structheadless`.
-fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb, before: bool) -> bool {
+/// is asked only with `before`, under `structheadless`. `extent` is in bytes,
+/// `unit` of them to an address.
+fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb, unit: u32, before: bool) -> bool {
     copies.iter().filter_map(|&c| data.vbank().get(c).map(|v| (c, v))).any(|(c, v)| {
         v.descend_iter().filter_map(|u| data.obank().get(u)).any(|op| {
             let term = |slot: int4| op.get_in(slot).and_then(|t| data.vbank().get(t)).filter(|t| t.is_constant());
@@ -1334,7 +1380,7 @@ fn points_past(data: &Funcdata, copies: &[VarnodeId], extent: intb, before: bool
                 }),
                 _ => None,
             };
-            off.is_some_and(|k| k >= extent || (before && k < 0))
+            off.map(|k| AddrSpace::address_to_byte_int(k, unit)).is_some_and(|k| k >= extent || (before && k < 0))
         })
     })
 }
@@ -1448,7 +1494,7 @@ fn accepts_record(data: &Funcdata, ct: &Datatype, e: &Evidence, lone: bool, head
         return false;
     }
     // Negative evidence.
-    if e.dynamic_offset || e.integer_use || e.phi_reached {
+    if e.dynamic_offset || e.integer_use || e.phi_reached || e.mixed_units {
         return false;
     }
     if e.slots.keys().any(|off| *off < 0 || *off >= MAX_FIELD_OFFSET) {
@@ -1466,7 +1512,7 @@ fn accepts_record(data: &Funcdata, ct: &Datatype, e: &Evidence, lone: bool, head
         return false;
     }
     let ptr_size = data.get_arch().types().map(|t| t.get_size_of_pointer()).unwrap_or(8);
-    if is_array_shaped(&e.slots, ptr_size) {
+    if is_array_shaped(e, ptr_size) {
         return false;
     }
     true

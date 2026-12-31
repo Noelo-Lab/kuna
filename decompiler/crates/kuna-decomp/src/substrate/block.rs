@@ -1014,12 +1014,15 @@ pub struct BlockGraph {
     /// (kuna `foldentry`) Edges a fold moved from a component other than its
     /// entry onto the folded node ([`crate::p8_structure::kuna_foldentry`]).
     pub side_entries: u32,
+    /// (kuna) A structuring stopped before every block was folded, so a test may
+    /// have no jump to print. Such a tree is built again before it is printed.
+    pub unfinished: bool,
 }
 
 impl BlockGraph {
     /// Construct an empty graph.
     pub fn new() -> BlockGraph {
-        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0 }
+        BlockGraph { arena: BlockArena::with_key(), root: None, side_entries: 0, unfinished: false }
     }
 
     /// Borrow a block (panics on stale handle, per ADR 0001).
@@ -3038,9 +3041,9 @@ impl BlockGraph {
     /// renders via `emit_block_graph` (each member emitted in list order), so the
     /// already-folded members (`BlockSwitch`, `BlockIf`, …) print structurally.
     ///
-    /// Requires every member to already be structured (each member's *internal*
-    /// branching folded); a member that is still a bare multi-out decision will
-    /// render its non-fallthrough edges as gotos.  Returns the new `BlockInfLoop`.
+    /// Requires every member to already be structured: a live edge that does not
+    /// lead to the next member, or from the last one to the head, prints nowhere.
+    /// Returns the new `BlockInfLoop`.
     pub fn new_block_inf_loop_region(&mut self, graph_id: BlockId, body: &[BlockId]) -> BlockId {
         debug_assert!(!body.is_empty());
         // 1. Absorb the body set into one inner BlockGraph (Graph type).

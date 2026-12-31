@@ -1,11 +1,12 @@
 //! Unit tests for the `structsynth` option surface and the layout rules.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// The sibling merge is a separate option; these tests hold it off.
 const OFF: crate::kuna_structmerge::StructMergeMode = crate::kuna_structmerge::StructMergeMode::Off;
 
-fn indexed_access_family(scales: &[Option<u64>], copies: u32) -> (Funcdata, VarnodeId) {
+fn indexed_access_family(unit: u32, scales: &[Option<u64>], copies: u32) -> (Funcdata, VarnodeId) {
     use crate::context::ArchContext;
     use kuna_base::address::Address;
     use kuna_base::space::{spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
@@ -13,7 +14,7 @@ fn indexed_access_family(scales: &[Option<u64>], copies: u32) -> (Funcdata, Varn
     let mut manage = AddrSpaceManager::new();
     manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
     manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
-    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, 0, 1, 1));
+    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, unit, 2, 0, 1, 1));
     manage.insert_space(Rc::clone(&ram)).unwrap();
     let mut data = Funcdata::new("f", "f", Rc::new(ArchContext::new(manage)), Address::new(Rc::clone(&ram), 0x1000), 0x10000000, 0).unwrap();
     let base = data.new_varnode(8, &Address::new(Rc::clone(&ram), 0x2000), None);
@@ -62,14 +63,22 @@ fn float_pointee_requires_every_nested_stride_to_agree_without_truncation() {
         (vec![None, Some(8)], false),
         (vec![Some((1 << 32) + 8)], false),
     ] {
-        let (data, base) = indexed_access_family(&scales, 0);
+        let (data, base) = indexed_access_family(1, &scales, 0);
         assert_eq!(every_access_through(&data, base, 8), admit, "{scales:?}");
     }
 }
 
 #[test]
+fn a_float_array_strides_in_addresses_not_bytes() {
+    for (unit, stride, admit) in [(2, 4, true), (2, 8, false), (4, 2, true), (3, 2, false)] {
+        let (data, base) = indexed_access_family(unit, &[Some(stride)], 0);
+        assert_eq!(every_access_through(&data, base, 8), admit, "{unit} {stride}");
+    }
+}
+
+#[test]
 fn an_unproven_access_cannot_hide_beside_a_proven_access() {
-    let (data, base) = indexed_access_family(&[], MAX_PEEL_DEPTH + 1);
+    let (data, base) = indexed_access_family(1, &[], MAX_PEEL_DEPTH + 1);
     assert!(!every_access_through(&data, base, 8));
 }
 
@@ -297,35 +306,45 @@ fn a_uniform_contiguous_run_reads_as_an_array() {
     for off in [0, 8, 16, 24] {
         fill.record(off, 8, None);
     }
-    assert!(is_array_shaped(&fill.slots, 8));
+    assert!(is_array_shaped(&fill, 8));
 
     let mut layout = Evidence::default();
     layout.record(0, 8, None);
     layout.record(8, 4, None);
     layout.record(0xc, 4, None);
-    assert!(!is_array_shaped(&layout.slots, 8));
+    assert!(!is_array_shaped(&layout, 8));
 
     // A pair of pointer-sized fields is a record far more often than a `long[2]`.
     let mut two_words = Evidence::default();
     two_words.record(0, 8, None);
     two_words.record(8, 8, None);
-    assert!(!is_array_shaped(&two_words.slots, 8));
+    assert!(!is_array_shaped(&two_words, 8));
 
     // `int pipefds[2]` and `arg[0]`/`arg[1]` over a `char *` are arrays.
     let mut two_ints = Evidence::default();
     two_ints.record(0, 4, None);
     two_ints.record(4, 4, None);
-    assert!(is_array_shaped(&two_ints.slots, 8));
+    assert!(is_array_shaped(&two_ints, 8));
     let mut two_chars = Evidence::default();
     two_chars.record(0, 1, None);
     two_chars.record(1, 1, None);
-    assert!(is_array_shaped(&two_chars.slots, 8));
+    assert!(is_array_shaped(&two_chars, 8));
 
     // Two sub-pointer offsets with a gap are weak evidence either way.
     let mut gapped = Evidence::default();
     gapped.record(0, 4, None);
     gapped.record(8, 4, None);
-    assert!(!is_array_shaped(&gapped.slots, 8));
+    assert!(!is_array_shaped(&gapped, 8));
+
+    // A pair as wide as a pointer: two addresses of a word space, or two
+    // pointers of a byte space.
+    let mut pair = Evidence::default();
+    pair.record(0, 2, None);
+    pair.record(2, 2, None);
+    for (unit, array) in [(1, false), (2, true)] {
+        pair.unit = unit;
+        assert_eq!(is_array_shaped(&pair, 2), array, "unit {unit}");
+    }
 }
 
 /// (kuna `calleevote fields`) One field at a constant offset other than zero, a
@@ -362,7 +381,7 @@ fn one_untouched_byte_does_not_make_a_buffer_a_record() {
     for off in [0, 1, 3, 4] {
         buf.record(off, 1, None);
     }
-    assert!(is_array_shaped(&buf.slots, 8));
+    assert!(is_array_shaped(&buf, 8));
 
     // At pointer width a gap does break the run: a record whose observed
     // members are pointer-sized with an untouched one between them is the
@@ -371,14 +390,14 @@ fn one_untouched_byte_does_not_make_a_buffer_a_record() {
     for off in [0, 0x10, 0x28] {
         record.record(off, 8, None);
     }
-    assert!(!is_array_shaped(&record.slots, 8));
+    assert!(!is_array_shaped(&record, 8));
 
     // Off the grid entirely is not a run at all.
     let mut off_grid = Evidence::default();
     off_grid.record(0, 4, None);
     off_grid.record(4, 4, None);
     off_grid.record(0xa, 4, None);
-    assert!(!is_array_shaped(&off_grid.slots, 8));
+    assert!(!is_array_shaped(&off_grid, 8));
 }
 
 /// An access inside a wider access's byte range cannot become its own field:
@@ -904,4 +923,90 @@ fn a_hidden_structure_is_superseded_only_once_its_guard_drops() {
     assert!(ledger::superseded_names(&f).is_empty(), "the hidden structure is not superseded");
     drop(hidden);
     assert_eq!(ledger::superseded_names(&f), vec![small.get_name().to_string()]);
+}
+
+/// Load `width` bytes at two offsets from one input. The second load may
+/// address a different space.
+fn loads_at(units: [u32; 2], offsets: [u64; 2], width: int4) -> (Funcdata, VarnodeId) {
+    use crate::context::ArchContext;
+    use kuna_base::address::Address;
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    let mut manage = AddrSpaceManager::new();
+    manage.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manage.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 4, units[0], 2, 0, 1, 1));
+    manage.insert_space(Rc::clone(&ram)).unwrap();
+    let second = if units[0] == units[1] {
+        ram.get_index()
+    } else {
+        let other = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "aux", false, 4, units[1], 3, 0, 1, 1));
+        manage.insert_space(Rc::clone(&other)).unwrap();
+        other.get_index()
+    };
+    let entry = Address::new(Rc::clone(&ram), 0x1000);
+    let mut data = Funcdata::new("f", "f", Rc::new(ArchContext::new(manage)), entry.clone(), 0x10000000, 0).unwrap();
+    let base = data.new_varnode(4, &Address::new(Rc::clone(&ram), 0x2000), None);
+    let base = data.set_input_varnode(base).unwrap();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    for (offset, space) in offsets.into_iter().zip([ram.get_index(), second]) {
+        let add = data.new_op(2, entry.clone());
+        data.op_set_opcode_code(add, OpCode::CPUI_INT_ADD);
+        data.op_set_input(add, base, 0).unwrap();
+        let offset = data.new_constant(4, offset);
+        data.op_set_input(add, offset, 1).unwrap();
+        let address = data.new_unique_out(4, add).unwrap();
+        data.op_insert_end(add, block);
+        let load = data.new_op(2, entry.clone());
+        data.op_set_opcode_code(load, OpCode::CPUI_LOAD);
+        let space = data.new_constant(4, space as u64);
+        data.op_set_input(load, space, 0).unwrap();
+        data.op_set_input(load, address, 1).unwrap();
+        data.new_unique_out(width, load).unwrap();
+        data.op_insert_end(load, block);
+    }
+    (data, base)
+}
+
+#[test]
+fn member_offsets_count_bytes_whatever_an_address_counts() {
+    for (unit, bytes) in [(1, [0xc, 0xe]), (2, [0x18, 0x1c])] {
+        let (mut data, base) = loads_at([unit; 2], [0xc, 0xe], 2);
+        let ev = collect(&mut data).remove(&base).unwrap();
+        assert_eq!(ev.slots.keys().copied().collect::<Vec<_>>(), bytes, "unit {unit}");
+        let (accesses, places, _) = crate::kuna_protoorder::accesses_through(&data, &[base]).unwrap();
+        assert_eq!(accesses.iter().map(|a| a.at).collect::<BTreeSet<_>>(), bytes.into(), "unit {unit}");
+        assert!(bytes.iter().all(|&at| places.contains(&(at, 0))), "unit {unit}: {places:?}");
+
+        // The bytes before the first member are counted in the target's `char`.
+        let f = core_factory();
+        f.set_size_of_char(unit as int4);
+        let (fields, size) = fields_for(&f, &ev).unwrap();
+        let filler = fields[0].field_type.get_array_base().unwrap();
+        assert_eq!((filler.get_size(), fields[0].field_type.get_size()), (unit as int4, bytes[0] as int4));
+        assert_eq!(size, bytes[1] as int4 + 2);
+        assert!(fields.iter().any(|m| m.name == format!("field_0x{:x}", bytes[1])), "unit {unit}");
+    }
+}
+
+#[test]
+fn an_access_narrower_than_an_address_is_not_a_field() {
+    let (mut data, base) = loads_at([2; 2], [0, 4], 1);
+    let mut ev = collect(&mut data).remove(&base).unwrap();
+    ev.prune();
+    assert!(ev.slots.is_empty());
+}
+
+#[test]
+fn one_parameter_cannot_have_two_different_address_units() {
+    for units in [[1, 2], [2, 1]] {
+        let (mut data, base) = loads_at(units, [0, 4], 2);
+        let evidence = collect(&mut data).remove(&base).unwrap();
+        let types = core_factory();
+        let word = types.get_base(2, type_metatype::TYPE_INT).unwrap();
+        let ptr = types.get_type_pointer(4, word, units[0]).unwrap();
+        assert!(!accepts_record(&data, &ptr, &evidence, false, false));
+        assert!(crate::kuna_protoorder::accesses_through(&data, &[base]).is_none());
+    }
 }

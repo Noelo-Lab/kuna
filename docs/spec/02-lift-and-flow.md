@@ -170,7 +170,10 @@ any LR return, LR write, call, other unconditional transfer or trap. Within the
 next 32 instructions, a D-form load based on the register that `mflr` wrote
 must read one of the skipped words, with a displacement inside the skip, before
 any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. A load based on r0 does not count, because
+CTR jump, absolute branch or trap. Indexed floating-point loads with update
+(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
+f9 can leave a captured address in r9 intact.
+A load based on r0 does not count, because
 a D-form base field of zero means address zero. In the same window the path must
 not move the `mflr` register back into LR, and must not return through LR
 before `mtlr` from another register restores it. Either of those resumes at the
@@ -454,6 +457,39 @@ opcode fields, condition handling, and instruction spelling are preserved.
 This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
+
+TriCore `DVSTEP.U E[c], E[d], D[b]` reads the partial dividend from `E[d]`
+and writes the updated quotient and remainder to the low and high halves of
+`E[c]`. Each of its eight steps compares the shifted remainder with the
+divisor as unsigned values. The sign bit of a wrapped 32-bit difference
+does not tell whether the subtraction would borrow.
+`DVADJ` corrects a signed sequence as the manual writes it: it adds one to the
+quotient when the operand signs differ and the remainder is not `-divisor`, or
+when a negative remainder equals the divisor, and clears a negative remainder of
+the divisor's size. Any other remainder is kept, whatever its size.
+
+`DIV` and `DIV.U` set `PSW.V` for a zero divisor and, signed, for the most
+negative word divided by -1. They collect `V` in `SV`, clear `AV` and leave `C`
+and `SAV`. The quotient and remainder of such operands stay those of the p-code
+division, which the hardware does not follow: it limits the quotient and returns
+a zero remainder.
+
+TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit index in
+32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
+old word in the register that held the new one.
+
+TriCore additions, subtractions and absolute values set PSW.V and saturate from the
+exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CADDN`,
+`CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
+`SUBC` set C when there is no borrow.
+
+The TriCore core special function registers are volatile, so `MTCR`, `DISABLE`, `ENABLE`
+and `RESTORE` stay in the output and each `MFCR` reads again. PSW and the context
+pointers (PCXI, FCX, LCX) are not: arithmetic and every call touch them. The TC172x and
+TC176x targets are unchanged.
+
+On the TC29x target the peripheral register blocks its processor spec lists are volatile
+too. Data RAM, program RAM and flash are not.
 
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
@@ -1315,6 +1351,14 @@ block acquired an in-edge (a loop back to the function start), a fresh empty
 entry block is prepended so the entry is always in-degree 0. Jump-table
 recovery runs *between* the phases (§2.3) precisely because it needs blocks and
 SSA over a function whose blocks are not built yet — it gets them on a clone.
+
+A recovered table belongs to one BRANCHIND and is found by that operation
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (find_jump_table_index)`).
+The address alone finds it only where the instruction has no other computed jump or
+call. What a restart remembers by address, a second recovery stage, the callee a
+computed call resolved to or the prototype it was given, is not recorded for an
+instruction with several. Where such a prototype cannot be applied without the
+restart, the output has a warning.
 
 The same machinery serves the restart loop: when a late pass requests a
 restart, `decompile_drive.rs (run_pipeline)` re-follows flow on the cleared
@@ -2432,11 +2476,11 @@ controls compare prior output across default, aggressive, `on`, `abi` and `off`
 and compile the enabled output with GCC and Clang; an ordinary SysV metadata
 store remains preserved.
 
-**(kuna) The system call of ARM, AArch64, RISC-V, MIPS and PowerPC —
+**(kuna) The system call of ARM, AArch64, RISC-V, MIPS, PowerPC and Hexagon —
 `option syscallregs`, default `auto`,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_syscallregs.rs
 (ActionSyscallRegs)`.** `svc` (ARM and AArch64), `ecall` (RISC-V), `syscall`
-(MIPS) and `sc` (PowerPC) lift to a `CALLOTHER` with no register inputs and no
+(MIPS), `sc` (PowerPC) and `trap0` (Hexagon) lift to a `CALLOTHER` with no register inputs and no
 output, so the same two halves of damage follow as for x86-64. The Linux and BSD
 kernels these instructions trap into return a result in a register (`r0`, `x0`,
 `a0`, `v0`, `r3`), and kuna, told that nothing changes, hands later readers the
@@ -2465,14 +2509,17 @@ front-end, which does not load the file itself, never sets it either.
 
 The pass runs right after `ActionX64Syscall` for the same reasons. The language
 id's processor field picks the family, and the family's user-op
-(`software_interrupt`, `CallSupervisor`, `ecall`, or `syscall` on MIPS and
+(`software_interrupt`, `CallSupervisor`, `ecall`, `trap0`, or `syscall` on MIPS and
 PowerPC) is resolved to its index at seam time, leaving out one a compiler spec
 has specialized with a `<callotherfixup>`. A matching `CALLOTHER` (the index, at
-most the instruction's immediate, no output) is rewritten in place. It writes the
+most the instruction's immediate, no output) is rewritten in place. On
+Hexagon only `trap0(#1)` has the user-op. The compiler spec expands it into the unknown call
+that every other trap is, and `is_injected_userop` leaves that out where this pass acts.
+It writes the
 result register. After its existing inputs it reads the number register (`r7`
-on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC) and then
+on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC, `R6` on Hexagon) and then
 the argument registers in order (`r0`–`r6`, `x0`–`x7`, `a0`–`a6`, `a0`–`a3`
-plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`), each only while the function
+plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`, `R0`–`R5`), each only while the function
 writes it on every path to the instruction with no call between the write and
 the instruction. The first argument register that fails ends the list, and a
 number register that fails empties it. A printed argument is therefore always in
@@ -3234,7 +3281,14 @@ the case targets.
    recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
    null target or far target (> 0xffff from the first) with no loaded data
-   behind it, rejects it outright if the *first* entry is bad, and classifies a
+   behind it, or (kuna) at the first one whose segment is not executable
+   (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
+   table, as the small numbers of a dynamic section do behind an interpreter's
+   labels. Only a table that no guard bounds ends there (`unguarded`): a row that
+   the code's own check lets through is an entry, and its code can lie in a segment
+   that is made executable at run time. Where the code segment also maps the file's
+   headers, a small number still passes for code. The pass rejects the table outright if the *first*
+   entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant
    guard is marked *partial* — recovered as far as flow allows, revisited by
@@ -3657,6 +3711,11 @@ default row labelled with the sentinel and invalid commands looping or
 returning no value. A default that shares an ordinary case body uses that
 same out-edge; the most-targeted-edge heuristic is not required to recognize
 a distinct default destination.
+
+(kuna) A range check is not folded into the switch where its way out brings a value of its own to
+a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
+it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
+register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.
@@ -4907,6 +4966,19 @@ were lost. Exercised by `tests/stages/kuna-riscv-zcmp.xml` (the issue's
 and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
+
+### PowerPC indexed loads and stores (kuna #2464)
+
+`lhbrx` and `lwbrx` reverse the bytes relative to the language's byte order: the
+byte at the address is the least significant one on a big-endian language and
+the most significant one on a little-endian language. In the ISA languages
+(`ppc_isa.sinc`), `lbarx`, `lharx` and the cache-inhibited `lbzcix`, `lhzcix`,
+`lwzcix`, `ldcix`, `stbcix`, `sthcix`, `stwcix` and `stdcix` access the number of
+bytes in their mnemonic. A load zero-extends, a store writes the low bytes of
+`rS`, `rA` keeps its value, and an `rA` field of 0 means a base of 0, not `r0`.
+Exercised by `tests/stages/kuna-ppc-byte-reverse-le.xml`,
+`tests/stages/kuna-ppc-indexed-access.xml` and
+`kuna-sleigh/tests/ppc_indexed_load_store.rs`.
 
 ### RISC-V moves and conversions from FP to integer registers (GH-831)
 

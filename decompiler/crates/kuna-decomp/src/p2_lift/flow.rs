@@ -2048,7 +2048,8 @@ following this call as a branch"
             return None;
         }
         let site = transfer.get_addr().clone();
-        if self.data.get_override().get_flow_override(&site) != crate::overrides::flow_type::NONE
+        if self.data.shares_transfer_address(op)
+            || self.data.get_override().get_flow_override(&site) != crate::overrides::flow_type::NONE
             || self.env.stated_jump_targets(&site).is_some()
             || self.env.stated_callee_site(&self.data, &site)
         {

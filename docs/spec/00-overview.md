@@ -2845,7 +2845,9 @@ excluded, or none: the register itself, or the stack bytes from the key's
 offset to the end of the widest instance that starts there (a Symbol with no
 instance there: to the end of the Symbol). A register name the language does not
 spell is matched against its register names without case, and must answer to one
-register. Exactly one match binds; none or
+register. A definition address counts units of the function's code space,
+just as in the listing; a stack offset still counts bytes. An address that
+overflows when scaled cannot name a definition. Exactly one match binds; none or
 several rejects the directive. A key after a directive
 that recorded a retype that is not a unit retype (`retypes_as_unit`), which
 can split or merge variables in the next decompile, is rejected.
@@ -3174,6 +3176,24 @@ token is ambiguous with an identifier (`abc` is both), so it takes the address
 path only when it resolves and nothing of that name exists, and never errors.
 The same resolution serves the cross-function `param <func>::<i>` /
 `return <func>::<storage>` qualifier.
+
+(kuna) The undo of `Architecture::set_function_prototype_pieces_at` is
+`Architecture::clear_function_prototype_pieces_at`
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs
+(clear_function_prototype_pieces_at)` ->
+`decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs
+(clear_function_proto_pieces)`), which takes the exact entry byte-offset
+`Address` of a `FunctionSymbol` (canonical normalized entry with the mode LSB
+cleared on ARM Thumb and on LSB-set MIPS16/microMIPS symbols), removes its parked pieces
+together with any stated `PrototypeSource`, `stated_entries` marks across its
+mapped entries, attached prototype metadata (such as Go string-input and
+pointer-receiver metadata), and cached callee forward/purge summaries, bumps
+`Database::kuna_generation` so cached callee-prototype snapshots refresh, and
+silently no-ops (without bumping `kuna_generation`) when no `FunctionSymbol`
+starts at the address. Calling-convention models (`declared_proto_models*`,
+`explicit_proto_models_at`, `loader_proto_models`), prototype-bearing
+`Symbol::dtype` values, unrelated function flags, and `ConsoleProgram` pending
+maps stay untouched.
 
 (kuna) **A by-address selection installs its own symbol, so a directive can name
 it.** `load addr <vma>` builds the `Funcdata` and follows flow from an address
@@ -4028,6 +4048,30 @@ A memory-map program exposes its regions through
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
+
+(kuna) **Pointer-slot scan.** `decompiler/crates/kuna-console/src/inspect.rs (pointer_slots)`
+scans an `ImageView` at a caller-supplied byte width (`1..=8`) for words at
+`width`-byte-aligned addresses (`address % width == 0`) matching a target set,
+returning matched slot addresses per target in ascending, deduplicated order
+(unmatched targets are omitted). Returned slot addresses use the view's section
+or region address coordinates (byte offsets of the default code space on
+`MappedView`, already scaled by `word_size` on word-addressed targets; Harvard
+spaces are not disambiguated). Words are decoded in
+`ImageView::is_little_endian()` byte order from raw stored bytes, zero-extended
+to `u64`, and matched verbatim against `targets` without applying load-time
+relocations, scaling by `word_size`, or stripping architecture-specific mode
+bits. Over an object file it scans `file.sections()` matching
+`SectionKind::Data`, `ReadOnlyData`, or `ReadOnlyDataWithRel`, plus allocated
+non-executable, non-TLS, non-compressed ELF array sections by section type
+(`SHT_PREINIT_ARRAY`, `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY`); executable sections
+(including embedded literal pools), sectionless object files, and Mach-O
+sections that `object` reports as `SectionKind::Unknown` (such as
+`__DATA_CONST,__const` or `__mod_init_func`) are not scanned, and relocatable
+objects with `sh_addr == 0` overlay their sections at `0`. Over any other
+`ImageView` (such as `MappedView`) it scans non-code regions that hold backing
+bytes (clamped to `ImageRegion::size`). Empty target sets and widths outside
+`1..=8` return an empty map, and slots whose byte addresses (`base + skip` or
+`slot + width - 1`) would overflow `u64` are skipped.
 
 ## 0.3 The IR substrate
 
