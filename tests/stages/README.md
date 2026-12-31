@@ -6,6 +6,9 @@ and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
 `kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
 or store steps by two addresses. An offset of one address or an index
 scaled by four addresses is not a whole-element walk.
+`structsynth-handle.xml` loads a record pointer through a parameter and
+uses one of its fields as a pointer. Scalar-only reads and a variable
+index do not qualify for this recovery.
 
 `kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
 that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
@@ -103,6 +106,10 @@ loop, and 0 around it, and the loop prints as a `while` with no guard. A loop
 whose skip edge passes another value, one with a call between the loop and the
 use, one whose memory was written before the guard, and one whose value is held
 over a later write of the memory keep theirs.
+`kuna-edgeofframe.xml` stores the address of the last four bytes of the frame as a
+pointer to eight: they get a variable instead of an undeclared `&Stack` name. An
+address whose eight bytes fit keeps its type, and one on the caller's side gets no
+local.
 
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose

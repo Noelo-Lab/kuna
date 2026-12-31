@@ -2257,7 +2257,14 @@ loop-carried `MULTIEQUAL` to its root reports offsets `{0, 1}` for
 string, so a base that reaches a phi at all declines — an induction variable is
 an array walk, a different hypothesis.
 
-Pointer-ness is the one fact the pass never invents: the base must already carry
+Under `locals`, a handle loaded through an unlocked pointer parameter can
+supply a local record view. For `p = *arg`, `p + k` alone cannot distinguish a
+pointer from an index. The `ptrfromuse` walk must establish that `p` is a
+memory base, and one of its fields must itself be loaded and dereferenced.
+The view belongs to that load, not every value ever read from `arg`.
+A return, tied storage or a merge with another value disqualifies the handle.
+
+For a parameter or call result the base must already carry
 `TYPE_PTR`, which is why a parameter the lattice still believes is an integer —
 `fmt`'s `get_line`, whose first parameter is the real `FILE *` — is left for a
 named-type pass. A pointee that is a *named* composite (DWARF, a parsed

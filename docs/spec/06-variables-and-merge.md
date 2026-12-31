@@ -2087,6 +2087,12 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
   This is what keeps element 4+ of an indexed stack array inside the array
   instead of splitting off as a separate, never-assigned scalar when
   `RangeHint::attempt_join` compares distance against `highind`;
+  An address at the edge of the frame may be typed as a pointer to more bytes than
+  the frame has left there, such as `&slot` four bytes below the return address as an
+  `int8 *`. No variable of that type fits, and the reference printed as an undeclared
+  `&Stack…`. Its type is then left out of the hint (`varmap.rs
+  (MapState::sticks_out)`), so the bytes up to the edge become an untyped variable
+  (`tests/stages/kuna-edgeofframe.xml`).
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
 
