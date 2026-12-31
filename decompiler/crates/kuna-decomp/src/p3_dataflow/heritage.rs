@@ -730,6 +730,21 @@ impl LoadGuard {
         fd.obank().get(self.op).map(|o| !o.is_dead() && o.code() == opc).unwrap_or(false)
     }
 
+    // Pointer arithmetic and value sets count addressable units. Frame slots,
+    // guard limits and the stride compared with a varnode width count bytes.
+    fn bytes(&self, units: uintb) -> uintb {
+        AddrSpace::address_to_byte(units, self.spc.get_word_size())
+    }
+
+    // The last byte of the last unit a guard covers.
+    fn last_byte(&self, unit: uintb) -> uintb {
+        self.bytes(unit).wrapping_add(uintb::from(self.spc.get_word_size()) - 1)
+    }
+
+    fn byte_step(&self, units: int4) -> int4 {
+        units.checked_mul(self.spc.get_word_size() as int4).unwrap_or(0)
+    }
+
     /// Convert partial value set analysis into a guard range (C++
     /// `establishRange`, `heritage.cc:741`).
     ///
@@ -750,17 +765,18 @@ impl LoadGuard {
             self.analysis_state = 1; // Don't bother doing more analysis
         } else {
             // Check for consistent step.
-            self.step = if range_size == 3 { range.get_step() } else { 0 };
+            self.step = if range_size == 3 { self.byte_step(range.get_step()) } else { 0 };
             size = 0x1000;
             if value_set.is_left_stable() {
-                self.minimum_offset = range.get_min();
+                self.minimum_offset = self.bytes(range.get_min());
             } else if value_set.is_right_stable() {
-                if self.pointer_base < range.get_end() {
+                let end = self.bytes(range.get_end());
+                if self.pointer_base < end {
                     self.minimum_offset = self.pointer_base;
-                    size = range.get_end() - self.pointer_base;
+                    size = end - self.pointer_base;
                 } else {
-                    self.minimum_offset = range.get_min();
-                    size = range_size.wrapping_mul(range.get_step() as uintb);
+                    self.minimum_offset = self.bytes(range.get_min());
+                    size = self.bytes(range_size.wrapping_mul(range.get_step() as uintb));
                 }
             } else {
                 self.minimum_offset = self.pointer_base;
@@ -797,11 +813,11 @@ impl LoadGuard {
             // Did we converge to something reasonable?
             self.analysis_state = 2; // Mark that we got a definitive result
             if range_size > 2 {
-                self.step = range.get_step();
+                self.step = self.byte_step(range.get_step());
             }
-            self.minimum_offset = range.get_min();
+            self.minimum_offset = self.bytes(range.get_min());
             // NOTE: don't subtract a whole step.
-            self.maximum_offset = range.get_end().wrapping_sub(1) & range.get_mask();
+            self.maximum_offset = self.last_byte(range.get_end().wrapping_sub(1) & range.get_mask());
             if self.maximum_offset < self.minimum_offset {
                 // Values extend into what is usually stack parameters.
                 self.maximum_offset = self.spc.get_highest();
@@ -909,6 +925,15 @@ pub struct Heritage {
     /// List of STORE operations taking an indexed stack pointer (C++ `storeGuard`).
     store_guard: Vec<LoadGuard>,
     spill_stores: Vec<crate::context::OpId>,
+    /// (kuna) The loads of frame addresses that any pass left unresolved, and the
+    /// index of the stack space when the last pass left a new one.
+    frame_loads: std::collections::HashSet<crate::context::OpId>,
+    frame_load_wait: Option<int4>,
+    /// (kuna) The bytes of the frame whose write dead-code removal took in this run.
+    removed_frame_writes: super::kuna_latereaddelay::FrameBytes,
+
+    /// (kuna) STOREs through merged frame addresses, and their guards.
+    merged_frame_stores: super::kuna_mergedframestore::MergedFrameStores,
     spill_store_guards: Vec<(crate::context::OpId, crate::context::OpId)>,
     spill_store_bounds: std::collections::HashMap<crate::context::OpId, (u64, int4)>,
     spill_store_budget_ok: bool,
@@ -1030,6 +1055,11 @@ impl Heritage {
             load_guard: Vec::new(),
             store_guard: Vec::new(),
             spill_stores: Vec::new(),
+            frame_loads: std::collections::HashSet::new(),
+            frame_load_wait: None,
+            removed_frame_writes: Default::default(),
+
+            merged_frame_stores: Default::default(),
             spill_store_guards: Vec::new(),
             spill_store_bounds: std::collections::HashMap::new(),
             spill_store_budget_ok: true,
@@ -1184,7 +1214,7 @@ impl Heritage {
     /// Return true if it is safe to remove dead code in a space (C++
     /// `deadRemovalAllowed`, `heritage.cc:2833`).
     pub fn dead_removal_allowed(&self, spc: &Rc<AddrSpace>) -> bool {
-        self.pass > self.get_info(spc).deadcodedelay
+        self.pass > self.get_info(spc).deadcodedelay && !self.waits_for_frame_loads(spc)
     }
 
     /// (kuna) The first pass at which dead code may be removed in every
@@ -1196,13 +1226,40 @@ impl Heritage {
     /// Check dead-code removal safety and mark removal as happened (C++
     /// `deadRemovalAllowedSeen`, `heritage.cc:2847`).
     pub fn dead_removal_allowed_seen(&mut self, spc: &Rc<AddrSpace>) -> bool {
-        let pass = self.pass;
-        let info = self.get_info_mut(spc);
-        let res = pass > info.deadcodedelay;
+        let res = self.dead_removal_allowed(spc);
         if res {
-            info.deadremoved = 1;
+            self.get_info_mut(spc).deadremoved = 1;
         }
         res
+    }
+
+    /// (kuna) Did the last pass leave a load of a frame address in `spc` to wait for?
+    fn waits_for_frame_loads(&self, spc: &Rc<AddrSpace>) -> bool {
+        self.frame_load_wait == Some(spc.get_index())
+    }
+
+    /// (kuna) Note the write of the frame, if it is one, that removing `op` loses.
+    pub(crate) fn note_removed_frame_write(&mut self, bytes: Option<(u64, int4)>) {
+        if let Some((offset, size)) = bytes {
+            self.removed_frame_writes.add(offset, size);
+        }
+    }
+
+    /// (kuna) In a function that already had a late read of its frame, note after a
+    /// pass whether it left a load of a frame address to wait for
+    /// ([`super::kuna_latereaddelay::pending_frame_loads`]) that no earlier pass of
+    /// this run did. Each load is waited for once, so the waits end.
+    fn note_frame_loads(&mut self, fd: &crate::funcdata::Funcdata) {
+        self.frame_load_wait = None;
+        let Some(stack) = fd.get_arch().manage().get_stack_space() else { return };
+        if self.get_info(stack).deadcodedelay <= stack.get_deadcode_delay() {
+            return;
+        }
+        for load in super::kuna_latereaddelay::pending_frame_loads(fd) {
+            if self.frame_loads.insert(load) {
+                self.frame_load_wait = Some(stack.get_index());
+            }
+        }
     }
 
     /// Initialize the info list (C++ `buildInfoList`, `heritage.cc:2654`).
@@ -1765,6 +1822,9 @@ impl Heritage {
             };
             if high_ptr_possible && !every_store && guard_stack_indexed && !stack_effects {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
+            }
+            if high_ptr_possible && !every_store {
+                self.guard_merged_frame_stores(fd, addr, size, write, &mut guarded_stores);
             }
             if high_ptr_possible {
                 if !every_store && self.spill_store_budget_ok {
@@ -2487,12 +2547,16 @@ impl Heritage {
             return false;
         }
         let start = addr.get_offset();
-        let (estart, eend) = (entry.get_offset(), entry.get_offset() + 8);
-        if start <= estart && eend <= start + size as u64 {
+        // In the space's own arithmetic: a range at the top of a 64-bit space
+        // does not pass `u64::MAX`.
+        let contains = addr
+            .get_space()
+            .is_some_and(|s| s.range_contains(start, size.max(0) as u64, entry.get_offset(), 8));
+        if contains {
             Self::truncated_input_trial(fd, fc, addr, size, &entry, 8);
             return true;
         }
-        if start != estart {
+        if start != entry.get_offset() {
             return false;
         }
         self.tiled_input_trial(fd, fc, addr, size, &entry, 8)
@@ -2548,40 +2612,30 @@ impl Heritage {
         width: int4,
     ) -> bool {
         use kuna_num::opcodes::OpCode;
-        let start = addr.get_offset();
-        let eend = start + width as u64;
+        let Some(space) = addr.get_space().cloned() else {
+            return false;
+        };
         let Some(pos) = (0..self.disjoint.len())
             .find(|&i| self.disjoint.get(i).addr == *addr && self.disjoint.get(i).size == size)
         else {
             return false;
         };
-        let mut tiles = vec![(addr.clone(), size)];
-        let mut cur = start + size as u64;
-        for i in pos + 1..self.disjoint.len() {
-            if cur >= eend {
-                break;
-            }
+        let following = (pos + 1..self.disjoint.len()).map(|i| {
             let r = self.disjoint.get(i);
-            if r.addr.get_space().map(|s| s.get_index()) != addr.get_space().map(|s| s.get_index())
-                || r.addr.get_offset() != cur
-                || !r.new_addresses()
-            {
-                return false;
-            }
-            tiles.push((r.addr.clone(), r.size));
-            cur += r.size as u64;
-        }
-        if cur < eend {
+            (r.addr.get_space().map(|s| s.get_index()) == Some(space.get_index()) && r.new_addresses())
+                .then(|| (r.addr.get_offset(), r.size))
+        });
+        let Some(tiles) = tile_range(&space, addr.get_offset(), size, width, following) else {
             return false;
-        }
+        };
         let op = fc.get_op();
         let call_addr = fd.obank().get(op).expect("tiledInputTrial: stale call").get_addr().clone();
         let big = addr.is_big_endian();
         let mut parts = Vec::with_capacity(tiles.len());
-        for (taddr, tsize) in tiles {
+        for (toffset, tsize, keep) in tiles {
+            let taddr = Address::new(Rc::clone(&space), toffset);
             let read = fd.new_varnode(tsize, &taddr, None);
             fd.vbank_mut().get_mut(read).expect("tiledInputTrial: read").set_active_heritage();
-            let keep = tsize.min((eend - taddr.get_offset()) as int4);
             if keep == tsize {
                 parts.push(read);
                 continue;
@@ -3391,6 +3445,30 @@ impl Heritage {
             }
         }
         guarded
+    }
+
+    /// (kuna) An `indirect_store` INDIRECT on a stack range at each STORE, not in
+    /// `guarded`, whose still merged pointer may lead to the range
+    /// (`kuna_mergedframestore.rs`).
+    fn guard_merged_frame_stores(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        size: int4,
+        write: &mut Vec<crate::context::VarnodeId>,
+        guarded: &mut Vec<crate::context::OpId>,
+    ) {
+        for (store, evidence) in self.merged_frame_stores.stores_over(fd, addr, size, guarded) {
+            let indop = super::kuna_renamereads::new_indirect(
+                fd, store, addr, size, crate::op::pcodeop_flags::indirect_store, &mut self.rename_reads, &mut self.guard_iops,
+            );
+            fd.obank_mut().get_mut(indop).expect("merged frame store guard").set_no_indirect_collapse();
+            let out = fd.obank().get(indop).and_then(|o| o.get_out()).expect("merged frame store guard output");
+            fd.vbank_mut().get_mut(out).expect("merged frame store guard output").set_active_heritage();
+            write.push(out);
+            guarded.push(store);
+            self.merged_frame_stores.record(indop, store, evidence);
+        }
     }
 
     /// (kuna `stackstoreguard`) An `indirect_store` INDIRECT on a written stack
@@ -5733,6 +5811,7 @@ impl Heritage {
         free_stores: &mut Vec<crate::context::OpId>,
         check_free_stores: bool,
     ) -> bool {
+        use super::kuna_spillstate::{Meeting, SpillStates};
         use kuna_num::opcodes::OpCode;
 
         /// One node of the DFS over stack-pointer descendants (C++
@@ -5752,8 +5831,9 @@ impl Heritage {
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
         let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
-        let mut states = super::kuna_spillstate::SpillStates::default();
+        let mut states = SpillStates::default();
         let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
+        let new_stores = self.store_guard.len();
 
         let num_sb = spc.num_spacebase();
         loop {
@@ -5783,7 +5863,7 @@ impl Heritage {
                                 continue;
                             }
                             self.pointer_spills.push((slot, size));
-                            let (offset, traversals) = states.walk((slot, size), (offset, traversals));
+                            let (offset, traversals) = states.walk(Meeting::Slot(slot, size), (offset, traversals));
                             let at = Address::new(Rc::clone(spc), slot);
                             let reads: Vec<crate::context::VarnodeId> = fd
                                 .vbank()
@@ -5807,13 +5887,18 @@ impl Heritage {
                     let cur_spilled = cur.spilled;
 
                     let out_vn = fd.obank().get(op).and_then(|o| o.get_out());
+                    let code = fd.obank().get(op).expect("discover: stale op").code();
                     if let Some(ov) = out_vn {
+                        // (kuna) A path that comes round through the phi itself is a step of a loop.
+                        if code == OpCode::CPUI_MULTIEQUAL && !path.iter().any(|node| node.vn == ov) {
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            states.meet(Meeting::Phi(ov), state);
+                        }
                         let marked = fd.vbank().get(ov).map(|v| v.is_mark()).unwrap_or(false);
                         if marked {
                             continue; // Don't revisit Varnodes
                         }
                     }
-                    let code = fd.obank().get(op).expect("discover: stale op").code();
 
                     // Helper to push the next node onto the path (or flag unknown
                     // stack storage if the output has no further descendants but
@@ -5840,7 +5925,7 @@ impl Heritage {
                                 unknown_stack_storage = true;
                                 if let Some(v) = fd.vbank().get(ov).filter(|v| Rc::ptr_eq(v.get_space(), spc)) {
                                     spills.push((v.get_offset(), v.get_size(), $newoff, $newtrav));
-                                    states.meet((v.get_offset(), v.get_size()), ($newoff, $newtrav));
+                                    states.meet(Meeting::Slot(v.get_offset(), v.get_size()), ($newoff, $newtrav));
                                     if !cur_spilled {
                                         self.direct_spills.push(v.get_offset());
                                     }
@@ -5866,7 +5951,9 @@ impl Heritage {
                             if other_is_const {
                                 let other_off =
                                     fd.vbank().get(other_vn).expect("INT_ADD const").get_offset();
-                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(other_off));
+                                let new_offset = spc.wrap_offset(cur_offset.wrapping_add(
+                                    AddrSpace::address_to_byte(other_off, spc.get_word_size()),
+                                ));
                                 descend_into!(ov, new_offset, cur_traversals);
                             } else {
                                 let moves_sp = fd.vbank().get(ov).is_some_and(|v| {
@@ -5893,7 +5980,7 @@ impl Heritage {
                                 .get(op)
                                 .and_then(|o| o.get_in(1 - o.get_slot(cur_vn)))
                                 .and_then(|v| fd.vbank().get(v))
-                                .is_some_and(|v| v.is_constant() && v.get_offset() < 0x1000);
+                                .is_some_and(|v| v.is_constant() && AddrSpace::address_to_byte(v.get_offset(), spc.get_word_size()) < 0x1000);
                             let ov = match out_vn {
                                 Some(v) if small_const => v,
                                 _ => continue,
@@ -5925,7 +6012,9 @@ impl Heritage {
                                 Some(v) => v,
                                 None => continue,
                             };
-                            descend_into!(ov, cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let state = (cur_offset, cur_traversals | stacknode_flags::multiequal);
+                            let (offset, traversals) = states.walk(Meeting::Phi(ov), state);
+                            descend_into!(ov, offset, traversals);
                         }
                         OpCode::CPUI_LOAD => {
                             // If ANY path had a traversal (non-constant ADD or MULTIEQUAL),
@@ -5971,7 +6060,8 @@ impl Heritage {
             if !states.repeat() {
                 break;
             }
-            for guard in self.load_guard.split_off(found.0) {
+            let stores = self.store_guard.split_off(new_stores);
+            for guard in self.load_guard.split_off(found.0).into_iter().chain(stores) {
                 fd.op_clear_spacebase_ptr(guard.op);
             }
             self.pointer_spills.truncate(found.1);
@@ -6438,6 +6528,11 @@ impl Heritage {
         );
         self.global_call_ranges.clear();
         self.spill_stores.clear();
+        self.frame_loads.clear();
+        self.frame_load_wait = None;
+        self.removed_frame_writes = Default::default();
+
+        self.merged_frame_stores.clear();
         self.spill_store_guards.clear();
         self.indexed_store_guards.clear();
         self.indexed_store_bounds.clear();
@@ -6465,6 +6560,7 @@ impl Heritage {
             self.splitmanage.split(fd);
         }
 
+        self.merged_frame_stores.begin_pass();
         let mut reprocess_stack_count = 0;
         let mut stack_space: Option<Rc<AddrSpace>> = None;
         let mut free_stores: Vec<crate::context::OpId> = Vec::new();
@@ -6615,6 +6711,7 @@ impl Heritage {
             self.reprocess_free_stores(fd, &spc, &mut free_stores);
         }
         super::kuna_spillstoreguard::prune(fd, &self.spill_store_guards);
+        self.merged_frame_stores.prune(fd);
         // The upstream ValueSet range refinement of new LOAD/STORE guards
         // (heritage.cc:2753-2754).
         self.analyze_new_load_guards(fd);
@@ -6633,6 +6730,7 @@ impl Heritage {
         if self.pass == 0 && !fd.get_arch().split_records.is_empty() {
             self.splitmanage.split_additional(fd);
         }
+        self.note_frame_loads(fd);
         self.pass += 1;
         Ok(())
     }
@@ -6690,7 +6788,8 @@ impl Heritage {
             return false;
         }
         let current = self.get_info(spc).deadcodedelay;
-        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+        let removed = &self.removed_frame_writes;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass, removed) else {
             return false;
         };
         fd.get_override_mut().insert_deadcode_delay(spc, delay);
@@ -6774,9 +6873,48 @@ impl Default for Heritage {
     }
 }
 
+/// (kuna) The tiles of the `width` bytes from `start` in `space`: the first
+/// tile is the `size` bytes from `start`, then each of `following` in turn
+/// while the tiles hold fewer than `width` bytes, each starting where the last
+/// one ends. With each tile, how many of its bytes lie in the `width` bytes.
+/// Offsets are taken in the space's own arithmetic, so a range that ends at a
+/// 64-bit stack's base (its last slot is at -8, 0xffff_ffff_ffff_fff8) does
+/// not pass `u64::MAX`. `None` when a range of `following` is `None` (not
+/// one the tiling may take), leaves a gap, or they run out short of `width`.
+fn tile_range(
+    space: &AddrSpace,
+    start: u64,
+    size: int4,
+    width: int4,
+    following: impl IntoIterator<Item = Option<(u64, int4)>>,
+) -> Option<Vec<(u64, int4, int4)>> {
+    let width = u64::try_from(width).ok()?;
+    let mut tiles = vec![(start, size)];
+    let mut held = u64::try_from(size).ok()?;
+    let mut rest = following.into_iter();
+    while held < width {
+        let (offset, size) = rest.next()??;
+        if offset != space.wrap_offset(start.wrapping_add(held)) {
+            return None;
+        }
+        tiles.push((offset, size));
+        held += u64::try_from(size).ok()?;
+    }
+    Some(
+        tiles
+            .into_iter()
+            .map(|(offset, size)| {
+                let inside = width - space.byte_distance(start, offset);
+                (offset, size, size.min(inside as int4))
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::funcdata::Funcdata;
     use crate::context::ArchContext;
     use kuna_base::space::{
@@ -6843,6 +6981,27 @@ mod tests {
         }
         g.calc_forward_dominator(root, &[blocks[0]]);
         blocks
+    }
+
+    /// (kuna) A tiling of a 64-bit stack slot that ends at the stack's base:
+    /// the slot at -8 (0xffff_ffff_ffff_fff8) is tiled by its halves, and the
+    /// second ends at 0 without passing `u64::MAX`, which the tiles' absolute
+    /// ends did in a debug build.
+    #[test]
+    fn a_stack_slot_ending_at_the_base_is_tiled() {
+        let stack = AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 0, 0);
+        let (slot, half) = (8u64.wrapping_neg(), 4u64.wrapping_neg());
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 4))]),
+            Some(vec![(slot, 4, 4), (half, 4, 4)])
+        );
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 8))]),
+            Some(vec![(slot, 4, 4), (half, 8, 4)])
+        );
+        assert_eq!(tile_range(&stack, slot, 4, 8, [Some((0, 4))]), None, "a gap");
+        assert_eq!(tile_range(&stack, slot, 4, 8, [None]), None, "a range it may not take");
+        assert_eq!(tile_range(&stack, slot, 4, 8, std::iter::empty()), None, "short of the slot");
     }
 
     #[test]
@@ -7377,6 +7536,20 @@ mod tests {
         assert!(g.is_guarded(&raddr(&fd, 0x80)));
         assert!(!g.is_guarded(&raddr(&fd, 0x3f)));
         assert!(!g.is_guarded(&raddr(&fd, 0x81)));
+    }
+
+    #[test]
+    fn a_guard_covers_every_byte_of_its_last_unit() {
+        let mut fd = build_fd();
+        let pc = raddr(&fd, 0x1000);
+        let op = fd.new_op(2, pc);
+        // Two adjacent units end at byte 1 or, in words of two bytes, at byte 3.
+        for (word, last, top) in [(1, 1, 0xffff), (2, 3, 0x1_ffff)] {
+            let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 2, word, 2, 0, 1, 1));
+            let g = LoadGuard::set(op, &stack, 0);
+            assert_eq!((g.last_byte(1), g.last_byte(0xffff)), (last, top));
+            assert_eq!(g.last_byte(0xffff), stack.get_highest());
+        }
     }
 
     // ---- Heritage construction + accessors --------------------------------

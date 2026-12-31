@@ -489,6 +489,23 @@ pub fn keeps_for_itself(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, siz
         && leaves_alone(data, fc, addr, size)
 }
 
+/// Does the INDIRECT `indop` carry a value to the RETURN `reader` past a call that
+/// [`keeps_for_itself`] its register? `mov $2,%eax; call get_pc_thunk; ret` returns 2.
+pub fn kept_for_return(data: &Funcdata, indop: OpId, reader: OpId) -> bool {
+    if data.obank().get(reader).is_none_or(|o| o.code() != OpCode::CPUI_RETURN) {
+        return false;
+    }
+    let Some((out, iop)) = data.obank().get(indop).and_then(|o| Some((o.get_out()?, o.get_in(1)?))) else {
+        return false;
+    };
+    let Some(iop) = data.vbank().get(iop).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP) else {
+        return false;
+    };
+    let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
+    data.vbank().get(out).is_some_and(|v| keeps_for_itself(data, fc, &v.get_addr(), v.get_size()))
+}
+
 /// Did the pre-pipeline scan find the call `reader` reading the argument
 /// register that holds `[addr, addr+size)` past the call `call` ([`seed`])?
 /// Every proof that a value crosses `call` for `reader` needs both bodies the

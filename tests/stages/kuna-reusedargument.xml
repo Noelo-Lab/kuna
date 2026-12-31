@@ -67,7 +67,11 @@ e81f000000488db2400100004889e7f3a54989c0e80b0000004881c4a0000000
 <stringmatch name="REUSED ARGUMENT #3: only the copy that is not read is printed as one" min="1" max="1">^  builtin_memcpy\(&amp;Stackffffffffffffff60,&amp;p\[1\],0xa0\);</stringmatch>
 <stringmatch name="REUSED ARGUMENT #4: beside the one with the unknown count, a loop" min="1" max="1">^  while \(v[0-9]+\) \{$</stringmatch>
 <stringmatch name="REUSED ARGUMENT #5: and neither call is given a structure" min="0" max="0">count\(r\)|count\(\*|count\(\(record\)</stringmatch>
-<stringmatch name="REUSED ARGUMENT #6: a copy that walks down is not read" min="1" max="1">^  return leaf\(v3\);</stringmatch>
+<stringmatch name="REUSED ARGUMENT #6: a copy that walks down is not read" min="1" max="1">^  return leaf\(v4\);</stringmatch>
 <stringmatch name="REUSED ARGUMENT #7: each call that a loop writes for has a warning" min="3" max="3">A loop may write a structure argument of this call</stringmatch>
 <stringmatch name="REUSED ARGUMENT #8: a callee that calls on keeps the count as well" min="1" max="1">^  return nested\(r\) \+ v1;$</stringmatch>
+<stringmatch name="REUSED ARGUMENT #8: its pointer is a variable, not the stack pointer" min="0" max="0">Register00000020 = </stringmatch>
+<stringmatch name="REUSED ARGUMENT #9: the copy walks its own pointer down" min="1" max="1">^  v3 = \(int8 \*\)Register00000020;$
+^  while \(v3 = &amp;v3\[-1\], v1\) \{$
+^    \*v3 = \*v2;$</stringmatch>
 </decompilertest>

@@ -550,3 +550,33 @@ fn a_no_use_cut_by_a_marked_multiequal_is_not_reused_higher_up_once_it_is_unmark
         assert_eq!(memo.0, walk.0, "level {maxlevel}");
     }
 }
+
+fn forced_merges(depth: usize, width: usize, forced: bool) -> (bool, u64) {
+    let mut ir = Ir::new();
+    let mut value = ir.leaf(0x20_000, 4, false);
+    for i in 0..depth {
+        let phi = ir.op(OpCode::CPUI_MULTIEQUAL, width as int4);
+        ir.set(phi, &vec![value; width]);
+        value = ir.out(phi, 0x10_000 + i as u64 * 4, 4);
+    }
+    let target = ir.fd.new_code_ref(&ram(&ir.fd, 0x4000));
+    let ret = ir.op(OpCode::CPUI_RETURN, 2);
+    ir.set(ret, &[target, value]);
+    ir.fd.kuna_set_forced_scoring(forced);
+    let (used, _, steps) = ir.score(false, 5, value, ret);
+    (used, steps)
+}
+
+#[test]
+fn only_a_caller_read_extends_the_merge_walk_and_it_still_stops() {
+    assert!(!forced_merges(5, 2, false).0);
+    assert!(forced_merges(5, 2, true).0);
+    assert!(!forced_merges(40, 2, true).0);
+}
+
+#[test]
+fn wide_merges_at_the_forced_walk_limit_still_share_answers() {
+    let (used, steps) = forced_merges(40, 64, true);
+    assert!(!used);
+    assert!(steps <= 40, "{steps} steps");
+}

@@ -150,6 +150,11 @@ pub fn check_input_trial_use(
                 v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
         };
+        let reloaded = {
+            let fc = data.get_call_specs(idx);
+            let t = fc.active_input().get_trial(i);
+            crate::p4_calls::kuna_restoredreturn::reloaded_argument(data, fc, vn, t.get_address(), t.get_size())
+        };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
 
         let (trial_start, trial_end) = {
@@ -353,6 +358,14 @@ pub fn check_input_trial_use(
             crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if !matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Value) {
+            // (kuna) A register that a context restore gives back is no argument setup.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Untaken) {
+                trial.mark_no_use();
+            } else {
+                trial.mark_inactive();
+            }
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();
@@ -530,6 +543,8 @@ pub fn build_input_from_trials(
     // sibling the additive rule above could read really passed one at that
     // storage.  Inert with the option off.  See [`crate::p4_calls::kuna_argclobber`].
     crate::p4_calls::kuna_argclobber::drop_clobber_tail_arg(fc, data);
+    crate::p4_calls::kuna_leftover::drop_leftover_arguments(fc, data);
+    crate::p4_calls::kuna_leftover::drop_unformatted_arguments(fc, data);
 
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();

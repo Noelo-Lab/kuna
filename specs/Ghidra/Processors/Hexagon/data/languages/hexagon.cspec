@@ -131,6 +131,19 @@
   
     <!-- Injections for various compiler helper functions -->
 
+	<!-- Which system serves trap0(#1), and what it changes, is unknown: an indirect call.
+	     Option syscallregs leaves this out where the system returns in R0. -->
+	<callotherfixup targetop="trap0">
+	  <pcode>
+	    <input name="cause"/>
+	    <body><![CDATA[
+	    		dest:4 = getTrap0Vector();
+			S6[0,8] = cause;
+			call [dest];
+	    ]]></body>
+	  </pcode>
+	</callotherfixup>
+
 	<callfixup name="prolog_save_regs">
 	  <pcode><body>
 	    <![CDATA[
