@@ -1025,7 +1025,7 @@ pub mod param_trial_flags {
     pub const COPIED_CONST: uint4 = 0x20000;
     /// (kuna) One half of a value the call took whole, split because the callee
     /// states the two registers apart.
-    pub const VALUE_HALF: uint4 = 0x40000;
+    pub const VALUE_HALF: uint4 = 0x80000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return

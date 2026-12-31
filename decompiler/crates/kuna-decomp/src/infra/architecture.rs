@@ -4249,6 +4249,11 @@ impl Architecture {
         // split XMM/ZMM vector lanes.
         ctx.lanerecords = self.lanerecords.clone();
         ctx.split_records = self.split_records.clone();
+        if !self.split_records.is_empty() {
+            let mut names = Vec::new();
+            self.translate.get_user_op_names(&mut names);
+            ctx.lane_userops = (0..).zip(&names).filter(|(_, n)| n.starts_with('v')).map(|(i, _)| i).collect();
+        }
         // Share the engine's OpBehavior emulation table with `glb` (the C++
         // `Architecture` owns the `TypeOp`s, so `glb->inst[opc]->getBehavior()`
         // reaches them directly).  The `Rc<dyn OpBehavior>` entries are cheap

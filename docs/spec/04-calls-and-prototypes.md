@@ -9362,6 +9362,10 @@ statement, so it works in a callee-first `decompile-all`, and in a drive of one
 function only for a callee it decompiles first
 (`crates/kuna-cli/tests/passthrough_overstated.rs`).
 
+A pair entry over registers the list already has, TriCore E4 after D4 and D5, is
+no further register for any of these rules (`general_arg_entries`). Counted as
+one, it passed the value of D4 twice (`tests/stages/kuna-pass-last.xml`).
+
 **Making the register visible.** At the end of `ActionFuncLink`, before the
 first heritage, a register no Varnode of the function touches gets a trial and a
 read on the CALL — the same thing the locked-prototype branch of `funcLinkInput`
@@ -12442,8 +12446,8 @@ These rules apply to the pairs that the compiler specification splits
   callee may state its parameters while the call is being scored, so the
   comparison is repeated once the scoring is done.
 
-A processor-specific operation may also work on two separate lanes. A function
-that hands its two arguments to one has one 64-bit parameter.
+An operation on the lanes of a pair (Hexagon `vabsw`) is no evidence of one value:
+the integer division helper hands it both of its arguments.
 `tests/stages/kuna-pair-halves.xml` covers TriCore.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)

@@ -3394,6 +3394,7 @@
     "data:PARTTABLELABELS #1: both jumps are switches",
     "data:PARTTABLELABELS #2: the last label is a case",
     "data:PARTTABLELABELS #3: no jump is a call",
+    "data:PASSLAST #1: every argument in front of the last one is passed",
     "data:PDB-SIDECAR #1: with the pass off the function keeps the engine placeholder",
     "data:PDB-SIDECAR #2: the shipped default names it from the sidecar .pdb",
     "data:PDB-SIDECAR #3: the PE entry is renamed too",
