@@ -257,6 +257,8 @@ loops, corrected results of scalar instructions, and instructions that were
 missing, and corrected
 memory forms, predicates, operands of named operations and vectors loaded
 in a packet. The pinned C++ compiler
+loops, corrected results of scalar instructions, traps, and instructions that were
+missing. The pinned C++ compiler
 reproduces the previous digest on the previous sources and matches the Rust
 compiler on the updated ones.
 

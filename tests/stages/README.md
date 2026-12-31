@@ -46,6 +46,9 @@ assignment per field (`p->a = p->a; p->b = p->b;`) instead of failing the
 function. The pointer is a parameter plus an offset, an indexed record, a loaded
 global or a nested record; loads and stores that share only part of the pointer
 print as before.
+`kuna-syscallregs-hexagon.xml` checks option `syscallregs` on clang -O2 Hexagon code:
+`trap0(#1)` prints the system call number and arguments and returns the kernel's
+result. Without the option, and for `trap0(#9)` always, a trap stays an unknown call.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2

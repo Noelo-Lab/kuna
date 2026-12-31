@@ -2473,11 +2473,11 @@ controls compare prior output across default, aggressive, `on`, `abi` and `off`
 and compile the enabled output with GCC and Clang; an ordinary SysV metadata
 store remains preserved.
 
-**(kuna) The system call of ARM, AArch64, RISC-V, MIPS and PowerPC —
+**(kuna) The system call of ARM, AArch64, RISC-V, MIPS, PowerPC and Hexagon —
 `option syscallregs`, default `auto`,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_syscallregs.rs
 (ActionSyscallRegs)`.** `svc` (ARM and AArch64), `ecall` (RISC-V), `syscall`
-(MIPS) and `sc` (PowerPC) lift to a `CALLOTHER` with no register inputs and no
+(MIPS), `sc` (PowerPC) and `trap0` (Hexagon) lift to a `CALLOTHER` with no register inputs and no
 output, so the same two halves of damage follow as for x86-64. The Linux and BSD
 kernels these instructions trap into return a result in a register (`r0`, `x0`,
 `a0`, `v0`, `r3`), and kuna, told that nothing changes, hands later readers the
@@ -2506,14 +2506,17 @@ front-end, which does not load the file itself, never sets it either.
 
 The pass runs right after `ActionX64Syscall` for the same reasons. The language
 id's processor field picks the family, and the family's user-op
-(`software_interrupt`, `CallSupervisor`, `ecall`, or `syscall` on MIPS and
+(`software_interrupt`, `CallSupervisor`, `ecall`, `trap0`, or `syscall` on MIPS and
 PowerPC) is resolved to its index at seam time, leaving out one a compiler spec
 has specialized with a `<callotherfixup>`. A matching `CALLOTHER` (the index, at
-most the instruction's immediate, no output) is rewritten in place. It writes the
+most the instruction's immediate, no output) is rewritten in place. On
+Hexagon only `trap0(#1)` has the user-op. The compiler spec expands it into the unknown call
+that every other trap is, and `is_injected_userop` leaves that out where this pass acts.
+It writes the
 result register. After its existing inputs it reads the number register (`r7`
-on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC) and then
+on ARM, `x8` on AArch64, `a7` on RISC-V, `v0` on MIPS, `r0` on PowerPC, `R6` on Hexagon) and then
 the argument registers in order (`r0`–`r6`, `x0`–`x7`, `a0`–`a6`, `a0`–`a3`
-plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`), each only while the function
+plus `t0, t1` for the 64-bit MIPS ABIs, `r3`–`r8`, `R0`–`R5`), each only while the function
 writes it on every path to the instruction with no call between the write and
 the instruction. The first argument register that fails ends the list, and a
 number register that fails empties it. A printed argument is therefore always in
