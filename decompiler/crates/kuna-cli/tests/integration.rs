@@ -55,6 +55,9 @@ mod ambiguous_selector_cli;
 #[path = "declared_bytes_cli.rs"]
 mod declared_bytes_cli;
 
+#[path = "lost_carry_cli.rs"]
+mod lost_carry_cli;
+
 #[path = "argument_errors_cli.rs"]
 mod argument_errors_cli;
 
@@ -132,6 +135,9 @@ mod arm_variadic_returns;
 
 #[path = "cut_division_cli.rs"]
 mod cut_division_cli;
+
+#[path = "reciprocal_carry_cli.rs"]
+mod reciprocal_carry_cli;
 
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
@@ -212,6 +218,9 @@ mod stringcalls_round_trip;
 mod exitjoin_round_trip;
 #[path = "exitthread_round_trip.rs"]
 mod exitthread_round_trip;
+#[path = "sign_of_product_cli.rs"]
+mod sign_of_product_cli;
+
 #[path = "retbranch_round_trip.rs"]
 mod retbranch_round_trip;
 
@@ -896,6 +905,9 @@ mod x87_custom_storage;
 
 #[path = "dwarf_complex_values.rs"]
 mod dwarf_complex_values;
+#[path = "default_value_cli.rs"]
+mod default_value_cli;
+
 #[path = "project_direct_globals.rs"]
 mod project_direct_globals;
 
