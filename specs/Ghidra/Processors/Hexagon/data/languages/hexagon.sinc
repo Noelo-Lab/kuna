@@ -16328,64 +16328,96 @@ define pcodeop vrmpyhAdd;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  0  0  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  0  d  d  d  d  d  
 
-:vrmpyweh Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x42 & op13=0 & op0507=4 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpyweh Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x42 & op13=0 & op0507=4 & Rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[32,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[0,16]);
+	Rdd5 = high + low;
+	build EndPacket;
+}
 
 # (v4,14) vrmpyweh  --  "Rdd32 = vrmpyweh ( Rss32 , Rtt32 ) :<<1"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  0  0  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  0  d  d  d  d  d  
 
-:vrmpyweh":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x46 & op13=0 & op0507=4 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpyweh":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x46 & op13=0 & op0507=4 & Rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[32,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[0,16]);
+	Rdd5 = ((high + low) << 1);
+	build EndPacket;
+}
 
 # (v4,14) vrmpyweh  --  "Rxx32 += vrmpyweh ( Rss32 , Rtt32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  1  0  0  0  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  0  x  x  x  x  x  
 
-:vrmpyweh+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x51 & op13=0 & op0507=6 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpyweh+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x51 & op13=0 & op0507=6 & Rdd5 & rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[32,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[0,16]);
+	Rdd5 = rdd5 + high + low;
+	build EndPacket;
+}
 
 # (v4,14) vrmpyweh  --  "Rxx32 += vrmpyweh ( Rss32 , Rtt32 ) :<<1"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  1  0  1  0  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  0  x  x  x  x  x  
 
-:vrmpyweh+=":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x55 & op13=0 & op0507=6 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpyweh+=":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x55 & op13=0 & op0507=6 & Rdd5 & rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[32,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[0,16]);
+	Rdd5 = rdd5 + ((high + low) << 1);
+	build EndPacket;
+}
 
 # (v4,14) vrmpywoh  --  "Rdd32 = vrmpywoh ( Rss32 , Rtt32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  0  0  0  0  1  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  0  d  d  d  d  d  
 
-:vrmpywoh Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x41 & op13=0 & op0507=2 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpywoh Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x41 & op13=0 & op0507=2 & Rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[48,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[16,16]);
+	Rdd5 = high + low;
+	build EndPacket;
+}
 
 # (v4,14) vrmpywoh  --  "Rdd32 = vrmpywoh ( Rss32 , Rtt32 ) :<<1"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  0  0  1  0  1  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  0  d  d  d  d  d  
 
-:vrmpywoh":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x45 & op13=0 & op0507=2 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpywoh":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x45 & op13=0 & op0507=2 & Rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[48,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[16,16]);
+	Rdd5 = ((high + low) << 1);
+	build EndPacket;
+}
 
 # (v4,14) vrmpywoh  --  "Rxx32 += vrmpywoh ( Rss32 , Rtt32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  1  0  0  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  0  x  x  x  x  x  
 
-:vrmpywoh+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x53 & op13=0 & op0507=6 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpywoh+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x53 & op13=0 & op0507=6 & Rdd5 & rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[48,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[16,16]);
+	Rdd5 = rdd5 + high + low;
+	build EndPacket;
+}
 
 # (v4,14) vrmpywoh  --  "Rxx32 += vrmpywoh ( Rss32 , Rtt32 ) :<<1"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  1  0  1  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  0  x  x  x  x  x  
 
-:vrmpywoh+=":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x57 & op13=0 & op0507=6 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vrmpywoh+=":<<1" Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x57 & op13=0 & op0507=6 & Rdd5 & rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	high:8 = sext(rss5[32,32]) * sext(rtt5[48,16]);
+	low:8 = sext(rss5[0,32]) * sext(rtt5[16,16]);
+	Rdd5 = rdd5 + ((high + low) << 1);
+	build EndPacket;
+}
 
 # (v2,8) vrndwh  --  "Rd32 = vrndwh ( Rss32 )"
 #  _________________________________________________________________________________________________
