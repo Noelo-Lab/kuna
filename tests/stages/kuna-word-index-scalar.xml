@@ -11,6 +11,9 @@
 <bytechunk space="ram" offset="0x1050" readonly="true">02be65a70089020c000202be65ad00b000af</bytechunk>
 <!-- The same selection between the entries of helper and helper2. -->
 <bytechunk space="ram" offset="0x1070" readonly="true">02be10400089020c000202be104800b000af</bytechunk>
+<!-- ADDR R1,R0; CMPI #0x300,R0; BNC +2; MVII #0x2ff,R0; JR R5. -->
+<bytechunk space="ram" offset="0x1090" readonly="true">00c8037803000209000202b802ff00af</bytechunk>
+<symbol space="ram" offset="0x1090" name="limit"/>
 <symbol space="ram" offset="0x1000" name="scalar_index"/>
 <symbol space="ram" offset="0x1010" name="cell_pointer"/>
 <symbol space="ram" offset="0x1020" name="load_cell"/>
@@ -49,6 +52,12 @@
   <com>lo fu selected_entry</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map param limit::0 %R0 uint2 *p</com>
+  <com>map param limit::1 %R1 uint2 count</com>
+  <com>map return limit::%R0 uint2</com>
+  <com>lo fu limit</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="WORD-INDEX #1: a returned word index stays numeric" min="1" max="1">^  return 0x65a7;$</stringmatch>
@@ -58,4 +67,5 @@
 <stringmatch name="WORD-INDEX #5: a branch-selected stack register value stays numeric" min="1" max="1">0x65ad</stringmatch>
 <stringmatch name="WORD-INDEX #6: only the address-valued output names a cell address" min="1" max="1">&amp;(cell|other)\b</stringmatch>
 <stringmatch name="WORD-INDEX #7: a function entry selected through the stack register keeps its name" min="1" max="1">\? helper2 : helper;$</stringmatch>
+<stringmatch name="WORD-INDEX #8: an absolute limit compares machine addresses" min="1" max="1">if \(0x300 &lt;= \(int2\)p \+ count\)</stringmatch>
 </decompilertest>
