@@ -12918,12 +12918,51 @@ not seen, and neither is a store to the save slot through anything but r1 plus
 its offset while r2 is at the base. In practice the refused bodies are
 hand-written: the `setjmp`, `longjmp` and start-up code of the C library and the
 loader. An update-form access (`lwzu`) is one reference, not also the address it
-leaves. Only the access is filed: a load of a TOC word is a read of the word,
-and nothing is said of what the loaded pointer points at. The walk that orders a
+leaves. A load of a TOC word files a read of the word itself. The walk that orders a
 whole-program decompilation does not run the rule, so decompiled text and its
 call graph are what they were without it. A function reached only through an
 ELFv1 descriptor whose words the file leaves to its relocations (an LLD-linked
 ELFv1 library) is not found by name, as before.
+
+(kuna) **PowerPC64 TOC switches** (reference queries only,
+`decompiler/crates/kuna-analysis/src/listing/kuna_ppc64switch.rs`).
+A checked switch can use the loaded pointer to reach code. GCC loads the
+table address with `ld` from a read-only or RELRO-protected word in `.got`
+or `.toc`, or forms it with `addis` and `addi` from r2. A slot must be
+protected even on a 64 KiB page system if the load segments permit
+that layout. The reader applies an explicit relative relocation to the
+word and declines ambiguous, packed or unresolved writes. A shared
+object needs that relocation even when the raw slot looks like a valid
+address. The load still files just the read of the slot. The table
+itself must lie in a read-only segment. A loader write to any executable
+segment can affect the code that establishes r2. Such a write, a write
+to the table, incomplete relocation coverage or a symbol-sized copy
+relocation prevents recovery.
+
+The walk follows an unsigned immediate comparison and `bgt` on the same
+condition field. The selector scales by four, retaining all in-range
+values. A doubleword comparison, or a word comparison with a scale
+that discards the high half, suffices. With `switchextent` on (the
+default), the walk also accepts GCC's inline table immediately after
+`bctr` when the word comparison checks an incoming argument at function
+entry, optionally after the ELFv2 TOC setup. This assumes the ABI's
+extension of an unsigned int argument. The function entry must be in
+the original inventory. A query address alone cannot establish it.
+A local-entry call is allowed. A jump back to either entry or a
+fall-through from preceding code invalidates the assumption. Use
+`--option switchextent off` for code that may pass a wider value.
+
+The signed word loaded by `lwax` is added to the same table base and
+passed through `mtctr` to `bctr`. Each target read up to `jumptablemax` must be aligned
+code in the dispatch's section, outside the table. The usual call-table
+vote applies. Cases extend the same walk, so their references become
+visible to queries by instruction, function and import name.
+
+A later edge may bypass the guard or invalidate the TOC reference. Before
+publishing any rows, the walk checks the whole run for joins and the exact
+base reference against the final TOC results. If either fails it repeats
+the walk without the rejected sites. A second failure disables this
+recovery for the image, bounding the number of walks.
 
 (kuna) **PPC32 GOT pointers** (PPC32 only, always on,
 `decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).

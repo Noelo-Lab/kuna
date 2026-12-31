@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
+ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
+and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
+
 `kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
 that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
 branches reach the same addresses as in the GNU-linked image. The assembly
