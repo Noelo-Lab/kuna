@@ -460,6 +460,10 @@ and writes the updated quotient and remainder to the low and high halves of
 `E[c]`. Each of its eight steps compares the shifted remainder with the
 divisor as unsigned values. The sign bit of a wrapped 32-bit difference
 does not tell whether the subtraction would borrow.
+`DVADJ` corrects a signed sequence as the manual writes it: it adds one to the
+quotient when the operand signs differ and the remainder is not `-divisor`, or
+when a negative remainder equals the divisor, and clears a negative remainder of
+the divisor's size. Any other remainder is kept, whatever its size.
 
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
