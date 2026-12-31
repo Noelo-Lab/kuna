@@ -709,6 +709,10 @@ struct ProbeEmit {
     calls: Vec<Address>,
     returning_calls: Vec<Address>,
     internal_branch: bool,
+    /// How many ops the instruction has emitted, and the furthest op a branch inside it
+    /// jumps to: what lies before that op may be skipped.
+    ops: u64,
+    skipped_to: u64,
     unresolved: bool,
     /// The `swi` user-op id, when a Windows `int 0x29` is known to end the path
     /// (the gate the flow builder already applies).
@@ -863,6 +867,9 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
         vars: &[kuna_num::pcoderaw::VarnodeData],
     ) {
         self.note_register_address(opc, outvar, vars);
+
+        let index = self.ops;
+        self.ops += 1;
         if let Some(o) = outvar {
             if let Some(sp) = &o.space {
                 if sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR {
@@ -942,7 +949,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
             }
             OpCode::CPUI_BRANCHIND => self.unresolved = true,
             OpCode::CPUI_RETURN => {
-                self.ends_flow = true;
+                self.ends_flow |= index >= self.skipped_to;
                 if let Some(v) = vars.first() { self.return_inputs.push(v.clone()); }
                 if let Some(v) = vars.first() {
                     if let Some(sp) = v.space.as_ref().filter(|sp| sp.get_type() == spacetype::IPTR_PROCESSOR) {
@@ -968,14 +975,17 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                     // The walk reads every op of the instruction regardless, so
                     // ignoring it over-approximates the writes -- the safe
                     // direction -- and must NOT end the machine-level flow.
+                    // A jump or return that such a branch skips leaves the next
+                    // instruction reachable.
                     Some(sp) if sp.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT => {
                         self.entries.push(self.ordinal + vars[0].offset as i32 as i64);
                         self.internal_branch = true;
+                        self.skipped_to = self.skipped_to.max(internal_target(index, &vars[0]));
                     }
                     Some(sp) => {
                         self.targets.push(Address::new(Rc::clone(sp), vars[0].offset));
                         if opc == OpCode::CPUI_BRANCH {
-                            self.ends_flow = true;
+                            self.ends_flow |= index >= self.skipped_to;
                         }
                     }
                     None => self.unresolved = true,
@@ -984,6 +994,14 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
             _ => {}
         }
     }
+}
+
+/// The op that a branch inside one instruction jumps to, `index` being the branch and
+/// `destination` its relative operand. A jump or return before that op may be skipped, so it
+/// does not end the path.
+pub(crate) fn internal_target(index: u64, destination: &kuna_num::pcoderaw::VarnodeData) -> u64 {
+    let distance = kuna_base::address::sign_extend(destination.offset as i64, destination.size as int4 * 8 - 1);
+    index.saturating_add_signed(distance)
 }
 
 /// Decode a callee body and report the processor-space writes it is *proven* to

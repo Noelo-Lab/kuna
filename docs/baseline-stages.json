@@ -4782,6 +4782,8 @@
     "data:Select CSE run #2: the parameter keeps the width the code reads",
     "data:Signed borrow: distinct operands",
     "data:Signed borrow: subtracting the same value",
+    "data:Skipped exit #1",
+    "data:Skipped exit #2",
     "data:Split parameter #1",
     "data:Split parameter #2",
     "data:Split parameter #3",
