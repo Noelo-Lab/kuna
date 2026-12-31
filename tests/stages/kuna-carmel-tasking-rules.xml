@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- rep(2) block { .. rep(3) block { a0l += 10; .. } .. }. The caller can be in a loop itself. -->
+<bytechunk space="CODE" offset="0x0">
+90022a 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 38032a 00ec2b 0a008f 212191 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- return {5}, with (ext)0x46 = 0x1234 in the third slot and *r0 = a0l in the last:
+     both writes are still on their way when the caller goes on. -->
+<bytechunk space="CODE" offset="0x78">
+0ad82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 341280 1801cc
+00ec2b 00ec2b 005031 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="nested"/>
+<symbol space="CODE" offset="0x78" name="ports"/>
+</binaryimage>
+<script>
+  <com>option carmelc tasking</com>
+  <com>load function nested</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ports</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel tasking rules: two loops are two loops" min="2" max="2">\} while \(</stringmatch>
+<stringmatch name="Carmel tasking rules: a loop keeps its level and registers to itself" min="0" max="0">pstatus|\bls[ae]\d?\b|\blc\d?\b</stringmatch>
+<stringmatch name="Carmel tasking rules: a port write lands before the return" min="1" max="1">ext_write\(</stringmatch>
+<stringmatch name="Carmel tasking rules: so does the store" min="1" max="1">\*a0 = </stringmatch>
+<stringmatch name="Carmel tasking rules: nothing is passed on" min="0" max="0">pending|next_</stringmatch>
+</decompilertest>

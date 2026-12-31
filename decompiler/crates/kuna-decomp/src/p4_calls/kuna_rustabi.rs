@@ -731,6 +731,8 @@ struct ProbeEmit {
     loaded: Vec<(i64, int4, Option<(u64, int4)>)>,
     /// User ops that write nothing if they return.
     inert: Vec<u32>,
+    /// Computed calls keep the watched ranges.
+    balanced: bool,
     /// The `intloc` temp a matched `swi(0x29)` wrote, as `(offset, size)`.
     fastfail_intloc: Option<(u64, int4)>,
 }
@@ -993,7 +995,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                         .unwrap_or(false);
                 if is_fastfail {
                     self.ends_flow = true;
-                } else {
+                } else if !self.balanced {
                     self.unresolved = true;
                 }
             }
@@ -1104,16 +1106,18 @@ fn probe_long_body<T: kuna_sleigh::translate::Translate + ?Sized>(
 /// The walk of [`probe_body_through_calls`] stops at the first access. The caller
 /// has to ask the same of the calls. A summary of writes alone cannot answer: a
 /// callee that only reads a register still needs the word its caller put there.
-/// `inert` names the user ops that change nothing if they return.
+/// `inert` names the user ops that change nothing if they return. With `balanced`
+/// a computed call is one of those: the caller answers for its target.
 pub(crate) fn probe_leaves_alone<T: kuna_sleigh::translate::Translate + ?Sized>(
     tr: &T,
     entry: &Address,
     userops: ProbeUserOps,
     inert: &[u32],
+    balanced: bool,
     ranges: &[(int4, u64, int4)],
     budget: u32,
 ) -> Option<Vec<Address>> {
-    let (body, calls) = walk_body(tr, entry, userops, |_| false, &[], true, Some(Watch { ranges, inert, budget }));
+    let (body, calls) = walk_body(tr, entry, userops, |_| false, &[], true, Some(Watch { ranges, inert, balanced, budget }));
     body.complete.then_some(calls)
 }
 
@@ -1121,6 +1125,7 @@ pub(crate) fn probe_leaves_alone<T: kuna_sleigh::translate::Translate + ?Sized>(
 struct Watch<'a> {
     ranges: &'a [(int4, u64, int4)],
     inert: &'a [u32],
+    balanced: bool,
     budget: u32,
 }
 
@@ -1213,6 +1218,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
             mode_switch: userops.mode_switch,
             reads: watch.map(|_| Vec::new()),
             inert: watch.map_or_else(|| userops.inert.into_iter().flatten().collect(), |w| w.inert.to_vec()),
+            balanced: watch.is_some_and(|w| w.balanced),
             ..ProbeEmit::default()
         };
         let len = match tr.one_instruction(&mut emit, &at) {

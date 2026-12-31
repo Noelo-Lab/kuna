@@ -13,6 +13,10 @@ use std::rc::Rc;
 pub(crate) mod kuna_reclaimedargs;
 #[path = "kuna_keptregisters.rs"]
 pub(crate) mod kuna_keptregisters;
+#[path = "kuna_carmelblocks.rs"]
+mod kuna_carmelblocks;
+#[path = "kuna_carmelqueues.rs"]
+pub(crate) mod kuna_carmelqueues;
 
 struct Field {
     private: Address,
@@ -40,7 +44,9 @@ impl Field {
 // A tagged OF write carries its own value. The consumer sees its word
 // when the tag reaches D1. Carry the effective modes separately: they
 // may outlive the last queued update.
-const OF: usize = 21;
+/// The store and limiter mode. It has no private copy, so nothing is passed on.
+const ECFG: usize = 21;
+const OF: usize = 22;
 const GROUP_COUNT: usize = OF + 1;
 type Groups = [Group; GROUP_COUNT];
 
@@ -101,6 +107,7 @@ fn groups(arch: &Architecture) -> Option<Groups> {
         Group::history(arch, "countAge", &["priorCount"])?,
         Group::history(arch, "startAge", &[])?,
         Group::history(arch, "onePass", &["previousStart"])?,
+        scalar("ecfg", "ecfg")?,
         Group::history(arch, "ofValid", &[
             "ofA0l", "ofA0h", "ofA1l", "ofA1h", "ofA2l", "ofA2h",
             "ofA3l", "ofA3h", "ofA4l", "ofA4h", "ofA5l", "ofA5h", "ofMinmax",
@@ -207,7 +214,8 @@ pub(crate) fn install(arch: &mut Architecture) -> KunaResult<()> {
     let Some(groups) = groups(arch) else { return Ok(()) };
     let Some(control) = CONTROL.iter().map(|name| Field::unsigned(arch, name, name)).collect::<Option<Vec<_>>>()
     else { return Ok(()) };
-    for field in groups.into_iter().flat_map(|g| std::iter::once(g.count).chain(g.payload)).chain(control) {
+    let queued = groups.into_iter().enumerate().filter(|&(i, _)| i != ECFG).map(|(_, group)| group);
+    for field in queued.flat_map(|g| std::iter::once(g.count).chain(g.payload)).chain(control) {
         let name = arch.translate().get_register_name(
             field.shared.get_space().unwrap(), field.shared.get_offset(), field.size,
         );
@@ -300,7 +308,26 @@ struct Plan {
     /// The registers each reachable load or store through an address names,
     /// None for all of them. Missing when nothing was proven.
     indexed: Option<BTreeMap<OpId, Option<Loc>>>,
+    /// The counts of the two store queues where a block starts and ends.
+    stores: BTreeMap<BlockId, [[Option<u64>; 2]; 2]>,
+    /// Each input that names a mode register, by [`MODE_REGISTERS`], and its value if every
+    /// path agrees. Only with a contract.
+    modes: ModeReads,
 }
+
+impl Plan {
+    fn nothing() -> Self {
+        Self {
+            initial: [None; GROUP_COUNT], cuts: Vec::new(), escapes: Vec::new(), indexed: Some(BTreeMap::new()),
+            stores: BTreeMap::new(), modes: BTreeMap::new(),
+        }
+    }
+}
+
+type ModeReads = BTreeMap<(OpId, i32), (usize, Option<u64>)>;
+
+/// The registers with a value that a function can expect from its caller.
+const MODE_REGISTERS: [usize; 2] = [ECFG, 8];
 
 // When the full proof stops, a clear can still prove a count empty,
 // through copies and shifts of an age. Only a constant branch condition
@@ -309,13 +336,20 @@ struct Plan {
 // bits for the groups before OF and one bit per operand half above them.
 // Each block gains each bit at most once, even around a loop.
 fn conservative(
-    data: &Funcdata, groups: &Groups, operands: &Operands, calls: Option<&BTreeMap<OpId, Leaf>>,
+    data: &Funcdata, groups: &Groups, operands: &Operands, calls: Option<&BTreeMap<OpId, Leaf>>, given: Option<&Counts>,
 ) -> Plan {
-    let initial = if calls.is_some() {
+    let mut initial = if calls.is_some() {
         let prefix = Prefix::at_entry(data, |_| false);
         groups.each_ref().map(|g| g.count(&prefix.known))
     } else { [None; GROUP_COUNT] };
-    fallback(data, groups.each_ref().map(Group::count_location), operands, initial, calls)
+    // Without a contract the operand words count as unknown here.
+    let mut empty = initial;
+    empty[OF] = None;
+    if let Some(given) = given {
+        for (count, given) in initial.iter_mut().zip(given) { *count = count.or(*given); }
+        empty = initial;
+    }
+    Plan { initial, ..fallback(data, groups.each_ref().map(Group::count_location), operands, empty, calls) }
 }
 
 fn fallback(
@@ -324,7 +358,7 @@ fn fallback(
 ) -> Plan {
     const LANES: u64 = ALL_LANES << OF;
     const ALL: u64 = LANES | ((1 << OF) - 1);
-    enum Effect { Write(u64), Copy(u64, u64), Escape(usize, u64) }
+    enum Effect { Write(u64), Copy(u64, u64), Escape(usize, u64, u64) }
     let mut prefix = Prefix {
         data, known: Vec::new(), previous: None, mode_switch: |_| false, loads: Vec::new(), registers: Some(heads[0].0),
     };
@@ -388,8 +422,10 @@ fn fallback(
                 OpCode::CPUI_RETURN => false,
                 _ => continue,
             };
-            let quiet = calls.and_then(|calls| calls.get(&id)).map_or(0, |leaf| leaf.quiet);
-            effects.push(Effect::Escape(escapes.len(), u64::from(quiet)));
+            let leaf = calls.and_then(|calls| calls.get(&id)).copied().unwrap_or_default();
+            let lanes = if leaf.empty & (1 << OF) != 0 { LANES } else { 0 };
+            let empty = u64::from(leaf.empty) & ((1 << OF) - 1) | lanes;
+            effects.push(Effect::Escape(escapes.len(), u64::from(leaf.quiet), empty));
             live.push(0u64);
             escapes.push(Escape {
                 id, call, count: [None; GROUP_COUNT], shared: [None; GROUP_COUNT], changed: u32::MAX, of_writes: 0,
@@ -403,6 +439,7 @@ fn fallback(
         for (i, count) in initial[..OF].iter().enumerate() {
             if *count == Some(0) { start &= !(1 << i); }
         }
+        if initial[OF] == Some(0) { start &= !LANES; }
         queue.push_back((data.bblocks_get_block(0), start));
     }
     while let Some((bb, mut bits)) = queue.pop_front() {
@@ -417,7 +454,7 @@ fn fallback(
                 Effect::Write(mask) => bits |= mask,
                 Effect::Copy(to, from) => bits = if bits & from == 0 { bits & !to } else { bits | to },
                 // An empty age that the leaf only shifts is still empty.
-                Effect::Escape(i, quiet) => { live[i] |= bits; bits = ALL & !(quiet & !bits); }
+                Effect::Escape(i, quiet, empty) => { live[i] |= bits; bits = ALL & !(quiet & !bits) & !empty; }
             }
         }
         let block = data.bblocks_ref().block(bb);
@@ -431,12 +468,12 @@ fn fallback(
             if bits & (if i == OF { LANES } else { 1 << i }) == 0 { *count = Some(0); }
         }
     }
-    Plan { initial, cuts: Vec::new(), escapes, indexed: None }
+    Plan { initial, cuts: Vec::new(), escapes, indexed: None, stores: BTreeMap::new(), modes: BTreeMap::new() }
 }
 
 // These operations stop the default emulator. Keep them in the IR and
 // continue the proof: none changes a tracked field if it returns.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Stops([Option<u64>; 4]);
 
 /// The ids of these operations.
@@ -462,6 +499,7 @@ impl Stops {
 
 fn proof(
     data: &Funcdata, groups: &Groups, operands: &Operands, calls: Option<&BTreeMap<OpId, Leaf>>, stops: Stops,
+    given: Option<&Counts>,
 ) -> Option<Plan> {
     let n = data.bblocks_get_size() as usize;
     if n == 0 || n > 65536 { return None; }
@@ -479,6 +517,9 @@ fn proof(
     let heads = groups.each_ref().map(Group::count_location);
     prefix.registers = Some(heads[0].0);
     let mut indexed = BTreeMap::new();
+    for (g, count) in groups.iter().zip(given.into_iter().flatten()) {
+        if let Some(n) = count.filter(|_| g.count(&prefix.known).is_none()) { prefix.known.push((g.count_location(), n)); }
+    }
     let initial = groups.each_ref().map(|g| g.count(&prefix.known));
     states[0] = Some(Facts {
         known: std::mem::take(&mut prefix.known), at: None, shared: initial, changed: 0, of_writes: ALL_LANES,
@@ -486,9 +527,12 @@ fn proof(
     let mut queue = VecDeque::from([0usize]);
     let mut queued = vec![false; n];
     let mut edges = vec![None; n];
+    let mut ends = vec![None; n];
+    let mut modes = BTreeMap::new();
     let mut escape = BTreeMap::new();
     let mut budget = 1_000_000usize;
     let in_loop = calls.is_some_and(|calls| calls.values().any(|leaf| leaf.quiet != 0));
+    let kept: &[Loc] = if given.is_some() { &heads } else if in_loop { &heads[LOOP_AGES] } else { &[] };
     while let Some(i) = queue.pop_front() {
         queued[i] = false;
         let bb = blocks[i];
@@ -500,6 +544,12 @@ fn proof(
         for id in data.bb_ops(bb) {
             budget = budget.checked_sub(1)?;
             let op = data.obank().get(id)?;
+            for slot in (0..op.num_input()).filter(|_| given.is_some()) {
+                let Some(at) = op.get_in(slot).and_then(|v| super::location(data, v)) else { continue };
+                let Some(&i) = MODE_REGISTERS.iter().find(|&&i| heads[i].overlaps(at)) else { continue };
+                let value = read_known(at, false, &prefix.known);
+                modes.entry((id, slot)).and_modify(|(_, old)| if *old != value { *old = None; }).or_insert((i, value));
+            }
             match op.code() {
                 OpCode::CPUI_CBRANCH if block.size_out() == 2 && data.bb_op_tail(bb) == Some(id) => {
                     edges[i] = prefix.input(id, 1).map(|v| i32::from((v != 0) != op.is_boolean_flip()));
@@ -553,21 +603,21 @@ fn proof(
                         }
                     }
                     // A pointer written behind the call goes to its history by
-                    // address. That word is no loop age.
-                    let ages: Vec<_> = stored.filter(|_| in_loop).map_or_else(Vec::new, |at| {
-                        prefix.known.iter().copied().filter(|(loc, _)| {
-                            heads[LOOP_AGES].contains(loc) && !loc.overlaps(at)
-                        }).collect()
+                    // address. That word is no loop age and no other count.
+                    let counts: Vec<_> = stored.filter(|_| !kept.is_empty()).map_or_else(Vec::new, |at| {
+                        prefix.known.iter().copied().filter(|(loc, _)| kept.contains(loc) && !loc.overlaps(at)).collect()
                     });
                     if !prefix.execute(id) { return None; }
-                    prefix.known.extend(ages);
+                    prefix.known.extend(counts);
                 }
             }
         }
+        ends[i] = Some([0, 1].map(|g| groups[g].count(&prefix.known)));
         // Forget facts rather than copying an ever larger input into
         // every successor. Only the counts determine boundary liveness.
         if prefix.known.len() > 64 {
-            prefix.known.retain(|(loc, _)| groups.iter().any(|g| g.count_location() == *loc));
+            prefix.known.retain(|(loc, _)| groups.iter().enumerate()
+                .any(|(i, g)| g.count_location() == *loc && (i != ECFG || given.is_some())));
         }
         state.known = std::mem::take(&mut prefix.known);
         state.at = prefix.previous.take();
@@ -584,8 +634,12 @@ fn proof(
             }
         }
     }
+    let stores = blocks.iter().zip(states.iter().zip(&ends)).filter_map(|(&bb, (state, end))| {
+        let known = &state.as_ref()?.known;
+        Some((bb, [[0, 1].map(|g| groups[g].count(known)), (*end)?]))
+    }).collect();
     let cuts = blocks.into_iter().zip(edges).filter_map(|(bb, edge)| Some((bb, 1 - edge?))).collect();
-    Some(Plan { initial, cuts, escapes: escape.into_values().collect(), indexed: Some(indexed) })
+    Some(Plan { initial, cuts, escapes: escape.into_values().collect(), indexed: Some(indexed), stores, modes })
 }
 
 // A returning direct call exports only the facts common to all real exits.
@@ -595,9 +649,9 @@ fn returning(data: &Funcdata, groups: &Groups, operands: &Operands, stops: Stops
         let op = data.obank().get(id).unwrap();
         op.code() == OpCode::CPUI_BRANCHIND || op.get_halt_type() != 0
     }) { return None; }
-    let plan = match proof(data, groups, operands, None, stops) {
+    let plan = match proof(data, groups, operands, None, stops, None) {
         Some(plan) => plan,
-        None if data.num_calls() == 0 => conservative(data, groups, operands, None),
+        None if data.num_calls() == 0 => conservative(data, groups, operands, None, None),
         None => return None,
     };
     common_return(plan.escapes.into_iter().filter(|exit| !exit.call).map(|exit| exit.count))
@@ -614,14 +668,25 @@ fn returns(data: &Funcdata) -> bool {
 const LOOP_AGES: std::ops::Range<usize> = 14..19;
 const LEAF_INSTRUCTIONS: u32 = 128;
 
+/// What a function does with a mode register, or the value there if the change does not settle it:
+/// it holds for the one that all callers have at the call.
+#[derive(Clone, Copy, PartialEq)]
+struct ModeEffect { change: kuna_keptregisters::Change, handed: Option<u64> }
+
 /// What a call of a leaf leaves behind.
 #[derive(Clone, Copy, Default)]
 struct Leaf {
     /// The counts at every return, whatever the caller had.
     exits: Option<Counts>,
     /// The loop ages, a bit for each group, that are empty at every return if
-    /// they were at the call. The leaf then only let clocks pass.
+    /// they were at the call. The leaf then only let clocks pass. The same for a mode register
+    /// that is zero then.
     quiet: u32,
+    /// The groups that are empty behind the call, whatever the leaf does
+    /// ([`kuna_carmelqueues`]).
+    empty: u32,
+    /// What it does with the mode registers.
+    modes: Option<[ModeEffect; MODE_REGISTERS.len()]>,
 }
 
 impl Leaf {
@@ -629,6 +694,12 @@ impl Leaf {
         let mut after = self.exits.unwrap_or_default();
         for i in LOOP_AGES {
             if self.quiet & (1 << i) != 0 && before[i] == Some(0) { after[i] = Some(0); }
+        }
+        for (i, count) in after.iter_mut().enumerate() {
+            if self.empty & (1 << i) != 0 { *count = Some(0); }
+        }
+        for (&i, effect) in MODE_REGISTERS.iter().zip(self.modes.iter().flatten()) {
+            after[i] = effect.change.apply(before[i]).or(effect.handed.filter(|_| before[i].is_some()));
         }
         after
     }
@@ -649,7 +720,7 @@ fn quiet_through_calls(
     let Some(body) = body.or_else(|| lift(at, kuna_loopkeep::MAX_INSTRUCTIONS)) else { return 0 };
     let calls = body.call_specs().iter().map(|fc| {
         let quiet = quiet_through_calls(fc.get_entry_address(), None, lift, heads, operands, known, left);
-        (fc.get_op(), Leaf { exits: None, quiet })
+        (fc.get_op(), Leaf { quiet, ..Leaf::default() })
     }).collect();
     let ages = quiet(&body, heads, operands, &calls);
     known.insert(at.get_offset(), ages);
@@ -712,11 +783,11 @@ impl Uses {
     }
 }
 
-enum Place { Entry(BlockId), Before(OpId), Masked(OpId, u64), After(OpId, Option<u64>) }
+enum Place { Entry(BlockId), Given(BlockId, u64), Before(OpId), Masked(OpId, u64), After(OpId, Option<u64>) }
 
 fn copy(data: &mut Funcdata, field: &Field, place: Place) -> KunaResult<()> {
     let (src, dst, addr) = match place {
-        Place::Entry(_) => (&field.shared, &field.private, data.get_address()),
+        Place::Entry(_) | Place::Given(..) => (&field.shared, &field.private, data.get_address()),
         Place::Before(id) | Place::Masked(id, _) => (&field.private, &field.shared, data.obank().get(id).unwrap().get_addr()),
         Place::After(id, _) => (&field.shared, &field.private, data.obank().get(id).unwrap().get_addr()),
     };
@@ -734,13 +805,14 @@ fn copy(data: &mut Funcdata, field: &Field, place: Place) -> KunaResult<()> {
     }
     let input = match place {
         Place::Masked(_, 0) => data.new_constant(field.size, 0),
+        Place::Given(_, value) => data.new_constant(field.size, value),
         Place::After(_, Some(value)) => data.new_constant(field.size, value),
         _ => data.new_varnode(field.size, src, None),
     };
     data.op_set_input(op, input, 0)?;
     data.new_varnode_out(field.size, dst, op)?;
     match place {
-        Place::Entry(bb) => data.op_insert_begin(op, bb),
+        Place::Entry(bb) | Place::Given(bb, _) => data.op_insert_begin(op, bb),
         Place::Before(id) | Place::Masked(id, _) => data.op_insert_before(op, id),
         Place::After(id, _) => data.op_insert_after(op, id),
     }
@@ -864,10 +936,13 @@ pub(crate) fn apply(
     let Some(snapshots) = SNAPSHOTS.iter().map(|name| Field::unsigned(arch, name, name)).collect::<Option<Vec<_>>>()
     else { return Ok(()) };
     let stops = Stops::new(arch);
-    let mut calls = BTreeMap::new();
+    let queues = arch.kuna_carmel_queues.clone().filter(|_| data.get_arch().tasking_c);
+    data.kuna_assumed_modes = Default::default();
+    let given = queues.as_ref().map(|queues| queues.entry(data.get_address().get_offset()));
+    let mut calls = queues.as_ref().map(|queues| queues.behind_calls(data)).unwrap_or_default();
     let mut leaves = BTreeMap::new();
     let mut quiet = BTreeMap::new();
-    for fc in data.call_specs() {
+    for fc in data.call_specs().iter().filter(|_| queues.is_none()) {
         let id = fc.get_op();
         let Some(at) = kuna_loopkeep::target(data, fc) else { continue };
         if at.is_invalid() || at == data.get_address()
@@ -887,19 +962,45 @@ pub(crate) fn apply(
                     at, small, &mut lift, groups.each_ref().map(Group::count_location), &operands, &mut quiet, &mut left,
                 )
             } else { 0 };
-            Leaf { exits, quiet }
+            Leaf { exits, quiet, ..Leaf::default() }
         });
         if leaf.exits.is_some() || leaf.quiet != 0 { calls.insert(id, leaf); }
     }
     let keeping: Vec<OpId> = data.call_specs().iter().filter(|fc| {
         kuna_loopkeep::target(data, fc).is_some_and(|at| data.kuna_loopkeep.keeps_conditions(at))
     }).map(|fc| fc.get_op()).collect();
-    let plan = proof(data, &groups, &operands, Some(&calls), stops)
-        .unwrap_or_else(|| conservative(data, &groups, &operands, Some(&calls)));
+    let follow = |data: &Funcdata| {
+        proof(data, &groups, &operands, Some(&calls), stops, given.as_ref())
+            .unwrap_or_else(|| conservative(data, &groups, &operands, Some(&calls), given.as_ref()))
+    };
+    if let Some(queues) = &queues {
+        if queues.owns_blocks(data.get_address().get_offset()) {
+            if let Some(places) = kuna_carmelblocks::Places::new(arch) { places.own(data)?; }
+        }
+        queues.land_in_place(data, &groups)?;
+    }
+    let mut plan = follow(data);
+    if let Some(queues) = &queues {
+        if queues.land_at_joins(data, &groups, &plan)? { plan = follow(data); }
+        queues.run_out(data, &groups, &mut plan);
+        let own = data.get_address().get_offset();
+        let mut unstated = queues.states_modes(own).then(|| {
+            let mut given = queues.entry(own);
+            for i in MODE_REGISTERS { given[i] = None; }
+            proof(data, &groups, &operands, Some(&calls), stops, Some(&given)).map(|plan| (plan.modes, plan.cuts))
+        });
+        queues.restored(data, &groups, &operands, stops, &mut plan, unstated.as_mut().and_then(|found| found.as_mut()).map(|found| &mut found.0));
+        queues.set_modes(data, &mut plan, unstated)?;
+    }
     let held = kuna_keptregisters::find(data, &operands, &groups, &plan, stops, &mut lift);
     kuna_keptregisters::results(data, &held)?;
     data.kuna_kept_registers = held;
     let uses = Uses::new(data, &groups, &plan);
+    if let Some(queues) = &queues {
+        // A write that lands can split a block, so the edges go first.
+        cut(data, &std::mem::take(&mut plan.cuts))?;
+        queues.land(data, &groups, &operands, &mut plan, stops, &mut lift)?;
+    }
     let entry = data.bblocks_get_block(0);
     // The count can be zero on entry and differ across a later join. A
     // boundary copy is unconditional, so even the path that skipped the
@@ -911,9 +1012,16 @@ pub(crate) fn apply(
         if i == OF { used & live(OF, counts, ALL_LANES) } else { used }
     };
     for (i, g) in groups.iter().enumerate() {
-        if plan.initial[i].is_none() { copy(data, &g.count, Place::Entry(entry))?; }
+        if i == ECFG { continue; }
+        match given.and_then(|given| given[i]) {
+            Some(value) => copy(data, &g.count, Place::Given(entry, value))?,
+            None if plan.initial[i].is_none() => copy(data, &g.count, Place::Entry(entry))?,
+            None => {}
+        }
         for field in fields(g, inputs(i, &plan.initial)) {
-            copy(data, field, Place::Entry(entry))?;
+            // Nothing was queued, so a word that only a join reads can be any word.
+            let empty = given.is_some_and(|given| given[i] == Some(0));
+            copy(data, field, if empty { Place::Given(entry, 0) } else { Place::Entry(entry) })?;
         }
     }
     for exit in &plan.escapes {
@@ -922,7 +1030,7 @@ pub(crate) fn apply(
         for field in snapshots.iter().filter(|_| exit.call) {
             copy(data, field, Place::After(exit.id, Some(0)))?;
         }
-        for (i, g) in groups.iter().enumerate() {
+        for (i, g) in groups.iter().enumerate().filter(|&(i, _)| i != ECFG) {
             let count = exit.count[i];
             for field in fields(g, live(i, &exit.count, exit.of_writes) & uses.written[i]) {
                 copy(data, field, Place::Before(exit.id))?;
@@ -935,19 +1043,25 @@ pub(crate) fn apply(
                 let outcome = calls.get(&exit.id).copied().unwrap_or_default().outcome(&exit.count);
                 copy(data, &g.count, Place::After(exit.id, outcome[i]))?;
                 for field in fields(g, inputs(i, &outcome)) {
-                    copy(data, field, Place::After(exit.id, None))?;
+                    let word = outcome[i].filter(|&n| n == 0 && queues.is_some());
+                    copy(data, field, Place::After(exit.id, word))?;
                 }
             }
         }
     }
-    for &(bb, edge) in &plan.cuts { data.branch_remove_internal(bb, edge)?; }
-    if !plan.cuts.is_empty() {
-        data.structure_reset();
-        data.remove_unreachable_blocks(false, true)?;
-    }
+    cut(data, &plan.cuts)?;
     super::kuna_carmelmask::apply(data, arch)?;
     kuna_reclaimedargs::find(data, arch);
     crate::p4_calls::kuna_callguards::insert(data, arch)?;
+    Ok(())
+}
+
+fn cut(data: &mut Funcdata, cuts: &[(BlockId, i32)]) -> KunaResult<()> {
+    for &(bb, edge) in cuts { data.branch_remove_internal(bb, edge)?; }
+    if !cuts.is_empty() {
+        data.structure_reset();
+        data.remove_unreachable_blocks(false, true)?;
+    }
     Ok(())
 }
 
@@ -1080,7 +1194,7 @@ mod tests {
             put(CPUI_COPY, Some((heads[16].1, 2)), &[(true, 0, 2)]);
             let call = put(CPUI_CALL, None, &[(true, 0x2000, 8)]);
             put(CPUI_RETURN, None, &[(false, 0x80, 2)]);
-            let leaf = Leaf { exits: None, quiet };
+            let leaf = Leaf { quiet, ..Leaf::default() };
             let calls = BTreeMap::from([(call, leaf)]);
             let plan = fallback(&fd, heads, &operands, [None; GROUP_COUNT], Some(&calls));
             let kept = (quiet != 0).then_some(0);

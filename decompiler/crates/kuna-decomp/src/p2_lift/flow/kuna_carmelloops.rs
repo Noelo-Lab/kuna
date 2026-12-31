@@ -326,6 +326,8 @@ fn store_address(address: Place, starts_block: bool, previous: Option<Step>) -> 
     }
 }
 
+type Literals = Map<(i32, u64), u8>;
+
 fn graph<E: FlowEnvironment>(
     flow: &FlowInfo<E>, stops: Stops, ids: &[OpId], index: &Map<OpId, usize>, registers: &[Storage],
 ) -> Option<Vec<Node>> {
@@ -348,14 +350,43 @@ fn graph<E: FlowEnvironment>(
         Some(Literal(Unknown))
     };
     let mut graph: Vec<Node> = Vec::with_capacity(ids.len());
+    // Literals in the other registers, up to the next place where ways meet: a start-up writes
+    // `pstatus` from an accumulator. By space and offset of each byte.
+    let mut literals = Literals::default();
+    let contract = data.get_arch().tasking_c;
+    // How many jumps go to an operation, and what holds on those seen so far.
+    let mut joins: Map<OpId, (usize, Option<Literals>)> = Map::default();
+    let jumps = |id: &OpId| contract && data.obank().get(*id).is_some_and(|op| matches!(op.code(), CPUI_BRANCH | CPUI_CBRANCH));
+    for to in ids.iter().filter(|id| jumps(id)).filter_map(|&id| flow.branch_target(id).ok()) { joins.entry(to).or_default().0 += 1; }
+    let meet = |all: &mut Literals, other: &Literals| all.retain(|at, byte| other.get(at) == Some(byte));
     let overrides = data.get_override();
     for (i, &id) in ids.iter().enumerate() {
         if i % 1024 == 0 && deadline_passed() { return None; }
         let op = data.obank().get(id)?;
         let site = op.get_addr();
         let code = op.code();
-        let arg = |n| op.get_in(n).and_then(|vn| place(vn, false)).unwrap_or(Literal(Unknown));
         let start = op.is_instruction_start();
+        let falls = graph.last().is_none_or(|before: &Node| before.next == i);
+        match joins.remove(&id) {
+            Some((0, Some(there))) if falls => meet(&mut literals, &there),
+            Some((0, Some(there))) => literals = there,
+            // A jump from further down.
+            Some(_) => literals.clear(),
+            None if !falls => literals.clear(),
+            None => {}
+        }
+        // Temporaries end with their instruction.
+        if start { literals.retain(|at, _| at.0 == registers[STATUS].0); }
+        let arg = |n| {
+            let place = op.get_in(n).and_then(|vn| place(vn, false)).unwrap_or(Literal(Unknown));
+            if literals.is_empty() || !matches!(place, Literal(Unknown)) { return place; }
+            let known = op.get_in(n).and_then(|vn| data.vbank().get(vn)).filter(|v| v.get_size() <= 4).and_then(|v| {
+                (0..v.get_size() as u64).try_fold(0, |all, i| { // cast: 1 to 4
+                    literals.get(&(v.get_space().get_index(), v.get_offset() + i)).map(|&byte| all | u32::from(byte) << (8 * i))
+                })
+            });
+            Literal(known.map_or(Unknown, Exact))
+        };
         if (start || code == CPUI_BRANCHIND) && (flow.env.stated_jump_targets(site).is_some()
             || match overrides.find_indirect_override(site) {
                 Some(at) if flow.env.stated_callee_site(data, site) => code == CPUI_BRANCHIND || !(0..data.num_calls()).any(|i| {
@@ -412,6 +443,39 @@ fn graph<E: FlowEnvironment>(
                 None => Step::Skip,
             },
         };
+        if contract {
+            // The start of a block is a place where ways meet, and none that a jump names yet.
+            let to_register = || op.get_in(0).and_then(|vn| data.vbank().get(vn)).and_then(|v| i32::try_from(v.get_offset()).ok()) == registers.first().map(|r| r.0);
+            if matches!(step, Step::Call(_) | Step::Write(Register(START), ..)) || code == CPUI_STORE && to_register() { literals.clear(); }
+            if let Step::Go(to) | Step::Branch(_, to) = step {
+                if let Some((left, there)) = joins.get_mut(&ids[to]) {
+                    *left -= 1;
+                    match there {
+                        Some(there) => meet(there, &literals),
+                        None => *there = Some(literals.clone()),
+                    }
+                }
+            }
+            if let Some(out) = op.get_out().and_then(|out| data.vbank().get(out)) {
+                let from = op.get_in(0).and_then(|vn| data.vbank().get(vn)).filter(|_| matches!(code, CPUI_COPY | CPUI_INT_ZEXT | CPUI_INT_SEXT));
+                let byte = |v: &crate::varnode::Varnode, i: u64| {
+                    if v.is_constant() { return Some(if i < 8 { (v.get_offset() >> (8 * i)) as u8 } else { 0 }); } // cast: one byte
+                    literals.get(&(v.get_space().get_index(), v.get_offset() + i)).copied()
+                };
+                let bytes: Vec<Option<u8>> = (0..out.get_size() as u64).map(|i| from.and_then(|v| { // cast: a size
+                    let size = v.get_size() as u64; // cast: a size
+                    if i < size { return byte(v, i); }
+                    byte(v, size - 1).map(|top| if code == CPUI_INT_SEXT && top & 0x80 != 0 { 0xff } else { 0 })
+                })).collect();
+                for (i, byte) in bytes.into_iter().enumerate() {
+                    let at = (out.get_space().get_index(), out.get_offset() + i as u64);
+                    match byte {
+                        Some(byte) => literals.insert(at, byte),
+                        None => literals.remove(&at),
+                    };
+                }
+            }
+        }
         let next = if matches!(step, Step::Stop | Step::Go(_) | Step::Jump(..)) {
             i // No fall-through.
         } else if i + 1 < ids.len() && !data.obank().get(ids[i + 1])?.is_instruction_start() {
@@ -644,6 +708,8 @@ struct Callees<'e, 'r, E: FlowEnvironment> {
     instructions: usize,
     /// Steps left for the function itself and for its callees.
     steps: [usize; 2],
+    /// A block was opened in the last level that the chip has.
+    lost: bool,
 }
 
 impl<'e, E: FlowEnvironment> Callees<'e, '_, E> {
@@ -708,10 +774,24 @@ pub(crate) fn has_known_exits<E: FlowEnvironment>(env: &E, stops: Stops, at: &Ad
         env, stops, registers: &registers, bodies: Map::default(), known: Map::default(),
         unchecked: BTreeSet::new(), ends: BTreeSet::new(),
         left: crate::p4_calls::kuna_loopkeep::MAX_BODIES,
-        instructions: crate::p4_calls::kuna_loopkeep::MAX_INSTRUCTIONS as usize, steps: [0, MAX_STEPS],
+        instructions: crate::p4_calls::kuna_loopkeep::MAX_INSTRUCTIONS as usize, steps: [0, MAX_STEPS], lost: false,
     };
     callees.walk(at, 8 | 1, &[Exact(0); AGES.end - AGES.start])
         .is_some_and(|exits| exits.iter().all(|exit| ![STATUS, START, END].iter().any(|&i| exit[i] == Unknown)))
+}
+
+/// The entries walked from the function at `at`, called outside any block, if one of
+/// them opens a block with all four levels in use. The chip then loses an outer one.
+pub(crate) fn too_deep<E: FlowEnvironment>(env: &E, stops: Stops, at: &Address) -> Vec<u64> {
+    let Some(registers) = storage(env) else { return Vec::new() };
+    let mut callees = Callees {
+        env, stops, registers: &registers, bodies: Map::default(), known: Map::default(),
+        unchecked: BTreeSet::new(), ends: BTreeSet::new(),
+        left: crate::p4_calls::kuna_loopkeep::MAX_BODIES,
+        instructions: crate::p4_calls::kuna_loopkeep::MAX_INSTRUCTIONS as usize, steps: [0, MAX_STEPS], lost: false,
+    };
+    callees.walk(at, 0, &[Exact(0); AGES.end - AGES.start]);
+    if callees.lost { callees.bodies.keys().copied().collect() } else { Vec::new() }
 }
 
 fn storage<E: FlowEnvironment>(env: &E) -> Option<Vec<Storage>> {
@@ -767,6 +847,7 @@ fn walk<'e, E: FlowEnvironment>(
 ) -> Option<Walk> {
     let is_callee = own.is_none();
     let data = &flow.data;
+    let contract = data.get_arch().tasking_c;
     let space = data.get_address().get_space()?;
     let Body { index, graph, first, root, unchecked, .. } = body;
     let mut pending: Vec<_> = starts.into_iter().map(|bank| (*root, bank, Scratch::default())).collect();
@@ -832,6 +913,13 @@ fn walk<'e, E: FlowEnvironment>(
                 // continuation needs the full entry set, independent of the
                 // calling path.
                 Step::Call(id) => {
+                    // In TASKING C an unknown target keeps the level and the registers.
+                    if contract && callee(flow, id).is_none() {
+                        regs[AGES].fill(Exact(0));
+                        regs[TAKEN] = Unknown;
+                        pending.push((next, regs, Scratch::default()));
+                        break;
+                    }
                     let wanted = callees.wanted(flow, id, &regs);
                     if !wanted && !waited && later.len() < MAX_PENDING {
                         later.push((pc, regs));
@@ -840,6 +928,12 @@ fn walk<'e, E: FlowEnvironment>(
                     let after = if wanted { callees.after(flow, id, &regs) } else { None };
                     let banks = match after {
                         Some(banks) => banks,
+                        // So does one that is too large to follow, unless it is known to touch them.
+                        None if contract && callee(flow, id).is_some_and(|at| flow.env.keeps_loops(at)) => {
+                            regs[AGES].fill(Exact(0));
+                            regs[TAKEN] = Unknown;
+                            vec![regs]
+                        }
                         None if returns.insert(next) => any_loops().collect(),
                         None => break,
                     };
@@ -916,7 +1010,10 @@ fn walk<'e, E: FlowEnvironment>(
                             pending.push((first[next], regs, temp.clone()));
                             regs[TAKEN] = Exact(0);
                         }
-                        Register(i) => regs[i] = value,
+                        Register(i) => {
+                            callees.lost |= i == STATUS && regs[STATUS] == Low(8 | 4) && value == Low(8 | 1);
+                            regs[i] = value;
+                        }
                         Temp(a, _) => temp.write(a, n, value)?,
                         Literal(_) => return None,
                     }
@@ -943,13 +1040,19 @@ pub(super) fn targets<E: FlowEnvironment>(flow: &FlowInfo<E>, stops: Stops) -> O
         env: flow.env, stops, registers: &registers, bodies: Map::default(), known: Map::default(),
         unchecked: BTreeSet::new(), ends: BTreeSet::new(),
         left: crate::p4_calls::kuna_loopkeep::MAX_BODIES,
-        instructions: MAX_CALLEE_INSTRUCTIONS, steps: [MAX_STEPS; 2],
+        instructions: MAX_CALLEE_INSTRUCTIONS, steps: [MAX_STEPS; 2], lost: false,
     };
     let Walk { targets, sides, .. } = walk_body(flow, &body, &starts, &mut callees)?;
     // A walk that closed no loop says nothing about the other jumps.
     if targets.is_empty() { return None; }
     let Body { ids, index, graph, .. } = &body;
     let mut result = Loops { targets, lsa: registers[START], ..Loops::default() };
+    if data.get_arch().tasking_c {
+        // Such as the test for a count of zero, which a literal count never fails. It would keep
+        // the level of the loop open behind it.
+        result.decided.extend((0..graph.len()).filter(|&i| matches!(graph[i].step, Step::Branch(..)) && sides[i][0] != sides[i][1])
+            .map(|i| (ids[i], sides[i][1])));
+    }
     for &id in flow.tablelist.iter().filter(|id| !result.targets.contains_key(id)) {
         let at = *index.get(&id)?;
         if !matches!(graph[at].step, Step::Jump(_, Register(START))) { return None; }

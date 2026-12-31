@@ -585,6 +585,7 @@ direct call it can prove the counts on return from a bounded callee lift.
 A call within that lift clears every known count. The proof does not follow
 it, but the remaining issues can establish new counts before the return.
 Otherwise the receiver reads the shared counts, not assumed zeros.
+`--option carmelc tasking` has a contract for this instead (§9, `kuna_carmelqueues.rs`).
 Callee summaries do not assume a particular caller's tracked entry values.
 The third issue after a write to EXT is the first to read the new word,
 so three such writes can be in flight, each a marked port and a word. They

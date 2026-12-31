@@ -149,8 +149,14 @@ fn carmel_dialect_selects_the_project_header_not_per_operation_macros() {
     for layout in [&[][..], &["--stream"], &["--layout", "per-function"], &["--layout", "per-function", "--stream"]] {
         for dialect in ["portable", "tasking"] {
             let (header, code) = export(&[&["--addr", "0", "--option", "carmelc", dialect][..], layout].concat());
-            assert_eq!(defined(&header), ["CONCAT22"]);
-            assert!(code.contains("CONCAT22("));
+            // Two words read one after the other are a `long` in DATA. Portable C has other writes to
+            // land in between.
+            if dialect == "tasking" {
+                assert!(defined(&header).is_empty() && code.contains("(unsigned long *a0)\n{\n  return *a0;\n}"), "{code}");
+            } else {
+                assert_eq!(defined(&header), ["CONCAT22"]);
+                assert!(code.contains("CONCAT22("));
+            }
             assert!(header.contains("hardware ECFG = 0"));
             assert_eq!(header.contains("#error \"TASKING C requires ccarm"), dialect == "tasking");
             assert_eq!(header.contains("#define _at(address)"), dialect == "portable");
@@ -182,12 +188,19 @@ fn every_layout_defines_the_helpers_its_code_calls() {
         for extra in [&[][..], &["--option", "carmelc", "tasking"]] {
             let (header, code) = export_image(&image, &[options, extra].concat());
             assert_eq!(header.contains("#error \"TASKING C requires ccarm"), !extra.is_empty());
-            // `v & ~(0xffffU >> LZCOUNT2(m))` starts a circular buffer. One helper of the TASKING dialect says so.
-            let (call, helpers) = if extra.is_empty() { ("LZCOUNT2(", &["LZCOUNT2", "SHR2"][..]) } else { ("ALIGN2(", &["ALIGN2"][..]) };
-            assert!(code.contains(call), "{options:?}: {code}");
-            assert_eq!(defined(&header), helpers, "{options:?}: {header}");
+            if extra.is_empty() {
+                assert!(code.contains("LZCOUNT2("), "{options:?}: {code}");
+                assert_eq!(defined(&header), ["LZCOUNT2", "SHR2"], "{options:?}: {header}");
+            } else {
+                // The contract says that no pointer is circular.
+                assert!(code.contains("assumes pacfg = 0 at entry") && defined(&header).is_empty(), "{options:?}: {code}");
+            }
         }
     }
+    // `v & ~(0xffffU >> LZCOUNT2(m))` starts a circular buffer. One helper of the TASKING dialect says so.
+    let (header, code) = export(&["--addr", "0x4", "--option", "carmelc", "tasking", "--assert", "entry-register 0x4 pacfg 2"]);
+    assert!(code.contains("ALIGN2("), "{code}");
+    assert_eq!(defined(&header), ["ALIGN2"], "{header}");
     // A selection defines only what it calls.
     assert_eq!(defined(&export(&["--addr", "0"]).0), ["CONCAT22"]);
     assert!(defined(&export(&["--addr", "0x22"]).0).is_empty());
@@ -509,15 +522,21 @@ fn a_pair_retires_once_per_iteration_even_with_a_possible_global_alias() {
     // Store a long to DATA before the compiler's `for (i=0; i<13; ++i) *p++ = 0L;`.
     const N: u32 = 0x2bec00;
     let code = [0x8ae007, 0xc361e2, 0x2a0d21, N, N, N, 0x31c400, N, 0x31e804, N, 0x2c2004, N, 0x2bd800, N];
-    for dialect in ["portable", "tasking"] {
-        let c = repeated_words(&code, dialect, 0);
-        let (before, rest) = c.split_once("do {").unwrap_or_else(|| panic!("{c}"));
-        let (body, after) = rest.split_once("} while").unwrap();
-        assert!(before.contains("dat_e007 =") && before.contains("dat_e008 ="), "{c}");
-        assert!(body.contains("*a0 = 0;") && body.contains("a0[1] = 0;") && body.contains("&a0[2]"), "{c}");
-        assert!(!body.contains("if (") && !after.contains("*a0 =") && !c.contains("pendingReadyA"), "{c}");
-        assert!(after.contains("pendingReadyN = 0;") && after.contains("pendingYoungN = 0;"), "{c}");
+    let c = repeated_words(&code, "portable", 0);
+    let (before, rest) = c.split_once("do {").unwrap_or_else(|| panic!("{c}"));
+    let (body, after) = rest.split_once("} while").unwrap();
+    assert!(before.contains("dat_e007 =") && before.contains("dat_e008 ="), "{c}");
+    assert!(body.contains("*a0 = 0;") && body.contains("a0[1] = 0;") && body.contains("&a0[2]"), "{c}");
+    assert!(!body.contains("if (") && !after.contains("*a0 =") && !c.contains("pendingReadyA"), "{c}");
+    assert!(after.contains("pendingReadyN = 0;") && after.contains("pendingYoungN = 0;"), "{c}");
+    // Nothing reads memory in between, so TASKING C stores at once: 12 pairs and the last one.
+    let c = repeated_words(&code, "tasking", 0);
+    let (before, rest) = c.split_once("while (v1 > 1) {").unwrap_or_else(|| panic!("{c}"));
+    assert!(before.contains("v1 = 0xd;") && before.contains("dat_e007 =") && before.contains("dat_e008 ="), "{c}");
+    for part in rest.split_once("  }\n").map(|(body, after)| [body, after]).unwrap() {
+        assert!(part.contains("*a0 = 0;") && part.contains("a0[1] = 0;"), "{c}");
     }
+    assert!(!c.contains("pending"), "{c}");
 }
 
 #[test]
@@ -541,7 +560,8 @@ fn a_load_before_the_previous_iterations_store_may_alias_it() {
         let (_, rest) = c.split_once("do {").unwrap_or_else(|| panic!("{c}"));
         let (body, after) = rest.split_once("} while").unwrap();
         let (_, stores) = body.split_once(" = *a1;").unwrap_or_else(|| panic!("{c}"));
-        assert!(stores.contains("&& (*"), "{c}");
+        // TASKING C lands both words of the earlier pass at one place, behind this pass's load.
+        assert!(stores.contains(if dialect == "tasking" { "      *(int *)v" } else { "&& (*" }), "{c}");
         assert_eq!(after.lines().filter(|line| line.trim_start().starts_with('*')).count(), 1, "{c}");
     }
 }
@@ -605,6 +625,34 @@ fn a_left_shift_is_unsigned_unless_its_bits_stay_below_the_sign() {
     }
 }
 
+/// In the TASKING dialect the locals of a type share a line, without their registers.
+/// Portable C has one line for each.
+#[test]
+fn the_locals_of_a_type_share_a_line_in_tasking_c() {
+    const N: u32 = 0x2bec00;
+    let words = [0x2a0718, N, 0x31d908, N, 0x2c2004, N, 0x31e804, N, 0x2bd800, N];
+    for dialect in ["portable", "tasking"] {
+        let code = repeated_words(&words, dialect, 0);
+        let (locals, statements) = code.split_once("\n{\n").unwrap().1.split_once("\n  \n").unwrap();
+        let (mut types, mut names) = (Vec::new(), Vec::new());
+        for line in locals.lines() {
+            let line = line.split(" // ").next().unwrap().trim().trim_end_matches(';');
+            let first = line.split(',').next().unwrap();
+            types.push(first[..first.rfind([' ', '*']).unwrap()].trim_end_matches([' ', '*']));
+            names.extend(line.split(',').map(|one| one.rsplit([' ', '*']).next().unwrap()));
+        }
+        let lines = types.len();
+        types.sort();
+        types.dedup();
+        assert_eq!(lines, if dialect == "tasking" { types.len() } else { names.len() }, "{code}");
+        assert!(lines < names.len() || dialect == "portable", "{code}");
+        for used in statements.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let local = used.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            assert!(!local || names.contains(&used), "{used}: {code}");
+        }
+    }
+}
+
 /// The machine shifts by up to 63. C has no shift by the width of its operand or more,
 /// so a count that can be that large prints as a call, and a masked one does not.
 #[test]
@@ -649,6 +697,33 @@ fn a_guard_byte_needs_state_from_the_original_caller() {
             assert!(!text.contains("entryGuard1"), "{layout:?}: {text}");
         }
     }
+}
+
+/// `a0 += a1` needs two guard bytes. The TASKING dialect says so in one comment and records
+/// the same warnings as portable C, which has a comment for each.
+#[test]
+fn tasking_c_names_what_the_entry_supplies_in_one_comment() {
+    let bytes: Vec<u8> = [0x930c02u32, 0x2bec00, 0x2bd800, 0x2bec00].iter().flat_map(|w| w.to_le_bytes()[..3].to_vec()).collect();
+    let file = common::scratch_file("carmel-entry-line", "bin");
+    std::fs::write(&file, bytes).unwrap();
+    let run = |dialect: &str| {
+        let (stdout, stderr, status) = common::run_kuna(&[
+            "decompile", file.to_str().unwrap(), "0x0", "--addr", "--json", "--raw-image", "--target", "Carmel:LE:24:default",
+            "--base", "0", "--option", "carmelc", dialect, "--assert", "entry-register 0x0 ecfg 4",
+        ]);
+        assert_eq!(status, 0, "{stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let function = &document["functions"][0];
+        let said: Vec<String> = function["warnings"].as_array().unwrap().iter()
+            .filter(|w| w["kind"] == "entry-guard").map(|w| w["message"].to_string()).collect();
+        (function["code"].as_str().unwrap().to_owned(), said)
+    };
+    let ((portable, all), (tasking, same)) = (run("portable"), run("tasking"));
+    std::fs::remove_file(&file).unwrap();
+    assert!(all.len() == 2 && all == same, "{all:?} {same:?}");
+    assert_eq!(portable.matches("Incomplete without entry state").count(), 2, "{portable}");
+    assert_eq!(tasking.matches("Incomplete without entry state").count(), 1, "{tasking}");
+    assert!(tasking.contains("The caller sets entryGuard0 (bits 39 to 32 of a0), entryGuard1 (bits 39 to 32 of a1). */"), "{tasking}");
 }
 
 /// `push(gb5); push(a5)`, two nops and the pops, beside a function that has the

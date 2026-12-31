@@ -635,6 +635,10 @@ pub struct Funcdata {
     /// (`kuna_slotbarrier::seed`).
     pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
     pub(crate) kuna_loopkeep: crate::p4_calls::kuna_loopkeep::Kept,
+    /// (kuna `carmelc tasking`) Mode registers assumed zero at the entry, until it is
+    /// known whether a live statement depends on them.
+    pub(crate) kuna_assumed_modes:
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::Assumed,
     /// (kuna) The constant targets assumed for this function's computed calls
     /// ([`crate::p4_calls::kuna_loopkeep::settle`]). `clear` keeps them.
     pub(crate) kuna_loop_targets: crate::p4_calls::kuna_loopkeep::Assumed,
@@ -1302,6 +1306,7 @@ impl Funcdata {
             spontaneous_indirects: false,
             atomic_reads: Default::default(),
             kuna_loopkeep: Default::default(),
+            kuna_assumed_modes: Default::default(),
             kuna_loop_targets: Default::default(),
             kuna_late_marks: None,
             callee_memory: std::collections::HashMap::new(),
@@ -5968,6 +5973,7 @@ impl Funcdata {
         self.stack_frame_published = None;
         self.spontaneous_indirects = false;
         self.kuna_loopkeep = Default::default();
+        self.kuna_assumed_modes = Default::default();
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();

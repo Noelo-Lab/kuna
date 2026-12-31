@@ -1982,6 +1982,7 @@ impl Action for ActionDeadCode {
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:4146 — ActionDeadCode::apply.
         let res = deadcode_apply(data);
+        self.base.count += crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::settle_modes(data);
         if self.narrow_inputs {
             self.base.count += crate::p4_calls::kuna_sharedslots::split_inputs(data);
             self.base.count += crate::p4_calls::kuna_pairslots::join_arguments(data);

@@ -88,6 +88,10 @@ impl ArchFlowEnv {
 }
 
 impl FlowEnvironment for ArchFlowEnv {
+    fn keeps_loops(&self, entry: &Address) -> bool {
+        self.arch().kuna_carmel_queues.as_ref().is_none_or(|queues| queues.owns_blocks(entry.get_offset()))
+    }
+
     fn defers_return_classification(&self, fd: &Funcdata, op: crate::context::OpId) -> bool {
         self.ppc32_lr.is_some_and(|lr| crate::kuna_ppc32lrflow::is_lr_return(fd, op, lr))
     }
@@ -151,28 +155,9 @@ impl FlowEnvironment for ArchFlowEnv {
         self.arch().translate()
     }
     fn callee_flow(&self, entry: &Address, instructions: u32) -> Option<FlowInfo<'_, Self>> {
-        // Isolate a raw, bounded callee. Do not run the action pipeline,
-        // publish another flow graph, or change the caller's flow options.
         use crate::flow::flow_flags as flags;
-        let arch = self.arch();
-        let _load = arch.load_scope();
-        let _context = arch.translate().decode_context_scope();
-        let mut marks = None;
-        loop {
-            let mut data = arch.new_funcdata("leaf", entry.clone(), 0).ok()?;
-            if arch.kuna_loop_callee_owners.contains(entry) {
-                crate::kuna_calleeoverride::seed(arch, &mut data);
-            }
-            data.kuna_late_marks = marks;
-            let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
-            let mut flow = FlowInfo::new(data, self);
-            flow.set_flags(flags::error_toomanyinstructions | flags::error_unimplemented
-                | flags::error_outofbounds | flags::error_reinterpreted);
-            flow.set_maximum_instructions(arch.max_instructions.min(instructions));
-            flow.generate_ops().ok()?;
-            if !crate::flow::kuna_latemarks::grown(&flow.data, known) { return Some(flow); }
-            marks = flow.data.kuna_late_marks.take();
-        }
+        self.raw_flow(entry, instructions, flags::error_toomanyinstructions | flags::error_unimplemented
+            | flags::error_outofbounds | flags::error_reinterpreted)
     }
     fn arm_decode_mode(&self, addr: &Address) -> Option<crate::kuna_armflowcontext::ArmDecodeMode> {
         self.arch().with_context_db(|db| {
@@ -950,6 +935,30 @@ impl FlowEnvironment for ArchFlowEnv {
 }
 
 impl ArchFlowEnv {
+    /// The raw flow of the function at `entry`, unless it has what the `refused` flags name.
+    fn raw_flow(&self, entry: &Address, instructions: u32, refused: u32) -> Option<FlowInfo<'_, Self>> {
+        // Isolate a raw, bounded callee. Do not run the action pipeline,
+        // publish another flow graph, or change the caller's flow options.
+        let arch = self.arch();
+        let _load = arch.load_scope();
+        let _context = arch.translate().decode_context_scope();
+        let mut marks = None;
+        loop {
+            let mut data = arch.new_funcdata("leaf", entry.clone(), 0).ok()?;
+            if arch.kuna_loop_callee_owners.contains(entry) {
+                crate::kuna_calleeoverride::seed(arch, &mut data);
+            }
+            data.kuna_late_marks = marks;
+            let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
+            let mut flow = FlowInfo::new(data, self);
+            flow.set_flags(refused);
+            flow.set_maximum_instructions(arch.max_instructions.min(instructions));
+            flow.generate_ops().ok()?;
+            if !crate::flow::kuna_latemarks::grown(&flow.data, known) { return Some(flow); }
+            marks = flow.data.kuna_late_marks.take();
+        }
+    }
+
     /// (kuna `calltrampoline` / `callpopret`) Classify both shapes from one
     /// bounded decode.  Tuple order is `(callpopret, calltrampoline)`.
     fn return_discard_verdicts(&self, dest: &Address) -> (bool, bool) {
@@ -1304,19 +1313,7 @@ pub fn expect_guards<'a>(arch: &mut Architecture, entries: impl Iterator<Item = 
     }
     use std::collections::BTreeMap;
     let Some(in_flight) = in_flight(arch) else { return };
-    let lift = |at: &Address, instructions: u32| {
-        let _load = arch.load_scope();
-        let _context = arch.translate().decode_context_scope();
-        let env = ArchFlowEnv {
-            arch, ppc32_lr: None, return_discard_memo: Default::default(),
-            mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
-        };
-        let mut flow = env.callee_flow(at, instructions)?;
-        flow.close_loops(Stops::new(arch)).ok()?;
-        flow.generate_blocks().ok()?;
-        flow.data.structure_reset();
-        Some(flow.data)
-    };
+    let lift = |at: &Address, instructions: u32| lift_carmel_callee(arch, at, instructions);
     let mut flows = BTreeMap::new();
     let mut places = BTreeMap::new();
     let mut declared = BTreeSet::new();
@@ -1354,27 +1351,64 @@ pub fn expect_guards<'a>(arch: &mut Architecture, entries: impl Iterator<Item = 
     crate::p4_calls::kuna_callguards::expect(arch, needs, wanted);
 }
 
+/// The functions that a Carmel function calls whose body [`lift_carmel_callee`] refuses.
+fn carmel_callees(arch: &Architecture, at: &Address) -> Vec<Address> {
+    let _load = arch.load_scope();
+    let _context = arch.translate().decode_context_scope();
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    env.raw_flow(at, u32::MAX, 0).map_or_else(Vec::new, |flow| {
+        flow.data.call_specs().iter().map(|fc| fc.get_entry_address().clone()).filter(|to| !to.is_invalid()).collect()
+    })
+}
+
+/// The raw flow of another Carmel function, up to its returns.
+fn lift_carmel_callee(arch: &Architecture, at: &Address, instructions: u32) -> Option<Funcdata> {
+    let _load = arch.load_scope();
+    let _context = arch.translate().decode_context_scope();
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    let mut flow = env.callee_flow(at, instructions)?;
+    flow.close_loops(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch)).ok()?;
+    flow.generate_blocks().ok()?;
+    flow.data.structure_reset();
+    Some(flow.data)
+}
+
 #[allow(clippy::mutable_key_type)]
 fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
     use crate::p2_lift::kuna_ppc32lrflow::{link_register, BranchPlans, Classification};
     let comments = fd.pending_comment_count();
     let lr = link_register(arch);
-    let mut data = generate_flow(arch, fd, lr, None)?;
-    if arch.archid.starts_with("Carmel:") {
-        crate::p4_calls::kuna_loopkeep::seed(arch, &mut data);
-        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::apply(&mut data, arch, |at, instructions| {
+    // Before any flow: it tells the loop analysis which callees touch the loops.
+    if arch.archid.starts_with("Carmel:") && fd.get_arch().tasking_c && arch.kuna_carmel_queues.is_none() {
+        use crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::survey;
+        // It reads the whole image, not this function, and a body that the budget cuts short
+        // would say nothing true.
+        let began = std::time::Instant::now();
+        let deadline = FN_DEADLINE.with(std::cell::Cell::take);
+        let queues = survey(arch, |at| lift_carmel_callee(arch, at, u32::MAX), |at| carmel_callees(arch, at), |at| {
             let _load = arch.load_scope();
-            let _context = arch.translate().decode_context_scope();
             let env = ArchFlowEnv {
                 arch, ppc32_lr: None, return_discard_memo: Default::default(),
                 mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
             };
-            let mut flow = env.callee_flow(at, instructions)?;
-            flow.close_loops(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch)).ok()?;
-            flow.generate_blocks().ok()?;
-            flow.data.structure_reset();
-            Some(flow.data)
-        })?;
+            crate::flow::kuna_carmelloops::too_deep(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
+        });
+        arch.kuna_carmel_queues = Some(Rc::new(queues));
+        FN_DEADLINE.with(|d| d.set(deadline));
+        uncharge(arch, began.elapsed());
+    }
+    let mut data = generate_flow(arch, fd, lr, None)?;
+    if arch.archid.starts_with("Carmel:") {
+        crate::p4_calls::kuna_loopkeep::seed(arch, &mut data);
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::apply(
+            &mut data, arch, |at, instructions| lift_carmel_callee(arch, at, instructions),
+        )?;
         data.sort_call_specs();
         crate::kuna_liveresults::drop_unused(&mut data, arch)?;
     }

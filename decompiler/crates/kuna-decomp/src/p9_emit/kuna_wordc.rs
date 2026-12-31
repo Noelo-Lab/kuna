@@ -138,12 +138,29 @@ pub(crate) fn prelude(general: &str) -> String {
 /// Do not let another compiler silently accept code selected for ccarm.
 pub(crate) fn tasking_prelude() -> String {
     format!(
-        "{GUARD}{CCARM}#else\n#error \"TASKING C requires ccarm; use --option carmelc portable for other compilers\"\n#endif\n{}",
+        "{GUARD}{CCARM}{CONTRACT}#else\n#error \"TASKING C requires ccarm; use --option carmelc portable for other compilers\"\n#endif\n{}",
         crate::kuna_extports::DECLARATIONS,
     )
 }
 
 const GUARD: &str = "#ifdef _CCARM\n";
+
+/// What `kuna_carmelqueues` takes for granted. Portable C passes the state on.
+const CONTRACT: &str = "\
+/* What this C assumes at every call, entry and return:\n   \
+   - Every earlier write has landed. pending* and next_* are 0.\n     \
+     Exception: functions with a \"Pipeline:\" warning pass such writes on in them.\n   \
+   - Hardware loops: a callee brings back the loop level and registers it was given.\n   \
+   - A long argument or result, unsigned too, is extended by its sign to 40 bits. The compiler\n     \
+     relies on it, but does not always extend a sum. This C does.\n   \
+   - ecfg = 0 and pacfg = 0 at entry. If the known callers set another value, that value is used\n     \
+     and the function says \"every known caller sets\"; if they differ, the C reads the register.\n     \
+     \"assumes\" marks a function whose text depends on a value that no known caller proves.\n     \
+     \"calls an unknown function with\" marks a call through a pointer with other values. The\n     \
+     function it reaches runs with those, whatever its own text says.\n   \
+   Nothing is assumed about est, ccfg1, ccfg2 and ctbl, nor in interrupt handlers about ecfg and\n   \
+   pacfg. Direct calls between the functions of this file were checked. Code outside it, and any\n   \
+   function that a pointer reaches, must keep to these rules. One with a \"Pipeline:\" warning does not. */\n";
 
 /// Keep ordinary memory accesses ordered around changes to the interrupt mask.
 /// `R` prevents scheduling across them, `H` keeps them out of short hardware loops.

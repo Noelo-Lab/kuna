@@ -43,7 +43,7 @@ pub(crate) struct Held {
 
 /// The counts of what is in flight: memory writes, address registers, and the
 /// accumulators as the next issue still reads them.
-const HEADS: [usize; 5] = [0, 1, 2, 3, OF];
+pub(super) const HEADS: [usize; 5] = [0, 1, 2, 3, OF];
 /// Those that a return may not leave behind. A store that is late changes no register.
 const LEFT_BEHIND: std::ops::Range<usize> = 2..5;
 
@@ -58,7 +58,48 @@ enum Byte {
     /// The low or high byte of `sp` at entry plus so many words.
     Stack(u16, bool),
     Known(u8),
+    /// What each bit of that [`Byte::Entry`] can become ([`Change`]). [`NOTHING`] if it does not
+    /// depend on the entry.
+    Bits(u8, [u8; 4]),
     Other,
+}
+
+/// Not offsets: the low byte of `ecfg` at entry, and the two of `pacfg`.
+const ECFG: u8 = 0x80;
+const PACFG: [u8; 2] = [0x81, 0x82];
+const NOTHING: u8 = 0xff;
+/// `ecfg` has six bits.
+const ECFG_BITS: u8 = 0x3f;
+
+/// What a function does with a mode register: the bits that a 0 can leave as 0, those that it can
+/// leave as 1, and the same for a 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Change([u16; 4]);
+
+impl Change {
+    pub(super) const SAME: Change = Change([0xffff, 0, 0, 0xffff]);
+    pub(super) const UNKNOWN: Change = Change([0xffff; 4]);
+
+    pub(super) fn to(value: u64) -> Change {
+        let value = value as u16; // cast: a mode register has 16 bits
+        Change([!value, value, !value, value])
+    }
+
+    /// This, and then `other`.
+    pub(super) fn then(self, other: Change) -> Change {
+        let ([a, b, c, d], [z0, z1, o0, o1]) = (self.0, other.0);
+        Change([a & z0 | b & o0, a & z1 | b & o1, c & z0 | d & o0, c & z1 | d & o1])
+    }
+
+    fn or(self, other: Change) -> Change { Change(std::array::from_fn(|i| self.0[i] | other.0[i])) }
+
+    /// The register behind this if it was `before`, where that settles it.
+    pub(super) fn apply(self, before: Option<u64>) -> Option<u64> {
+        let [ones, zeros] = before.map_or([0xffff; 2], |v| [v as u16, !(v as u16)]); // cast: 16 bits
+        let [a, b, c, d] = self.0;
+        let (zero, one) = (zeros & a | ones & c, zeros & b | ones & d);
+        (zero & one == 0).then_some(u64::from(one))
+    }
 }
 
 type Word = [Byte; 8];
@@ -98,6 +139,34 @@ fn moved(word: &Word, size: usize, count: i64) -> Word {
     })
 }
 
+/// Which byte at entry `byte` depends on, and how.
+fn table(byte: Byte) -> Option<(u8, [u8; 4])> {
+    match byte {
+        Byte::Entry(i) if i == ECFG || PACFG.contains(&i) => Some((i, [0xff, 0, 0, 0xff])),
+        Byte::Bits(i, table) => Some((i, table)),
+        Byte::Known(k) => Some((NOTHING, [!k, k, !k, k])),
+        _ => None,
+    }
+}
+
+fn mode_byte(from: u8, mut table: [u8; 4]) -> Byte {
+    if from == ECFG {
+        for (t, same) in table.iter_mut().zip([0xff, 0, 0, 0xff]) { *t = *t & ECFG_BITS | same & !ECFG_BITS; }
+    }
+    let [a, b, c, d] = table;
+    if from != NOTHING && table == [0xff, 0, 0, 0xff] { return Byte::Entry(from); }
+    if (a | c) & (b | d) == 0 { return Byte::Known(b | d); }
+    if table == [0xff; 4] { return Byte::Other; }
+    Byte::Bits(from, table)
+}
+
+fn both(a: Byte, b: Byte, how: impl Fn([u8; 2], [u8; 2]) -> [u8; 2]) -> Byte {
+    let (Some((i, a)), Some((j, b))) = (table(a), table(b)) else { return Byte::Other };
+    if i != j && i != NOTHING && j != NOTHING { return Byte::Other; }
+    let ([p, q], [r, s]) = (how([a[0], a[1]], [b[0], b[1]]), how([a[2], a[3]], [b[2], b[3]]));
+    mode_byte(if i == NOTHING { j } else { i }, [p, q, r, s])
+}
+
 fn bitwise(code: OpCode, a: Byte, b: Byte) -> Byte {
     use Byte::Known;
     match (code, a, b) {
@@ -105,9 +174,9 @@ fn bitwise(code: OpCode, a: Byte, b: Byte) -> Byte {
         (OpCode::CPUI_INT_AND, Known(0xff), x) | (OpCode::CPUI_INT_AND, x, Known(0xff)) => x,
         (OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR, Known(0), x)
         | (OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR, x, Known(0)) => x,
-        (OpCode::CPUI_INT_AND, Known(x), Known(y)) => Known(x & y),
-        (OpCode::CPUI_INT_OR, Known(x), Known(y)) => Known(x | y),
-        (OpCode::CPUI_INT_XOR, Known(x), Known(y)) => Known(x ^ y),
+        (OpCode::CPUI_INT_AND, a, b) => both(a, b, |[a, b], [c, d]| [a | c, b & d]),
+        (OpCode::CPUI_INT_OR, a, b) => both(a, b, |[a, b], [c, d]| [a & c, b | d]),
+        (OpCode::CPUI_INT_XOR, a, b) => both(a, b, |[a, b], [c, d]| [a & c | b & d, a & d | b & c]),
         _ => Byte::Other,
     }
 }
@@ -121,6 +190,8 @@ struct State {
     memory: BTreeMap<u16, [Byte; 2]>,
     /// Can an accumulator differ from the copy that each issue keeps for the next one?
     stale: bool,
+    /// Can another pointer reach the frame ([`Frame`])?
+    shared: bool,
     at: Option<Address>,
 }
 
@@ -135,10 +206,39 @@ struct Body<'a> {
     memory: u64,
     /// Go on behind an operation that can change anything, with nothing known.
     forget: bool,
+    frame: Option<Frame<'a>>,
+}
+
+/// For [`modes_after`]: the frame of the function is its own. No other pointer reaches it as
+/// long as no address in it is stored, passed on or computed with. Then a store through another
+/// pointer, or a call, leaves the saved words alone.
+struct Frame<'a> {
+    /// `ecfg` and `pacfg`.
+    modes: [Loc; 2],
+    calls: &'a dyn Fn(OpId) -> [Change; 2],
+    /// The calls of the next address. They only push it: code that has to know where it is pops it.
+    pushes: std::collections::BTreeSet<OpId>,
+    /// The counts of what is in flight, which a call leaves at zero.
+    counts: &'a [Loc],
+}
+
+/// `r0`, `r1`, `r4` and `r5` take pointers to a callee. With `a0` to `a2` they are what it may change.
+const POINTERS: [u64; 4] = [R0, R0 + 2, R0 + 8, R0 + 10];
+
+fn convention_keeps(at: u64) -> bool {
+    (24..48).contains(&at) || (R0..R0 + 16).contains(&at) && !POINTERS.contains(&(at & !1))
 }
 
 impl Body<'_> {
     fn initial(&self, (space, offset): (i32, u64)) -> Byte {
+        if let Some(frame) = &self.frame {
+            let within = |mode: Loc| offset.checked_sub(mode.1).filter(|&i| space == mode.0 && i < 2);
+            match frame.modes.map(within) {
+                [Some(i), _] => return if i == 0 { Byte::Entry(ECFG) } else { Byte::Known(0) },
+                [_, Some(i)] => return Byte::Entry(PACFG[i as usize]), // cast: 0 or 1
+                _ => {}
+            }
+        }
         let sp = offset.wrapping_sub(self.sp.1);
         if space != self.sp.0 || offset >= TRACKED {
             Byte::Other
@@ -197,13 +297,19 @@ impl Body<'_> {
             old.storage.entry(at).or_insert_with(|| self.initial(at));
         }
         for (&at, byte) in &mut old.storage {
-            if *byte != Byte::Other && *byte != self.byte(new, at) {
-                *byte = Byte::Other;
-                changed = true;
+            let other = self.byte(new, at);
+            if *byte != Byte::Other && *byte != other {
+                let both = if self.frame.is_some() { both(*byte, other, |[a, b], [c, d]| [a | c, b | d]) } else { Byte::Other };
+                changed |= *byte != both;
+                *byte = both;
             }
         }
         if new.stale && !old.stale {
             old.stale = true;
+            changed = true;
+        }
+        if new.shared && !old.shared {
+            old.shared = true;
             changed = true;
         }
         let words = old.memory.len();
@@ -299,6 +405,37 @@ impl Body<'_> {
                 state.stale = true;
                 return Some(());
             }
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if self.frame.is_some() => {
+                let frame = self.frame.as_ref()?;
+                if frame.pushes.contains(&id) { return Some(()); }
+                // The return pops the address that the call pushed.
+                let sp = stack(&self.read(state, self.sp), 2).map(|sp| sp.wrapping_add(2));
+                state.shared |= sp.is_none()
+                    || POINTERS.iter().any(|&at| stack(&self.read(state, Loc(self.sp.0, at, 2)), 2).is_some());
+                state.storage.retain(|at, _| at.0 == self.sp.0 && (at.1 >= TRACKED || convention_keeps(at.1)
+                    || frame.modes.iter().any(|mode| mode.overlaps(Loc(at.0, at.1, 1)))));
+                for at in (0..TRACKED).filter(|&at| !convention_keeps(at)) {
+                    if !frame.modes.iter().any(|mode| mode.overlaps(Loc(self.sp.0, at, 1))) { state.storage.insert((self.sp.0, at), Byte::Other); }
+                }
+                for (mode, change) in frame.modes.into_iter().zip((frame.calls)(id)) {
+                    if change == Change::SAME { continue; }
+                    let word = self.read(state, mode);
+                    let after = std::array::from_fn(|i| {
+                        if i > 1 { return Byte::Other; }
+                        let [z0, z1, o0, o1] = change.0.map(|bits| bits.to_le_bytes()[i]);
+                        let (from, [a, b, c, d]) = table(word[i]).unwrap_or((NOTHING, [0xff; 4]));
+                        mode_byte(from, [a & z0 | b & o0, a & z1 | b & o1, c & z0 | d & o0, c & z1 | d & o1])
+                    });
+                    self.write(state, mode, &after);
+                }
+                for &count in frame.counts { self.write(state, count, &literal(0)); }
+                self.write(state, self.sp, &sp.map_or(UNKNOWN, pointer));
+                // What lies below was popped, and the callee uses it.
+                if state.shared { state.memory.clear(); }
+                if let Some(sp) = sp { state.memory.retain(|&at, _| at.wrapping_sub(sp) < 0x8000); }
+                state.stale = true;
+                return Some(());
+            }
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                 let kept = if self.settled(state, &self.heads) { self.calls.get(&id).map_or(0, |held| held.kept) } else { 0 };
                 state.storage.retain(|at, _| at.0 != self.sp.0 || at.1 < TRACKED && kept >> at.1 & 1 != 0);
@@ -314,6 +451,19 @@ impl Body<'_> {
                 let value = self.value(state, from);
                 match self.indexed(state, id, from)? {
                     Some(at) => self.assign(state, at, &value.map_or(UNKNOWN, |v| v.0)),
+                    None if self.frame.is_some() => {
+                        let (here, to) = word(state, 1)?;
+                        if value.is_some_and(|(v, _)| v.iter().any(|b| matches!(b, Byte::Stack(..)))) { state.shared = true; }
+                        if state.shared && here && to.is_none() { state.memory.clear(); }
+                        let size = self.data.vbank().get(from)?.get_size();
+                        if let Some(at) = to.filter(|_| here) {
+                            let v = value.map_or(UNKNOWN, |v| v.0);
+                            for i in 0..(size.clamp(0, 8) as usize).div_ceil(2) { // cast: 0 to 8
+                                state.memory.insert(at.wrapping_add(2 * i as u16), [v[2 * i], v[2 * i + 1]]); // cast: below 4
+                            }
+                            if size > 8 { state.memory.clear(); }
+                        }
+                    }
                     None => match (word(state, 1)?, value) {
                         ((false, _), _) => {}
                         ((true, Some(at)), Some((v, 2))) => { state.memory.insert(at, [v[0], v[1]]); }
@@ -327,6 +477,10 @@ impl Body<'_> {
         let Some(out) = op.get_out() else { return Some(()) };
         let at = location(data, out)?;
         let size = at.2 as usize;
+        let from_frame = self.frame.is_some() && !matches!(op.code(), OpCode::CPUI_LOAD | OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL)
+            && (0..op.num_input()).filter_map(|i| self.value(state, op.get_in(i)?)).any(|(v, n)| {
+                v[..n].iter().any(|b| matches!(b, Byte::Stack(..)))
+            });
         let result = if op.code() == OpCode::CPUI_LOAD {
             match self.indexed(state, id, out) {
                 Some(Some(from)) if size <= 8 => self.read(state, from),
@@ -343,8 +497,13 @@ impl Body<'_> {
         } else {
             UNKNOWN
         };
-        if at.0 as u64 == self.memory {
+        // Something else than another address in the frame came out of one.
+        if from_frame && stack(&result, size).is_none() {
+            state.shared = true;
             state.memory.clear();
+        }
+        if at.0 as u64 == self.memory {
+            if self.frame.is_none() { state.memory.clear(); }
         } else {
             self.assign(state, at, &result);
         }
@@ -354,7 +513,7 @@ impl Body<'_> {
     /// The bytes that are back at every return, whatever way leads there. The last value
     /// says whether some way stores to DATA memory.
     fn follow(&self) -> Option<(Bytes, Option<u16>, bool)> {
-        let mut first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: false, at: None };
+        let mut first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: false, shared: false, at: None };
         for at in self.heads { self.write(&mut first, at, &literal(0)); }
         let mut exits = BTreeMap::new();
         let mut stores = false;
@@ -382,7 +541,7 @@ impl Body<'_> {
     /// function was entered with.
     fn settled_calls(&self) -> Option<BTreeSet<OpId>> {
         let mut calls = BTreeMap::new();
-        let first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: true, at: None };
+        let first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: true, shared: false, at: None };
         self.walk(first, |id, code, state| {
             if code == OpCode::CPUI_CALL { calls.insert(id, self.settled(state, &self.heads)); }
         })?;
@@ -398,7 +557,11 @@ impl Body<'_> {
         let mut states = BTreeMap::from([(entry, first)]);
         let mut queue = VecDeque::from([entry]);
         let mut left = MAX_OPS;
-        while let Some(bb) = queue.pop_front() {
+        loop {
+            // Down the function, so that what several ways bring is followed once. The order does
+            // not change the result.
+            let first = (0..queue.len()).min_by_key(|&i| if self.frame.is_some() { data.bblocks_ref().block(queue[i]).get_index() } else { 0 });
+            let Some(bb) = first.and_then(|i| queue.remove(i)) else { break };
             let block = data.bblocks_ref().block(bb);
             let mut state = states.get(&bb)?.clone();
             let mut taken = None;
@@ -412,8 +575,12 @@ impl Body<'_> {
                     taken = test.map(|v| i32::from((v != 0) != op.is_boolean_flip()));
                 }
             }
-            for edge in (0..block.size_out()).filter(|&edge| taken.is_none_or(|t| t == edge)) {
-                let next: BlockId = block.get_out(edge);
+            let end = data.bb_op_tail(bb).and_then(|id| data.obank().get(id)).map(|op| op.get_addr());
+            // Temporaries end with their instruction.
+            let starts = |next| data.bb_ops(next).into_iter().next().and_then(|id| data.obank().get(id)).is_some_and(|op| Some(op.get_addr()) != end);
+            let edges = || (0..block.size_out()).filter(|&edge| taken.is_none_or(|t| t == edge)).map(|edge| block.get_out(edge));
+            if self.frame.is_some() && edges().all(starts) { state.storage.retain(|at, _| at.0 == self.sp.0); }
+            for next in edges() {
                 let changed = match states.get_mut(&next) {
                     Some(old) => self.merge(old, &state),
                     None => { states.insert(next, state.clone()); true }
@@ -423,6 +590,65 @@ impl Body<'_> {
         }
         Some(())
     }
+}
+
+/// What `body` does with `ecfg` and `pacfg` up to its returns, and up to each call and each of `reads`. A function can
+/// save them in its own frame and pop them again, or change some bits. `late` are the counts of what
+/// can still write them, and `calls` says what a call does with them, if it leaves nothing in flight.
+/// `runs_on` says it for the function behind this one, where the code goes on into it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn modes_after(
+    body: &Funcdata, operands: &Operands, stops: Stops, modes: [Loc; 2], heads: [Loc; 5], counts: &[Loc], late: &[Loc],
+    landed: impl Fn(OpId) -> bool, calls: &dyn Fn(OpId) -> [Change; 2], runs_on: impl Fn(OpId) -> Option<[Change; 2]>,
+    reads: &std::collections::BTreeSet<OpId>,
+) -> Option<([Change; 2], BTreeMap<OpId, [Change; 2]>)> {
+    let base = || {
+        let stack = body.get_arch().manage().get_stack_space()?;
+        let sp = stack.get_spacebase(0).ok()?;
+        Some((Loc(sp.space.as_ref()?.get_index(), sp.offset, sp.size as i32), stack.get_contain()?.get_index() as u64))
+    };
+    let whole = jumps_known(body) && body.obank().iter_alive().all(|id| {
+        let op = body.obank().get(id).unwrap();
+        (op.get_halt_type() == 0 || runs_on(id).is_some()) && (!op.is_call() || op.code() == OpCode::CPUI_CALLOTHER || landed(id))
+    });
+    let (sp, memory) = base().filter(|_| whole)?;
+    let held = BTreeMap::new();
+    let sites: std::collections::BTreeSet<u64> = body.obank().iter_alive().map(|id| body.obank().get(id).unwrap().get_addr().get_offset()).collect();
+    let pushes = body.call_specs().iter().filter(|fc| {
+        let at = body.obank().get(fc.get_op()).unwrap().get_addr().get_offset();
+        sites.range(at + 1..).next() == Some(&fc.get_entry_address().get_offset())
+    }).map(|fc| fc.get_op()).collect();
+    let walk = Body { data: body, operands, calls: &held, stops, heads, sp, memory, forget: false, frame: Some(Frame { modes, calls, pushes, counts }) };
+    let mut first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: false, shared: false, at: None };
+    for &count in counts { walk.write(&mut first, count, &literal(0)); }
+    let mut seen: BTreeMap<OpId, [Change; 2]> = BTreeMap::new();
+    let mut returns = std::collections::BTreeSet::new();
+    walk.walk(first, |id, code, state| {
+        if code == OpCode::CPUI_RETURN { returns.insert(id); }
+        else if !matches!(code, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) && !reads.contains(&id) { return; }
+        // A read sees the register, not what is still on its way there.
+        let landed = reads.contains(&id) || late.iter().all(|&at| number(&walk.read(state, at), at.2 as usize) == Some(0)); // cast: a register's size
+        // Behind a return the stack is as the caller had it, or this is none.
+        let whole = code != OpCode::CPUI_RETURN || stack(&walk.read(state, sp), 2) == Some(if runs_on(id).is_some() { 0 } else { 2 });
+        seen.insert(id, std::array::from_fn(|i| {
+            if !landed || !whole { return Change::UNKNOWN; }
+            let own = if i == 0 { [ECFG, NOTHING] } else { PACFG };
+            let word = walk.read(state, modes[i]);
+            let [low, high] = [0, 1].map(|b| match table(word[b]) {
+                Some((from, table)) if from == own[b] || from == NOTHING => table,
+                _ => [0xff; 4],
+            });
+            let change = Change(std::array::from_fn(|i| u16::from_le_bytes([low[i], high[i]])));
+            runs_on(id).map_or(change, |next| change.then(next[i]))
+        }));
+    })?;
+    // The upper bits of `ecfg` are zero before and after.
+    let six = |change: &mut Change| if *change != Change::UNKNOWN {
+        for (bits, same) in change.0.iter_mut().zip(Change::SAME.0) { *bits = *bits & u16::from(ECFG_BITS) | same & !u16::from(ECFG_BITS); }
+    };
+    seen.values_mut().for_each(|changes| six(&mut changes[0]));
+    let all = returns.iter().filter_map(|id| seen.remove(id)).reduce(|a, b| [a[0].or(b[0]), a[1].or(b[1])])?;
+    Some((all, seen))
 }
 
 /// Does every way through `body` end in a return? The jump at the end of a block may go
@@ -473,7 +699,7 @@ impl<L: FnMut(&Address, u32) -> Option<Funcdata>> Callees<'_, L> {
         let Some(body) = (self.lift)(at, INSTRUCTIONS).filter(returns) else { return nothing };
         let calls = body.call_specs().iter().map(|fc| (fc.get_op(), self.held(fc.get_entry_address()))).collect();
         let (operands, stops, heads, sp, memory) = (self.operands, self.stops, self.heads, self.sp, self.memory);
-        let Some((kept, result, _)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory, forget: false }.follow()
+        let Some((kept, result, _)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory, forget: false, frame: None }.follow()
             .filter(|(_, _, stores)| *stores || works(&body)) else { return nothing };
         let (read, _) = demand(&body, self.captured, sp.0, |id| calls.get(&id).copied().unwrap_or_default());
         let held = Held { kept, read, result };
@@ -564,7 +790,7 @@ pub(super) fn left_alone(
     }
     if !found.is_empty() {
         let calls = BTreeMap::new();
-        let body = Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false };
+        let body = Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false, frame: None };
         let settled = if jumps_known(data) { body.settled_calls() } else { None }.unwrap_or_default();
         found.retain(|call, _| settled.contains(call));
     }
@@ -589,8 +815,8 @@ pub(super) fn idle_operands(
     };
     let Some((sp, memory)) = base() else { return BTreeMap::new() };
     let calls = BTreeMap::new();
-    let body = Body { data, operands, calls: &calls, stops, heads: HEADS.map(|i| groups[i].count_location()), sp, memory, forget: true };
-    let first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: true, at: None };
+    let body = Body { data, operands, calls: &calls, stops, heads: HEADS.map(|i| groups[i].count_location()), sp, memory, forget: true, frame: None };
+    let first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: true, shared: false, at: None };
     let mut idle = BTreeMap::new();
     let done = body.walk(first, |id, code, state| {
         // A later visit knows less, so it replaces what an earlier one found.
@@ -633,7 +859,7 @@ pub(super) fn find(
     // the call. Here the write only changes the word it names.
     if data.call_specs().iter().any(|fc| !settled.contains(&fc.get_op())) && jumps_known(data) {
         let calls = BTreeMap::new();
-        settled.extend(Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false }.settled_calls().unwrap_or_default());
+        settled.extend(Body { data, operands, calls: &calls, stops, heads, sp, memory, forget: false, frame: None }.settled_calls().unwrap_or_default());
     }
     let mut known = BTreeMap::from([(data.get_address().get_offset(), Held::default())]);
     let direct: Vec<_> = data.call_specs().iter().filter(|fc| {
@@ -753,4 +979,25 @@ pub(super) fn results(data: &mut Funcdata, calls: &BTreeMap<OpId, Held>) -> kuna
         data.op_insert_after(op, call);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_says_for_each_bit_what_it_leaves() {
+        let set = |byte, mask| bitwise(OpCode::CPUI_INT_OR, byte, Byte::Known(mask));
+        let entry = Byte::Entry(PACFG[0]);
+        let changed = bitwise(OpCode::CPUI_INT_AND, set(entry, 4), Byte::Known(0xfe));
+        let change = Change(table(changed).unwrap().1.map(u16::from));
+        assert_eq!([0u64, 1, 0x0a].map(|v| change.apply(Some(v)).map(|v| v & 0xff)), [Some(4), Some(4), Some(0x0e)]);
+        // Clearing what was set gives back a zero, not the bit from before.
+        assert_eq!(bitwise(OpCode::CPUI_INT_AND, set(entry, 4), Byte::Known(0xfb)), bitwise(OpCode::CPUI_INT_AND, entry, Byte::Known(0xfb)));
+        let either = Change::SAME.or(Change::to(1));
+        assert_eq!([Some(1), Some(0), Some(3), None].map(|v| either.apply(v)), [Some(1), None, None, None]);
+        assert_eq!(either.then(Change::to(5)), Change::to(5));
+        assert_eq!(Change::SAME.then(either), either);
+        assert_eq!((Change::SAME.apply(None), Change::to(7).apply(None)), (None, Some(7)));
+    }
 }

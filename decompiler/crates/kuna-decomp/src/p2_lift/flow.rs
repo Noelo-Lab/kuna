@@ -221,6 +221,11 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// TASKING C for Carmel: does the function at `_entry` leave the hardware loops alone?
+    fn keeps_loops(&self, _entry: &Address) -> bool {
+        false
+    }
+
     fn arm_decode_mode(&self, _addr: &Address) -> Option<super::kuna_armflowcontext::ArmDecodeMode> {
         None
     }
@@ -4676,7 +4681,9 @@ truncating the fall-through here"
         // `None` and rebuilt per table when `option jtsharepartial` is off.
         let mut shared_partial: Option<Funcdata> = None;
         let loops = self.carmel_stops
-            .filter(|_| !for_inline && (table_ops.len() >= 2 || !table_ops.is_empty() && self.data.num_calls() != 0))
+            // The jump of the only block needs no walk, unless its registers become variables.
+            .filter(|_| !for_inline && (table_ops.len() >= 2 || !table_ops.is_empty()
+                && (self.data.num_calls() != 0 || self.data.get_arch().tasking_c)))
             .and_then(|stops| kuna_carmelloops::targets(self, stops));
         if let Some(loops) = &loops {
             for &(op, taken) in &loops.decided {

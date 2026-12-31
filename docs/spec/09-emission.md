@@ -5555,8 +5555,61 @@ hardware effects in C. `--option carmelc tasking` selects C for TASKING
 run `ccarm` builds with hardware ECFG at zero or a store can shift twice.
 The C variable `ecfg` holds the original
 program's state; assigning it does not configure the hardware of the rebuild.
-The dialect neither asserts an entry value nor changes the executable lift.
-An effect stays explicit unless the target operation already supplies it.
+Portable C asserts no entry value, and an effect stays explicit unless the target
+operation already supplies it.
+
+**The contract of TASKING C.** Portable C passes on everything that one function can leave for
+another inside the processor: writes on their way through the pipeline, old words of pointers and operands,
+the state of hardware loops and the mode registers. Compiled code uses none of that at a call. With
+`carmelc tasking` the project header states what holds at every call, entry and return, and the
+functions rely on it:
+
+- Each earlier write has landed. The side that leaves lands what it still has, in the order of the
+  clocks, so no write is lost and the ports of EXT and IO see the same sequence.
+- A hardware loop is the business of the function that opens it. Its registers are variables of
+  that function, its level counts from zero, and an unknown callee brings back the level and
+  registers it was given.
+- A `long` argument or result is extended by its sign to the 40 bits of its register, `unsigned
+  long` too. `ccarm` relies on that on the other side of a call and at a return, but from `-O1` on
+  it does not extend every sum there: not `(unsigned long)x + 1` for a `long x`, as an argument, and no
+  sum as a result. The C extends a sum that can overflow itself with `SEXT44` or `ZEXT44`
+  (`kuna_wordhelpers.rs (reads_above)`); both put the `long` together from its words, and loading it
+  extends the sign.
+- `ecfg` and `pacfg` are zero at entry, as C from `ccarm` needs them, unless the known callers set
+  another value. A call of an unknown function with another `ecfg` is marked.
+
+Callers and targets outside the file, or known only by a pointer, have to keep to this. For the others
+`kuna_carmelqueues.rs (survey)` checks it before the first function is printed. It lifts each function
+of the image once, follows its calls and repeats this until nothing changes.
+A queue that is not empty at a call or return is compared with the code behind it, as many
+issues as an old word lasts (`sees`). If the other side can read the word before it lands, that queue stays explicit on both
+sides, for every caller of the function, and both carry a warning that begins with `Pipeline:`. The shared words hold real zeros on all
+other edges. A read of memory counts for any address. An unknown count counts as set.
+The mode registers follow the calls in the same way. Where all known callers agree on a value the
+function starts with it, and a value other than zero is stated once: `every known caller sets ecfg = 0xd at
+entry`. Where they differ, the registers stay in the C. A function without a known caller starts with zero.
+A value is proven only if every chain of callers starts at code that sets it. Otherwise it is assumed
+(`Edges::assumed`), and so are the values that the function hands on without setting them. If a live
+statement depends on an assumed value the function says `assumes ecfg = 0 at entry` (`settle_modes`); a
+proven zero is not mentioned. A caller that the lift refuses counts as one that passes on zeros which
+nobody has proven. A stated `entry-register` wins over all of this. An interrupt handler inherits the
+modes of the code it interrupts, so nothing is assumed for it. Its entry loses two clocks:
+only a word for a mode or loop register can still land behind its first issue, and then a warning says so.
+A function that reads or replaces the loop state by name, as a context switch does, keeps the
+real registers, and so do its callers (`kuna_carmelblocks.rs (names)`). The same holds where the known calls open more than
+the four levels of the chip (`kuna_carmelloops.rs (too_deep)`).
+
+Inside a function a store needs no queue if nothing can read memory before it lands: it stands
+at its own place (`land_in_place`). Where paths meet with different stores on their way, each path
+lands its own first (`land_at_joins`). A condition with a known table is
+printed as a Boolean function of its flags (`kuna_carmelcondition.rs`), and a test of a bit that is the same on
+every path is gone (`kuna_carmelbits.rs`). A conditional issue tests one enable out of a word
+that holds the last few; the test follows that one alone, so that it does not keep the older ones alive
+(`kuna_carmelgates.rs`).
+
+The definition of a known callee decides how many arguments a call in TASKING C has
+(`kuna_protoorder.rs (lacks_parameter)`): `ccarm` refuses a call with more arguments than the prototype,
+and the callee does not read them. None of this changes portable C.
 
 The compiler gives `char` and `int` one word each, `long`
 two and has no wider integer. Only text is spelled `char`. A function
@@ -5874,6 +5927,14 @@ behind an indirect call, the next statement asks for it, `v4 = callGuard0();`, w
 (`ActionCallGuards`). The call is a statement of its own there. The header declares
 `callGuard0` and `callGuard1` and nothing defines them, so the program does not link until
 someone supplies the byte. If nothing reads the byte, nothing is asked.
+
+The TASKING dialect also declares the locals of one base type on one line, `int v1,*v2;`,
+without the comment that names the register (`DeclarationLines`). Portable C keeps a line
+with the register for each local.
+
+What a function needs from its entry stands in one comment there, ahead of the first value:
+`The environment supplies the caller's r2, r6.` (`Needs`). Portable C has a comment for each
+value. The recorded warnings are the same in both.
 
 A function that needs the entry stack pointer captures it first. Its provider must preserve
 all three guard bytes. The function then copies each guard it reads before calling any

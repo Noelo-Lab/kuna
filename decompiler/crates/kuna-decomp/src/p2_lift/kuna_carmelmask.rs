@@ -52,7 +52,7 @@ fn leaves(data: &Funcdata, id: OpId) -> bool {
 }
 
 /// Behind the operation, or before it.
-type Place = (OpId, bool);
+pub(super) type Place = (OpId, bool);
 
 struct Pipeline { mask: Loc, ready: Loc, young: Loc }
 
@@ -152,10 +152,10 @@ impl Pipeline {
 }
 
 /// Raw operations at the address of the change they belong to.
-struct Builder<'a> { data: &'a mut Funcdata, addr: Address }
+pub(super) struct Builder<'a> { pub(super) data: &'a mut Funcdata, pub(super) addr: Address }
 
 impl Builder<'_> {
-    fn op(&mut self, code: OpCode, inputs: &[VarnodeId]) -> KunaResult<OpId> {
+    pub(super) fn op(&mut self, code: OpCode, inputs: &[VarnodeId]) -> KunaResult<OpId> {
         let op = self.data.new_op(inputs.len() as i32, self.addr.clone());
         self.data.op_set_opcode_code(op, code);
         for (slot, &input) in inputs.iter().enumerate() { self.data.op_set_input(op, input, slot as i32)?; }
@@ -167,7 +167,7 @@ impl Builder<'_> {
         self.op(OpCode::CPUI_CALLOTHER, &[index])
     }
 
-    fn insert(&mut self, op: OpId, (at, behind): Place) {
+    pub(super) fn insert(&mut self, op: OpId, (at, behind): Place) {
         if behind { self.data.op_insert_after(op, at) } else { self.data.op_insert_before(op, at) }
     }
 
@@ -192,19 +192,24 @@ impl Builder<'_> {
     fn call_if(&mut self, flag: &Address, index: u64, place: Place) -> KunaResult<()> {
         let target = self.data.new_code_ref(&self.addr);
         let test = self.data.new_varnode(1, flag, None);
+        self.when(target, test, place, |build| Ok(vec![build.set(flag, false)?, build.call(index)?]))
+    }
+
+    /// At `place`: the operations of `then` if `test` is true.
+    pub(super) fn when(
+        &mut self, target: VarnodeId, test: VarnodeId, place: Place, then: impl FnOnce(&mut Self) -> KunaResult<Vec<OpId>>,
+    ) -> KunaResult<()> {
         let branch = self.op(OpCode::CPUI_CBRANCH, &[target, test])?;
         self.insert(branch, place);
         let op = self.data.obank().get(branch).unwrap();
         let (block, next) = (op.get_parent().unwrap(), op.basic_neighbours().1);
         let rest = self.data.split_basic_block(block, next);
         let root = self.data.bblocks_root_pub();
-        let then = self.data.bblocks_mut().new_block_basic(root);
-        self.data.set_basic_block_range(then, &self.addr, &self.addr);
-        let (clear, call) = (self.set(flag, false)?, self.call(index)?);
-        self.data.op_insert_end(clear, then);
-        self.data.op_insert_end(call, then);
-        self.data.bblocks_mut().add_edge(block, then);
-        self.data.bblocks_mut().add_edge(then, rest);
+        let body = self.data.bblocks_mut().new_block_basic(root);
+        self.data.set_basic_block_range(body, &self.addr, &self.addr);
+        for op in then(self)? { self.data.op_insert_end(op, body); }
+        self.data.bblocks_mut().add_edge(block, body);
+        self.data.bblocks_mut().add_edge(body, rest);
         Ok(())
     }
 }

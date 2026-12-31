@@ -9,6 +9,8 @@ mod carmel_calls;
 mod carmel_helpers;
 #[path = "carmel_codespace.rs"]
 mod carmel_codespace;
+#[path = "carmel_contract.rs"]
+mod carmel_contract;
 #[path = "carmel_tasking.rs"]
 mod carmel_tasking;
 #[path = "cxx_allocation_operators.rs"]

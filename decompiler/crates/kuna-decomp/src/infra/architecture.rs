@@ -1807,7 +1807,11 @@ pub struct Architecture {
     /// Per-image cache of the callees that never name a hardware loop register, or
     /// the mark of a changed condition: entry and first register asked for
     /// ([`crate::p4_calls::kuna_loopkeep::seed`]).
-    pub(crate) kuna_loopkeep_cache: std::collections::HashMap<(int4, uintb, uintb), bool>,
+    pub(crate) kuna_loopkeep_cache: std::collections::HashMap<(int4, uintb, uintb, bool), bool>,
+    /// (kuna `carmelc tasking`) The Carmel functions between which a queued effect can
+    /// be seen ([`crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues`]).
+    pub(crate) kuna_carmel_queues:
+        Option<Rc<crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::Queues>>,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -3358,6 +3362,7 @@ impl Architecture {
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_carried_walks: std::collections::HashMap::new(),
             kuna_loopkeep_cache: std::collections::HashMap::new(),
+            kuna_carmel_queues: None,
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),

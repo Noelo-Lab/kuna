@@ -159,11 +159,16 @@ fn a_near_miss_keeps_what_the_call_would_lose() {
     assert!(header.contains("static undefined5 SEXT45(long x)"), "{header}");
 
     // ALIM, bit 2, limits the sum before `lim` sees it, and bit 5 halves the store.
-    for mode in [None, Some("4"), Some("0x20")] {
+    // Without a word about the mode the contract says 0. A stated one is taken.
+    let (_, assumed) = export("add", CASES[0].code, "tasking", None);
+    assert!(assumed.contains("assumes ecfg = 0 at entry") && body(&assumed, "add").contains(CASES[0].call), "{assumed}");
+    for mode in [Some("4"), Some("0x20")] {
         let (_, tasking) = export("add", CASES[0].code, "tasking", mode);
         let (_, portable) = export("add", CASES[0].code, "portable", mode);
         if mode != Some("0x20") {
-            assert_eq!(body(&tasking, "add"), body(&portable, "add"), "{mode:?}");
+            // The dialects declare their locals differently.
+            let statements = |c| body(c, "add").split_once("\n  \n").unwrap().1;
+            assert_eq!(statements(&tasking), statements(&portable), "{mode:?}");
         }
         if mode != Some("4") {
             let tasking = body(&tasking, "add");

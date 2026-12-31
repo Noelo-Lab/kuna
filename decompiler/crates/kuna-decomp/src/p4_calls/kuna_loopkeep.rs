@@ -29,6 +29,11 @@
 //! of the first pass, with no pointer left to compare. Once nothing more can be
 //! assumed, the constant targets of known functions become direct calls. Nothing
 //! is assumed after that, so no other loop closes and changes them.
+//!
+//! TASKING C (`carmelc tasking`) has a contract instead for a call of an unknown target:
+//! it returns with the loop level and the loop registers it was given. The compiler never puts a call in
+//! a hardware loop and never leaves one by a jump, so compiled code keeps to it.
+//! Every callee with a known entry is still read as above.
 
 use std::collections::BTreeMap;
 
@@ -83,6 +88,8 @@ pub(crate) struct Kept {
     callees: Vec<(int4, uintb)>,
     /// Those proven not to change a condition of their caller.
     conditions: Vec<(int4, uintb)>,
+    /// Computed calls with an unknown target keep the registers, too.
+    contract: bool,
 }
 
 impl Kept {
@@ -125,10 +132,15 @@ pub(crate) fn target<'a>(data: &'a Funcdata, call: &'a FuncCallSpecs) -> Option<
     }
 }
 
+/// Does a computed call with an unknown target keep the loop registers?
+pub(crate) fn contract(arch: &Architecture) -> bool {
+    arch.tasking_c && arch.print().out_lang() == crate::kuna_lang::OutLang::C
+}
+
 /// Are the body at `entry` and those of its direct calls read to their returns
 /// without naming one of `registers`?
-fn leaves_alone(arch: &mut Architecture, entry: &Address, registers: &[(int4, uintb, int4)]) -> bool {
-    let Some(first) = key(entry).map(|(space, at)| (space, at, registers[0].1)) else { return false };
+fn leaves_alone(arch: &mut Architecture, entry: &Address, registers: &[(int4, uintb, int4)], balanced: bool) -> bool {
+    let Some(first) = key(entry).map(|(space, at)| (space, at, registers[0].1, balanced)) else { return false };
     if let Some(&kept) = arch.kuna_loopkeep_cache.get(&first) { return kept; }
     let inert = crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::stops(arch);
     let (mut seen, mut work) = (Vec::new(), vec![entry.clone()]);
@@ -138,7 +150,7 @@ fn leaves_alone(arch: &mut Architecture, entry: &Address, registers: &[(int4, ui
         let nested = (seen.len() < MAX_BODIES && !arch.kuna_is_import_slot(&at)).then(|| {
             let _context = arch.translate().decode_context_scope();
             crate::kuna_rustabi::probe_leaves_alone(
-                arch.translate(), &at, crate::kuna_rustabi::probe_user_ops(arch), &inert, registers, MAX_INSTRUCTIONS,
+                arch.translate(), &at, crate::kuna_rustabi::probe_user_ops(arch), &inert, balanced, registers, MAX_INSTRUCTIONS,
             )
         }).flatten();
         match nested {
@@ -162,12 +174,12 @@ fn join(mut registers: Vec<(int4, uintb, int4)>) -> Vec<(int4, uintb, int4)> {
 }
 
 /// The known callees of `data` that leave `registers` alone.
-fn keepers(arch: &mut Architecture, data: &Funcdata, registers: &[(int4, uintb, int4)]) -> Vec<(int4, uintb)> {
+fn keepers(arch: &mut Architecture, data: &Funcdata, registers: &[(int4, uintb, int4)], balanced: bool) -> Vec<(int4, uintb)> {
     let mut callees = Vec::new();
     for call in data.call_specs() {
         let Some(entry) = target(data, call) else { continue };
         let Some(key) = key(entry) else { continue };
-        if !callees.contains(&key) && leaves_alone(arch, entry, registers) { callees.push(key); }
+        if !callees.contains(&key) && leaves_alone(arch, entry, registers, balanced) { callees.push(key); }
     }
     callees
 }
@@ -181,7 +193,7 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     if data.num_calls() == 0 { return; }
     let Some(registers) = registers(arch, &REGISTERS) else { return };
     if let Some(mark) = self::registers(arch, &[CONDITION]) {
-        data.kuna_loopkeep.conditions = keepers(arch, data, &mark);
+        data.kuna_loopkeep.conditions = keepers(arch, data, &mark, false);
     }
     let start = registers[2];
     let (mut jumps, mut open) = (direct, false);
@@ -198,7 +210,8 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     }
     data.kuna_loopkeep.open = open;
     if !jumps { return; }
-    data.kuna_loopkeep.callees = keepers(arch, data, &registers);
+    data.kuna_loopkeep.contract = contract(arch);
+    data.kuna_loopkeep.callees = keepers(arch, data, &registers, contract(arch));
     data.kuna_loopkeep.registers = join(registers);
 }
 
@@ -211,7 +224,16 @@ pub(crate) fn holds_back(data: &Funcdata) -> bool {
 pub(crate) fn preserves(data: &Funcdata, call: &FuncCallSpecs, at: &Address, size: int4) -> bool {
     data.kuna_loopkeep.covers(at, size)
         && !call.proto().has_effect_override()
-        && target(data, call).is_some_and(|entry| data.kuna_loopkeep.by(entry))
+        && match target(data, call) {
+            Some(entry) => data.kuna_loopkeep.by(entry),
+            None => data.kuna_loopkeep.contract && !ends_loop(data, call),
+        }
+}
+
+/// Is `call` the end of a block that flow could not follow, a jump through `lsa`?
+fn ends_loop(data: &Funcdata, call: &FuncCallSpecs) -> bool {
+    data.obank().get(call.get_op()).and_then(|op| op.get_in(0)).and_then(|v| data.vbank().get(v))
+        .is_none_or(|v| data.kuna_loopkeep.covers(v.get_addr(), v.get_size()))
 }
 
 /// The value `vn` copies, or `None` past [`MAX_COPIES`]. The address of a known
@@ -278,7 +300,7 @@ pub(crate) fn settle(arch: &mut Architecture, data: &mut Funcdata, more: bool) -
         let Some(Some(to)) = all.first().filter(|to| all.iter().all(|at| at == *to)) else { continue };
         if !computed(data, site) { continue; }
         if !data.kuna_loop_targets.targets.contains_key(&site)
-            && (leaves_alone(arch, to, &registers) || crate::decompile_drive::has_known_exits(arch, to))
+            && (leaves_alone(arch, to, &registers, contract(arch)) || crate::decompile_drive::has_known_exits(arch, to))
         {
             added.insert(site, to.clone());
         } else if let (Some((_, entry, _)), Some(code)) = (data.get_arch().query_function(to), to.get_space()) {

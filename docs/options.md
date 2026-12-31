@@ -711,6 +711,7 @@ Three tiers:
 | oppool1 runs hundreds of passes that test the same extensions again | [`rulecache`](#rulecache----off--far-default-far) |
 | a Carmel project should require ccarm | [`carmelc`](#carmelc----portable--tasking-default-portable) |
 | portable C must show the processor effects | [`carmelc`](#carmelc----portable--tasking-default-portable) |
+| too much pipeline state such as pendingReadyN around every call | [`carmelc`](#carmelc----portable--tasking-default-portable) |
 | four consecutive loops that count to 8 and shift one variable into another where the source divides | [`divsteps`](#divsteps----off--on--always-default-on) |
 | v1 << 1 or-ed with a0 >> 0x1f in a loop on TriCore | [`divsteps`](#divsteps----off--on--always-default-on) |
 | dvinit and dvstep in the disassembly where the source has a / b or a % b | [`divsteps`](#divsteps----off--on--always-default-on) |
@@ -2600,8 +2601,8 @@ The control surface: each of these can make output worse on the wrong source sha
 
 ### `carmelc` -- portable | tasking, default `portable`
 
-- **Symptoms:** a Carmel project should require ccarm; portable C must show the processor effects.
-- **What it does:** Select the C dialect for Carmel. Portable C keeps hardware effects explicit and supplies types for both host compilers and ccarm. TASKING C uses ccarm's 16-bit words and rejects other compilers in the project header. This choice does not change the lift or set ECFG.
+- **Symptoms:** a Carmel project should require ccarm; portable C must show the processor effects; too much pipeline state such as pendingReadyN around every call.
+- **What it does:** Select the C dialect for Carmel. Portable C keeps hardware effects explicit and supplies types for both host compilers and ccarm. TASKING C uses ccarm's 16-bit words and rejects other compilers in the project header. Portable C also passes on what is still in the pipeline at a call. TASKING C follows rules instead, which the project header states: at every call, entry and return each earlier write has landed, a callee brings back the hardware loop it was given, and ecfg and pacfg are zero at entry unless the known callers set another value. Direct calls between the functions of the project are checked. A function that passes writes on, or whose text depends on a value that no caller proves, says so. Neither choice sets the ECFG of the processor that runs the rebuild.
 - **When to flip:** Use tasking for a ccarm-only project. With either dialect, run ccarm builds with hardware ECFG at zero or a store can shift twice. The C variable ecfg represents the original machine state, not the register of the processor running the rebuild.
 - **Where / provenance:** P9/output-language · kuna · opt-in-tool · kuna-carmel-c-dialect
 - **Example:** `option carmelc tasking`
