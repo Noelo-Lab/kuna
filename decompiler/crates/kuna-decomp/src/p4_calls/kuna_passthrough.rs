@@ -447,15 +447,30 @@ fn body_registers(data: &Funcdata, proto: &crate::fspec::FuncProto, entry: &Addr
     body_run(data, proto, entry, call).map(|(run, _)| run)
 }
 
-/// The general-purpose register entries of `model`'s input list, in order.
+/// The general-purpose register entries of `model`'s input list, in order. An
+/// entry over registers listed before it is another view of them (TriCore E4
+/// after D4 and D5), not a further argument.
+pub(crate) fn general_arg_entries(model: &crate::fspec::ProtoModel) -> Vec<&crate::fspec::ParamEntry> {
+    let mut out: Vec<&crate::fspec::ParamEntry> = Vec::new();
+    for e in model.input().get_entry() {
+        if e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+            && e.get_space().get_type() == spacetype::IPTR_PROCESSOR
+            && !out.iter().any(|b| {
+                e.get_base() <= b.get_base()
+                    && b.get_base() + b.get_size() as u64 <= e.get_base() + e.get_size() as u64
+            })
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// The storage of [`general_arg_entries`].
 pub(crate) fn general_arg_registers(model: &crate::fspec::ProtoModel) -> Vec<(Address, int4)> {
-    model
-        .input()
-        .get_entry()
-        .iter()
-        .filter(|e| e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL)
+    general_arg_entries(model)
+        .into_iter()
         .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()))
-        .filter(|(a, _)| is_register(a))
         .collect()
 }
 

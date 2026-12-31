@@ -940,6 +940,12 @@ parameter list. For the standard input list the decision sequence is:
    has more active trials; likewise unused slots inside a partially-used
    aligned entry. Trials then sort into formal parameter order
    (`ParamTrial::cmp` — group, then entry, then justified offset/address).
+   (kuna) An entry that covers several groups counts for all of them. Upstream
+   counts its first group only, so a `double` in Hexagon's R3:R2 left R3 looking
+   like a hole. The synthetic trial there clashed with the pair, and every
+   argument behind it was dropped (`tests/stages/kuna-pair-arguments.xml` and
+   `kuna-pair-arguments-hexagon.xml`). Floating entries count this way only for
+   the hard-float ARM lists.
 2. **`force_exclusion_group`** — inside one exclusion group an *active* trial
    evicts every overlapping trial. If a group has only inactive candidates,
    `mark_best_inactive` keeps the most plausible one: +5 for a realistic
@@ -9569,6 +9575,10 @@ statement, so it works in a callee-first `decompile-all`, and in a drive of one
 function only for a callee it decompiles first
 (`crates/kuna-cli/tests/passthrough_overstated.rs`).
 
+A pair entry over registers the list already has, TriCore E4 after D4 and D5, is
+no further register for any of these rules (`general_arg_entries`). Counted as
+one, it passed the value of D4 twice (`tests/stages/kuna-pass-last.xml`).
+
 **Making the register visible.** At the end of `ActionFuncLink`, before the
 first heritage, a register no Varnode of the function touches gets a trial and a
 read on the CALL — the same thing the locked-prototype branch of `funcLinkInput`
@@ -12660,6 +12670,37 @@ something is not scored again: a byte in EAX that a loop adds to XMM0 is an
 operand of the result, not the result. Nor is one that needed the retry pass of
 `kuna_condexeret.rs`, whose verdict stands. `tests/stages/kuna-return-scratch.xml`
 covers the CRC loop.
+
+### (kuna) Arguments in the registers of a pair (`kuna_multiregargs.rs`, `double.rs (RuleDoubleOut)`)
+
+TriCore's E4 is D4 and D5, and Hexagon's R1:R0 is R1 and R0. Such a pair holds one
+64-bit argument or two 32-bit ones. Heritage works on the widest access, so one
+64-bit write anywhere in the function made both registers one value: GCC loads the
+arguments of `take(9, 0)` with one write to E4, and a function `f(int a, int b)`
+that contains that call had one `unsigned long long` parameter.
+
+These rules apply to the pairs that the compiler specification splits
+(`<prefersplit>`) and whose halves are general-purpose parameters by themselves
+(`pair_cut`). No rule applies to a locked parameter list.
+
+- **The function's own parameters.** Heritage reads the two registers at entry
+  (`split_pair`, from `Heritage::entry_partition`).
+  `RuleDoubleOut::join_argument` joins them again when an operation takes the
+  pair as one value (`takes_whole`): an arithmetic, comparing, floating
+  or processor-specific operation, or a call whose callee states a parameter of
+  that width in that position. A pair that is only copied, stored or returned
+  stays two parameters, because `(long long)hi << 32 | lo` looks the same.
+- **The arguments of a call** (`pair_arguments`). The callee's recovered
+  parameters decide: a pair the callee takes in halves is split
+  (`split_pair_trials`), and two registers it takes as a pair are joined
+  (`join_pair_trials`). Without such a statement, a pair is split when its
+  registers were written one by one, unless both hold halves of one value. The
+  callee may state its parameters while the call is being scored, so the
+  comparison is repeated once the scoring is done.
+
+An operation on the lanes of a pair (Hexagon `vabsw`) is no evidence of one value:
+the integer division helper hands it both of its arguments.
+`tests/stages/kuna-pair-halves.xml` covers TriCore.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 

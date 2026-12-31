@@ -4065,12 +4065,12 @@ impl Heritage {
         &self, fd: &crate::funcdata::Funcdata, addr: &Address, size: int4,
     ) -> Option<Vec<kuna_num::pcoderaw::VarnodeData>> {
         let proto = fd.get_func_proto();
-        if !proto.has_model()
-            || proto.is_input_locked() || proto.possible_input_param(addr, size)
-        { return None; }
-        let pieces = super::kuna_multiregargs::input_partition(
-            proto, fd.get_arch().manage(), addr, size,
-        )?;
+        if !proto.has_model() || proto.is_input_locked() { return None; }
+        let pieces = if proto.possible_input_param(addr, size) {
+            super::kuna_multiregargs::split_pair(fd, addr, size)?
+        } else {
+            super::kuna_multiregargs::input_partition(proto, fd.get_arch().manage(), addr, size)?
+        };
         if !pieces.iter().all(|p| proto.possible_input_param(&p.get_addr(), p.size as int4)) {
             return None;
         }

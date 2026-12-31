@@ -760,6 +760,9 @@ pub struct ArchContext {
     /// pass 0 splits into two independent pieces.  Copied from the engine
     /// `Architecture` in `build_arch_handle`; empty when the spec states none.
     pub split_records: Vec<crate::p5_types::prefersplit::PreferSplitRecord>,
+    /// (kuna) CALLOTHER ids of the operations on the separate lanes of a register
+    /// pair, for a processor that splits pairs. Hexagon names them all `v...`.
+    pub lane_userops: Vec<kuna_base::types::uintb>,
     /// The p-code OpBehavior emulation table (C++ `glb->inst[opc]->getBehavior()`),
     /// indexed by op-code.
     ///
@@ -1917,6 +1920,7 @@ impl ArchContext {
             x87_empty_storage: None,
             lanerecords: Vec::new(),
             split_records: Vec::new(),
+            lane_userops: Vec::new(),
             opbehaviors: Vec::new(),
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
