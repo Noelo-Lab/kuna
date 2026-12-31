@@ -13031,6 +13031,10 @@ function's entry value of a register no parameter arrives in, and the part of a
 call's possible result outside the callee's declared or stated return storage
 (`kuna_voidret.rs (returned_by_the_call)`: the rest of `xmm0` beside a `float`)
 set nothing, and the least significant bytes every path sets bound the width.
+For a `SUBPIECE`, count from the byte it selects, carrying that offset through
+copies, merges and extensions. On x86-64 a function can set `bh`, copy `rbx`
+to `rax`, then return `ah` in `al`. The untouched `bl` does not contribute to
+that result. A slice whose first byte is unset still has no defined width.
 A narrower width returns a `SUBPIECE` of the value in the narrower register
 (`kuna_voidret.rs (narrow)`), which the subvariable rules pull back through the
 joins to the calls, so the wrapper returns `int` and the value its calls
