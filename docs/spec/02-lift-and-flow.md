@@ -517,6 +517,10 @@ a free list, and `RSLCX` returns one to it, so those areas have no address in th
 function: `restoreLowerContext()` stands for the released area, and each register
 is a load at its place in it. A load that nothing reads disappears.
 
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

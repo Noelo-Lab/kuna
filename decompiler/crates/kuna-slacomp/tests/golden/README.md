@@ -280,6 +280,9 @@ generated the replacement.
 sets, and the registers that the context instructions reload. `slacomp`
 reproduced the previous digest on the unmodified sources and generated the
 replacement, which the pinned C++ compiler matches.
+The TriCore entry includes LHA, SHUFFLE, POPCNT.W, CRC32.B and CRC32L.W. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
