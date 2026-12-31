@@ -1328,8 +1328,12 @@ fold into a constant once the store before the loop reaches it. Once renaming
 has filled every MULTIEQUAL, `kuna_haltloopguard.rs (mark)` follows each
 recorded definition through the MULTIEQUALs it reaches and makes every other
 definition behind it `addrforce`, as the RETURN guard's COPY output is: the
-store before the loop, the INDIRECT of a call before it, and the loop's own
-stores. A MULTIEQUAL is not marked itself: once dead code is gone its block may
+store before the loop, the INDIRECT of a call before it with the store in front
+of that call, and the loop's own stores. Marking the INDIRECT alone is not enough:
+copy propagation gives it the stored value itself, and the store has no reader
+left. A store that copies another global stays unmarked there: no marker takes
+another global, so it is not lost, and marked it would take the value past the
+register that holds it, which moves the read out of its branch. A MULTIEQUAL is not marked itself: once dead code is gone its block may
 do nothing, and removing that block drops it with the mark (an irreducible loop
 of two such blocks lost every store that way), and an `addrforce` join merged a
 register and two globals into one variable. `ActionDeadCode` then keeps the
