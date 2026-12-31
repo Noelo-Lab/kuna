@@ -534,6 +534,11 @@ impl<'a> AddTreeState<'a> {
                 return;
             }
             let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            // A word address in padding has no member to name.
+            if word_size > 1 && !matched {
+                self.valid = false;
+                return;
+            }
             if !matched {
                 // Compare as bytes, not address units.
                 if offsetbytes < 0

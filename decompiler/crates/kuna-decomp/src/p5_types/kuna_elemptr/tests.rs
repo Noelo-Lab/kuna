@@ -44,6 +44,26 @@ fn only_an_integer_or_a_pointer_at_nothing_is_replaced() {
     assert!(!may_replace(&f.get_type_pointer(8, charp, 1).unwrap()), "char ** is a claim");
 }
 
+#[test]
+fn element_steps_and_displacements_count_addresses() {
+    for (width, unit, step) in [(2, 2, 1), (4, 2, 2), (4, 1, 4)] {
+        let mut e = Evidence::default();
+        e.access(width, -step, None, unit);
+        e.access(width, step, Some(step), unit);
+        assert_eq!((e.width, e.constant, e.variable, e.refused), (Some(width), 1, 1, None));
+
+        e.access(width, 0, Some(2 * step), unit);
+        assert_eq!(e.refused, Some("scale-mismatch"));
+    }
+
+    let mut half = Evidence::default();
+    half.access(4, 1, Some(2), 2);
+    assert_eq!(half.refused, Some("misaligned"));
+    let mut partial = Evidence::default();
+    partial.access(2, 0, Some(1), 3);
+    assert_eq!(partial.refused, Some("width"));
+}
+
 fn typed(elem: &str, signed: Option<bool>, firm: bool) -> GlobalVerdict {
     GlobalVerdict::Typed { elem: elem.to_string(), signed, firm }
 }

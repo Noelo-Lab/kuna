@@ -3,6 +3,9 @@
 `kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
 ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
 and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
+`kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
+or store steps by two addresses. An offset of one address or an index
+scaled by four addresses is not a whole-element walk.
 
 `kuna-relocobj-arm-thumb.xml` loads a synthetic Thumb ELF object and checks
 that literal loads, `MOVW`/`MOVT`, `ADR.W`, and forward and backward narrow
