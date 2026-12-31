@@ -397,8 +397,10 @@ try {
   await page.waitFor(`/check/.test(document.getElementById('ccode').textContent)`, { what: 'crackme main', timeout: 60000 });
   await idle('crackme open');
   assert.doesNotMatch(await text('#ccode'), /return-dupe/, 'kuna\'s notes are not in the code');
-  assert.equal(await text('#c-L3 .ct'), 'int main(void)', 'not even on the signature');
-  await page.click('#c-L3 .ct');
+  assert.match(await text('#ccode .d2-ty .ct'), /^typedef struct \w+ \w+;/, 'the types main uses are defined above it');
+  const signature = '#ccode .d2-cl:not(.d2-ty) .ct';
+  assert.equal(await text(signature), 'int main(void)', 'not even on the signature');
+  await page.click(signature);
   assert.match(await text('#railsel'), /^int main\(void\)\/\/ return-dupe The machine code shares one return between several paths/,
     'selecting the line shows its note in the Explain panel, in words');
   await page.key('Escape');
@@ -422,13 +424,16 @@ try {
   await page.click(flagLink);
   await page.waitFor(`document.getElementById('asmcode').getAttribute('aria-activedescendant') === 'a-${sites[1]}'`, { what: 'the next use', timeout: 10000 });
   assert.match(await text('#ccode .d2-cl.hl-sel'), /strcmp\(input,secret\)/, 'a second click goes to its next use');
-  const flip = await page.call(() => [...document.querySelectorAll('#ccode .d2-cl')].find((row) => /strlen\(secret\)/.test(row.textContent)).dataset.line);
-  assert.equal(await text(`#c-L${flip} .ct`), '  if (len != strlen(secret)) {', 'a flipped if reads as plain code');
-  await page.click(`#c-L${flip} .ct`);
-  assert.match(await text('#railsel .x-tag'), /^\/\/ branch-flip The decompiler flipped this if/, 'and says it was flipped once selected');
-  assert.doesNotMatch(await text('#asmcode'), /branch-flip/, 'the assembly headings leave the note out too');
   await page.click('#strlist .str[data-addr="0x2037"] .sx');
   await page.waitFor(`document.getElementById('vname').textContent === 'main' && /Enter the flag/.test(document.querySelector('#ccode .d2-cl.hl-sel')?.textContent || '')`, { what: 'main at the prompt', timeout: 60000 });
+  const flip = await page.call(() => [...document.querySelectorAll('#ccode .d2-cl')].find((row) => /if \(check\(/.test(row.textContent)).dataset.line);
+  assert.equal(await text(`#c-L${flip} .ct`), '  if (check(buf))', 'a flipped if reads as plain code');
+  await page.click(`#c-L${flip} .ct`);
+  assert.match(await text('#railsel .x-tag'), /^\/\/ branch-flip The decompiler flipped this if/, 'and says it was flipped once selected');
+  await page.key('2');
+  await page.waitFor(`/if \\(check\\(buf\\)\\)/.test(document.getElementById('asmcode').textContent)`, { what: 'the assembly heading of the flipped if', timeout: 30000 });
+  assert.doesNotMatch(await text('#asmcode'), /branch-flip/, 'the assembly headings leave the note out too');
+  await page.key('1');
   await page.call(() => document.querySelector('#strlist .str[data-addr="0x2004"] .sx').focus());
   await page.key(' ', { code: 'Space' });
   await page.waitFor(`document.getElementById('vname').textContent === 'check'`, { what: 'Space on a string', timeout: 60000 });
@@ -485,7 +490,7 @@ try {
   await page.click('#tab-c');
   await page.waitFor(`document.getElementById('vname').textContent === 'check' && document.querySelector('#ccode .t[data-sym="len"]') !== null`, { what: 'check names strlen\'s result len', timeout: 60000 });
   assert.match(await text('#ccode'), /\blen = strlen\(input\);/, 'a local holding strlen\'s result is named len');
-  assert.match(await text('#ccode'), /\bunsigned int v1;/, 'the other local keeps its number');
+  assert.match(await text('#ccode'), / {2}int v1;/, 'the other local keeps its number');
   const renameOnPage = async (from, to, what) => {
     await page.click(`#ccode .t[data-sym="${from}"]`);
     await page.key('n');
@@ -498,10 +503,10 @@ try {
   const allApplied = () => page.evaluate(`[...document.querySelectorAll('#sesslist .mk')].every((m) => m.title === 'applied')`);
   await renameOnPage('v1', 'len', 'v1 renamed onto the library name len');
   assert.match(await text('#ccode'), /\bv2 = strlen\(input\);/, 'strlen\'s local gives the name up and prints its number');
-  assert.match(await text('#ccode'), /\bunsigned int len;/, 'the renamed local takes len');
+  assert.match(await text('#ccode'), / {2}int len;/, 'the renamed local takes len');
   await renameOnPage('v2', 'size', 'the displaced local renamed by its number');
   assert.match(await text('#ccode'), /\bsize = strlen\(input\);/, 'the next rename reaches it');
-  assert.match(await text('#ccode'), /\bunsigned int len;/, 'and the first rename holds');
+  assert.match(await text('#ccode'), / {2}int len;/, 'and the first rename holds');
   assert.ok(await allApplied(), 'every edit applied');
   await setSelect('mode', 'reliable');
   await page.waitFor(`document.getElementById('vname').textContent === 'check' && document.getElementById('cancelbtn').disabled && /strlen\\(input\\)/.test(document.getElementById('ccode').textContent)`, { what: 'check in Reliable', timeout: 60000 });
@@ -649,7 +654,8 @@ try {
   };
   const marks = () => page.evaluate(`[...document.querySelectorAll('#sesslist .mk')].map((m) => m.title)`);
   const declares = (re) => page.call((src) => new RegExp(src).test(document.getElementById('ccode').textContent), re);
-  await editShown('v7', 'n', 'score', `document.querySelector('#ccode .t[data-sym="score_1"]') && !document.querySelector('#ccode .t[data-sym="v7"]')`);
+  const local = await page.call(() => /\bint (v\d+); \/\/ rbp/.exec(document.getElementById('ccode').textContent)[1]);
+  await editShown(local, 'n', 'score', `document.querySelector('#ccode .t[data-sym="score_1"]') && !document.querySelector('#ccode .t[data-sym="${local}"]')`);
   await editShown('score_1', 'n', 'points', `document.querySelector('#ccode .t[data-sym="points"]') && !document.querySelector('#ccode .t[data-sym="score_1"]')`);
   await editShown('points', 'n', 'tally', `document.querySelector('#ccode .t[data-sym="tally"]') && !document.querySelector('#ccode .t[data-sym="points"]')`);
   await editShown('tally', 'y', 'unsigned int', `/unsigned int tally;/.test(document.getElementById('ccode').textContent)`);

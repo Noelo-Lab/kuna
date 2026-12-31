@@ -307,6 +307,8 @@ pub struct FunctionTestCollection {
     /// C++ `commands`: the console script for the current file.
     commands: Vec<String>,
     expected_errors: Vec<bool>,
+    /// Optional FID fixture for images loaded by this test file.
+    fid_db: Option<String>,
     /// C++ `console`: the decompiler console.  Rebuilt per file so the script
     /// feed is fresh (the faithful observable equivalent of the C++
     /// `commands`-by-reference + `console->reset()`; see module docs).
@@ -345,6 +347,7 @@ impl FunctionTestCollection {
             test_list: Vec::new(),
             commands: Vec::new(),
             expected_errors: Vec::new(),
+            fid_db: None,
             console,
             num_tests_applied: 0,
             num_tests_succeeded: 0,
@@ -382,6 +385,7 @@ impl FunctionTestCollection {
         }
         self.commands.clear();
         self.expected_errors.clear();
+        self.fid_db = None;
         self.test_list.clear();
         self.saw_program = false;
         self.console.reset();
@@ -486,6 +490,8 @@ impl FunctionTestCollection {
     /// `<decompilertest>` children — `<script>`, `<stringmatch>`,
     /// `<binaryimage>` — enforcing that all three kinds appeared.
     pub fn restore_xml(&mut self, store: &mut DocumentStorage, el: &Rc<Element>) -> TestResult<()> {
+        self.fid_db = el.get_attribute_value("fid_db").ok()
+            .map(|path| String::from_utf8_lossy(path).into_owned());
         let mut saw_script = false;
         let mut saw_tests = false;
         let mut saw_program = false;
@@ -604,6 +610,11 @@ impl FunctionTestCollection {
         self.console.optr = String::new(); // midBuffer
         self.console.fileoptr = Some(FileOut::default()); // bulkout
         let mut bulkout = String::new();
+        // Console loads read their options from the environment. Scope the
+        // fixture to this file, including when a command fails.
+        if let Some(path) = &self.fid_db {
+            std::env::set_var(kuna_decomp::kuna_loadoptions::FID_DB_ENV, path);
+        }
         if self.expected_errors.iter().any(|&expected| expected) {
             for &expected in &self.expected_errors {
                 if self.console.is_stream_finished() {
@@ -635,6 +646,9 @@ impl FunctionTestCollection {
             }
         } else {
             mainloop(&mut self.console);
+        }
+        if self.fid_db.is_some() {
+            self.load_env.restore();
         }
         // C++ restores console->optr = origStream; fileoptr = origStream.
         let mid_buffer = std::mem::take(&mut self.console.optr);
