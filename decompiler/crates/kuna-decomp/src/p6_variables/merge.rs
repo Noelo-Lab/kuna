@@ -1892,7 +1892,8 @@ impl Merge {
     /// earlier inputs are tested by distinct high, in first-input order: a
     /// repeated high answers as its first test did.
     fn merge_op(&mut self, ctx: &mut dyn MergeContext, op: OpId) -> KunaResult<()> {
-        let max = if ctx.op_code(op) == OpCode::CPUI_INDIRECT { 1 } else { ctx.op_num_input(op) };
+        let opcode = ctx.op_code(op);
+        let max = if opcode == OpCode::CPUI_INDIRECT { 1 } else { ctx.op_num_input(op) };
         let out_vn = ctx.op_out(op).expect("mergeOp: op has no output");
         let high_out = ctx.vn_high(out_vn).expect("mergeOp: out no high");
 
@@ -1901,7 +1902,10 @@ impl Merge {
         for i in 0..max {
             let in_vn = ctx.op_in(op, i).expect("mergeOp: null input");
             let high_in = ctx.vn_high(in_vn).expect("mergeOp: in no high");
-            if !Self::merge_test_required(ctx, high_out, high_in) {
+            // (kuna) The entry stack pointer has no variable to assign. A join
+            // copies it, so its own value keeps a name and a type.
+            let frame = opcode == OpCode::CPUI_MULTIEQUAL && ctx.vn_is_spacebase(in_vn) && ctx.vn_is_input(in_vn);
+            if frame || !Self::merge_test_required(ctx, high_out, high_in) {
                 self.trim_op_input(ctx, op, i)?;
             } else {
                 for &jhigh in &earlier {

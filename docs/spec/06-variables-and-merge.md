@@ -472,7 +472,12 @@ forbids a forced merge, the machinery edits the data flow until it doesn't:
    so the forced merge goes through. The op itself trims one branch at a time,
    re-testing after each, and as a last resort trims its own output; if the
    required tests *still* fail after all trims, the sweep errors out ("Unable
-   to force merge of op"). *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
+   to force merge of op"). *(kuna)* A phi input that is the entry stack pointer
+   is always trimmed. The stack pointer has no variable of its own. Merging
+   the two would print each assignment to the phi's variable as a write to
+   the stack pointer's storage, `Register00000020` on x86-64
+   (`tests/stages/kuna-reusedargument.xml`).
+   *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
    upstream never makes: a loop head's direct read of an aliased location
    whose loop values are loaded from memory. *(kuna)* Where upstream lets that error abort the
    whole decompilation, `ActionMergeRequired` swallows it at the action
@@ -2087,6 +2092,12 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
   This is what keeps element 4+ of an indexed stack array inside the array
   instead of splitting off as a separate, never-assigned scalar when
   `RangeHint::attempt_join` compares distance against `highind`;
+  An address at the edge of the frame may be typed as a pointer to more bytes than
+  the frame has left there, such as `&slot` four bytes below the return address as an
+  `int8 *`. No variable of that type fits, and the reference printed as an undeclared
+  `&Stack…`. Its type is then left out of the hint (`varmap.rs
+  (MapState::sticks_out)`), so the bytes up to the edge become an untyped variable
+  (`tests/stages/kuna-edgeofframe.xml`).
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
 
@@ -3103,7 +3114,7 @@ remainder cannot reach, is also at most the divisor less one
 an index multiplied or shifted left by a constant is bounded by its operand's
 bound times that constant. A right shift (an arithmetic one of an operand below
 its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
-keep their operand's bound, and a counted
+keep their operand's bound, an `LZCOUNT` is at most its input's bit width, and a counted
 loop's counter, counting up or down, is bounded by its loop's exit test
 (`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
 reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather
@@ -4408,7 +4419,9 @@ the Win32 ABI and which kuna can already identify because `peimportcall` paints
 `Varnode::externref` over the Import Address Table. An internal callee keeps
 upstream's guess, except in a function where every call's pop is stated or
 proven by its callee's own returns: there no call reaches the guess at all
-(chapter [04](04-calls-and-prototypes.md), `ActionExtraPopSetup`). For an import the argument bytes are counted off the caller's
+(chapter [04](04-calls-and-prototypes.md), `ActionExtraPopSetup`). Nor does a call reach
+it in a function whose own returns prove every pop, and the guess for one of them wrong
+(chapter 04, `kuna_callerbalance.rs (correct_guesses)`). For an import the argument bytes are counted off the caller's
 own push run
 (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_calleepopslot.rs
 (guess_extra_pop)`): back from the return-address slot in pointer-sized steps,

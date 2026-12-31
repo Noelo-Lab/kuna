@@ -1395,16 +1395,9 @@ pub struct ParamActive {
     /// of the model these trials are scored against?  Set by
     /// `ActionActiveParam`; see [`crate::p4_calls::kuna_calleereginputs`].
     callee_reads_registers: bool,
-    /// (kuna `passthrough`) Does the caller store into the first stack-argument
-    /// slot, so a stack slot past a run of forwarded registers may be an
-    /// argument?  Set by `ActionActiveParam`.
-    forwarded_stack: bool,
-    /// (kuna `passthrough`) The registers the callee takes by passthrough's
-    /// evidence, where a trial is forwarded.  Set by `ActionActiveParam`.
-    forwarded_takes: Vec<Address>,
-    /// (kuna `passthrough`) The argument registers the callee's decode shows it
-    /// never takes, where a trial is forwarded.  Set by `ActionActiveParam`.
-    forwarded_untaken: Vec<Address>,
+    /// (kuna `passthrough`) What the call shows about registers it forwards.
+    /// Set by `ActionActiveParam`.
+    forwarded: crate::p4_calls::kuna_passthrough::ForwardedEvidence,
     /// (kuna) `condexeret`: where the output trials stand with respect to the one
     /// retry pass; see [`crate::p4_calls::kuna_condexeret`].
     cond_exe_retry: crate::p4_calls::kuna_condexeret::CondExeRetry,
@@ -1438,9 +1431,7 @@ impl ParamActive {
             own_input_gap: false,      // (kuna) inputparamgap
             stack_arg_gap: false,      // (kuna) stackarggap
             callee_reads_registers: false, // (kuna) calleereginputs
-            forwarded_stack: false,    // (kuna) passthrough
-            forwarded_takes: Vec::new(), // (kuna) passthrough
-            forwarded_untaken: Vec::new(), // (kuna) passthrough
+            forwarded: Default::default(), // (kuna) passthrough
             cond_exe_retry: Default::default(), // (kuna) condexeret
             single_floats: Vec::new(), // (kuna) armfloatargs
             read_singles: Vec::new(),  // (kuna) armfloatargs
@@ -1591,26 +1582,35 @@ impl ParamActive {
     /// (kuna `passthrough`) May a stack slot past a run of forwarded registers
     /// be an argument?
     pub fn is_forwarded_stack(&self) -> bool {
-        self.forwarded_stack
+        self.forwarded.stored
     }
 
-    /// (kuna `passthrough`) Record whether the caller stores into the first
-    /// stack-argument slot, the registers the callee takes and those it never
-    /// takes.
-    pub fn set_forwarded_evidence(&mut self, stored: bool, takes: Vec<Address>, untaken: Vec<Address>) {
-        self.forwarded_stack = stored;
-        self.forwarded_takes = takes;
-        self.forwarded_untaken = untaken;
+    /// (kuna `passthrough`) Record what the call shows about the registers it
+    /// forwards.
+    pub(crate) fn set_forwarded_evidence(&mut self, evidence: crate::p4_calls::kuna_passthrough::ForwardedEvidence) {
+        self.forwarded = evidence;
+    }
+
+    /// (kuna `passthrough`) Does the call pass the register at `addr` because it
+    /// fills the stack parameters behind it?
+    pub fn is_before_stack(&self, addr: &Address) -> bool {
+        self.forwarded.before_stack.iter().any(|a| a == addr)
+    }
+
+    /// (kuna `passthrough`) Is the stack slot at `addr` one of the parameters the
+    /// callee of [`Self::is_before_stack`]'s registers states?
+    pub fn is_stated_stack(&self, addr: &Address) -> bool {
+        self.forwarded.stated_stack.iter().any(|a| a == addr)
     }
 
     /// (kuna `passthrough`) Does the callee never take the register at `addr`?
     pub fn is_forwarded_untaken(&self, addr: &Address) -> bool {
-        self.forwarded_untaken.iter().any(|a| a == addr)
+        self.forwarded.untaken.iter().any(|a| a == addr)
     }
 
     /// (kuna `passthrough`) Does the callee take the register at `addr`?
     pub fn is_forwarded_take(&self, addr: &Address) -> bool {
-        self.forwarded_takes.iter().any(|a| a == addr)
+        self.forwarded.takes.iter().any(|a| a == addr)
     }
 
     /// (kuna `calleereginputs`) Does the callee read every register parameter
@@ -3462,8 +3462,10 @@ impl ParamListStandard {
         let mut chainlength = 0;
         let mut filled = false;
         let mut hole = false;
+        let mut unproven = false;
         let mut over = false;
         let mut spared = false;
+        let mut bounded = false;
         let mut max = -1;
         for i in start..stop {
             let (defnouse, is_act, is_unref, addr_is_spacebase, slotgrp, protected, forwarded, taken, untaken) = {
@@ -3505,11 +3507,17 @@ impl ParamListStandard {
             // otherwise only registers the callee takes, is filled; any other
             // run is a chain as upstream counts it. Past a filled run, a stack
             // slot needs the caller's own store into the first one, and a
-            // register the callee never takes ends the list.
+            // register the callee never takes ends the list. A run of registers
+            // in front of stack arguments the call fills is filled as well, if the
+            // callee uses every one of them (`unproven`), and the list then ends at
+            // the callee's last stack parameter (`bounded`).
             let stored = addr_is_spacebase && active.is_forwarded_stack();
+            let stated = addr_is_spacebase && active.is_stated_stack(active.get_trial(i).get_address());
             if !is_act {
+                let before_stack = active.is_before_stack(active.get_trial(i).get_address());
                 filled |= forwarded;
                 hole |= !forwarded && !taken && !stored;
+                unproven |= !forwarded && !before_stack && !stored && !stated;
                 if is_unref && active.is_recover_subcall() && addr_is_spacebase {
                     seenchain = true;
                 }
@@ -3518,7 +3526,7 @@ impl ParamListStandard {
                 // argument list -- the ABI reaches the stack only past a full
                 // register file -- not a hole to fill on the way to a stack
                 // trial.  See [`crate::p4_calls::kuna_stackarggap`].
-                if crate::p4_calls::kuna_stackarggap::ends_argument_list(
+                if !before_stack && crate::p4_calls::kuna_stackarggap::ends_argument_list(
                     active,
                     i,
                     stop,
@@ -3544,26 +3552,29 @@ impl ParamListStandard {
                     chainlength += slotgrp - prev_slotgrp;
                 }
                 if chainlength > maxchain {
-                    if filled {
+                    if filled || !unproven {
                         over = true;
+                        hole |= !filled;
                     } else {
                         seenchain = true;
                     }
                 }
             } else {
                 if over {
-                    if hole {
+                    if hole && unproven {
                         seenchain = true;
                     } else {
                         spared = true;
+                        bounded |= hole;
                     }
                 }
-                if spared && if addr_is_spacebase { !stored } else { untaken } {
+                if spared && if addr_is_spacebase { !stated && (!stored || bounded) } else { untaken } {
                     seenchain = true;
                 }
                 chainlength = 0;
                 filled = false;
                 hole = false;
+                unproven = false;
                 over = false;
                 // (kuna) `inputparamgap`: a protected trial is a REGISTER the
                 // function's own body reads before writing, and the chain does

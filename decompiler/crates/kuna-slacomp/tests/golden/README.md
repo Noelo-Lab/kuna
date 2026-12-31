@@ -234,7 +234,8 @@ no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
 The Hexagon entry includes the `vhist` constructors and the bit 27 that the
-set-and-jump compounds require to be clear. The pinned C++ compiler reproduces
+set-and-jump compounds require to be clear. It also includes the p-code of
+`vrmpyweh` and `vrmpywoh`. The pinned C++ compiler reproduces
 the previous digest on the previous sources and matches the Rust compiler on
 the updated ones.
 The TriCore entry includes the `DVSTEP.U` destination pair and unsigned
@@ -271,6 +272,22 @@ corrected memory forms, predicates and operands of named operations, and names
 for the two `sfmpy` forms with `:lib`. The pinned C++ compiler reproduces the
 previous digest on the previous sources and matches the Rust compiler on the
 updated ones.
+differences, and its packed shifts. `slacomp` reproduced the previous digest on
+the unmodified sources and generated the replacement.
+differences, and its full-width products. `slacomp` reproduced the previous
+digest on the unmodified sources and generated the replacement.
+The TriCore entry includes the results of its float conversions. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement.
+The TriCore entry includes the results of its float conversions, `QSEED.F` among
+them. `slacomp` reproduced the previous digest on the unmodified sources and
+generated the replacement.
+sets, and the registers that the context instructions reload. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement, which the pinned C++ compiler matches.
+The TriCore entry includes LHA, SHUFFLE, POPCNT.W, CRC32.B and CRC32L.W. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
@@ -325,3 +342,8 @@ Regenerate the XML fixture with the same compiler:
 "$oracle" -y decompiler/crates/kuna-slacomp/tests/golden/snips/xml_ops.slaspec /tmp/xml_ops.sla
 diff -u decompiler/crates/kuna-slacomp/tests/golden/xml_ops.xml /tmp/xml_ops.sla
 ```
+The three x86 digests come from `slacomp`. They changed when 29 SSE and MMX
+instructions that only write their destination (`PABSB/W/D`, `PSHUFHW/LW/W`,
+`RCPPS`, `RSQRTPS`, `SQRTPD/PS`, `ROUNDPD/PS`, `PMOVSX/ZX`, `MOVMSKPD/PS`, `LDDQU`,
+`MOVNTDQA` and `MOVDQ2Q`) stopped passing it to their user op as a source. `slacomp` reproduces the previous three digests on the
+previous sources. No line of `ia.sinc` moved.

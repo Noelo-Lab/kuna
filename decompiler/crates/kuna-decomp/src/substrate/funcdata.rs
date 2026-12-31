@@ -245,6 +245,7 @@ pub struct Funcdata {
     /// (kuna) Whether the function subtracts the entry stack pointer from the
     /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
     pub(crate) kuna_frame_bases_subtracted: bool,
+    pub(crate) kuna_frame_rounding_assumed: std::cell::Cell<bool>,
     /// (kuna) Whether the image says a call enters the function, read once
     /// (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_call_entered: std::cell::Cell<Option<bool>>,
@@ -639,6 +640,8 @@ pub struct Funcdata {
     /// failed, and why, instead of blaming structuring (`PrintC::emit_function_document`).
     kuna_pipeline_failure: Option<String>,
     pub(crate) kuna_call_mechanisms: crate::kuna_callmechanisms::State,
+    /// (kuna) The entry COPYs that stand for stated register values ([`crate::kuna_entryregister`]).
+    pub(crate) kuna_entry_values: Vec<OpId>,
     /// The \e fspec handles this function's call-spec annotations registered
     /// in the fspec-space side table, released when the function is dropped.
     pub(crate) kuna_fspec_handles: Vec<kuna_base::types::uintb>,
@@ -855,6 +858,9 @@ pub struct Funcdata {
     /// (kuna `voidret`) Whether `ancestor_op_use` is scoring that storage, where a
     /// call's result used only on the way to the RETURN counts as the return value.
     kuna_forced_scoring: bool,
+    /// (kuna) The return trial being scored may leave a value computed from it in
+    /// a later result register ([`crate::p4_calls::kuna_returnscratch`]).
+    pub(crate) kuna_return_scratch: bool,
     /// (kuna `varargsharedfloat`) The call whose other active argument slots a
     /// scored value may also reach.
     kuna_shared_float_call: Option<OpId>,
@@ -1084,6 +1090,7 @@ impl Funcdata {
             kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
+            kuna_frame_rounding_assumed: std::cell::Cell::new(false),
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
@@ -1195,6 +1202,7 @@ impl Funcdata {
             kuna_field_calls: Vec::new(),
             kuna_pipeline_failure: None,
             kuna_call_mechanisms: Default::default(),
+            kuna_entry_values: Vec::new(),
             kuna_fspec_handles: Vec::new(),
             kuna_rejected_flow: Vec::new(),
             kuna_rejected_callee: Vec::new(),
@@ -1250,6 +1258,7 @@ impl Funcdata {
             kuna_float_pair_halves: std::collections::BTreeSet::new(),
             kuna_vfp_core_moves: std::collections::BTreeSet::new(),
             kuna_forced_scoring: false,
+            kuna_return_scratch: false,
             kuna_shared_float_call: None,
             kuna_callret_returned: Vec::new(),
             kuna_passthrough_claims: Vec::new(),
@@ -3508,9 +3517,16 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `latereaddelay`) Record the write of the frame that removing `op` loses.
+    pub(crate) fn note_frame_write_removal(&mut self, op: OpId) {
+        let written = crate::p3_dataflow::kuna_latereaddelay::written_frame_bytes(self, op);
+        self.heritage.note_removed_frame_write(written);
+    }
+
     /// (kuna `deadwaves`) Record that dead-op removal is taking out `op`, and
     /// the Varnodes it reads, before it is destroyed.
     pub(crate) fn note_dead_removal(&mut self, op: OpId) {
+        self.note_frame_write_removal(op);
         let Some(log) = self.dead_wave_log.as_mut() else {
             return;
         };
@@ -5533,6 +5549,7 @@ impl Funcdata {
         self.kuna_regsigned_values.clear();
 
         self.kuna_call_mechanisms = Default::default();
+        self.kuna_entry_values.clear();
         self.open_dispatch_returns.clear();
         self.kuna_fpu_trunc_views.clear();
         self.kuna_x87_empty_returns.clear();
@@ -5558,6 +5575,7 @@ impl Funcdata {
         self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
+        self.kuna_frame_rounding_assumed.set(false);
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();

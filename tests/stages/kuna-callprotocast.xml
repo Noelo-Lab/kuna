@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A prototype stated at one call (`override prototype`, the `callproto`
+    assertion) through a slot declared with another function-pointer type.
+
+        run:  sub rsp,8; mov edi,17; call [rip+0x15]; add rsp,8; add eax,3; ret
+
+    The slot at 0x1020 is declared `void (*hook)(void)`. Pass 1 states nothing at
+    the call. Pass 2 states `int invoke(int)`, so the call casts the slot, and
+    the slot's own declaration stays as it is. `same` is the same body with a
+    slot at 0x1028 that already has the stated type and needs no cast.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4883ec08bf11000000ff15110000004883c40883c003c3
+</bytechunk>
+<bytechunk space="ram" offset="0x1020">00000000000000000000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">
+4883ec08bf11000000ff15d9ffffff4883c40883c003c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="run"/>
+<symbol space="ram" offset="0x1040" name="same"/>
+</binaryimage>
+<script>
+  <com>option readonly off</com>
+  <com>option ctypes on</com>
+  <com>parse line extern int run(void);</com>
+  <com>map address r0x1020 void (*hook)(void)</com>
+  <com>parse line extern int same(void);</com>
+  <com>map address r0x1028 int (*other)(int)</com>
+  <com>lo fu run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>override prototype 0x1009 int invoke(int x)</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>override prototype 0x1049 int invoke(int x)</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="callprotocast #1: the call casts a slot of another type to what was stated" min="1" max="1">\(\*\(int \(\*\)\(int\)\)hook\)\(0x11\)</stringmatch>
+<stringmatch name="callprotocast #2: nothing stated, the slot is called as declared" min="1" max="1"> \(\*hook\)\(\)</stringmatch>
+<stringmatch name="callprotocast #3: a slot of the stated type takes no cast" min="1" max="1"> \(\*other\)\(0x11\)</stringmatch>
+</decompilertest>

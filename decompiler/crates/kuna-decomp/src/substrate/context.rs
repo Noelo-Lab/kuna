@@ -818,6 +818,12 @@ pub struct ArchContext {
     /// resolved from the program's user ops when the handle is built.
     pub retsysreg_userops: Vec<kuna_base::types::uint4>,
     pub retsysreg_cop_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) The user ops that [`crate::p4_calls::kuna_restoredreturn`] reads.
+    pub context_restore_userops: Vec<kuna_base::types::uint4>,
+    pub context_save_userops: Vec<kuna_base::types::uint4>,
+    pub context_load_userops: Vec<kuna_base::types::uint4>,
+    pub context_store_userops: Vec<kuna_base::types::uint4>,
+    pub exception_return_userops: Vec<kuna_base::types::uint4>,
     /// Retain register trials carrying proven stack addresses.
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
@@ -1144,6 +1150,9 @@ pub struct ArchContext {
     /// (kuna) `cachereturn`: a return register holding one memory cell's value
     /// on every path is returned.  Read by [`crate::p4_calls::kuna_cachereturn`].
     pub cache_return: bool,
+    /// (kuna) `pairleftover`: a pair whose upper word is a leftover returns its
+    /// lower register.  Read by [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) `armfloatreturn` is on and the image states the ARM VFP calling
     /// convention.  Read by [`crate::p4_calls::kuna_armfloatreturn`].
     pub arm_float_return: bool,
@@ -1877,6 +1886,9 @@ pub struct ArchContext {
     /// the `COPY #val -> reg` ops (`coreaction.cc:707`).  Empty for hand-built
     /// fixtures and when no register is tracked.
     pub tracked_sets: kuna_base::partmap::PartMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+    /// (kuna) The values of [`Self::tracked_sets`] a caller stated for the entry of the
+    /// function this handle was built for ([`crate::kuna_entryregister`]).
+    pub entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 }
 
 impl ArchContext {
@@ -1927,6 +1939,11 @@ impl ArchContext {
             return_single: false,
             retsysreg_userops: Vec::new(),
             retsysreg_cop_userops: Vec::new(),
+            context_restore_userops: Vec::new(),
+            context_save_userops: Vec::new(),
+            context_load_userops: Vec::new(),
+            context_store_userops: Vec::new(),
+            exception_return_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,
@@ -2066,6 +2083,7 @@ impl ArchContext {
             vcall_this: true, // (kuna) option vcallthis (default on)
             pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
+            pair_leftover: true,
             cache_return: true, // (kuna) option cachereturn (default on)
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
             persist_calls: Some(crate::p3_dataflow::heritage::PERSIST_CROSS_PRODUCT),
@@ -2249,6 +2267,7 @@ impl ArchContext {
             nullable_literal_values: Rc::default(),
             // No tracked registers until build_arch_handle snapshots the context DB.
             tracked_sets: kuna_base::partmap::PartMap::default(),
+            entry_registers: Vec::new(),
         }
     }
 

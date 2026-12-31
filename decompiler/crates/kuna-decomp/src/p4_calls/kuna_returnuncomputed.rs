@@ -416,6 +416,25 @@ fn zero_low_pair(data: &Funcdata, def: OpId) -> Option<(VarnodeId, i32, VarnodeI
     (lo_size > 0 && sa.get_offset() == 8 * lo_size as u64).then_some((hi, lo_size, whole))
 }
 
+/// Is `source` among the values `vn` is worked out from?
+fn depends_on(data: &Funcdata, vn: VarnodeId, source: VarnodeId) -> bool {
+    let (mut seen, mut at) = (vec![vn], 0);
+    while at < seen.len() && at < 64 {
+        if seen[at] == source {
+            return true;
+        }
+        if let Some(op) = data.vbank().get(seen[at]).and_then(|v| v.get_def()).and_then(|def| data.obank().get(def)).filter(|op| !op.is_call()) {
+            for vn in (0..op.num_input()).filter_map(|slot| op.get_in(slot)) {
+                if !seen.contains(&vn) {
+                    seen.push(vn);
+                }
+            }
+        }
+        at += 1;
+    }
+    false
+}
+
 /// Repair a RETURN whose value is a return-recovery register **pair** with an
 /// uncomputed half: rewrite it to the half that carries a value, and destroy the
 /// now-dead concatenation.
@@ -442,6 +461,8 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
     // Collect first: the rewrite mutates the op bank.
     let mut fixes: Vec<(OpId, VarnodeId, OpId)> = Vec::new();
     let mut own_pairs: Vec<(OpId, VarnodeId, OpId)> = Vec::new();
+    let mut wide: Vec<VarnodeId> = Vec::new();
+    let mut left_in_place: Vec<(OpId, VarnodeId, OpId, VarnodeId)> = Vec::new();
     let mut drops: Vec<(OpId, OpId)> = Vec::new();
     let mut zeros: Vec<(OpId, i32, OpId)> = Vec::new();
     let moved = |data: &Funcdata, vn: VarnodeId, slot: &Address, size: i32| {
@@ -500,7 +521,10 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         let lo_moved = !lo_placed && moved(data, lo, &lo_slot, lo_size);
         let keep = match (hi_placed || hi_moved, lo_placed || lo_moved) {
             // Both halves carry a value: a genuine wide return. Leave it alone.
-            (true, true) => continue,
+            (true, true) => {
+                wide.push(hi);
+                continue;
+            }
             // The high register is real only because the function moved its
             // argument back into it, which says the function returns the pair:
             // a low half that is the function's own argument, untouched, is
@@ -539,9 +563,22 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
             // the function's output storage has to agree across every RETURN, so
             // keep the low (first-in-class) register — what the model would have
             // picked had the join never formed.
-            (false, false) => lo,
+            (false, false) => {
+                // `return x;` of 8 bytes: both halves are arguments left in place.
+                let own = |vn: VarnodeId, slot: &Address| data.vbank().get(vn).is_some_and(|v| v.is_input() && v.get_addr() == slot);
+                if own(hi, &hi_slot) && own(lo, &lo_slot) && !hi_slot.is_big_endian() && spans_two_locations(data, whole) {
+                    left_in_place.push((retop, lo, def, hi));
+                    continue;
+                }
+                lo
+            }
         };
         fixes.push((retop, keep, def));
+    }
+    for (retop, lo, def, hi) in left_in_place {
+        if !wide.iter().any(|&other| depends_on(data, other, hi)) {
+            fixes.push((retop, lo, def));
+        }
     }
 
     if fixes.is_empty() && drops.is_empty() && zeros.is_empty() {
