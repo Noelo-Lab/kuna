@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="avr8:LE:16:default">
+<!-- 32 KiB flash. RCALL +2; RET; RJMP -1; RET. At the last word,
+     RJMP +0 wraps to the reset vector. The chunks use byte offsets. -->
+<bytechunk space="code" offset="0x7000">
+02d0 0895 ffcf 0895
+</bytechunk>
+<bytechunk space="code" offset="0x7ffe">00c0</bytechunk>
+<symbol space="code" offset="0x7000" name="boot"/>
+</binaryimage>
+<script>
+  <com>set context flashMask 0x3fff</com>
+  <com>disassemble 0x3800 0x3803</com>
+  <com>disassemble 0x3fff 0x4000</com>
+  <com>load function boot</com>
+  <com>decompile</com>
+  <com>print raw</com>
+  <com>quit</com>
+</script>
+<stringmatch name="AVR flash: a relative call in the boot section" min="1" max="1">^0x3800: rcall +0x7006$</stringmatch>
+<stringmatch name="AVR flash: the call reaches the high word" min="1" max="1">call fsub_3803</stringmatch>
+<stringmatch name="AVR flash: a backwards jump stays in the boot section" min="1" max="1">^0x3802: rjmp +0x7004$</stringmatch>
+<stringmatch name="AVR flash: wrap at the end of 32 KiB" min="1" max="1">^0x3fff: rjmp +0x0$</stringmatch>
+</decompilertest>

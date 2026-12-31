@@ -478,6 +478,31 @@ fn cross_edge_forces_goto_and_terminates() {
     assert_fully_collapsed(&g, root);
 }
 
+#[test]
+fn held_loop_conditions_fold_once_no_jump_is_left_to_cut() {
+    use crate::p8_structure::kuna_loopcond::Rule;
+
+    let successors: [&[usize]; 9] = [&[1], &[2], &[1, 3], &[5, 4], &[], &[6], &[3, 7], &[5, 8], &[2, 6]];
+    for flips in 0..1 << successors.len() {
+        let (mut g, root, b) = build_graph(successors.len());
+        g.set_start_block(root, b[0]);
+        for (from, to) in successors.iter().enumerate() {
+            let mut to = to.to_vec();
+            if flips & (1 << from) != 0 {
+                to.reverse();
+            }
+            for at in to {
+                g.add_edge(b[from], b[at]);
+            }
+        }
+        label_loops_and_doms(&mut g, root);
+
+        let mut collapse = CollapseStructure::new(&mut g, root).with_loop_cond(Some(Rule::Prefer));
+        assert!(collapse.collapse_all().is_ok(), "stopped early with flips {flips:#b}");
+        assert_fully_collapsed(&g, root);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // LoopBody ordering / comparators
 // ---------------------------------------------------------------------------
@@ -548,6 +573,23 @@ fn new_block_switch_stub_is_err() {
     // engine surfaces it as an Err rather than silently mis-porting.
     assert!(new_block_switch_stub(true).is_err());
     assert!(new_block_switch_stub(false).is_err());
+}
+
+#[test]
+fn only_a_failure_of_the_final_structure_tree_is_reported() {
+    let mut data = cj_fd();
+    let mut ctx = ActionContext::default();
+    let mut finish = |data: &mut Funcdata| {
+        assert_eq!(ActionFinalStructure::boxed("blockrecovery").apply(data, &mut ctx), 0);
+        data.drain_pending_comments().into_iter().map(|(_, _, text)| text).collect::<Vec<_>>()
+    };
+    data.kuna_structure_failure = Some("stopped".to_string());
+    data.sblocks_clear();
+    assert!(finish(&mut data).is_empty(), "the tree that failed was built again");
+    data.kuna_structure_failure = Some("stopped".to_string());
+    let warned = finish(&mut data);
+    assert_eq!(warned.len(), 1);
+    assert!(warned[0].contains("structuring failed") && warned[0].contains("stopped"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1697,4 +1739,156 @@ fn collapse_filter_checks_where_each_arm_joins() {
             }
         }
     }
+}
+
+/// `n` blocks joined by `edges`, those in `switches` ending in a jump table. The loops
+/// are labelled; then the edges in `cut` go, as an edge does once it is a goto.
+fn switch_graph(
+    n: usize,
+    edges: &[(usize, usize)],
+    switches: &[usize],
+    cut: &[(usize, usize)],
+) -> (BlockGraph, BlockId, Vec<BlockId>) {
+    let (mut graph, _, source) = build_graph(n);
+    let root = graph.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+    let blocks: Vec<BlockId> = source.iter().map(|&b| graph.new_block_copy(root, b)).collect();
+    for &(from, to) in edges {
+        graph.add_edge(blocks[from], blocks[to]);
+    }
+    for &s in switches {
+        graph.block_mut(blocks[s]).set_flag(crate::block::block_flags::f_switch_out);
+    }
+    graph.set_start_block(root, blocks[0]);
+    graph.structure_loops(root, &mut Vec::new());
+    for &(from, to) in cut {
+        graph.remove_edge(blocks[from], blocks[to]);
+    }
+    (graph, root, blocks)
+}
+
+/// Whether the edges [`TraceDAG`] follows form a cycle, which it would go round for ever.
+fn trace_has_cycle(graph: &BlockGraph, root: BlockId) -> bool {
+    let mut left: Vec<BlockId> = graph.block(root).get_list().to_vec();
+    loop {
+        let before = left.len();
+        let open = left.clone();
+        left.retain(|&b| {
+            (0..graph.block(b).size_in())
+                .any(|i| graph.block(b).is_loop_dag_in(i) && open.contains(&graph.block(b).get_in(i)))
+        });
+        if left.len() == before {
+            return before != 0;
+        }
+    }
+}
+
+/// Apply the switch rule to block `at`: whether it matched, and the graph after it.
+fn apply_switch(
+    (mut graph, root, blocks): (BlockGraph, BlockId, Vec<BlockId>),
+    at: usize,
+) -> (bool, BlockGraph, BlockId, Vec<BlockId>) {
+    let tables = blocks.iter().filter_map(|&b| Some((graph.block(b).get_copy()?, 0))).collect();
+    let matched =
+        CollapseStructure::new(&mut graph, root).with_switch_blocks(tables).rule_block_switch(blocks[at]).unwrap();
+    (matched, graph, root, blocks)
+}
+
+#[test]
+fn the_top_of_a_loop_is_no_case_of_a_switch_in_it() {
+    // 0 enters the loop 1, 2, 3 at 1. The switch 3 is the only way back to 1.
+    let looped = [(0, 1), (1, 2), (2, 3), (3, 1)];
+    // (more edges, the block that stays the switch's exit)
+    let cases: &[(&str, usize, &[(usize, usize)])] = &[
+        ("one target", 4, &[]),
+        ("a case that returns", 5, &[(3, 4)]),
+        ("a case that goes back to the top", 5, &[(3, 4), (4, 1)]),
+        ("another way out of the loop", 5, &[(2, 4)]),
+    ];
+    for &(name, n, more) in cases {
+        let edges: Vec<_> = looped.iter().chain(more).copied().collect();
+        // Entered as usual, and once the entry is a goto.
+        for cut in [&[][..], &[(0, 1)]] {
+            let (matched, graph, root, blocks) = apply_switch(switch_graph(n, &edges, &[3], cut), 3);
+            assert!(matched, "{name}");
+            assert!(!trace_has_cycle(&graph, root), "{name}, cut {cut:?}");
+            assert_eq!(graph.block(blocks[1]).get_parent(), Some(root), "{name}: the top is a case");
+            let switch = graph.block(blocks[3]).get_parent().unwrap();
+            assert_eq!(graph.block(switch).size_out(), 1, "{name}");
+            assert_eq!(graph.block(switch).get_out(0), blocks[1], "{name}");
+            assert!(graph.block(switch).is_back_edge_out(0), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_switch_does_not_take_the_top_of_a_second_loop() {
+    // The loop 1..4 holds the loop 2..4, and the switch 4 goes back to both tops.
+    let edges = [(0, 1), (1, 2), (1, 5), (2, 3), (3, 4), (4, 1), (4, 2)];
+    let (matched, graph, root, _) = apply_switch(switch_graph(6, &edges, &[4], &[(0, 1), (1, 2)]), 4);
+    assert!(!matched);
+    assert!(!trace_has_cycle(&graph, root));
+}
+
+#[test]
+fn the_top_of_a_loop_of_two_blocks_is_a_case_of_its_switch() {
+    // 0 enters 1, and the switch 2 goes back to it or returns through 3.
+    let edges = [(0, 1), (1, 2), (2, 1), (2, 3)];
+    let (matched, graph, root, blocks) = apply_switch(switch_graph(4, &edges, &[2], &[(0, 1)]), 2);
+    assert!(matched);
+    let switch = graph.block(blocks[2]).get_parent().unwrap();
+    assert_eq!(graph.block(blocks[1]).get_parent(), Some(switch));
+    assert_eq!((graph.block(switch).size_out(), graph.block(switch).get_out(0)), (1, switch));
+    assert!(!trace_has_cycle(&graph, root));
+}
+
+#[test]
+fn a_switch_that_repeats_itself_still_exits_to_itself() {
+    let (matched, graph, _, blocks) = apply_switch(switch_graph(3, &[(0, 1), (1, 1), (1, 2), (2, 1)], &[1], &[]), 1);
+    assert!(matched);
+    let switch = graph.block(blocks[1]).get_parent().unwrap();
+    assert_eq!(graph.block(blocks[2]).get_parent(), Some(switch));
+    assert_eq!((graph.block(switch).size_out(), graph.block(switch).get_out(0)), (1, switch));
+}
+
+#[test]
+fn folding_a_switch_leaves_the_trace_without_a_cycle() {
+    let mut seed = 11u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    let (mut folded, mut backward) = (0, 0);
+    for _ in 0..4000 {
+        // Any flow: loops with several exits or entries, self loops, crossing edges.
+        let n = 3 + next(6);
+        let mut edges: Vec<(usize, usize)> = (1..n).filter(|_| next(4) != 0).map(|to| (to - 1, to)).collect();
+        for _ in 0..n {
+            edges.push((next(n), next(n)));
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let switches: Vec<usize> = (0..n).filter(|_| next(3) == 0).collect();
+        let (whole, _, blocks) = switch_graph(n, &edges, &switches, &[]);
+        // Only an edge that closes no loop may become a goto here.
+        let forward = |&(from, to): &(usize, usize)| {
+            let b = whole.block(blocks[from]);
+            (0..b.size_out()).any(|i| b.get_out(i) == blocks[to] && b.is_loop_dag_out(i))
+        };
+        let cut: Vec<_> = edges.iter().copied().filter(forward).filter(|_| next(3) == 0).collect();
+        for &at in &switches {
+            let fresh = switch_graph(n, &edges, &switches, &cut);
+            assert!(!trace_has_cycle(&fresh.0, fresh.1), "{edges:?} without {cut:?}");
+            let b = fresh.0.block(fresh.2[at]);
+            backward += usize::from((0..b.size_out()).any(|i| b.is_back_edge_out(i)));
+            let default = (b.size_out() > 1).then(|| next(b.size_out() as usize) as int4);
+            let mut fresh = fresh;
+            if let Some(edge) = default {
+                fresh.0.set_default_switch(fresh.2[at], edge);
+            }
+            let (matched, graph, root, _) = apply_switch(fresh, at);
+            folded += usize::from(matched);
+            assert!(!trace_has_cycle(&graph, root), "{edges:?} without {cut:?}, switch {at} of {switches:?}");
+        }
+    }
+    assert!(folded > 500 && backward > 500, "{folded} {backward}");
 }

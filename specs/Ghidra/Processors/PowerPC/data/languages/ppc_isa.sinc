@@ -236,10 +236,9 @@ define pcodeop BitPermuteDoubleword;
 # binutils: power7.d:  94:      7d 4b 66 2a     lwzcix  r10,r11,r12
 # name	 lwzcix	 code	 7c00062a	 mask	 ff0700fc00000000	 flags	 @POWER6 	 operands	 3b	32	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
 define pcodeop LoadWordAndZeroCachingInhibited;
-:lwzcix TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & XOP_1_10=789 & 	BIT_0=0 {  #   PCODE-YES
-    tmp:8 = *(A + B);
-    tmp = tmp << 32;
-    TH = tmp;
+:lwzcix TH,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & TH & RA_OR_ZERO & B & XOP_1_10=789 & 	BIT_0=0 {  #   PCODE-YES
+    ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+    TH = zext(*:4 ea);
 }
 
 # =======================================================================
@@ -264,29 +263,22 @@ define pcodeop AddAndGenerateSixes;
 
 # ==========================================================================
 
+# An extended divide overflows when its divisor is 0 or its quotient does not fit the result.
+macro extendedDivideOverflow(divisor, quotient, extendedResult) {
+	xer_ov = (divisor == 0) || (quotient != extendedResult);
+	xer_so = xer_so || xer_ov;
+}
+
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
 # CMT: Divide Word Extended [Category: Server] [Category: Embedded.Phased-In]
 # FORM: XO-form
 # binutils: power7.d:  b8:      7d 4b 63 56     divwe   r10,r11,r12
 # name	 divwe	 code	 7c000356	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
 :divwe   TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=0 & XOP_1_9=427 & Rc=0 {
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a s/ b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    TH = tmp;
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = sext(B:4);
+    quotient:8 = dividend s/ divisor;
+    TH = sext(quotient:4);
 }
 
 
@@ -295,26 +287,12 @@ define pcodeop AddAndGenerateSixes;
 # FORM: XO-form
 # binutils: power7.d:  bc:      7d 6c 6b 57     divwe.  r11,r12,r13
 # name	 divwe.	 code	 7c000357	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divwe.  TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=0 & XOP_1_9=427 & Rc=1 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a s/ b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    TH = tmp;
-
-    cr0flags(TH);
+:divwe.  TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=0 & XOP_1_9=427 & Rc=1 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = sext(B:4);
+    quotient:8 = dividend s/ divisor;
+    TH = sext(quotient:4);
+    cr0flags(TH:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -322,25 +300,12 @@ define pcodeop AddAndGenerateSixes;
 # FORM: XO-form
 # binutils: power7.d:  c0:      7d 8d 77 56     divweo  r12,r13,r14
 # name	 divweo	 code	 7c000756	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divweo  TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=1 & XOP_1_9=427 & Rc=0 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a s/ b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    divOverflow(A,B);
-    TH = tmp;
+:divweo  TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=1 & XOP_1_9=427 & Rc=0 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = sext(B:4);
+    quotient:8 = dividend s/ divisor;
+    extendedDivideOverflow(divisor, quotient, sext(quotient:4));
+    TH = sext(quotient:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -349,27 +314,13 @@ define pcodeop AddAndGenerateSixes;
 # binutils: power7.d:  c4:      7d ae 7f 57     divweo. r13,r14,r15
 # name	 divweo.	 code	 7c000757	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
 define pcodeop DivideWordExtended4;
-:divweo. TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=1 & XOP_1_9=427 & Rc=1 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a s/ b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    divOverflow(A,B);
-    TH = tmp;
-
-    cr0flags(TH);
+:divweo. TH,A,B is $(NOTVLE) & OP=31 & TH & A  & B & OE=1 & XOP_1_9=427 & Rc=1 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = sext(B:4);
+    quotient:8 = dividend s/ divisor;
+    extendedDivideOverflow(divisor, quotient, sext(quotient:4));
+    TH = sext(quotient:4);
+    cr0flags(TH:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -377,24 +328,11 @@ define pcodeop DivideWordExtended4;
 # FORM: XO-form
 # binutils: power7.d:  c8:      7d 4b 63 16     divweu  r10,r11,r12
 # name	 divweu	 code	 7c000316	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divweu TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=0 & Rc=0 & XOP_1_9=395 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a / b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    TH = tmp;
+:divweu TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=0 & Rc=0 & XOP_1_9=395 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = zext(B:4);
+    quotient:8 = dividend / divisor;
+    TH = zext(quotient:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -402,26 +340,12 @@ define pcodeop DivideWordExtended4;
 # FORM: XO-form
 # binutils: power7.d:  cc:      7d 6c 6b 17     divweu. r11,r12,r13
 # name	 divweu.	 code	 7c000317	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divweu. TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=0 & Rc=1 & XOP_1_9=395 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a / b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    TH = tmp;
-
-    cr0flags(TH);
+:divweu. TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=0 & Rc=1 & XOP_1_9=395 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = zext(B:4);
+    quotient:8 = dividend / divisor;
+    TH = zext(quotient:4);
+    cr0flags(TH:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -429,25 +353,12 @@ define pcodeop DivideWordExtended4;
 # FORM: XO-form
 # binutils: power7.d:  d0:      7d 8d 77 16     divweuo r12,r13,r14
 # name	 divweuo	 code	 7c000716	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divweuo TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=1 & Rc=0 & XOP_1_9=395 {  
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a / b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    divOverflow(A,B);
-    TH = tmp;
+:divweuo TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=1 & Rc=0 & XOP_1_9=395 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = zext(B:4);
+    quotient:8 = dividend / divisor;
+    extendedDivideOverflow(divisor, quotient, zext(quotient:4));
+    TH = zext(quotient:4);
 }
 
 # PowerISA II: 3.3.8 Fixed-Point Arithmetic Instructions
@@ -455,27 +366,13 @@ define pcodeop DivideWordExtended4;
 # FORM: XO-form
 # binutils: power7.d:  d4:      7d ae 7f 17     divweuo. r13,r14,r15
 # name	 divweuo.	 code	 7c000717	 mask	 ff0700fc00000000	 flags	 @POWER7 @A2 	 operands	 3b	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
-:divweuo. TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=1 & Rc=1 & XOP_1_9=395 { 
-    tmp:8 = 0;
-
-	# A high 4 bytes to a
-	tmp = tmp >> 32;
-	a:4 = tmp:4;
-
-    # B high 4 bytes to b
-	tmp = tmp >> 32;
-	b:4 = tmp:4;
-
-    # C 
-    c:4 = (a / b);
-
-    # C low 4 bytes to TH high 4 bytes
-    tmp = zext(c);
-    tmp = tmp << 32;
-    divOverflow(A,B);
-    TH = tmp;
-
-    cr0flags(TH);
+:divweuo. TH,A,B is $(NOTVLE) & OP=31 & TH & A & B & OE=1 & Rc=1 & XOP_1_9=395 {
+    dividend:8 = zext(A:4) << 32;
+    divisor:8 = zext(B:4);
+    quotient:8 = dividend / divisor;
+    extendedDivideOverflow(divisor, quotient, zext(quotient:4));
+    TH = zext(quotient:4);
+    cr0flags(TH:4);
 }
 
 # =======================================================================
@@ -1028,6 +925,9 @@ define pcodeop FloatingReciprocalSquareRootEstimate1;
    cr1flags();
 }
 
+# Rounds to an integral float toward zero. P-code's own trunc converts to an integer.
+define pcodeop FLOAT_TRUNC;
+
 # PowerISA II: 4.6.7.3 Floating Round to Integer Instructions
 # CMT: Floating Round to Integer Toward Zero
 # FORM: X-form
@@ -1035,7 +935,7 @@ define pcodeop FloatingReciprocalSquareRootEstimate1;
 # binutils: a2.d: 350:  fe 80 ab 50     friz    f20,f21
 :friz fT,fB is $(NOTVLE) & OP=63 & fT &  BITS_16_20=0 & fB & XOP_1_10=424 & Rc=0 
 {
-   fT = trunc( fB );
+   fT = FLOAT_TRUNC( fB );
    setFPRF(fT);
    setSummaryFPSCR();
 }
@@ -1045,10 +945,9 @@ define pcodeop FloatingReciprocalSquareRootEstimate1;
 # FORM: X-form
 # binutils: 476.d: 2bc: fd 40 5b 51     friz.   f10,f11
 # binutils: a2.d: 34c:  fe 80 ab 51     friz.   f20,f21
-define pcodeop FloatingRoundToIntegerTowardZero1;
 :friz. fT,fB is $(NOTVLE) & OP=63 & fT &  BITS_16_20=0 & fB & XOP_1_10=424 & Rc=1 
 {
-   fT = trunc( fB );
+   fT = FLOAT_TRUNC( fB );
    setFPRF(fT);
    setSummaryFPSCR();
    cr1flags();
@@ -1342,9 +1241,9 @@ define pcodeop lbarxOp;
 # binutils: power7.d:  14c:	7d 4b 60 68 	lbarx   r10,r11,r12
 # binutils: power7.d:  150:	7d 4b 60 68 	lbarx   r10,r11,r12
 # binutils: power7.d:  154:	7d 4b 60 69 	lbarx   r10,r11,r12,1
-:lbarx RT,A,B,BIT_0 is OP=31 & XOP_1_10=52 & RT & A & B & BIT_0  { 
-	A = A + B;
-	RT = *:1 A;
+:lbarx RT,RA_OR_ZERO,B,BIT_0 is OP=31 & XOP_1_10=52 & RT & RA_OR_ZERO & B & BIT_0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:1 ea);
 } 
 
 # binutils-descr: "lharx",	X(31,116),	XEH_MASK,    POWER7,	PPCNONE,	{RT, RA0, RB, EH}
@@ -1354,9 +1253,9 @@ define pcodeop lharxOp;
 # binutils: power7.d:  158:	7e 95 b0 e8 	lharx   r20,r21,r22
 # binutils: power7.d:  15c:	7e 95 b0 e8 	lharx   r20,r21,r22
 # binutils: power7.d:  160:	7e 95 b0 e9 	lharx   r20,r21,r22,1
-:lharx RT,A,B,BIT_0 is OP=31 & XOP_1_10=116 & RT & A & B & BIT_0  { 
-	A = A + B;
-	RT = *:2 A;
+:lharx RT,RA_OR_ZERO,B,BIT_0 is OP=31 & XOP_1_10=116 & RT & RA_OR_ZERO & B & BIT_0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:2 ea);
 } 
 
 # binutils-descr: "ehpriv",	X(31,270),	0xffffffff, E500MC|PPCA2, PPCNONE,	{0}
@@ -1371,33 +1270,37 @@ define pcodeop cbcdtdOp;
 # binutils: power6.d:   ec:	7d 6a 02 74 	cbcdtd  r10,r11
 :cbcdtd S,A is $(NOTVLE) & OP=31 & S & A & BITS_11_15=0 & XOP_1_10=314 & BIT_0=0  { cbcdtdOp(S,A); } 
 
+# The doubleword extended divides, (RA || 64 zeros) / RB, stay opaque: the decompiler folds the low
+# half of a 128-bit quotient whose dividend has a zero low half to 0.
+define pcodeop divdeOverflow;
+
 # binutils-descr: "divdeu",	XO(31,393,0,0),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeuOp;
 # binutils: mytest.d:    4:	7c 64 2b 12 	divdeu  r3,r4,r5
-:divdeu RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=0 & Rc=0 & RT & A & B  { 
-	RT = A/B;
+:divdeu RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=0 & Rc=0 & RT & A & B  {
+	RT = divdeuOp(A,B);
 } 
 
 # binutils-descr: "divdeu.",	XO(31,393,0,1),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeuDotOp;
 # binutils: mytest.d:    8:	7c 64 2b 13 	divdeu. r3,r4,r5
-:divdeu. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=0 & Rc=1 & RT & A & B  { 
-	RT = A/B;
+:divdeu. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=0 & Rc=1 & RT & A & B  {
+	RT = divdeuOp(A,B);
 	cr0flags(RT);
 } 
 
 # binutils-descr: "divde",	XO(31,425,0,0),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeOp;
 # binutils: mytest.d:    c:	7c 64 2b 52 	divde   r3,r4,r5
-:divde RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=0 & Rc=0 & RT & A & B  { 
-	RT = A s/ B;
+:divde RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=0 & Rc=0 & RT & A & B  {
+	RT = divdeOp(A,B);
 } 
 
 # binutils-descr: "divde.",	XO(31,425,0,1),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeDotOp;
 # binutils: mytest.d:   10:	7c 64 2b 53 	divde.  r3,r4,r5
-:divde. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=0 & Rc=1 & RT & A & B  { 
-	RT = A s/ B;
+:divde. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=0 & Rc=1 & RT & A & B  {
+	RT = divdeOp(A,B);
 	cr0flags(RT);
 } 
 
@@ -1490,9 +1393,9 @@ define pcodeop lhzcixOp;
 # ISA-cmt: lhzcix - Load Halfword and Zero Caching Inhibited Indexed
 # ISA-info: lhzcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   18:	7c 64 2e 6a 	lhzcix  r3,r4,r5
-:lhzcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=821 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:2 A;
+:lhzcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=821 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:2 ea);
 } 
 
 # binutils-descr: "lbzcix",	X(31,853),	X_MASK,      POWER6,	PPCNONE,	{RT, RA0, RB}
@@ -1500,33 +1403,35 @@ define pcodeop lbzcixOp;
 # ISA-cmt: lbzcix - Load Byte and Zero Caching Inhibited Indexed
 # ISA-info: lbzcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   1c:	7c 64 2e aa 	lbzcix  r3,r4,r5
-:lbzcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=853 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:1 A;
+:lbzcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=853 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = zext(*:1 ea);
 } 
 
 # binutils-descr: "ldcix",	X(31,885),	X_MASK,      POWER6,	PPCNONE,	{RT, RA0, RB}
 # ISA-cmt: ldcix - Load Doubleword Caching Inhibited Indexed
 # ISA-info: ldcix - Form "X" Page 749 Category "S"
 # binutils: mytest.d:   24:	7c 64 2e ea 	ldcix   r3,r4,r5
-:ldcix RT,A,B is $(NOTVLE) & OP=31 & XOP_1_10=885 & RT & A & B & BIT_0=0  { 
-	A = A + B;
-	RT = *:8 A;
+:ldcix RT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=885 & RT & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	RT = *:8 ea;
 } 
 
 # binutils-descr: "divdeuo",	XO(31,393,1,0),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 # binutils: mytest.d:   28:	7c 64 2f 12 	divdeuo r3,r4,r5
-:divdeuo RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=1 & Rc=0 & RT & A & B  { 
-	divOverflow(A,B);
-	RT = A/B;
+:divdeuo RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=1 & Rc=0 & RT & A & B  {
+	xer_ov = A >= B;
+	xer_so = xer_so || xer_ov;
+	RT = divdeuOp(A,B);
 } 
 
 # binutils-descr: "divdeuo.",	XO(31,393,1,1),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeuoDotOp;
 # binutils: mytest.d:   2c:	7c 64 2f 13 	divdeuo. r3,r4,r5
-:divdeuo. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=1 & Rc=1 & RT & A & B  { 
-	divOverflow(A,B);
-	RT = A/B;
+:divdeuo. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=393 & OE=1 & Rc=1 & RT & A & B  {
+	xer_ov = A >= B;
+	xer_so = xer_so || xer_ov;
+	RT = divdeuOp(A,B);
 	cr0flags(RT);
 } 
 
@@ -1535,9 +1440,9 @@ define pcodeop stwcixOp;
 # ISA-cmt: stwcix - Store Word Caching Inhibited Indexed
 # ISA-info: stwcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   30:	7c 64 2f 2a 	stwcix  r3,r4,r5
-:stwcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=917 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:4 A = S;
+:stwcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=917 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:4 ea = S:4;
 } 
 
 # binutils-descr: "stfdpx",	X(31,919),	X_MASK,      POWER6,	PPCNONE,	{FRS, RA, RB}
@@ -1559,17 +1464,19 @@ define pcodeop stfddxOp;
 # binutils-descr: "divdeo",	XO(31,425,1,0),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeoOp;
 # binutils: mytest.d:   38:	7c 64 2f 52 	divdeo  r3,r4,r5
-:divdeo RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=1 & Rc=0 & RT & A & B  { 
-	divOverflow(A,B);
-	RT = A s/ B;
+:divdeo RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=1 & Rc=0 & RT & A & B  {
+	xer_ov = divdeOverflow(A,B);
+	xer_so = xer_so || xer_ov;
+	RT = divdeOp(A,B);
 } 
 
 # binutils-descr: "divdeo.",	XO(31,425,1,1),	XO_MASK,  POWER7|PPCA2,	PPCNONE,	{RT, RA, RB}
 define pcodeop divdeoDotOp;
 # binutils: mytest.d:   3c:	7c 64 2f 53 	divdeo. r3,r4,r5
-:divdeo. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=1 & Rc=1 & RT & A & B  { 
-	divOverflow(A,B);
-	RT = A s/ B;
+:divdeo. RT,A,B is $(NOTVLE) & OP=31 & XOP_1_9=425 & OE=1 & Rc=1 & RT & A & B  {
+	xer_ov = divdeOverflow(A,B);
+	xer_so = xer_so || xer_ov;
+	RT = divdeOp(A,B);
 	cr0flags(RT);
 } 
 
@@ -1577,9 +1484,9 @@ define pcodeop divdeoDotOp;
 define pcodeop sthcixOp;
 # ISA-info: sthcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   40:	7c 64 2f 6a 	sthcix  r3,r4,r5
-:sthcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=949 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:2 A = S;
+:sthcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=949 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:2 ea = S:2;
 } 
 
 define pcodeop slbfeeDotOp;
@@ -1590,18 +1497,18 @@ define pcodeop slbfeeDotOp;
 define pcodeop stbcixOp;
 # ISA-info: stbcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   44:	7c 64 2f aa 	stbcix  r3,r4,r5
-:stbcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=981 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:1 A = A;
+:stbcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=981 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:1 ea = S:1;
 } 
 
 # binutils-descr: "stdcix",	X(31,1013),	X_MASK,      POWER6,	PPCNONE,	{RS, RA0, RB}
 define pcodeop stdcixOp;
 # ISA-info: stdcix - Form "X" Page 750 Category "S"
 # binutils: mytest.d:   48:	7c 64 2f ea 	stdcix  r3,r4,r5
-:stdcix S,A,B is $(NOTVLE) & OP=31 & XOP_1_10=1013 & S & A & B & BIT_0=0  { 
-	A = A + B;
-	*:8 A = S;
+:stdcix S,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XOP_1_10=1013 & S & RA_OR_ZERO & B & BIT_0=0  { 
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	*:8 ea = S;
 } 
 
 # binutils-descr: "lq",		OP(56),		OP_MASK,     POWER4,	PPC476,		{RTQ, DQ, RAQ}

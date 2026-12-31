@@ -255,6 +255,19 @@ impl AsmSweep {
     }
 }
 
+/// Follow the instruction line `out` ends with by the words it branches to,
+/// as the labels spell addresses: a decoder can print a target as a byte
+/// offset (AVR's `call 0x20c` goes to word `0x106`).
+fn note_word_targets(prog: &ConsoleProgram, addr: u64, out: &mut String) {
+    let Some(flow) = prog.insn_flow(addr).filter(|flow| !flow.targets.is_empty()) else { return };
+    out.truncate(out.trim_end().len());
+    for (i, &target) in flow.targets.iter().enumerate() {
+        let lead = if i == 0 { "  ; to word" } else { "," };
+        out.push_str(&format!("{lead} 0x{:x}", prog.output_code_offset(target)));
+    }
+    out.push('\n');
+}
+
 /// Sweep one unit at `addr`: the labels anchored there, then either the
 /// instruction that decodes there or one raw byte.  Returns the bytes consumed.
 fn sweep_one(
@@ -290,6 +303,9 @@ fn sweep_one(
             scratch.flush_db(out);
             prog.read_bytes_into(addr, len as usize, &mut scratch.raw);
             scratch.emit_instruction(prog.output_code_offset(addr), out);
+            if prog.code_unit_bytes() > 1 {
+                note_word_targets(prog, addr, out);
+            }
             if let Some(operands) = operands {
                 crate::kuna_asmscope::operand_constants(&scratch.body, operands);
             }
@@ -335,7 +351,7 @@ pub fn render_variables_section(results: &[FuncResult]) -> String {
 
 /// `; --- data ---`: the `.asm` data tail, identical to the one
 /// [`crate::project::build_asm`] appends.
-pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> String {
+pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &project::DatNames) -> String {
     let mut out = String::new();
     project::emit_data_tail(prog, &prog.sections(), dat_addrs, None, &mut out);
     out
@@ -347,7 +363,7 @@ pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> Str
 /// operands its sweep printed ([`AsmSweep::take_operands`]).
 pub fn render_selection_data_tail(
     prog: &ConsoleProgram,
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &project::DatNames,
     scope: &crate::kuna_asmscope::TailScope,
 ) -> String {
     let mut out = String::new();

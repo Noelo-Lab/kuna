@@ -133,6 +133,7 @@ define context contextreg
 	useSkipCond = (0,0) noflow # =1 skip instruction if SKIP register is true
 		# transient context
 	phase       = (1,1) # =0 check for useSkipCond, =1 parse instruction
+	flashMask   = (2,18) # highest word on a device with 8 to 256 KiB of flash, or 0 if unspecified
 ;
 
 ## Following 8051 example rather than define bitrange 
@@ -456,36 +457,33 @@ f3cmpK8: val   is f3op2bits0to3 & f3op2bits8to11 [ val = (f3op2bits8to11 << 4) |
 
 @endif
 
-rel7addr: rel  is op3to9signed [ rel = (op3to9signed + inst_next);] { 
+# A device mask is all low ones, so M | (M-1) leaves it alone. For the
+# unspecified device (M=0) this leaves all PC bits alone instead. Only
+# short-PC RJMP and RCALL default to 4 Kiwords (GH-1951, GH-8844).
+@define FLASH_MASK "(flashMask | (flashMask - 1))"
+@define REL7_TARGET "((op3to9signed + inst_next) & $(FLASH_MASK))"
+@if PCBYTESIZE == "2"
+@define REL12_TARGET "((oplow12signed + inst_start + 1) & (flashMask | 0x0fff))"
+@else
+@define REL12_TARGET "((oplow12signed + inst_start + 1) & $(FLASH_MASK))"
+@endif
+
+# The program counter counts words; only the displayed operand counts bytes.
+rel7addr: rel  is op3to9signed & flashMask [ rel = $(REL7_TARGET); ] {
   export *[code]:2 rel;
 }
 
-rel7dst: byteOffset  is op3to9signed & rel7addr [ byteOffset = (op3to9signed + inst_next) << 1;] { 
+rel7dst: byteOffset  is op3to9signed & flashMask & rel7addr [ byteOffset = $(REL7_TARGET) << 1; ] {
   export rel7addr;
 }
 
-@if PCBYTESIZE == "2"
-# (kuna GH-1951, GH-8844) RJMP/RCALL have a 12-bit relative displacement and on
-# AVR8 the program counter wraps at the device's code-space boundary.  On the
-# 16-bit (small-AVR) variant the relative target must wrap at 4 KiW; without the
-# & 0x0FFF mask a negative offset wraps to an out-of-range word like 0xf807 /
-# 0xf817 instead of the in-range 0x807 / 0x817.
-rel12addr: rel  is oplow12signed [ rel = (oplow12signed + inst_start + 1) & 0x0FFF; ] {
+rel12addr: rel  is oplow12signed & flashMask [ rel = $(REL12_TARGET); ] {
   export *[code]:2 rel;
 }
 
-rel12dst: byteOffset  is oplow12signed & rel12addr [ byteOffset = ((oplow12signed + inst_start + 1) & 0x0FFF) << 1; ] {
+rel12dst: byteOffset  is oplow12signed & flashMask & rel12addr [ byteOffset = $(REL12_TARGET) << 1; ] {
   export rel12addr;
 }
-@else
-rel12addr: rel  is oplow12signed [ rel = oplow12signed + inst_start + 1; ] {
-  export *[code]:2 rel;
-}
-
-rel12dst: byteOffset  is oplow12signed & rel12addr [ byteOffset = (oplow12signed + inst_start + 1) << 1; ] {
-  export rel12addr;
-}
-@endif
 
 abs22addr: loc  is op4to8 & opbit0; next16 [ loc = (op4to8 << 17) | (opbit0 << 16) | next16; ] { 
  export *[code]:2 loc;
@@ -654,10 +652,12 @@ define pcodeop break;
 :bst RdFull,oplow3               is phase=1 & ophi7=0x7d & opbit3=0 & RdFull & oplow3 {
 	$(Tflag) = (RdFull >> oplow3) & 0x01;
 }
-# call k - todo - handle upper bits for 24 bit architecture
-:call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst {
-	tmp:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(tmp);
+# (kuna) In a pattern inst_next already counts words. Narrowing its byte
+# offset to PC width before shifting would lose the top bit of the link.
+returnWord: linkWord is flashMask [ linkWord = inst_next & $(FLASH_MASK); ] { export *[const]:$(PCBYTESIZE) linkWord; }
+
+:call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst & returnWord {
+	pushPC(returnWord);
 	PC = &abs22dst;
 	call abs22dst;
 }
@@ -767,9 +767,8 @@ define pcodeop decrypt;
 }
 
 @if HASEIND == "1"
-:eicall                          is phase=1 & ophi16=0x9519 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:eicall                          is phase=1 & ophi16=0x9519 & returnWord {
+	pushPC(returnWord);
 	PC = zext(Z) | (zext(EIND) << 16);
 	call [PC];
 }
@@ -817,9 +816,8 @@ ElpmPlus: Z^"+" is Z {}
 :fracmuls RdHi,RrHi              is phase=1 & ophi9=0x7 & opbit3=0 & RdHi & RrHi { todo(); }
 :fracmulsu RdHi,RrHi             is phase=1 & ophi9=0x7 & opbit3=1 & RdHi & RrHi { todo(); }
 
-:icall                           is phase=1 & ophi16=0x9509 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:icall                           is phase=1 & ophi16=0x9509 & returnWord {
+	pushPC(returnWord);
 	PC = zext(Z);
 	call [PC];
 }
@@ -1036,14 +1034,12 @@ LpmPlus: Z^"+" is Z {}
 }
 
 # rcall . is used by the compiler to create space on the stack
-:rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 & returnWord {
+	pushPC(returnWord);
 }
 
-:rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+:rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst & returnWord {
+	pushPC(returnWord);
 	PC = &rel12dst;
 	call rel12dst;
 }

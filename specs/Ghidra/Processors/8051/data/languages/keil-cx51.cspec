@@ -4,6 +4,7 @@
     <range space="IFLASH"/>
     <range space="CODE"/>
     <range space="INTMEM"/>
+    <range space="EXTMEM"/>
     <range space="SFR"/>
     <range space="XRAM"/>
     <range space="RAM"/>

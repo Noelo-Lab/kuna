@@ -2019,3 +2019,20 @@ CRM_CR:	cr0		is CRM=128 & cr0	{tmp:4 = zext(cr0) << 28;export tmp;}
 @include "ppc_instructions.sinc"
 @include "ppc_embedded.sinc"
 
+# A vector compare with the record bit: CR6 = all elements true || 0 || all elements false || 0.
+# The result is tested as two doublewords because the decompiler's constants hold 64 bits.
+macro cr6flags(result) {
+	local hi:8 = result(8);
+	local lo:8 = result:8;
+	local allTrue:1 = (hi == 0xffffffffffffffff) && (lo == 0xffffffffffffffff);
+	local allFalse:1 = (hi == 0) && (lo == 0);
+	cr6 = (allTrue << 3) | (allFalse << 1);
+}
+
+# vcmpbfp. reports only whether every element is within its bounds, which is an all-zero result.
+macro cr6boundsFlags(result) {
+	local hi:8 = result(8);
+	local lo:8 = result:8;
+	local allWithin:1 = (hi == 0) && (lo == 0);
+	cr6 = allWithin << 1;
+}

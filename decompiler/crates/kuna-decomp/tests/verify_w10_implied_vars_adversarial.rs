@@ -31,12 +31,12 @@
 //!        explicit.
 //!
 //!   (A3) BOOLLESS UNREGRESSED — boolless's `v1` (the 8051 `ACC`, a multi-write
-//!        accumulator) must STAY explicit and byte-identical: `v1 = dat_52;` and
-//!        `return v1;` (NOT `return dat_52;`).  The whole-function byte parity
+//!        accumulator) must STAY explicit and byte-identical: `v1 = dat_INTMEM_52;` and
+//!        `return v1;` (NOT `return dat_INTMEM_52;`).  The whole-function byte parity
 //!        with the committed B5 oracle must hold.
 //!
 //!   (A4) NO CROSS-FUNCTION LEAK — the inlining on condconst carries NONE of
-//!        boolless's tokens (`dat_52`, `// acc`), proving the un-tie/inline path
+//!        boolless's tokens (`dat_INTMEM_52`, `// acc`), proving the un-tie/inline path
 //!        is data-driven per function, not a boolless-shaped special case.
 //!
 //! Each test reuses the established per-test bootstrap pattern (own XML frontend
@@ -420,17 +420,18 @@ fn w10_implied_multiwrite_return_stays_explicit_not_overinlined() {
 // ===========================================================================
 
 /// boolless's `v1` is the 8051 `ACC` accumulator, written in two places
-/// (`v1 = dat_52` and, in the if-body, `v1 = 1`) and joined by a MULTIEQUAL — a
-/// multi-write local.  It must STAY explicit (`v1 = dat_52;` / `return v1;`,
-/// never `return dat_52;`) and the whole function must remain byte-identical to
+/// (`v1 = dat_INTMEM_52` and, in the if-body, `v1 = 1`) and joined by a MULTIEQUAL — a
+/// multi-write local.  It must STAY explicit (`v1 = dat_INTMEM_52;` / `return v1;`,
+/// never `return dat_INTMEM_52;`) and the whole function must remain byte-identical to
 /// the committed C++ B5 oracle.  Guards against this item's un-tie/inline path
 /// leaking onto boolless.
 #[test]
 fn w10_implied_boolless_acc_unregressed_byte_parity() {
     // The committed C++ B5 oracle (same constant as print_b5_boolless.rs).
     const CPP_B5_ORACLE: &str =
-    // (Header gap adjusted for the kuna DIV-34 brace-placement default.)
-        "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_52;\n  if (dat_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
+    // (Header gap adjusted for the kuna DIV-34 brace-placement default, and the
+    // global named with its memory, as kuna does on a target that has several.)
+        "\nuint1 boolless(void)\n{\n  uint1 v1; // acc\n  \n  v1 = dat_INTMEM_52;\n  if (dat_INTMEM_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}\n";
 
     let rust = match render_one("boolless", 0) {
         Ok(r) => r,
@@ -443,11 +444,11 @@ fn w10_implied_boolless_acc_unregressed_byte_parity() {
     eprintln!("=== boolless ===\n{rust}");
 
     // The multi-write ACC stays explicit (assigned + returned by name).
-    assert!(rust.contains("v1 = dat_52;"), "boolless v1 must stay explicit, got:\n{rust}");
+    assert!(rust.contains("v1 = dat_INTMEM_52;"), "boolless v1 must stay explicit, got:\n{rust}");
     assert!(rust.contains("return v1;"), "boolless must `return v1;`, got:\n{rust}");
     assert!(
-        !rust.contains("return dat_52;"),
-        "OVER-INLINE: boolless's multi-write ACC was inlined to `return dat_52;`, got:\n{rust}"
+        !rust.contains("return dat_INTMEM_52;"),
+        "OVER-INLINE: boolless's multi-write ACC was inlined to `return dat_INTMEM_52;`, got:\n{rust}"
     );
     // Full byte parity — boolless must not have moved at all under this item.
     assert_eq!(
@@ -462,7 +463,7 @@ fn w10_implied_boolless_acc_unregressed_byte_parity() {
 
 /// The inlining on condconst must carry NONE of boolless's tokens — proving the
 /// un-tie/inline decision is genuine per-function IR analysis, not a special case
-/// keyed on boolless's `dat_52`/`// acc` shape smuggled across functions.
+/// keyed on boolless's `dat_INTMEM_52`/`// acc` shape smuggled across functions.
 #[test]
 fn w10_implied_inlining_is_data_driven_no_boolless_leak() {
     let idx = match index_of("condconst", "condconst_conn") {
@@ -481,7 +482,7 @@ fn w10_implied_inlining_is_data_driven_no_boolless_leak() {
         }
         Err(e) => panic!("condconst_conn render: {e}"),
     };
-    assert!(!rust.contains("dat_52"), "boolless's `dat_52` leaked into condconst:\n{rust}");
+    assert!(!rust.contains("dat_INTMEM_52"), "boolless's `dat_INTMEM_52` leaked into condconst:\n{rust}");
     assert!(!has_source(&rust, "acc"), "boolless's `// acc` leaked into condconst:\n{rust}");
     // PRE-MERGE GUARD (as above): before rport/w10-implied-vars lands the trim
     // self-copy is still present; skip the inlining-presence assertion so the
