@@ -3809,23 +3809,18 @@ classified:
   that loses was active, or the one that wins is a float register whose value
   the caller wrote and the callee's recovered list holds (its body computes
   with, where it stated none), the winner becomes active: the slot is filled,
-  and the arguments behind it are counted. At a call settled this way, where
-  the recovered list of a callee that saves no register for a `va_list` holds
-  every stack argument the call stores, those count behind a run of forwarded
-  registers too (`states_stack_arguments`): `stb_perlin_noise3_seed` forwards
-  four and copies three more through `eax`, `ecx` and `dl`. A callee known to
-  be variadic is left alone, and so is a slot its prologue may save for a
-  `va_list`, the run of general registers it stores on entry up to the last
-  (`saved_tail`), because a caller passes a variadic `double` in both
-  registers. A callee whose own list is a sound claim of arity saves none.
-  `passthrough` claims no register for a callee that reads all four, since such
-  a run is no claim of arity, so an untouched `rcx` had no trial to choose
-  there. Where the caller writes the float register of the slot and the
-  callee's body reads the general one, `kuna_passthrough.rs
-  (claim_shared_slots)` claims it, at a call no other call precedes:
-  `ImageDrawLineV(dst,start,end,color)` hands its `dst` to the six-parameter
-  `ImageDrawLine`. A function that zeroes `eax` in its entry block still claims
-  nothing, as `passthrough` takes it for variadic.
+  and the arguments behind it are counted. A callee known to be variadic is
+  left alone, and so is a slot its prologue may save for a `va_list`, the run
+  of general registers it stores on entry up to the last (`saved_tail`),
+  because a caller passes a variadic `double` in both registers. A callee whose
+  own list is a sound claim of arity saves none. `passthrough` claims no
+  register for a callee that reads all four, since such a run is no claim of
+  arity, so an untouched `rcx` had no trial to choose there. Where the caller
+  writes the float register of the slot and the callee's body reads the general
+  one, `kuna_passthrough.rs (claim_shared_slots)` claims it, at a call no other
+  call precedes: `ImageDrawLineV(dst,start,end,color)` hands its `dst` to the
+  six-parameter `ImageDrawLine`. A function that zeroes `eax` in its entry
+  block still claims nothing, as `passthrough` takes it for variadic.
 - A definitely-unused trial has its dataflow **freed immediately** — the CALL
   input is replaced with constant 0 so dead-code elimination can reap the
   producer. This is why P4 must iterate with DCE inside mainloop.

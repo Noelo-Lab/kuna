@@ -27,7 +27,6 @@
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 
 use crate::dtype::type_class;
@@ -128,7 +127,6 @@ pub fn settle(call: &mut FuncCallSpecs, data: &Funcdata) {
             (unread, read, is_float && states(data, &entry, t.get_address(), t.get_size()))
         }));
     }
-    let settled = !choices.is_empty();
     for (unread, read, sure) in choices {
         let active = call.get_active_input();
         let t = active.get_trial(read);
@@ -138,26 +136,6 @@ pub fn settle(call: &mut FuncCallSpecs, data: &Funcdata) {
         }
         active.get_trial_mut(unread).mark_no_use();
     }
-    if settled && saved.is_empty() && states_stack_arguments(data, call, &entry) {
-        call.get_active_input().confirm_forwarded_stack();
-    }
-}
-
-/// Does the recovered list of a callee that saves no register for a `va_list` hold every stack
-/// argument `call` has an active trial for, and is there one?
-///
-/// `forceInactiveChain` ends the list at a run of forwarded registers unless the caller is seen
-/// storing its first stack argument, and it does not see a store of a register:
-/// `noise_seed(x, y, z, wx, wy, wz, seed)` hands on its first four arguments and copies the
-/// last three through `eax`, `ecx` and `dl`.
-fn states_stack_arguments(data: &Funcdata, call: &FuncCallSpecs, entry: &Address) -> bool {
-    let Some(stated) = data.kuna_protoorder_types(entry) else { return false };
-    let trials = call.active_input();
-    let mut stacked = (0..trials.get_num_trials())
-        .map(|i| trials.get_trial(i))
-        .filter(|t| t.is_active() && t.get_address().get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE))
-        .peekable();
-    stacked.peek().is_some() && stacked.all(|t| stated.inputs.iter().any(|(a, _, _)| a == t.get_address()))
 }
 
 /// The general argument registers the callee of `call` at `entry` may save for a `va_list`: the
