@@ -47,7 +47,8 @@ use crate::p4_calls::kuna_passthrough::{callee_never_reads, interposable};
 /// The callee has to be proven never to read the register ([`callee_never_reads`]), and
 /// its finished walk to show no read of another register of the slot: a Windows x64
 /// callee that takes its first argument in `xmm0` never reads `rcx`. Of a shared slot
-/// only the general register is kept.
+/// only the general register is kept. A VFP slot is left to `armfloatargs`, which passes a
+/// zero there.
 pub fn keeps_place(data: &Funcdata, idx: int4, i: int4) -> bool {
     let call = data.get_call_specs(idx);
     let t = call.active_input().get_trial(i);
@@ -57,6 +58,7 @@ pub fn keeps_place(data: &Funcdata, idx: int4, i: int4) -> bool {
         || !call.proto().has_model()
         || call.get_entry_address().is_invalid()
         || hidden_return_slot(call, addr, size)
+        || crate::kuna_armfloatargs::unread_slot(data, call, addr, size)
     {
         return false;
     }
