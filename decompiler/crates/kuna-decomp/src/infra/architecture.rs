@@ -1002,6 +1002,8 @@ pub struct Architecture {
     pub recover_lowered_switch: bool,
     /// (kuna deobf) Which deobfuscation techniques run (option `deobfuscate`).
     pub deobfuscate: crate::kuna_deobf::Selection,
+    /// (kuna mba) When mixed boolean-arithmetic is simplified (option `mba`).
+    pub mba: crate::kuna_mba::MbaMode,
     pub(crate) kuna_mba_withdrawn: bool,
     /// (kuna deobf) Recovered bodies by entry offset (restarts re-flow); an
     /// option that changes what a deobfuscator recovers clears it.
@@ -3085,6 +3087,7 @@ impl Architecture {
             recover_array_stride: false,
             recover_lowered_switch: false,
             deobfuscate: crate::kuna_deobf::Selection::Only(Vec::new()), // (kuna) option deobfuscate; reset_defaults sets the shipped default
+            mba: crate::kuna_mba::MbaMode::Off, // (kuna) option mba; reset_defaults sets the shipped default
             kuna_mba_withdrawn: false,
             deobf_bodies: std::collections::BTreeMap::new(),
             deobf_reported: false,
@@ -3524,6 +3527,7 @@ impl Architecture {
         self.recover_array_stride = true; // (kuna) DIV-3 default-on (GH-8724)
         self.recover_lowered_switch = true; // (kuna) default-on (angr port)
         self.deobfuscate = crate::kuna_deobf::Selection::Auto; // (kuna) option deobfuscate default auto: each technique acts where it detects its obfuscation
+        self.mba = crate::kuna_mba::MbaMode::Auto; // (kuna) option mba default auto: opt-in, runs only where the deobfuscate list names mba or devirtualize
         self.lowered_switch_linear = false; // (kuna) `loweredswitch linear` is opt-in: a linear chain also reads as a hand-written if/else-if
         self.lowered_switch_tree = false; // (kuna) `loweredswitch tree` is opt-in: the 16-case cap is the structurer's fail-safe
         self.lowered_switch_compiled = true; // (kuna) `loweredswitch auto` default: in unoptimized functions the compiled test layout decides switch vs if-chain
@@ -4458,8 +4462,7 @@ impl Architecture {
         // so the live flag drives both the DIV default and the toggle).
         ctx.global_array_anchor = self.global_array_anchor;
         ctx.opaque_predicate = self.opaque_predicate;
-        ctx.deobfuscate_mba = !self.kuna_mba_withdrawn
-            && self.deobfuscate.engage(crate::kuna_mba::NAME) == Some(crate::kuna_deobf::Engage::Force);
+        ctx.deobfuscate_mba = self.simplifies_mba();
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
         ctx.ret_branch = self.ret_branch; // (kuna) retbranch

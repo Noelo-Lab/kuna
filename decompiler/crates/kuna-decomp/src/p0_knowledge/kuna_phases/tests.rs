@@ -783,6 +783,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // LIST of technique names; its live value is
                             // `Architecture::deobfuscate`.
                             | "deobfuscate"
+                            // (kuna) `mba` takes `auto|on|off`; its live value is
+                            // `Architecture::mba`.
+                            | "mba"
                             // (kuna) `impliedrefs`/`termdup` take an INTEGER
                             // (`2|3|4|<n>`), which the codegen live reader (a
                             // bool `live_true`/`live_false` pair) cannot

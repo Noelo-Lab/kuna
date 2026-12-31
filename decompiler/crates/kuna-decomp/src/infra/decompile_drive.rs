@@ -2644,12 +2644,6 @@ pub fn decompile_func_full_with_objects(
     purpose: DrivePurpose,
 ) -> KunaResult<Funcdata> {
     let _drive = arch.kuna_drive_scope();
-    let staged = (
-        arch.kuna_pending_name_recs.clone(),
-        arch.kuna_pending_dyn_recs.clone(),
-        arch.kuna_pending_proto_model.clone(),
-    );
-    let before = crate::kuna_mba::Before::take(arch, &funcaddr);
     let drive = |arch: &mut Architecture, prefollowed: Option<Funcdata>| {
         decompile_func_full_with_objects_inner(
             arch,
@@ -2668,6 +2662,15 @@ pub fn decompile_func_full_with_objects(
             purpose,
         )
     };
+    if !arch.simplifies_mba() {
+        return drive(arch, prefollowed);
+    }
+    let staged = (
+        arch.kuna_pending_name_recs.clone(),
+        arch.kuna_pending_dyn_recs.clone(),
+        arch.kuna_pending_proto_model.clone(),
+    );
+    let before = crate::kuna_mba::Before::take(arch, &funcaddr);
     let first = drive(arch, prefollowed)?;
     crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
         (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();

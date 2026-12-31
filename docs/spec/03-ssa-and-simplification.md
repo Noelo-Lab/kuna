@@ -5488,7 +5488,7 @@ by a `COPY` of that result, and constant-branch removal then deletes the arm
 that never runs. `auto` (the default) acts in a function whose recovered body
 sets `BodyPolicy::fold_opaque_predicates` (the `devirtualize` technique,
 chapter [10](10-deobfuscation.md)) and in every function when the `mba`
-technique is named (`ArchContext::deobfuscate_mba`); elsewhere it does nothing.
+technique runs (`ArchContext::deobfuscate_mba`); elsewhere it does nothing.
 `on` acts in every function and `off` in none, whatever is being deobfuscated.
 The `aggressive` preset, which mode `auto` selects for inputs under 500 KiB,
 sets `on`. Control-flow obfuscation plants such comparisons in front of real
@@ -5562,7 +5562,7 @@ is always true (difference zero) or always false. An operation that does not
 fit the layer it is met in — a product of two inputs, an `INT_AND` with a mask
 — is itself taken as an input, which only makes the claim proven stronger.
 
-*An inequality beside an ordering.* Where `mba` is named, a comparison proving
+*An inequality beside an ordering.* Where `mba` runs, a comparison proving
 `a != b` is kept when folding it would only drop a term next to an ordering of
 the same two values: `a != b` under `&&`, or `a == b` under `||`, as in the
 `!(a < b || a == b)` of a branch-if-above (`kuna_opaquepredicate.rs

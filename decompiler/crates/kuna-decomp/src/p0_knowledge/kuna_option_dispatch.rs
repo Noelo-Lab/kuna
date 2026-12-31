@@ -415,6 +415,10 @@ kuna_options! { self, p1;
         self.deobf_bodies.clear();
         Ok(self.deobfuscate.describe())
     },
+    "mba" => {
+        self.mba = crate::kuna_mba::MbaMode::parse(p1)?;
+        Ok(self.mba.describe().to_string())
+    },
     "loweredswitch" => {
         let (mode, msg) = crate::kuna_loweredswitch::OptionLowerSwitch.apply(p1)?;
         self.recover_lowered_switch = mode.enabled();

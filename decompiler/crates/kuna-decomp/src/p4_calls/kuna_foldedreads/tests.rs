@@ -25,6 +25,10 @@ struct Body {
 
 impl Body {
     fn new() -> Self {
+        Self::with_mba(true)
+    }
+
+    fn with_mba(runs: bool) -> Self {
         let mut manager = AddrSpaceManager::new();
         manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
         manager
@@ -64,7 +68,9 @@ impl Body {
         manager
             .add_spacebase_pointer(&stack, &pointer, 4, true)
             .unwrap();
-        let arch = Rc::new(ArchContext::new(manager));
+        let mut arch = ArchContext::new(manager);
+        arch.deobfuscate_mba = runs;
+        let arch = Rc::new(arch);
         let start = Address::new(ram.clone(), 0x1000);
         let mut fd = Funcdata::new("f", "f", arch, start, 0x10000000, 0x40).unwrap();
         let root = fd.bblocks_ref().root.unwrap();
@@ -399,6 +405,14 @@ fn a_folded_expression_reads_the_inputs_behind_it() {
     let both = body.op(CPUI_INT_AND, &[a, b]);
     let sum = body.op(CPUI_INT_ADD, &[differ, both]);
     assert_eq!(body.reads(sum), [register(0x20), register(0x24)]);
+}
+
+#[test]
+fn a_comparison_folded_while_mba_does_not_run_notes_nothing() {
+    let mut body = Body::with_mba(false);
+    let (a, b) = (body.input(0x20), body.input(0x24));
+    let sum = body.op(CPUI_INT_ADD, &[a, b]);
+    assert!(body.reads(sum).is_empty());
 }
 
 #[test]

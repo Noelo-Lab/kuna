@@ -66,7 +66,8 @@ body in place of the function's bytes), after the plain flow, the P3 rule pool, 
 audit. The phases after the flow read one contract, the recovered body's facts and analysis
 policy, and never ask which deobfuscator produced it. Its members are techniques of `option
 deobfuscate`: the VM devirtualizer (`devirtualize`), and the mixed boolean-arithmetic simplifier
-(`mba`, run only when named). Spec: `docs/spec/10-deobfuscation.md`.
+(`mba`, opt-in: run only when `mba` or `devirtualize` is named there, or by `option mba on`,
+the CLI's `--mba`). Spec: `docs/spec/10-deobfuscation.md`.
 
 The **program-prep analyses** that sit *outside* this phase model (the loader/analyzer tier
 Ghidra runs as "Run Analysis": PLT/GOT markup, strings, DWARF, demangling, function-start

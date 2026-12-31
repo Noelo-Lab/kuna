@@ -25,7 +25,7 @@ after the flow reads. Its code lives in one folder whatever stage it acts at.
 |---|---|---|
 | `front` | `decompile_drive.rs (generate_flow_once)`, before the `FlowInfo` is built | recovers a body: a synthetic p-code program lifted in place of the function's bytes |
 | `after_flow` | `decompile_drive.rs (generate_flow)`, once the plain flow is built | the same, when its detection has to read the function's own ops; the flow is then followed again from the body |
-| rule pool | `universalaction.rs (universal_sched)` | contributes rules, each gated by the body's policy or, for a technique that recovers no body, by its selection (`ArchContext::deobfuscate_mba`) |
+| rule pool | `universalaction.rs (universal_sched)` | contributes rules, each gated by the body's policy or, for a technique that recovers no body, by whether it was asked for (`ArchContext::deobfuscate_mba`) |
 | `audit` | `decompile_drive.rs`, once the function is decompiled | writes header warnings for what the result still holds |
 
 The front asks the selected deobfuscators of `DEOBFUSCATORS` in order and
@@ -56,6 +56,25 @@ lists the ones it does, at the CLI before anything is loaded and in the
 engine's option dispatch. Setting the option clears the body cache. Two
 techniques exist, `devirtualize` (§10.2) and `mba` (§10.3). `mba` has no
 detection and answers `Engage::Detect` with nothing, so `auto` never runs it.
+
+(kuna) `mba` also has a switch of its own, `option mba auto|on|off`, default `auto`
+(`decompiler/crates/kuna-decomp/src/deobf/kuna_mba/mode.rs (MbaMode)`). The CLI's `--mba`
+is lowered to `on` where `--deobfuscate` is lowered, and is dropped when `--option mba
+off` is on the command line. `ArchContext::deobfuscate_mba` holds the outcome
+(`Architecture::simplifies_mba`):
+
+| `deobfuscate` | `mba auto` | `mba on` | `mba off` |
+|---|---|---|---|
+| `auto` | does not run, not even in a body whose machine was detected | runs | does not run |
+| `off` | does not run | runs | does not run |
+| a list with `devirtualize` or `mba` | runs | runs | does not run |
+
+The technique is opt-in because code that was never obfuscated has nothing for it to
+do. A user who names `devirtualize` has said the code is protected, and protectors
+that virtualize also respell arithmetic, so that list turns it on. Pinned by
+`tests/stages/kuna-mba-activation.xml` (a plain function under each combination),
+`tests/stages/kuna-mba-devirtualize.xml` (a virtualized one) and
+`decompiler/crates/kuna-cli/tests/mba_flag_cli.rs` (the flags).
 
 **The recovered body.** A body (`decompiler/crates/kuna-decomp/src/deobf/kuna_body.rs (RecoveredBody)`)
 is the overlay the flow follower lifts
@@ -1440,7 +1459,7 @@ against all 65,536 pairs of inputs.
 
 ## 10.3 Mixed boolean-arithmetic (`mba`): after GreySynth
 
-**Technique `mba` of `option deobfuscate`, run only when named,
+**Technique `mba` of `option deobfuscate`, opt-in (§10.1, `option mba`),
 `decompiler/crates/kuna-decomp/src/deobf/kuna_mba.rs (RuleMba)`.**
 
 **The method is GreySynth's.** Attias, Menguy, Bellec, Bardin, Marion,
@@ -1512,8 +1531,8 @@ through a pointer with its case bodies gone. It can also change the second befor
 labels are built, and the cases are then labelled by table address. So while a jump
 table is being recovered (`Funcdata::is_jumptable_recovery_on`), or a live table of the
 function has no labels yet (`kuna_mba/stage.rs (switch_awaits_labels)`), the last phase
-stands down, `RuleOpaquePredicate` stands down (in the second case only where `mba` is
-named or the body is a recovered one), and the first phase takes the plain
+stands down, `RuleOpaquePredicate` stands down (in the second case only where `mba`
+runs or the body is a recovered one), and the first phase takes the plain
 method's rewrite alone, without dropping polynomials that are zero
 (`Method::Unreduced`). `ActionSwitchNorm` builds the labels after the main loop and
 sends the function round it again, and both phases then run in full.
@@ -1978,9 +1997,10 @@ the first had found any, both sets go and the function is decompiled a third tim
 `tests/stages/kuna-mba-kept.xml` prints one function that keeps its text and one that keeps
 the rewrite.
 
-**With a virtual machine.** `mba` alone leaves the interpreter as it is, because a
-list runs only what it names; `deobfuscate devirtualize,mba` runs both. The
-devirtualizer recovers the body before the rules see it, so what `mba` reads is the
+**With a virtual machine.** `deobfuscate mba` leaves the interpreter as it is, because a
+list runs only the hooks it names; `deobfuscate devirtualize` runs both techniques, as
+`devirtualize,mba` does, and `option mba on` adds this one to the machines `auto`
+detects. The devirtualizer recovers the body before the rules see it, so what `mba` reads is the
 protected program's own arithmetic, whether the obfuscator respelled it before
 virtualizing it or respelled the handlers afterwards. The handlers' arithmetic on
 the virtual program counter and stack pointer is concrete to the devirtualizer and
@@ -1991,10 +2011,10 @@ arithmetic under it is itself constant, as `x * (x + 1) & 1` is. Where only the
 comparison is constant, `RuleOpaquePredicate` (chapter
 [03](03-ssa-and-simplification.md)) proves it and folds it, and
 constant-branch removal deletes the arm that never runs. `option opaquepredicate`
-defaults to `auto`, under which the rule acts in every function when `mba` is named
+defaults to `auto`, under which the rule acts in every function when `mba` runs
 (`ArchContext::deobfuscate_mba`) and in a recovered body whose policy sets
 `fold_opaque_predicates`, as the devirtualizer's does; in any other function it does
-nothing. `on` acts everywhere and `off` nowhere. With `mba` named, `off` also stops the
+nothing. `on` acts everywhere and `off` nowhere. Where `mba` runs, `off` also stops the
 two proofs over the lowest bits (`equal_in_the_window` and `join_low_bits`) from replacing
 a tree that multiplies two unknowns by a constant, and `join_low_bits` from respelling a
 tree that holds such a part (`Algebra::holds_a_kept_predicate`), so `x * (x + 1) & 1` stays

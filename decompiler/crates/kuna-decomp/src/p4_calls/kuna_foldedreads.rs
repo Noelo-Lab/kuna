@@ -151,7 +151,7 @@ impl FoldedReads {
 }
 
 pub(crate) fn record(fd: &mut Funcdata, folded: VarnodeId) {
-    if devirtualized_only(fd) {
+    if !fd.get_arch().deobfuscate_mba || devirtualized_only(fd) {
         return;
     }
     let mut reads = std::mem::take(&mut fd.kuna_folded_reads);

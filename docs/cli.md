@@ -273,7 +273,7 @@ kuna decompile ./a.out main --option compareform canonical
 kuna decompile ./sparc.elf main --option returnpair single
 kuna decompile ./a.out main --language rust
 kuna decompile ./protected.exe main --deobfuscate off
-kuna decompile ./obfuscated.elf check --deobfuscate mba
+kuna decompile ./obfuscated.elf check --mba
 ```
 
 Drives `decomp_dbg` as a subprocess and captures `print C` via `openfile write`, so
@@ -291,11 +291,23 @@ obfuscator (VMProtect, Themida, Tigress Virtualize) with the Pushan algorithm
 (NDSS 2027); the header of a function it recovered starts with `warn:
 devirtualize:`. `mba` rewrites mixed boolean-arithmetic as the shorter
 expression it is proven equal to, `(x ^ y) + (x & y) * 2` as `x + y`, with the
-two passes of GreySynth (CCS 2026). It has no detection, so `auto` never runs
-it: name it (`--deobfuscate mba`), or name both (`--deobfuscate
-devirtualize,mba`). `mba` also cancels a stack address or a key that a protector
-adds into its arithmetic and takes away again. An unknown technique is an error
-that lists the known ones.
+two passes of GreySynth (CCS 2026). `mba` also cancels a stack address or a key
+that a protector adds into its arithmetic and takes away again. An unknown
+technique is an error that lists the known ones.
+
+`mba` is opt-in: it runs only when asked for, so the default output has none of it.
+
+| Flags | Virtual machines | Mixed boolean-arithmetic |
+|---|---|---|
+| none, or `--deobfuscate auto` | where detected | never |
+| `--mba` | where detected | simplified |
+| `--deobfuscate devirtualize` (or `devirtualize,mba`) | on the requested function | simplified |
+| `--deobfuscate devirtualize --option mba off` | on the requested function | never |
+| `--deobfuscate mba` | never | simplified |
+
+`--mba` abbreviates `--option mba on` and is accepted wherever `--deobfuscate` is;
+`--option mba off` wins over it and over the list.
+
 A devirtualization runs under its own work budget, which `--max-fn-seconds` does not
 count: over 48 protected test functions the decompile took 12 s at the median
 and five minutes at most, with up to 3.7 GiB resident. `--max-fn-memory` does

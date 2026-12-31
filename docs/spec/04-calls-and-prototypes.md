@@ -1120,13 +1120,14 @@ whose net coefficient is zero (`x - x`, the `(x + y) - x` of a borrow idiom); an
 operand of `AND` or of a multiplication with zero, or of `OR` with all ones; the
 upper bytes of a register that a partial write leaves in place on every path
 (`kuna_foldedreads.rs (stays_in_place)`). An upper byte that lands anywhere else, such
-as `ah` moved into `cl`, is read. With
-deobfuscation off nothing is noted, so the output does not change. Nothing is noted
+as `ah` moved into `cl`, is read. Where
+`mba` does not run nothing is noted, also when `opaquepredicate on` folds a comparison,
+so the output does not change. Nothing is noted
 in a devirtualized body either: the protector's entry and junk code read registers
 the program does not take as parameters, and counting them gave a Themida sample
 three parameters its VMProtect build does not print. A parameter the code never
 reads is still dropped by step 4. A read that the default rules would also have
-removed is counted, so with a deobfuscation technique on a function can list a
+removed is counted, so with `mba` on a function can list a
 parameter the default omits.
 
 ### `build_input_from_trials` — writing the argument list

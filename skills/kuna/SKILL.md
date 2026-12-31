@@ -177,7 +177,12 @@ the recovery assumed, such as bytecode in writable memory being what the file ho
   protector stripped.
 
 `--deobfuscate LIST` takes `auto` (the default), `off`, or technique names separated by
-commas, wherever `--option` is accepted. `devirtualize` is the one technique so far.
+commas, wherever `--option` is accepted. The techniques are `devirtualize` and `mba`.
+
+`mba` prints mixed boolean-arithmetic, such as `(x ^ y) + (x & y) * 2`, as the plain
+operation it is proven equal to (`x + y`). It never runs by default. When the output holds
+such sums, add `--mba`. `--deobfuscate devirtualize` turns it on as well; add
+`--option mba off` to see a recovered body's arithmetic as it was respelled.
 
 ## Follow challenge clues and verify critical operations
 

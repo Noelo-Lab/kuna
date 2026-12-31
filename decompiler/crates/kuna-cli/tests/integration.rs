@@ -81,6 +81,9 @@ mod assert_import;
 #[path = "array_member_bits.rs"]
 mod array_member_bits;
 
+#[path = "mba_flag_cli.rs"]
+mod mba_flag_cli;
+
 #[path = "mapped_array_bits.rs"]
 mod mapped_array_bits;
 

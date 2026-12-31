@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8975f88b45fc3345f88b4dfc234df8d1e101c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="sum"/>
+</binaryimage>
+<!-- One function that is not virtualized, `(x ^ y) + (x &amp; y) * 2` for `x + y`.
+     It is printed under: the default; deobfuscate auto; off; mba; the same with
+     mba off; devirtualize with mba off; devirtualize alone; off; off with mba on;
+     auto with mba on; auto with mba off. -->
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int sum(unsigned int x, unsigned int y);</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate auto</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate off</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option mba off</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate devirtualize</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option mba auto</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate off</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option mba on</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate auto</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option mba off</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default, deobfuscate auto and off, and mba off beside any list keep the respelled sum" min="7" max="7">^  return \(x \^ y\) \+ \(x &amp; y\) \* 2;</stringmatch>
+<stringmatch name="deobfuscate mba, deobfuscate devirtualize and mba on beside any list print the addition" min="4" max="4">^  return x \+ y;</stringmatch>
+</decompilertest>

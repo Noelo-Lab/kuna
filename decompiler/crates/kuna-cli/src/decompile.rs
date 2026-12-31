@@ -1313,7 +1313,7 @@ fn usage() {
         "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--raw] [--regions] \\\n\
          \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
-         \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] \\\n\
+         \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] [--mba] \\\n\
          \x20                     [--kassert ARGS].. \\\n\
          \x20                     [--define-function S[-E][=N]|@FILE].. \\\n\
          \x20                     [--assert DIRECTIVE|@FILE].. [--assert-strict] \\\n\
@@ -1352,9 +1352,12 @@ fn usage() {
          --deobfuscate LIST selects the deobfuscation techniques (it abbreviates\n\
          --option deobfuscate LIST): `auto`, the default, lets each act where it\n\
          detects its obfuscation; `off` shows the protected code as it is; technique\n\
-         names separated by commas (`devirtualize`: VM-protected functions; `mba`:\n\
-         mixed boolean-arithmetic, which `auto` never runs) run those alone, on this\n\
-         function, without waiting for their detection.\n\
+         names separated by commas (`devirtualize`: VM-protected functions, `mba`\n\
+         included; `mba` alone) run on this function without waiting for their\n\
+         detection.\n\
+         --mba (it abbreviates --option mba on) simplifies mixed boolean-arithmetic,\n\
+         `(x ^ y) + (x & y) * 2` for `x + y`, whatever LIST says; by default it runs\n\
+         only where LIST names `mba` or `devirtualize`, and --option mba off never.\n\
          --language selects the output language; omitted, it follows the binary.\n\
          --max-fn-memory MiB stops the decompile once the process doing it holds\n\
          more than MiB resident and the function added 64 MiB or more, and\n\

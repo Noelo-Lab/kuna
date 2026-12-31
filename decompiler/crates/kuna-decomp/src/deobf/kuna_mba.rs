@@ -30,6 +30,7 @@ mod greybox;
 mod kept;
 mod lowbits;
 mod masked;
+mod mode;
 mod normal;
 mod nullpoly;
 mod relations;
@@ -45,6 +46,7 @@ mod unchanged;
 mod window;
 
 pub(crate) use kept::{unless_it_prints_longer, Before};
+pub use mode::MbaMode;
 pub(crate) use stage::{switch_awaits_labels, Round};
 
 use bits::BitMaps;

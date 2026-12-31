@@ -27,7 +27,10 @@
 //! on the function it is handed whether or not its detection would have found
 //! it.  A technique is named for what it undoes ([`Deobfuscator::name`]), and
 //! the plane, not the technique, reads the option: a hook is told how it was
-//! engaged ([`Engage`]).
+//! engaged ([`Engage`]).  A technique may have a switch of its own beside the
+//! list: `option mba` (the CLI's `--mba`) turns mixed boolean-arithmetic on or
+//! off whatever the list says, and by default follows a list that names `mba` or
+//! `devirtualize` ([`MbaMode`](crate::kuna_mba::MbaMode)).
 //!
 //! Between the front and everything after it stands one contract: the stages
 //! read the body's facts and policy from [`Funcdata::kuna_body`] and never
@@ -105,6 +108,11 @@ impl Selection {
             Selection::Auto => Some(Engage::Detect),
             Selection::Only(names) => names.contains(&name).then_some(Engage::Force),
         }
+    }
+
+    /// Did the user name the technique, instead of leaving it to its detection?
+    pub fn names(&self, name: &str) -> bool {
+        self.engage(name) == Some(Engage::Force)
     }
 
     /// The option value that states this selection.
