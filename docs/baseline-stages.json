@@ -874,6 +874,7 @@
     "data:CPSR: register control write keeps NZCVQ",
     "data:CPSR: two helpers return the incoming IRQ bit",
     "data:CPSR: writes retain architectural side effects",
+    "data:CROSSBUILD #1: return both adds using the incoming arguments",
     "data:CRTBEHAVE #10: x64: memset",
     "data:CRTBEHAVE #11: x64: the copy that handles overlap is memmove",
     "data:CRTBEHAVE #12: x64: strcspn, with a /GS frame",
