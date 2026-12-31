@@ -46,11 +46,12 @@ export function easyOperands(ops) {
 /** One instruction in the chosen spelling: `easy` (the default) or `exact`. Data rows stay as decoded. */
 export function spellInsn(insn, spelling = 'easy') {
   const mnemonic = insn.mnemonic || '';
+  const note = insn.word_note || '';
   if (spelling === 'exact' || mnemonic.startsWith('.')) {
-    return { mnemonic, operands: insn.operands || '', text: insn.text || [mnemonic, insn.operands].filter(Boolean).join(' ') };
+    return { mnemonic, operands: (insn.operands || '') + note, text: insn.text || [mnemonic, insn.operands].filter(Boolean).join(' ') };
   }
   const m = mnemonic.toLowerCase();
-  const operands = easyOperands(insn.operands || '');
+  const operands = easyOperands(insn.operands || '') + note;
   return { mnemonic: m, operands, text: operands ? `${m} ${operands}` : m };
 }
 const LANE_W = 8;
@@ -96,8 +97,12 @@ export function isCall(mnemonic) {
   return CALL.test((mnemonic || '').toUpperCase().replace(/^(BND|NOTRACK)\s+/, ''));
 }
 
-/** The in-function branch target of `insn`, as an index into `instructions`. */
-function branchTarget(insn, insnIndex) {
+/** The in-function branch target of `insn`, as an index into `instructions`; with `words`, from the engine's `targets_hex`. */
+function branchTarget(insn, insnIndex, words = false) {
+  if (words) {
+    if (insn.flow !== 'jump' && insn.flow !== 'cjump') return null;
+    return insnIndex.get((insn.targets_hex || []).find((hex) => insnIndex.has(hex))) ?? null;
+  }
   if (!isBranch(insn.mnemonic)) return null;
   const m = /(?:^|[\s,#])(0x[0-9a-f]+)\s*$/i.exec(insn.operands || '');
   if (!m) return null;
@@ -110,11 +115,11 @@ function branchTarget(insn, insnIndex) {
  * `rows[i]` lists the segments crossing row `i` (`from`/`to`/`pass`, with the
  * direction). Lanes are assigned shortest-span first so nested loops nest.
  */
-export function branchArrows(instructions) {
+export function branchArrows(instructions, { words = false } = {}) {
   const insnIndex = new Map(instructions.map((insn, i) => [insn.address_hex, i]));
   const edges = [];
   instructions.forEach((insn, i) => {
-    const j = branchTarget(insn, insnIndex);
+    const j = branchTarget(insn, insnIndex, words);
     if (j !== null && j !== i) edges.push({ from: i, to: j, lo: Math.min(i, j), hi: Math.max(i, j) });
   });
   edges.sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo) || a.lo - b.lo);
@@ -176,13 +181,68 @@ export function stackOperand(ops) {
 }
 
 /**
+ * What an instruction refers to in a program whose addresses count words,
+ * `[{to, name, data, literals}]`: the engine's flow targets, then the memory
+ * `dataRefs` (the `xrefs` rows at this instruction) say it uses. An operand's
+ * number alone does not say which memory it is into, and the decoder prints
+ * some as bytes and some as words, so `literals` holds both spellings.
+ */
+function wordRefs(insn, { units, fnByAddr, nameOf, insnIndex, dataRefs = [] }) {
+  const refs = new Map();
+  const add = (to, name, data, listed = true) => {
+    const { space, offset } = units.parse(to);
+    if (!refs.has(to)) refs.set(to, { to, name, data, listed, literals: [offset / BigInt(units.bytesOf(space)), offset] });
+  };
+  for (const hex of insn.targets_hex || []) {
+    const fn = fnByAddr?.get(hex);
+    add(hex, fn && nameOf ? nameOf(fn) : '', false, !!fn || !!insnIndex?.has(hex));
+  }
+  for (const r of dataRefs) add(r.address_hex, r.name || '', true);
+  return [...refs.values()];
+}
+
+/**
+ * `linkOperands` by `wordRefs`: a branch the decoder spells as a byte offset
+ * keeps it, with a link to its word after it; a named reference no number in
+ * the text spells follows it.
+ */
+function linkWordOperands(insn, ctx) {
+  const spell = (text) => escapeHtml(ctx.spelling !== 'exact' ? easyOperands(text) : text);
+  const refs = wordRefs(insn, { ...ctx, dataRefs: ctx.refsAt?.(insn.address_hex) });
+  const label = (r) => {
+    const name = r.name || (r.data ? bare(r.to) : '');
+    return name ? ` <span class="d2muted">&lt;${escapeHtml(name)}&gt;</span>` : '';
+  };
+  const note = insn.word_note || '';
+  const link = (r, text) => `<a class="xt${r.data ? ' xd' : ''}" data-goto="${escapeHtml(r.to)}"${r.listed ? '' : ' data-code="1"'}>${escapeHtml(text)}</a>`;
+  const spelled = new Set();
+  let html = (insn.operands || '').replace(/[^]*?\b(0x[0-9a-f]+)\b|[^]+/gi, (chunk, lit) => {
+    const r = lit && refs.find((x) => x.literals.includes(BigInt(lit)));
+    if (!r || (!r.data && note && BigInt(lit) !== r.literals[0])) return spell(chunk);
+    spelled.add(r);
+    return spell(chunk.slice(0, -lit.length)) + link(r, lit) + label(r);
+  });
+  if (note) {
+    const r = refs.find((x) => !x.data && note.endsWith(` ${x.to}`));
+    const word = note.slice(' → '.length);
+    if (r) spelled.add(r);
+    html += ` <span class="d2muted" title="${escapeHtml(`The number before it counts bytes; ${word} is the address`)}">→</span> ${r ? link(r, word) + label(r) : escapeHtml(word)}`;
+  }
+  return html + refs.filter((r) => r.name && !spelled.has(r)).map((r) => ` <span class="d2muted">&lt;${link(r, r.name)}&gt;</span>`).join('');
+}
+
+/**
  * Operands as HTML: code addresses become `a.xt[data-goto]` links (annotated
  * with the function they start), an address `ctx.dataAt(hex)` places in data
  * becomes an `a.xt.xd` link (annotated with the name it gives, if any), and a
  * frame-relative memory operand becomes `span.so[data-slot]` carrying its
  * entry-relative stack offset when `ctx.slotOf(reg, disp, insn)` can place it.
+ * With `ctx.units` counting words the links come from the engine's references
+ * (`ctx.refsAt(hex)`: the data ones at an instruction), and `data-code` marks
+ * a branch to code no listed function holds.
  */
 export function linkOperands(insn, ctx = {}) {
+  if (ctx.units?.words) return linkWordOperands(insn, ctx);
   const ops = insn.operands || '';
   const linkable = isBranch(insn.mnemonic) || isCall(insn.mnemonic) || /^(LEA|ADR|ADRP)$/i.test(insn.mnemonic);
   const easy = ctx.spelling !== 'exact' && !(insn.mnemonic || '').startsWith('.');
@@ -302,11 +362,11 @@ function flowOf(instructions) {
  * An instruction falls through to the row at its end address: the next row, except where
  * `--follow` listed two overlapping readings of the same bytes.
  */
-function basicBlocks(instructions, flows) {
+function basicBlocks(instructions, flows, unit) {
   const insnIndex = new Map(instructions.map((insn, i) => [insn.address_hex, i]));
   const next = instructions.map((insn, i) => {
     if (insn.size === undefined) return i + 1;
-    const j = insnIndex.get('0x' + (BigInt(insn.address_hex) + BigInt(insn.size)).toString(16));
+    const j = insnIndex.get('0x' + (BigInt(insn.address_hex) + BigInt(insn.size) / BigInt(unit)).toString(16));
     return j === undefined ? i + 1 : j;
   });
   const leader = new Set([0]);
@@ -338,9 +398,10 @@ function basicBlocks(instructions, flows) {
  * way from the block that falls or jumps into it. The frame setup at the
  * entry is `prologue`, on the signature line (`sigLine`); the cleanup before a
  * return is `epilogue`. Nothing is inferred when the engine mapped nothing.
+ * `unit` is the bytes one address counts.
  * Returns one `{lines, inferred, role}` per instruction.
  */
-export function inferLines(instructions, family = 'x86', { sigLine = 1, endLine = null } = {}) {
+export function inferLines(instructions, family = 'x86', { sigLine = 1, endLine = null, unit = 1 } = {}) {
   const n = instructions.length;
   const out = instructions.map((insn) => ({ lines: insn.lines || [], inferred: false, role: null }));
   const own = (i) => (instructions[i].lines || []).length > 0;
@@ -350,7 +411,7 @@ export function inferLines(instructions, family = 'x86', { sigLine = 1, endLine 
     else if (role) out[i].role = role;
   };
   const flows = flowOf(instructions);
-  const blocks = basicBlocks(instructions, flows);
+  const blocks = basicBlocks(instructions, flows, unit);
   const preds = blocks.map(() => []);
   blocks.forEach((b, k) => b.succ.forEach((s) => preds[s].push(k)));
 
@@ -453,7 +514,7 @@ export function renderAsm(fnData, ctx = {}) {
   const start = fnData.address_hex;
   const insnIndex = new Map(insns.map((insn, i) => [insn.address_hex, i]));
   const opCtx = { ...ctx, insnIndex, spelling: prefs.asmSpelling };
-  const arrows = prefs.asmArrows === false ? { lanes: 0, rows: [] } : branchArrows(insns);
+  const arrows = prefs.asmArrows === false ? { lanes: 0, rows: [] } : branchArrows(insns, { words: !!ctx.units?.words });
   const codeLines = ctx.codeLines || (fnData.code || '').split('\n');
   const inferred = ctx.inferred || null;
   const effective = inferred ? insns.map((insn, i) => ({ ...insn, lines: inferred[i].lines })) : insns;

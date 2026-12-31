@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!--
+    structsynth: the offset in an address counts 16-bit words, the offset of a
+    structure's member counts bytes. Stores two words apart leave a word between
+    their members, and stores one word apart leave none.
+
+        apart: MVO@ R0,R1; ADDI #0xc,R1; MVO@ R2,R1; ADDI #2,R1; MVO@ R0,R1; JR R5
+        close: MVO@ R0,R1; ADDI #0xc,R1; MVO@ R2,R1; ADDI #1,R1; MVO@ R0,R1; JR R5
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">024802f9000c024a02f90002024800af</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">024802f9000c024a02f90001024800af</bytechunk>
+<symbol space="ram" offset="0x1000" name="apart"/>
+<symbol space="ram" offset="0x1010" name="close"/>
+</binaryimage>
+<script>
+  <com>lo fu apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu close</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>print C types</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WORD-STRUCT #1: the member at word 0xc is at byte 0x18" min="2" max="2">^  a1-&gt;field_0x18 = </stringmatch>
+<stringmatch name="WORD-STRUCT #2: the member two words on is four bytes on" min="1" max="1">^  a1-&gt;field_0x1c = </stringmatch>
+<stringmatch name="WORD-STRUCT #3: the member one word on is two bytes on" min="1" max="1">^  a1-&gt;field_0x1a = </stringmatch>
+<stringmatch name="WORD-STRUCT #4: no store casts its address" min="0" max="0">\*\([a-z0-9_ ]+\*\)</stringmatch>
+</decompilertest>

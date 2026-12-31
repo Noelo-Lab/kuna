@@ -111,7 +111,7 @@ pub(super) fn nest_fields(
         let Some(st) = answer(data, cx.types, inner_fields, inner_size, &unclaimed, &inner_selfs) else {
             continue;
         };
-        let Ok(ptr) = cx.types.get_type_pointer(cx.ptr_size, st, 1) else { continue };
+        let Ok(ptr) = cx.types.get_type_pointer(cx.ptr_size, st, inner.unit()) else { continue };
         fields[i].field_type = ptr;
     }
     selfs

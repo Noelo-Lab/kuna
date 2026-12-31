@@ -115,6 +115,7 @@ fn every_json_surface_names_its_root_in_help() {
         ("decompile", "{binary,"),
         ("decompile-all", "{binary,"),
         ("functions", "{binary,"),
+        ("targets", "{format,"),
         ("disassemble", "{binary,"),
         ("raw-pcode", "{binary,"),
         ("read", "{binary,"),

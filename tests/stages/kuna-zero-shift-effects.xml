@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+e82b00000089c131c0d3e0c390909090
+8b0deaff0f0031c0d3e0c39090909090
+31c089f1d3f88907c390909090909090
+0f31c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="count_from_call"/>
+<symbol space="ram" offset="0x100010" name="count_from_device"/>
+<symbol space="ram" offset="0x100020" name="signed_store"/>
+<symbol space="ram" offset="0x100030" name="next_count"/>
+</binaryimage>
+<!--
+  Folding a shift of zero drops the count's use, not the work that made it.
+  P3 dataflow, RuleTrivialShift. x86-64:
+    call next_count; mov ecx,eax; xor eax,eax; shl eax,cl; ret
+    mov ecx,[0x200000]; xor eax,eax; shl eax,cl; ret   (a volatile word)
+    xor eax,eax; mov ecx,esi; sar eax,cl; mov [rdi],eax; ret
+  The call and the volatile read stay, and the store keeps the signed type its
+  pointer declares.
+-->
+<script>
+<com>volatile 0x200000 4</com>
+<com>map prototype next_count int4 next_count(void);</com>
+<com>map prototype count_from_call int4 count_from_call(void);</com>
+<com>lo fu count_from_call</com>
+<com>decompile</com>
+<com>print C</com>
+<com>map prototype count_from_device int4 count_from_device(void);</com>
+<com>lo fu count_from_device</com>
+<com>decompile</com>
+<com>print C</com>
+<com>map prototype signed_store void signed_store(int4 *p,int4 n);</com>
+<com>lo fu signed_store</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Zero shift keeps the call that made its count" min="1" max="1">next_count\(\);</stringmatch>
+<stringmatch name="Zero shift keeps the volatile read that made its count" min="1" max="1">dat_200000;</stringmatch>
+<stringmatch name="Zero shift result is zero beside the effects" min="2" max="2">return 0;</stringmatch>
+<stringmatch name="Zero shift store keeps its declared type" min="1" max="1">^  \*p = 0;$</stringmatch>
+</decompilertest>

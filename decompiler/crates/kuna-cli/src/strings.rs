@@ -54,7 +54,9 @@ use filter::Regex;
 
 use std::collections::BTreeMap;
 
-use kuna_analysis::strings::kuna_stringinv::{self, FoundString, Termination};
+use kuna_analysis::kuna_imageview::{ImageView, ObjectView};
+use kuna_analysis::strings::kuna_stringinv::{self, FoundString, Inventory, Termination};
+use kuna_console::engine::ConsoleProgram;
 
 use crate::args::take_value as take;
 use crate::decompile_all::{load_program, mode_options_for_binary, Args, DriverDefaults};
@@ -120,11 +122,6 @@ pub(crate) fn query(args: &StringsArgs) -> Result<String, String> {
         mode_options_for_binary(args.mode.as_deref(), &args.binary, args.options.clone())?;
     let _loadtime_env =
         crate::loadtime::apply_to_process(&options, args.slice.as_deref(), 1, false);
-    let raw = kuna_analysis::loadimage_object::parse_object(&bytes)
-        .map_err(|e| format!("could not parse {}: {e}", args.binary))?;
-    let view = kuna_analysis::loader::kuna_relocrebase::rebased_view(&raw, &bytes);
-    let (file, scanned) = kuna_analysis::loader::kuna_relocrebase::select(raw, &bytes, &view);
-
     let query = kuna_stringinv::Query {
         min_len: args.min_length,
         ascii: args.ascii,
@@ -133,10 +130,33 @@ pub(crate) fn query(args: &StringsArgs) -> Result<String, String> {
         section: args.section.clone(),
         termination: args.termination,
     };
+    if kuna_analysis::loader::ihex::recognizes(&bytes) {
+        let prog = load_inventory(args, options)?;
+        let view = prog.image_view().ok_or("no mapped flash")?;
+        let inv = kuna_stringinv::inventory_in(&view, &query);
+        return report(args, inv, prog.code_unit_bytes(), |found| Ok(attribute(&prog, &view, found)));
+    }
+    let raw = kuna_analysis::loadimage_object::parse_object(&bytes)
+        .map_err(|e| format!("could not parse {}: {e}", args.binary))?;
+    let view = kuna_analysis::loader::kuna_relocrebase::rebased_view(&raw, &bytes);
+    let (file, scanned) = kuna_analysis::loader::kuna_relocrebase::select(raw, &bytes, &view);
+
     let inv = match view.as_ref().filter(|v| v.bytes.as_ptr() == scanned.as_ptr()) {
         Some(view) => kuna_stringinv::inventory_in_image(&file, &query, &view.ranges),
         None => kuna_stringinv::inventory(&file, &query),
     };
+    report(args, inv, 1, |found| {
+        let prog = load_inventory(args, options)?;
+        Ok(attribute(&prog, &ObjectView::new(&file), found))
+    })
+}
+
+fn report(
+    args: &StringsArgs,
+    inv: Inventory,
+    unit: u64,
+    attribute: impl FnOnce(Vec<FoundString>) -> Result<Vec<Row>, String>,
+) -> Result<String, String> {
     if let Some(want) = &args.section {
         if !inv.regions.iter().any(|n| n == want || n.strip_prefix('.') == Some(want.as_str())) {
             let mut have: Vec<&str> = inv.regions.iter().map(String::as_str).collect();
@@ -172,7 +192,7 @@ pub(crate) fn query(args: &StringsArgs) -> Result<String, String> {
             .map(|found| Row { found, xrefs_count: 0, functions: Vec::new() })
             .collect()
     } else {
-        attribute(args, options, &file, found)?
+        attribute(found)?
     };
 
     if truncated_filter {
@@ -182,21 +202,13 @@ pub(crate) fn query(args: &StringsArgs) -> Result<String, String> {
         );
     }
     Ok(if args.json {
-        format!("{}\n", dumps_indent2(&result_json(args, inv.from_segments, &rows)))
+        format!("{}\n", dumps_indent2(&result_json(args, inv.from_segments, &rows, unit)))
     } else {
-        render_text(args, inv.from_segments, &rows)
+        render_text(args, inv.from_segments, &rows, unit)
     })
 }
 
-/// Attach the reference edges: load the program once (the same in-process seam
-/// `xrefs` and `decompile-all` use), index every reference, and answer "who
-/// reaches this literal" per row.
-fn attribute(
-    args: &StringsArgs,
-    options: Vec<(String, String)>,
-    file: &object::File,
-    found: Vec<FoundString>,
-) -> Result<Vec<Row>, String> {
+fn load_inventory(args: &StringsArgs, options: Vec<(String, String)>) -> Result<ConsoleProgram, String> {
     let load = Args {
         binary: args.binary.clone(),
         json: args.json,
@@ -216,7 +228,11 @@ fn attribute(
         base: None,
         ..Args::serial()
     };
-    let prog = load_program(&load, DriverDefaults::Inventory)?;
+    load_program(&load, DriverDefaults::Inventory)
+}
+
+/// Walk the same image we scanned, and attach the references to each literal.
+fn attribute(prog: &ConsoleProgram, view: &dyn ImageView, found: Vec<FoundString>) -> Vec<Row> {
     // The inventory, read ONCE. `ConsoleProgram::find_entry_at` rebuilds and
     // linearly scans this whole vector per call, which is a rounding error while
     // no string has an owner and 0.85 s of a 2.5 s answer on an ARM image where
@@ -227,8 +243,8 @@ fn attribute(
         .map(|e| (e.addr.get_offset(), e.name))
         .collect();
     let seeds: Vec<u64> = inventory.keys().copied().collect();
-    let index = kuna_analysis::listing::xrefs::build(
-        file,
+    let index = kuna_analysis::listing::xrefs::build_in(
+        view,
         prog.arch(),
         prog.arch().translate(),
         &seeds,
@@ -237,7 +253,7 @@ fn attribute(
     // A name is looked up once per referencing function, not once per row: a
     // prompt string referenced from twenty sites resolves one entry.
     let mut names: BTreeMap<u64, String> = BTreeMap::new();
-    Ok(found
+    found
         .into_iter()
         .map(|found| {
             let mut xrefs_count = 0usize;
@@ -247,7 +263,7 @@ fn attribute(
             for vma in found.addr..found.addr.saturating_add(u64::from(found.byte_len)) {
                 for r in index.refs_to(vma) {
                     xrefs_count += 1;
-                    let Some(entry) = owning_function(&prog, &index, r.from) else {
+                    let Some(entry) = owning_function(prog, &index, r.from) else {
                         continue;
                     };
                     if functions.iter().any(|(e, _)| *e == entry) {
@@ -255,7 +271,7 @@ fn attribute(
                     }
                     let name = names
                         .entry(entry)
-                        .or_insert_with(|| function_name(&prog, &inventory, entry))
+                        .or_insert_with(|| function_name(prog, &inventory, entry))
                         .clone();
                     functions.push((entry, name));
                 }
@@ -263,7 +279,7 @@ fn attribute(
             functions.sort();
             Row { found, xrefs_count, functions }
         })
-        .collect())
+        .collect()
 }
 
 // --- rendering ---------------------------------------------------------------
@@ -289,13 +305,14 @@ fn optional_str(value: Option<&str>) -> Json {
 }
 
 /// Build the `strings --json` document.
-fn result_json(args: &StringsArgs, from_segments: bool, rows: &[Row]) -> Json {
+fn result_json(args: &StringsArgs, from_segments: bool, rows: &[Row], unit: u64) -> Json {
     let strings = Json::Array(
         rows.iter()
             .map(|row| {
-                Json::Object(vec![
-                    ("address".into(), Json::Number(row.found.addr.to_string())),
-                    ("address_hex".into(), Json::Str(format!("0x{:x}", row.found.addr))),
+                let address = row.found.addr / unit;
+                let mut fields = vec![
+                    ("address".into(), Json::Number(address.to_string())),
+                    ("address_hex".into(), Json::Str(format!("0x{address:x}"))),
                     ("text".into(), Json::Str(row.found.text.clone())),
                     ("length".into(), Json::Number(row.found.char_len.to_string())),
                     ("byte_length".into(), Json::Number(row.found.byte_len.to_string())),
@@ -308,11 +325,16 @@ fn result_json(args: &StringsArgs, from_segments: bool, rows: &[Row]) -> Json {
                         Json::Array(
                             row.functions
                                 .iter()
-                                .map(|(addr, name)| function_json(name, *addr))
+                                .map(|(addr, name)| function_json(name, *addr / unit))
                                 .collect(),
                         ),
                     ),
-                ])
+                ];
+                let within = row.found.addr % unit;
+                if within != 0 {
+                    fields.push(("address_byte_offset".into(), Json::Number(within.to_string())));
+                }
+                Json::Object(fields)
             })
             .collect(),
     );
@@ -350,7 +372,7 @@ fn scanned_label(from_segments: bool) -> &'static str {
 /// The human surface: a `#` header naming the query, then one tab-separated row
 /// per string — address, encoding, length, section, reference count, referencing
 /// functions, text. The text is last because it is the only unbounded column.
-fn render_text(args: &StringsArgs, from_segments: bool, rows: &[Row]) -> String {
+fn render_text(args: &StringsArgs, from_segments: bool, rows: &[Row], unit: u64) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let plural = if rows.len() == 1 { "string" } else { "strings" };
@@ -370,10 +392,14 @@ fn render_text(args: &StringsArgs, from_segments: bool, rows: &[Row]) -> String 
         } else {
             row.functions.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(",")
         };
+        let _ = write!(out, "0x{:x}", row.found.addr / unit);
+        let within = row.found.addr % unit;
+        if within != 0 {
+            let _ = write!(out, "+{within}");
+        }
         let _ = writeln!(
             out,
-            "0x{:x}\t{}\t{}\t{}\t{}\t{}\t{}",
-            row.found.addr,
+            "\t{}\t{}\t{}\t{}\t{}\t{}",
             row.found.encoding.as_str(),
             row.found.char_len,
             row.found.section.as_deref().unwrap_or("-"),

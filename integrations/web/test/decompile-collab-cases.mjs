@@ -212,6 +212,12 @@ await test('#18 names and programs are cleaned or refused before they travel', (
   assert.equal(W.cleanName('\u0000'), '');
   assert.match(W.describeFile('crackme.elf', 70 << 20, 'a'.repeat(64)).problem, /64 MB/);
   assert.deepEqual(W.describeFile('crack\tme/x.elf', 100, 'a'.repeat(64)).meta, { name: 'crack me_x.elf', size: 100, hash: 'a'.repeat(64) });
+  const hex = W.describeFile('flash.hex', 100, 'a'.repeat(64), 'avr8:LE:16:default').meta;
+  assert.equal(hex.processor, 'avr8:LE:16:default');
+  assert.ok(W.sameProgram(hex, { ...hex, name: 'other.hex' }));
+  assert.ok(!W.sameProgram(hex, { ...hex, processor: 'avr8:LE:24:xmega' }), 'another processor is another program');
+  assert.ok(W.describeFile('flash.hex', 100, 'a'.repeat(64), 'avr8:LE:16:default@32').meta);
+  assert.ok(W.describeFile('flash.hex', 100, 'a'.repeat(64), 'no such thing').problem);
 });
 await test('#6 a session joined from someone else is saved apart from the student\'s own', () => {
   const mem = new Map();
