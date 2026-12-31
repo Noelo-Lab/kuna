@@ -232,6 +232,9 @@ The Hexagon entry includes the `vhist` constructors and the bit 27 that the
 set-and-jump compounds require to be clear. The pinned C++ compiler reproduces
 the previous digest on the previous sources and matches the Rust compiler on
 the updated ones.
+The TriCore entry includes the `DVSTEP.U` destination pair and unsigned
+comparison corrections. `slacomp` reproduced the previous digest on the
+unmodified sources and generated the replacement.
 
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
