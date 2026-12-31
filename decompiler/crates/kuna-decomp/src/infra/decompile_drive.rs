@@ -453,6 +453,13 @@ impl FlowEnvironment for ArchFlowEnv {
         if op.get_type() != crate::userop::userop_type::injected {
             return false;
         }
+        // (kuna `syscallregs`) A system call the pass models keeps its user-op.
+        if arch.syscall_regs.fires(arch.image_os_userland)
+            && crate::kuna_syscallregs::SyscallFamily::from_archid(&arch.archid)
+                .is_some_and(|f| f.replaces_fixup() && op.get_name() == f.userop().as_bytes())
+        {
+            return false;
+        }
         if let Some(id) = op.get_inject_id() {
             if arch.octeon_upstream_inject.contains(&(id as int4)) {
                 return arch.octeon_effects == crate::kuna_octeoneffects::OcteonEffectsMode::Off;
@@ -1382,7 +1389,15 @@ fn generate_flow_once(
     // addresses to the basic-block out-edges (the `target` surface is
     // `FlowInfo::target`).  Drive it before the FlowInfo is consumed.
     let target_snapshot = flow.target_index_snapshot();
+    let ran_into = [
+        (flow.has_unimplemented(), funcdata_flags::unimplemented_present),
+        (flow.has_bad_data(), funcdata_flags::baddata_present),
+    ];
     let mut data = flow.data;
+    // C++ followFlow ends with these two flags. A function that is followed again answers anew.
+    for (seen, flag) in ran_into {
+        if seen { data.set_flag_raw(flag) } else { data.clear_flag_raw(flag) }
+    }
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
     // A callee followed inside a caller's contract is held to the caller's

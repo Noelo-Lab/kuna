@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- Hand-written, laid out as an unoptimized compiler does: every local lives in
+     the frame and every use loads it.
+     two:   int x = a; int *p = &x; int **q = &p; return **q;
+     four:  the same through two more pointers to pointers
+     nine:  through seven more
+     arg:   int *p = &c, **q = &p; return **q; with c the first stack argument -->
+<bytechunk space="ram" offset="0x1000">897c24f8488d4424f848894424f0488d4424f048894424e8488b4424e8488b008b00c3</bytechunk>
+<bytechunk space="ram" offset="0x1080">897c24f8488d4424f848894424f0488d4424f048894424e8488d4424e848894424e0488d4424e048894424d8488b4424d8488b00488b00488b008b00c3</bytechunk>
+<bytechunk space="ram" offset="0x1100">897c24f8488d4424f848894424f0488d4424f048894424e8488d4424e848894424e0488d4424e048894424d8488d4424d848894424d0488d4424d048894424c8488d4424c848894424c0488d4424c048894424b8488d4424b848894424b0488b4424b0488b00488b00488b00488b00488b00488b00488b00488b008b00c3</bytechunk>
+<bytechunk space="ram" offset="0x1180">488d44240848894424f0488d4424f048894424e8488b4424e8488b008b00c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="two"/>
+<symbol space="ram" offset="0x1080" name="four"/>
+<symbol space="ram" offset="0x1100" name="nine"/>
+<symbol space="ram" offset="0x1180" name="arg"/>
+</binaryimage>
+<script>
+<com>parse line extern int two(int a);</com>
+<com>parse line extern int four(int b);</com>
+<com>parse line extern int nine(int d);</com>
+<com>parse line extern int arg(int a1, int a2, int a3, int a4, int a5, int a6, int c);</com>
+<com>load function two</com><com>decompile</com><com>print C</com>
+<com>load function four</com><com>decompile</com><com>print C</com>
+<com>load function nine</com><com>decompile</com><com>print C</com>
+<com>load function arg</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="LATE STACK READ #1: a local read through two loads keeps its value" min="1" max="1">return a;</stringmatch>
+<stringmatch name="LATE STACK READ #2: four loads" min="1" max="1">return b;</stringmatch>
+<stringmatch name="LATE STACK READ #3: nine loads" min="1" max="1">return d;</stringmatch>
+<stringmatch name="LATE STACK READ #4: a stack argument stays one" min="1" max="1">return c;</stringmatch>
+</decompilertest>

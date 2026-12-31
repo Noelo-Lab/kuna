@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:64:A2ALT">
+<!--
+  Synthetic PPC64 ISA code. P2 SLEIGH correctness repair without an option.
+  keep_base: lbzcix r5,r3,r4; add r3,r3,r5; blr. The load reads one byte and
+  leaves its base register alone.
+  load_word: lwzcix r3,r3,r4; blr. The word is not shifted.
+  store_byte: stbcix r3,r4,r5; blr. The value is r3, not the address.
+-->
+<bytechunk space="ram" offset="0x10000">7ca326aa7c632a144e8000207c63262a4e8000207c642faa4e800020</bytechunk>
+<symbol space="ram" offset="0x10000" name="keep_base"/>
+<symbol space="ram" offset="0x1000c" name="load_word"/>
+<symbol space="ram" offset="0x10014" name="store_byte"/>
+</binaryimage>
+<script>
+  <com>load function keep_base</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="PPC lbzcix #1: one byte is read and the base is kept" min="1" max="1">^  return a0 \+ \(uint8\)\*\(uint1 \*\)\(a0 \+ a1\);</stringmatch>
+<stringmatch name="PPC lwzcix #1: the word is read unshifted" min="1" max="1">^  return \*\(uint4 \*\)\(a0 \+ a1\);</stringmatch>
+<stringmatch name="PPC stbcix #1: the low byte of r3 is stored" min="1" max="1">^  \*\(char \*\)\(a1 \+ a2\) = a0;</stringmatch>
+</decompilertest>
