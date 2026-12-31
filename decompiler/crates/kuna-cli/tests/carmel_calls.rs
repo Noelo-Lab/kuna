@@ -402,9 +402,10 @@ fn a_short_pair_needs_the_same_slice_on_every_path() {
                 assert!(caller.contains("return CONCAT24("), "{caller}");
             }
             "reload" | "straight" => {
+                // One word and the long two words below it.
                 let result = caller.split_once("return CONCAT24(").unwrap().1;
-                for off in [5, 6, 7] {
-                    assert!(result.contains(&format!("[-{off}]")), "{caller}");
+                for read in ["[-5]", " + -7)"] {
+                    assert!(result.contains(read), "{caller}");
                 }
             }
             "high-reload" => assert!(caller.contains("0x4000"), "{caller}"),

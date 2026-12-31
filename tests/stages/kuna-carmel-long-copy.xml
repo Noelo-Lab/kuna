@@ -56,7 +56,7 @@ a0d831 44382c
 </script>
 <stringmatch name="Carmel long copy: both sides have their text" min="1" max="1">a1 = \*\(long\*\)r0\+\+ *\|\| +r1 == r4</stringmatch>
 <stringmatch name="Carmel long copy: the store goes through the copied pointer" min="1" max="1">\*a1 = \*a0;</stringmatch>
-<stringmatch name="Carmel long copy: the high word follows it" min="1" max="1">a1\[1\] = v1;</stringmatch>
+<stringmatch name="Carmel long copy: no word is copied alone" min="0" max="0">a1\[1\]</stringmatch>
 <stringmatch name="Carmel long copy: a store uses the index from before the copy" min="1" max="1">\*\(unsigned int \*\)\(\(uint2\)a1 \+ v1\) = a2;</stringmatch>
 <stringmatch name="Carmel long copy: a third address unit has no result" min="1" max="1">halt_unimplemented\(\)</stringmatch>
 </decompilertest>

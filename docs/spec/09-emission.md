@@ -1192,7 +1192,10 @@ what type the operator requires at that slot: LOAD/STORE coerce the pointer to
 match the moved value, EQUAL-class compares coerce both sides to the more
 ordered of the two operand types (an integer `==`/`!=` with a float operand
 excepted, below), LESS-class compares and div/rem/shift gate on promotion, PIECE/SUBPIECE/INSERT never cast, and everything else falls to
-the default `cast_standard(input-type-local, read-facing-high-type)`. A `None`
+the default `cast_standard(input-type-local, read-facing-high-type)`. Carmel's compiler
+reads only the first of the two words of a function pointer if the address is a cast, as in
+`*(callback *)e` or the first member of a record that `e` is cast to. There the LOAD reads a
+long and its value is cast, `(callback)*(unsigned long *)e` (`get_input_cast_load`). A `None`
 answer means no cast — only the constant-suffix marking runs; the STORE's value
 slot returns `None` for a `code` pointee (`kuna_codescalar.rs`, chapter 05), which
 is the printing half of that rule. Otherwise the

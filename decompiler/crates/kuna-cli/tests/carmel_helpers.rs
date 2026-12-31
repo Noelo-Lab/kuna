@@ -540,9 +540,9 @@ fn a_load_before_the_previous_iterations_store_may_alias_it() {
         let c = repeated_words(&code, dialect, 0);
         let (_, rest) = c.split_once("do {").unwrap_or_else(|| panic!("{c}"));
         let (body, after) = rest.split_once("} while").unwrap();
-        let (reads, stores) = body.split_once(" = a1[1];").unwrap_or_else(|| panic!("{c}"));
-        assert!(reads.contains(" = *a1;") && stores.contains("&& (*"), "{c}");
-        assert_eq!(after.lines().filter(|line| line.trim_start().starts_with('*')).count(), 2, "{c}");
+        let (_, stores) = body.split_once(" = *a1;").unwrap_or_else(|| panic!("{c}"));
+        assert!(stores.contains("&& (*"), "{c}");
+        assert_eq!(after.lines().filter(|line| line.trim_start().starts_with('*')).count(), 1, "{c}");
     }
 }
 
@@ -735,14 +735,14 @@ fn the_byte_above_half_a_double_is_not_the_parameter() {
 }
 
 /// `a0h = c; *(long*)r4++ = a0h << 15` halves the forty bits when bit 5 of `ecfg`
-/// is set: a choice of two five-byte constants.
+/// is set. The five-byte constant is converted, and the long is stored at once.
 #[test]
-fn a_choice_of_two_five_byte_constants_converts_both() {
-    for (high, on, off) in [
-        (0x0200, "ZEXT45(0x800000L)", "ZEXT45(0x1000000L)"),
-        (0x7fff, "ZEXT45(0x1fffc000L)", "ZEXT45(0x3fff8000L)"),
-        (0x8000, "SEXT45(-0x20000000L)", "SEXT45(-0x40000000L)"),
-        (0xffff, "SEXT45(-0x4000)", "SEXT45(-0x8000L)"),
+fn a_shifted_five_byte_constant_is_converted() {
+    for (high, wide) in [
+        (0x0200, "ZEXT45(0x1000000L)"),
+        (0x7fff, "ZEXT45(0x3fff8000L)"),
+        (0x8000, "SEXT45(-0x40000000L)"),
+        (0xffff, "SEXT45(-0x8000L)"),
     ] {
         let mut code = vec![0x800000 | high, 0xc64260];
         code.extend([0x2bec00; 12]);
@@ -751,10 +751,8 @@ fn a_choice_of_two_five_byte_constants_converts_both() {
         code.extend([0x2bd800, 0x2bec00]);
         code.extend([0x2bec00; 12]);
         let (header, c) = export_words(&code, "void f(int *a, uint4 *p)");
-        assert!(c.contains(&format!("(ecfg & 0x20) ? {on} : {off};")), "{c}");
-        for helper in [on, off].map(|arm| &arm[..arm.find('(').unwrap()]) {
-            assert!(header.contains(&format!("static undefined5 {helper}(")), "{header}");
-        }
+        assert!(c.contains(&format!("  *p = SUB54(SAR5({wide},(ecfg & 0x20) != 0),0);")), "{c}");
+        assert!(header.contains(&format!("static undefined5 {}(", &wide[..wide.find('(').unwrap()])), "{header}");
     }
 }
 

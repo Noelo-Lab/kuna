@@ -85,7 +85,7 @@ fcff8f 1103f0
 <stringmatch name="Carmel DATA shifts: two DATA operands" min="1" max="1">\*r5-- += \(unsigned\)\*\(r3\+rn3\) &lt;&lt; a1l</stringmatch>
 <stringmatch name="Carmel DATA shifts: the word goes to the old pointer" min="2" max="2">\*a0 = v[0-9]+ &lt;&lt; 3;</stringmatch>
 <stringmatch name="Carmel DATA shifts: the pointer steps once" min="2" max="2">return &amp;a0\[1\];</stringmatch>
-<stringmatch name="Carmel DATA shifts: an unsigned long is returned" min="1" max="1">return CONCAT22\(v[0-9]+,v[0-9]+\) &gt;&gt; 3;</stringmatch>
+<stringmatch name="Carmel DATA shifts: an unsigned long is returned" min="1" max="1">return v[0-9]+ &gt;&gt; 3;</stringmatch>
 <stringmatch name="Carmel DATA shifts: the shifted half is stored" min="2" max="2">\*a0 = \(uint2\)a1 &lt;&lt; 3;</stringmatch>
 <stringmatch name="Carmel DATA shifts: the next issue reads the old word" min="1" max="1">return v[0-9]+ &lt;&lt; 4;</stringmatch>
 <stringmatch name="Carmel DATA shifts: a later issue reads the new word" min="1" max="1">return \(uint2\)\*a0 &lt;&lt; 4;</stringmatch>

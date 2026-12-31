@@ -79,7 +79,7 @@ ee9620 00ec2b
 <stringmatch name="Carmel DATA comparison: a long on either side" min="1" max="1">cmp\(\*\(long\*\)\(r6\+=rn6\),a2\) *\|\| *cmpu\(a4,\*\(long\*\)\(r1\+=rn1\)\)</stringmatch>
 <stringmatch name="Carmel DATA comparison: an unknown pair stays a word" min="1" max="1">\.word 0x2096ee</stringmatch>
 <stringmatch name="Carmel DATA comparison: first operand minus second" min="1" max="1">if \(\*a0 &lt; \*a1\)</stringmatch>
-<stringmatch name="Carmel DATA comparison: 40 unsigned bits" min="1" max="1">LE5\(CONCAT14\(v[0-9]+,a1\),ZEXT45\(\(uint4\)CONCAT22\(a0\[1\],\*a0\)\)\)</stringmatch>
-<stringmatch name="Carmel DATA comparison: the right side reads the next word" min="1" max="1">\(\(int2 \*\)a0\)\[1\] &lt;= a2\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: 40 unsigned bits" min="1" max="1">LE5\(CONCAT14\(v[0-9]+,a1\),ZEXT45\(\(uint4\)\*a0\)\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: the right side reads the next word" min="1" max="1">\(uint2\)a0 \+ 1\) &lt;= a2\)</stringmatch>
 <stringmatch name="Carmel DATA comparison: a scan steps before its test" min="1" max="1">a0 = &amp;a0\[1\];</stringmatch>
 </decompilertest>

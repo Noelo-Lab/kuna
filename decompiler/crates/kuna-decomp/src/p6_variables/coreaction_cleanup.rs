@@ -783,8 +783,11 @@ fn base_explicit(data: &Funcdata, vn: crate::context::VarnodeId, mut maxref: int
                 return -1;
             }
         }
-        // (kuna) Each read of CODE prints as a call that copies the word again.
-        if dcode == OpCode::CPUI_LOAD && crate::kuna_codespace::accesses(data, def) {
+        // (kuna) Each read of CODE prints as a call that copies the word again, and a read
+        // of Carmel's DATA through a pointer may be one of a port.
+        if dcode == OpCode::CPUI_LOAD
+            && (data.get_arch().private_registers || crate::kuna_codespace::accesses(data, def))
+        {
             maxref = 1;
         }
         // PTRSUB of a spacebase const/input -> always implicit: lift the maxref.
@@ -847,6 +850,18 @@ impl OpStackElement {
     }
 }
 
+/// Is `vn` a word or long that Carmel reads through a pointer? The expression it is part
+/// of must not be printed twice, since the address may be one of a port.
+fn reads_data(data: &Funcdata, vn: crate::context::VarnodeId) -> bool {
+    data.get_arch().private_registers
+        && data
+            .vbank()
+            .get(vn)
+            .and_then(|v| v.get_def())
+            .and_then(|def| data.obank().get(def))
+            .is_some_and(|def| def.code() == OpCode::CPUI_LOAD)
+}
+
 /// For a given multi-descendant Varnode, decide if it should be explicit by
 /// counting the terminal terms duplicated through its expression (C++
 /// `ActionMarkExplicit::processMultiplier`, `coreaction.cc:3211`). A derived
@@ -878,7 +893,7 @@ fn process_multiplier(data: &mut Funcdata, vn: crate::context::VarnodeId, max: i
             // word twice. Keep its shared expression in a temporary.
             let word = isaterm && data.get_arch().private_registers && v.is_persist()
                 && data.get_arch().manage.get_default_data_space().is_some_and(|s| s.get_index() == v.get_space().get_index());
-            if finalcount > max || word {
+            if finalcount > max || word || reads_data(data, vncur) {
                 let m = data.vbank_mut().get_mut(vn).expect("processMultiplier: stale vn");
                 m.set_explicit(); // Make this variable explicit
                 m.clear_implied();

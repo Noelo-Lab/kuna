@@ -44,8 +44,8 @@
 <stringmatch name="Carmel narrow products: a long result has its own place" min="1" max="1">0x000000: \*\(long\*\)r0 = \*r4 \* \*r4\|\| nop</stringmatch>
 <stringmatch name="Carmel narrow products: the first factor is also the place" min="1" max="1">0x000006: round\(rmw1 = \*r0 \* \*r4\)\|\| nop</stringmatch>
 <stringmatch name="Carmel narrow products: each side has its own condition" min="1" max="1">0x000010: ifexe\(ce1\) a0 = \*r0\+\+ \* ff1\|\| a1 = \*r0\+\+ \* ff1</stringmatch>
-<stringmatch name="Carmel narrow products: the low word goes to the pointer" min="1" max="1">\*\(int2 \*\)out = \(int2\)\(\(int4\)v1 \* \(int4\)v2\);</stringmatch>
-<stringmatch name="Carmel narrow products: the high word follows" min="1" max="1">\(\(unsigned int \*\)out\)\[1\] = \(int2\)\(\(uint4\)\(\(int4\)v1 \* \(int4\)v2\) &gt;&gt; 0x10\);</stringmatch>
+<stringmatch name="Carmel narrow products: the long goes to the pointer" min="1" max="1">\*out = \(int4\)\*a \* \(int4\)\*a;</stringmatch>
+<stringmatch name="Carmel narrow products: no word is stored alone" min="0" max="0">\(uint2\)out \+ 1</stringmatch>
 <stringmatch name="Carmel narrow products: rounded in place" min="1" max="1">\*a0 = \(int2\)SUB54\(ADD5\(SEXT45\(\(int4\)\(int2\)\*a1 \* \(int4\)\(int2\)\*a0\),ZEXT45\(0x8000L\)\),2\);</stringmatch>
 <stringmatch name="Carmel narrow products: the sum depends on the condition" min="1" max="1">v2 = SEXT44\(\(uint4\)sum \+ \(int4\)\(int2\)sum \* \(int4\)\*p\);</stringmatch>
 <stringmatch name="Carmel narrow products: or stays" min="1" max="1">return sum;</stringmatch>

@@ -684,6 +684,14 @@ pub fn universal_sched_with(
                 name: "mbapool",
                 rules: vec![rrow!("mbalast", "analysis", crate::kuna_mba::RuleMba::last("analysis"))],
             },
+            // (kuna) One store for a long that Carmel's pipeline writes as two words. Behind
+            // mainloop, whose `kuna_carmelstores` moves the two into the loop iteration that
+            // made them.
+            SchedNode::Pool {
+                flags: REPEAT,
+                name: "longstores",
+                rules: vec![rrow!("longstore", "typerecovery", crate::kuna_longaccess::RuleLongStore::new("typerecovery"))],
+            },
             act!(ActionLikelyTrash::boxed("protorecovery")),
             act!(ActionDirectWrite::boxed("protorecovery_a", true)),
             act!(ActionDirectWrite::boxed("protorecovery_b", false)),

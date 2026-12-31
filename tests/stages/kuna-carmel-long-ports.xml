@@ -1,0 +1,33 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- put: *(r0+0) = a1l; *(r0+1) = a1h; return
+     The empty issues in front let the caller's stores retire: one of them could write
+     the same address between the two.
+     Two issues write the two words of a long. The address can be one of two ports, so
+     they stay two accesses. If the parameter says that the object is a long, they are
+     one. (kuna-decomp/src/p5_types/kuna_longaccess.rs) -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 000091 8260c3 010099 8260c3 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="put"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>parse line extern void put(int *a, long x, long y);</com>
+  <com>load function put</com><com>decompile</com><com>print C</com>
+  <com>parse line extern void put(long *a, long x, long y);</com>
+  <com>load function put</com><com>decompile</com><com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel long ports: the low word is a store of its own" min="1" max="1">^  \*a = \(int2\)y;$</stringmatch>
+<stringmatch name="Carmel long ports: so is the high word" min="1" max="1">^  a\[1\] = \(int2\)\(</stringmatch>
+<stringmatch name="Carmel long ports: a long is stored at once" min="1" max="1">^  \*a = y;$</stringmatch>
+</decompilertest>

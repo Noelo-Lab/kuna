@@ -12,6 +12,7 @@ pub mod unionresolve;
 pub mod unionresolve_run;
 pub mod rangeutil;
 pub mod double;
+pub mod kuna_longaccess; // (kuna) one access for a long that a modelled pipeline moves as two words
 pub mod bitfield;
 pub mod constseq;
 pub mod prefersplit;

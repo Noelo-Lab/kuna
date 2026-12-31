@@ -1523,14 +1523,15 @@ fn a_wide_argument_read_through_the_frame_is_a_parameter_that_calls_pass() {
     for address in ["&a2;", "&((char *)&a2)[1];", "&((char *)&a2)[2];", "&((char *)&a2)[3];"] {
         assert_eq!(wide.lines().filter(|line| line.ends_with(address)).count(), 1, "{address}: {c}");
     }
-    // The caller reads what it pushed: a0 below a1, the low word first.
+    // The caller reads the longs it pushed: a0 below a1. Each word was stored alone.
     let sender = body("sender");
     let stored = |value: &str| {
-        let line = sender.lines().find(|line| line.trim().starts_with("*v") && line.ends_with(&format!(" = {value};")));
+        let line = sender.lines().find(|line| line.trim().starts_with('*') && line.ends_with(&format!(" = {value};")));
         line.unwrap_or_else(|| panic!("{value}: {c}")).trim().split_once(" = ").unwrap().0
     };
-    let [w0, w1, w2, w3] = ["a0", "a1", "a2", "a3"].map(stored);
-    let argument = format!("CONCAT44((unsigned long)CONCAT22({w3},{w2}),(unsigned long)CONCAT22({w1},{w0})));");
+    let [w0, _, w2, _] = ["a0", "a1", "a2", "a3"].map(stored);
+    let [low, high] = [w0, w2].map(|word| word.strip_prefix("*(unsigned int *)").unwrap_or_else(|| panic!("{word}: {c}")));
+    let argument = format!("CONCAT44((unsigned long)*{high},(unsigned long)*{low}));");
     let call = sender.find("wide(").unwrap_or_else(|| panic!("{c}"));
     assert!(sender[call..].lines().next().unwrap().ends_with(&argument), "{argument}: {c}");
     assert!(sender.find(&format!("{w0} = a0;")).unwrap() < call, "{c}");

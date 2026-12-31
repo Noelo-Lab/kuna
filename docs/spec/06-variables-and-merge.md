@@ -719,7 +719,9 @@ address-tied or mapped or a proto-partial, has no or too many readers —
 more than `max_implied_ref` descendants, which ships at 2
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
 (reset_defaults_internal)`; a PTRSUB off the spacebase lifts the cap to
-1000000 so stack addresses always fold). A multi-reader implied candidate is
+1000000 so stack addresses always fold). A value that Carmel reads from DATA through a
+pointer has no expression to repeat either (`reads_data`): the address can be one of a port,
+so what is read once prints one read. A multi-reader implied candidate is
 then re-examined for *term duplication*
 (`coreaction_cleanup.rs (process_multiplier)`, `(multiple_interaction)`):
 inlining it would print its whole expression at every use, so if the

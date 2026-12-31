@@ -121,15 +121,15 @@ fe0092 25c2c2
 <stringmatch name="Carmel limits: guarded full store" min="1" max="1">ifexe\(ce1\) ?\*\(long\*\)\(r3\+0x40\) = lim\(a3\)</stringmatch>
 <stringmatch name="Carmel limits: half a unit is added" min="1" max="1">SUB54\(ADD5\(SEXT45\(\(int4\)a1 \* \(int4\)a3\),ZEXT45\(0x8000L\)\),2\)</stringmatch>
 <stringmatch name="Carmel limits: 36 bits become a long" min="1" max="1">return 0x7fffffff;</stringmatch>
-<stringmatch name="Carmel limits: both words are stored" min="2" max="2">\*a0 = 0x17;</stringmatch>
-<stringmatch name="Carmel limits: the next issue reads the old long" min="1" max="1">return CONCAT22\(v2,v1\);</stringmatch>
-<stringmatch name="Carmel limits: the issue after it reads the store" min="1" max="1">return CONCAT22\(a0\[1\],\*a0\);</stringmatch>
+<stringmatch name="Carmel limits: both words are stored" min="2" max="2">^  \*a0 = 0x17;$</stringmatch>
+<stringmatch name="Carmel limits: the next issue reads the old long" min="1" max="1">^  v1 = \*a0;$</stringmatch>
+<stringmatch name="Carmel limits: the issue after it reads the store" min="1" max="1">return \*a0;</stringmatch>
 <stringmatch name="Carmel limits: a full limit returns its result" min="1" max="1">\^ 0x7fffffff\) &amp; v1;</stringmatch>
 <stringmatch name="Carmel limits: a condition on each side" min="1" max="1">ifexe\(ce1\) ?\*r1 = round\(a2\) *\|\| +ifexe\(ce2\) ?a4 = lim\(a5\)</stringmatch>
 <stringmatch name="Carmel limits: guarded long on the right" min="1" max="1">nop *\|\| +ifexe\(ce2\) ?\*\(long\*\)\(r1\+=rn1\) = lim\(a2\)</stringmatch>
 <stringmatch name="Carmel limits: byte limits" min="1" max="1">\*\(long\*\)r4 *= lim8\(\*r1\+\+\)</stringmatch>
 <stringmatch name="Carmel limits: a word source is listed" min="1" max="1">a1 *= lim\(\*r4\+\+\)</stringmatch>
-<stringmatch name="Carmel limits: a long in DATA rounds into a word" min="1" max="1">\*a1 = \(int2\)SUB54\(ADD5\(SEXT45\(\(int4\)CONCAT22\(a0\[1\],\*a0\)\),ZEXT45\(0x8000L\)\),2\);</stringmatch>
+<stringmatch name="Carmel limits: a long in DATA rounds into a word" min="1" max="1">\*a1 = \(int2\)SUB54\(ADD5\(SEXT45\(\(int4\)\*a0\),ZEXT45\(0x8000L\)\),2\);</stringmatch>
 <stringmatch name="Carmel limits: each half limits to a byte" min="1" max="1">a1\[1\] = a3 &amp; -\(uint2\)\(a3 &lt; 0x100\) \| -\(uint2\)\(0xff &lt; \(int2\)a3\) &amp; 0xff;</stringmatch>
 <stringmatch name="Carmel limits: the early condition admits the address" min="1" max="1">if \(v[0-9]+ &amp; 0x40\)</stringmatch>
 </decompilertest>

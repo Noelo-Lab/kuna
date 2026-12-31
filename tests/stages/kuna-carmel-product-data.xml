@@ -34,7 +34,7 @@
 <stringmatch name="Carmel product into DATA: rounded long" min="1" max="1">\*\(long\*\)r0\+\+ = round\(\*r4 \* \*r1 \+ a2\)</stringmatch>
 <stringmatch name="Carmel product into DATA: square from a word" min="1" max="1">\*r1 -= sqr\(\*r4\+\+\)</stringmatch>
 <stringmatch name="Carmel product: addend after a stepped factor" min="1" max="1">a0 = \*r1 - \*r1\+\+ \* a1l</stringmatch>
-<stringmatch name="Carmel product into DATA: low word" min="1" max="1">\*a0 = \(int2\)SUB54\(ZEXT45\(\(uint4\)a1 \* \(uint4\)a3\),0\);</stringmatch>
-<stringmatch name="Carmel product into DATA: old long as the addend" min="1" max="1">ADD5\(SEXT45\(\(int4\)CONCAT22\(a0\[1\],\*a0\)\),ZEXT45\(\(uint4\)a1 \* \(uint4\)a3\)\);</stringmatch>
-<stringmatch name="Carmel product into DATA: high word" min="1" max="1">a0\[1\] = \(int2\)SUB54\(v[0-9]+,2\);</stringmatch>
+<stringmatch name="Carmel product into DATA: the product is stored as a long" min="1" max="1">\*a0 = \(uint4\)a1 \* \(uint4\)a3;</stringmatch>
+<stringmatch name="Carmel product into DATA: old long as the addend" min="1" max="1">\*a0 = \*a0 \+ \(uint4\)a1 \* \(uint4\)a3;</stringmatch>
+<stringmatch name="Carmel product into DATA: no word is stored alone" min="0" max="0">a0\[1\]</stringmatch>
 </decompilertest>

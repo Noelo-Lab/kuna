@@ -423,7 +423,49 @@ fn get_input_cast_op(
 }
 
 /// TypeOpLoad::getInputCast (typeop.cc:441-471).
+///
+/// (kuna) Carmel's compiler reads only the first of the two words of a function pointer if
+/// the address is a cast, as in `*(callback *)e` or the first member of a record that `e` is
+/// cast to. Such a read is one of a long, and its value is cast.
 fn get_input_cast_load(
+    data: &mut Funcdata,
+    strat: &CastStrategyC,
+    op: OpId,
+    slot: int4,
+) -> Option<Rc<Datatype>> {
+    let cast = input_cast_load(data, strat, op, slot);
+    if slot != 1 || !data.get_arch().private_registers {
+        return cast;
+    }
+    let ptr = data.obank().get(op)?.get_in(1)?;
+    let pointer = match &cast {
+        Some(cast) => Rc::clone(cast),
+        None if first_member_behind_cast(data, ptr) => data.vn_high_type_read_facing(ptr, op),
+        None => return None,
+    };
+    let object = pointer.get_ptr_to();
+    let function = object.as_ref().and_then(|t| t.get_ptr_to()).is_some_and(|t| t.get_metatype() == type_metatype::TYPE_CODE);
+    if !function {
+        return cast;
+    }
+    let types = data.get_arch().types_rc()?;
+    let long = types.get_base(object?.get_size(), type_metatype::TYPE_UINT).ok()?;
+    types.get_type_pointer(pointer.get_size(), long, pointer.get_word_size()?).ok()
+}
+
+/// Is `ptr` the address of the first member of a record that its base is cast to?
+fn first_member_behind_cast(data: &Funcdata, ptr: VarnodeId) -> bool {
+    let def = |vn| data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|def| data.obank().get(def));
+    let is_zero = |vn| data.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() == 0);
+    def(ptr).is_some_and(|member| {
+        member.code() == OpCode::CPUI_PTRSUB
+            && member.get_in(1).is_some_and(is_zero)
+            && member.get_in(0).and_then(def).is_some_and(|base| base.code() == OpCode::CPUI_CAST)
+    })
+}
+
+/// [`get_input_cast_load`] as upstream has it.
+fn input_cast_load(
     data: &mut Funcdata,
     strat: &CastStrategyC,
     op: OpId,

@@ -78,7 +78,7 @@
 <stringmatch name="Carmel program copy: an open step is listed" min="1" max="1">movp2d\(\*r0--, a0, 0x1\)</stringmatch>
 <stringmatch name="Carmel program copy: a repeat in the slots is listed with the copy" min="1" max="1">movp2d\(\*r0\+\+, a0, 0x1\); repeat \(0x2\) single</stringmatch>
 <stringmatch name="Carmel program copy: the low half of the even word is stored first" min="1" max="1">^    \*a0 = \(int2\)v[0-9]+;$</stringmatch>
-<stringmatch name="Carmel program copy: the two words go to CODE together" min="2" max="2">^ +code_write_pair\(v[0-9]+,CONCAT12\(SEXT12\(\(char\)a0\[1\]\),\*a0\),CONCAT21\(a0\[2\],</stringmatch>
+<stringmatch name="Carmel program copy: the two words go to CODE together" min="2" max="2">^ +code_write_pair\(v[0-9]+,CONCAT12\(SEXT12\(\(char\)v1\),\*a0\),CONCAT21\(a0\[2\],</stringmatch>
 <stringmatch name="Carmel program copy: the odd word is one CODE word further" min="2" max="2">^ +v[0-9]+ = code_read\(v[0-9]+ \+ 1 &amp; 0xffffff\);$</stringmatch>
 <stringmatch name="Carmel program copy: no DATA pointer to a CODE word" min="0" max="0">undefined3 \*</stringmatch>
 <stringmatch name="Carmel program copy: only a store in a slot can hit the copied words" min="1" max="1">programCopyError\(1\);$</stringmatch>
