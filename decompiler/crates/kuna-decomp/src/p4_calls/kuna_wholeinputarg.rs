@@ -19,8 +19,14 @@
 //! variadic call keeps the width its format gave, a recovered, narrower or
 //! aggregate parameter keeps the piece, and so does a callee whose own
 //! recovered prototype reads less of the register.
+//!
+//! A caller that itself reads only part of a register it never writes and hands it on
+//! loses the rest too: `movzwl %si,%eax; ..; call g` passed `(unsigned short)a1` to a `g`
+//! that reads `esi`. Where the callee's recovered parameter is the wider register,
+//! [`widen_to_callee`] makes that the caller's incoming value. A branch on `a0 == 0` for
+//! such a part says nothing about the rest, so [`callee_reads_more`] keeps the 0 out of the call.
 
-use crate::context::VarnodeId;
+use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_class, type_metatype};
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
@@ -60,6 +66,120 @@ pub fn widen(fc: &mut FuncCallSpecs, data: &mut Funcdata) {
         }
         fc.get_active_input().get_trial_mut(i).set_address(addr, size);
     }
+}
+
+/// Widen each argument that is the low part of an incoming register the caller never wrote
+/// to the parameter the callee was recovered to read there. Runs once the argument lists
+/// are final. Returns the number of arguments changed.
+pub fn widen_to_callee(data: &mut Funcdata) -> int4 {
+    let mut found = Vec::new();
+    if data.get_func_proto().is_input_locked() {
+        return 0;
+    }
+    for at in 0..data.num_calls() {
+        let fc = data.get_call_specs(at);
+        let Some(call) = data.obank().get(fc.get_op()).filter(|call| !call.is_dead()) else { continue };
+        if !fc.proto().has_model() || fc.is_dotdotdot() || fc.proto().is_input_locked() || fc.get_entry_address().is_invalid() {
+            continue;
+        }
+        let Some(stated) = data.kuna_protoorder_types(fc.get_entry_address()) else { continue };
+        for slot in 1..call.num_input() {
+            let Some(part) = call.get_in(slot).and_then(|vn| data.vbank().get(vn)).filter(|vn| !vn.is_type_lock()) else { continue };
+            // The register itself, or the byte or two that heritage cut off it in place. Four bytes may be
+            // what a forwarder means to pass.
+            let cut_from = part.get_def().and_then(|def| data.obank().get(def)).filter(|def| def.code() == OpCode::CPUI_SUBPIECE && part.get_size() < 4).and_then(|def| {
+                let skipped = data.vbank().get(def.get_in(1)?)?.get_offset();
+                let whole = def.get_in(0)?;
+                data.vbank().get(whole).is_some_and(|vn| skipped == 0 && vn.is_input() && vn.get_addr() == part.get_addr() && !vn.get_space().is_big_endian()).then_some(whole)
+            });
+            if !part.is_input() && cut_from.is_none() {
+                continue;
+            }
+            // `f(p,(unsigned char)a0)` cuts `r0` for the parameter in `r1`: only the argument's own register counts.
+            let place = fc.proto().get_param(slot - 1).map(|param| param.get_address())
+                .or_else(|| stated.inputs.get(slot as usize - 1).map(|(at, _, _)| at.clone()));
+            let wider = stated.inputs.iter().find(|(whole, width, ct)| {
+                *width > part.get_size()
+                    && place.as_ref() == Some(whole)
+                    && (matches!(ct.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT)
+                        || *width == 4 && ct.get_metatype() == type_metatype::TYPE_UNKNOWN
+                        || part.get_size() < 4 && ct.get_metatype() == type_metatype::TYPE_PTR)
+                    && fc.proto().model().input().get_entry().iter().any(|entry| {
+                        entry.get_type() == type_class::TYPECLASS_GENERAL
+                            && *width <= entry.get_size()
+                            && entry.justified_contain(whole, *width) == 0
+                            && entry.justified_contain(part.get_addr(), part.get_size()) == 0
+                    })
+            });
+            let register = |whole: &Address, width: int4| {
+                let entries = fc.proto().model().input().get_entry();
+                entries.iter().filter(|entry| entry.justified_contain(whole, width) == 0).map(|entry| entry.get_size()).max().unwrap_or(width)
+            };
+            found.extend(wider.map(|(whole, width, _)| (fc.get_op(), slot, whole.clone(), *width, register(whole, *width), cut_from)));
+        }
+    }
+    let mut changed = 0;
+    for (call, slot, whole, width, register, cut_from) in found {
+        let cut_from = cut_from.and_then(|vn| Some((vn, data.vbank().get(vn)?.get_size()))).filter(|&(_, size)| size >= width);
+        if let Some((all, size)) = cut_from {
+            let value = if size == width { Some(all) } else { low_part(data, all, width, call) };
+            changed += int4::from(value.is_some_and(|value| data.op_set_input(call, value, slot).is_ok()));
+            continue;
+        }
+        // A copy of the register that nothing reads any more is in the way.
+        for wider in [4, 8].into_iter().filter(|&wider| wider > width) {
+            if let Some(unread) = data.find_varnode_input(wider, &whole).filter(|&vn| data.vbank().get(vn).is_some_and(|v| v.has_no_descend())) {
+                let _ = data.delete_varnode(unread);
+            }
+        }
+        let mut input = data.find_varnode_input(width, &whole);
+        if input.is_none() && data.adjust_input_varnodes(&whole, width).is_ok() {
+            input = data.find_varnode_input(width, &whole);
+        }
+        // Another part of the register is read as well, so take all of it.
+        if input.is_none() && !whole.is_big_endian() && (data.find_varnode_input(register, &whole).is_some() || data.adjust_input_varnodes(&whole, register).is_ok()) {
+            input = data.find_varnode_input(register, &whole).and_then(|all| low_part(data, all, width, call));
+        }
+        let Some(input) = input else { continue };
+        changed += int4::from(data.op_set_input(call, input, slot).is_ok());
+    }
+    changed
+}
+
+/// Is `vn` part of an incoming register that `call` hands on in place, to a callee that was
+/// recovered to read more of it?
+pub fn callee_reads_more(data: &Funcdata, call: OpId, vn: VarnodeId) -> bool {
+    let Some(part) = data.vbank().get(vn) else { return false };
+    let cut_from_input = || {
+        let def = data.obank().get(part.get_def()?).filter(|def| def.code() == OpCode::CPUI_SUBPIECE)?;
+        data.vbank().get(def.get_in(0)?).map(|whole| whole.is_input() && whole.get_addr() == part.get_addr())
+    };
+    if !part.is_input() && cut_from_input() != Some(true) {
+        return false;
+    }
+    let Some(fc) = (0..data.num_calls()).map(|at| data.get_call_specs(at)).find(|fc| fc.get_op() == call) else { return false };
+    if fc.get_entry_address().is_invalid() || fc.proto().is_input_locked() {
+        return false;
+    }
+    let Some(slot) = data.obank().get(call).map(|op| op.get_slot(vn)) else { return false };
+    let trials = fc.active_input();
+    let in_place = (0..trials.get_num_trials()).map(|i| trials.get_trial(i)).any(|trial| trial.get_slot() == slot && trial.get_address() == part.get_addr());
+    in_place && data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|stated| {
+        stated.inputs.iter().any(|(at, width, _)| at == part.get_addr() && *width > part.get_size())
+    })
+}
+
+/// The low `width` bytes of `all`, taken in front of `call`.
+fn low_part(data: &mut Funcdata, all: VarnodeId, width: int4, call: OpId) -> Option<VarnodeId> {
+    let at = data.obank().get(call)?.get_addr().clone();
+    let cut = data.new_op(2, at);
+    data.op_set_opcode_code(cut, OpCode::CPUI_SUBPIECE);
+    let skip = data.new_constant(4, 0);
+    data.op_set_input(cut, all, 0).ok()?;
+    data.op_set_input(cut, skip, 1).ok()?;
+    let low = data.new_unique_out(width, cut).ok()?;
+    data.op_insert_before(cut, call);
+    Some(low)
 }
 
 /// The piece trial `i` of `fc` reads and the incoming register it is the low

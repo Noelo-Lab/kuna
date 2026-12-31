@@ -56,6 +56,14 @@ pub fn type_representative(fd: &Funcdata, high: HighVariableId) -> Option<Varnod
     pick_representative(members)
 }
 
+/// The data-type of the variable that `vn` was merged into, which its casts were decided against;
+/// its own where it was merged into none.
+pub fn merged_type(fd: &Funcdata, vn: VarnodeId) -> Option<Rc<Datatype>> {
+    let high = fd.vbank().get(vn)?.get_high();
+    let merged = high.and_then(|high| type_representative(fd, high)).unwrap_or(vn);
+    fd.vbank().get(merged).map(|v| Rc::clone(v.get_type()))
+}
+
 /// One candidate member of a merged HighVariable: the two fields
 /// `getTypeRepresentative` orders on, plus the Varnode it came from.
 pub struct Member {

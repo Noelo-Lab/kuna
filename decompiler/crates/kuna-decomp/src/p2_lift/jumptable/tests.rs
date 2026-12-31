@@ -409,6 +409,38 @@ fn isprune_unwritten_is_pruned() {
     assert!(JumpBasic::isprune(&fd, r));
 }
 
+fn jump_on_repeated_doubling(fd: &mut Funcdata, doublings: u32) -> OpId {
+    let mut value = mk_input(fd, 0x10);
+    for _ in 0..doublings {
+        let add = mk_op(fd, 2, 0x100, OpCode::CPUI_INT_ADD);
+        fd.op_set_input(add, value, 0).unwrap();
+        fd.op_set_input(add, value, 1).unwrap();
+        value = fd.new_unique_out(4, add).unwrap();
+    }
+    let jump = mk_op(fd, 1, 0x104, OpCode::CPUI_BRANCHIND);
+    fd.op_set_input(jump, value, 0).unwrap();
+    jump
+}
+
+#[test]
+fn determining_varnodes_are_common_to_every_path_of_a_shared_value() {
+    let mut fd = build_fd();
+    let doublings = 10;
+    let jump = jump_on_repeated_doubling(&mut fd, doublings);
+    let mut meld = PathMeld::new();
+    JumpBasic::find_determining_varnodes(&mut fd, &mut meld, jump, 0).unwrap();
+    assert_eq!(meld.num_common_varnode(), doublings as int4 + 1);
+}
+
+#[test]
+fn determining_varnodes_give_up_when_shared_values_multiply_the_paths() {
+    let mut fd = build_fd();
+    let jump = jump_on_repeated_doubling(&mut fd, MAX_DETERMINING_PATHS.ilog2() + 1);
+    let mut meld = PathMeld::new();
+    let err = JumpBasic::find_determining_varnodes(&mut fd, &mut meld, jump, 0).unwrap_err();
+    assert!(err.explain().contains("too many paths"));
+}
+
 #[test]
 fn duplicate_varnodes_detects_uniformity() {
     let mut fd = build_fd();
@@ -815,4 +847,25 @@ fn ordinary_multistage_uses_the_late_guarded_targets_even_if_the_singleton_diffe
     assert_eq!(table.address_table(), &[at(8)]);
     assert!(table.kuna_adopt_multistage_targets(&guarded, false));
     assert_eq!(table.address_table(), &guarded);
+}
+
+#[test]
+fn a_second_recovery_stage_kept_by_address_needs_a_single_transfer_there() {
+    for (sibling, staged) in [(None, true), (Some(OpCode::CPUI_BRANCHIND), false), (Some(OpCode::CPUI_CALLIND), false)] {
+        let mut fd = build_fd();
+        let at = Address::new(ram_of(fd.get_arch().manage()), 0x1010);
+        let mut transfer = |code: OpCode| {
+            let op = fd.new_op(1, at.clone());
+            fd.op_set_opcode(op, TypeOp::new(code, 0, "transfer"));
+            op
+        };
+        let jump = transfer(OpCode::CPUI_BRANCHIND);
+        sibling.map(&mut transfer);
+        // As requested by a pass that saw one jump, before the restart.
+        fd.get_override_mut().insert_multistage_jump(at.clone());
+        let mut table = JumpTable::new(at.clone());
+        table.addresstable.push(at.clone());
+        table.set_indirect_op_addr(jump, at);
+        assert_eq!(table.check_for_multistage(&fd).unwrap(), staged, "{sibling:?}");
+    }
 }

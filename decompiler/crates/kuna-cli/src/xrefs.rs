@@ -103,6 +103,7 @@ struct XrefArgs {
 /// and every address the `--to` answer is taken over (`addr` included).
 struct Target {
     addr: u64,
+    secondary: Option<i32>,
     name: Option<String>,
     class: BTreeSet<u64>,
     by_name: bool,
@@ -271,6 +272,9 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         &args.binary,
         kuna_analysis::loader::macho_fat::slice_pref(args.slice.as_deref(), args.target.as_deref()),
     )?;
+    if kuna_analysis::loader::ihex::recognizes(&bytes) {
+        return mapped_query(args, &load_program(&load, DriverDefaults::Query)?);
+    }
     let file = kuna_analysis::loadimage_object::parse_object(&bytes)
         .map_err(|e| format!("could not parse {}: {e}", args.binary))?;
     let mut prog = load_program(&load, DriverDefaults::Query)?;
@@ -306,7 +310,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     // "no references" about the very address the caller named. A name several
     // entries carry points the walk at all of them and is settled afterwards,
     // because whether they are one callable is the walk's own finding.
-    let resolution = target_address(&prog, &file, &args.spec)?;
+    let resolution = target_address(&prog, Some(&file), &args.spec)?;
     let source = unflagged_source(&file, &unflagged, args.direction, &resolution);
     let declared: Vec<u64> = match &resolution {
         Resolution::Settled(spec) if !source.is_empty() && declared_function(&file, spec.addr).is_some() => {
@@ -340,19 +344,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         coverage_of(&prog, &file, &index, &names, &target, args.direction, unwalked, fileset.as_ref());
     coverage.notes.extend(proof_note);
     let function = index.is_function_entry(target.addr) || names.at(target.addr).is_some();
-    let rows = match args.direction {
-        // `--to` answers for the callable, not the literal address: an import
-        // reached through a veneer and an IAT/GOT slot is one thing under two
-        // names, and which of the two a call site happens to reference is not a
-        // distinction the caller asked about (`XrefIndex::refs_to_class`).
-        Direction::To => index.refs_to_class(&target.class),
-        Direction::From if function => index.refs_from_function(target.addr),
-        Direction::From => index.refs_from_instruction(target.addr),
-    };
-    let rows: Vec<&Xref> = rows
-        .into_iter()
-        .filter(|r| args.instructions && (args.kinds.is_empty() || args.kinds.contains(&r.kind)))
-        .collect();
+    let rows = instruction_rows(args, &index, &target, function);
     if args.instructions {
         coverage.unread = unread_tables(&prog, &file, &index, &target, (args.direction, function, rows.is_empty()));
         let scope = (args.direction, function);
@@ -366,11 +358,19 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         object::Object::architecture(&file),
         object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
     );
-    let pointers = if args.pointers {
+    let (pointers, undecided) = if args.pointers {
         data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
+    if undecided > 0 {
+        let (noun, holds) = if undecided == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
+        eprintln!(
+            "note: {undecided} data-held {noun} listed as stored: {holds} an odd address in code where the walk neither \
+             decoded an instruction nor knows a function entry at the even address below, so it may name Thumb \
+             code there or the byte at the odd address"
+        );
+    }
     let data = DataRefs { coverage: data.coverage, reason: data.reason, rows: pointers };
 
     Ok(if args.json {
@@ -383,6 +383,88 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         let mut text = render_text(args, &prog, &index, &names, &target, &rows, &data);
         if !java_calls.is_empty() { text.push_str(&java::text_rows(&java_calls, &names)); }
         text
+    })
+}
+
+fn instruction_rows<'a>(args: &XrefArgs, index: &'a XrefIndex, target: &Target, function: bool) -> Vec<&'a Xref> {
+    let rows = match (args.direction, target.secondary) {
+        (Direction::To, Some(space)) => index
+            .refs_into_secondary(space, target.addr..target.addr.saturating_add(1))
+            .iter()
+            .collect(),
+        // `--to` answers for the callable, not the literal address: an import
+        // reached through a veneer and an IAT/GOT slot is one thing under two
+        // names, and which of the two a call site happens to reference is not a
+        // distinction the caller asked about (`XrefIndex::refs_to_class`).
+        (Direction::To, None) => index.refs_to_class(&target.class),
+        (Direction::From, _) if function => index.refs_from_function(target.addr),
+        (Direction::From, _) => index.refs_from_instruction(target.addr),
+    };
+    rows
+        .into_iter()
+        .filter(|r| args.instructions && (args.kinds.is_empty() || args.kinds.contains(&r.kind)))
+        .collect()
+}
+
+/// Walk the loader's actual code regions. A memory-only query does not create
+/// a code seed (or a code owner) at the queried data address.
+fn mapped_query(args: &XrefArgs, prog: &ConsoleProgram) -> Result<String, String> {
+    let view = prog.image_view().ok_or("no mapped flash")?;
+    let names = EntryNames {
+        entries: prog.function_entries_canonical().into_iter().map(|e| (e.addr.get_offset(), e.name)).collect(),
+        arm: prog.is_arm32(),
+        unflagged: Vec::new(),
+    };
+    let (resolution, secondary) = match args.spec.split_once(':') {
+        Some((name, text)) => {
+            let address = crate::disassemble::parse_addr(text)?;
+            let at = prog.input_memory_address(name, address)?;
+            let space = at.get_space().unwrap();
+            let code = prog.arch().manage().get_default_code_space();
+            let secondary = (!code.is_some_and(|s| std::rc::Rc::ptr_eq(s, space))).then(|| space.get_index());
+            if secondary.is_some() && args.direction == Direction::From {
+                return Err("--from needs code; use --to for a reference to data memory".into());
+            }
+            (Resolution::Settled(TargetSpec { addr: at.get_offset(), name: None, fallback: None }), secondary)
+        }
+        None => (target_address(prog, None, &args.spec)?, None),
+    };
+    let focus = if secondary.is_none() { resolution.focus() } else { Vec::new() };
+    let mut seeds: Vec<_> = names.entries.keys().copied().collect();
+    // A reset vector often jumps to code that no CALL names. On a flash
+    // map the selected --from function owns that code, as in the browser.
+    // A late focus alone cannot take it back from the jumping function.
+    if args.direction == Direction::From {
+        seeds.extend(focus.iter().filter(|addr| !names.entries.contains_key(*addr)).copied());
+    }
+    let index = kuna_analysis::listing::xrefs::build_with_focus_in(
+        &view, prog.arch(), prog.arch().translate(), &seeds, &focus,
+    );
+    let TargetSpec { addr, name, fallback } = resolution.settle(&index)?;
+    let by_name = name.is_some() || fallback.is_some();
+    let name = if secondary.is_some() { None } else { name.or_else(|| name_at(prog, &index, &names, addr)).or(fallback) };
+    let target = Target { addr, secondary, name, by_name, class: BTreeSet::from([addr]), slots: BTreeSet::new() };
+    let function = secondary.is_none() && (index.is_function_entry(addr) || names.at(addr).is_some());
+    let rows = instruction_rows(args, &index, &target, function);
+    let mapped = secondary.is_none() && prog.vma_bytes_mapped(addr);
+    let coverage = Coverage {
+        decoded: mapped && index.is_decoded(addr),
+        placement: if mapped { Placement::Code { section: None } } else { Placement::NoSection },
+        unwalked: Vec::new(),
+        unread: Vec::new(),
+        call_destination_site: None,
+        notes: Vec::new(),
+    };
+    let data = DataRefs {
+        coverage: PointerCoverage::Unsupported,
+        reason: Some("Intel HEX contains no relocation or pointer metadata".into()),
+        rows: Vec::new(),
+    };
+    Ok(if args.json {
+        let doc = result_json(args, prog, &index, &names, &target, &rows, &data, &coverage);
+        format!("{}\n", dumps_indent2(&doc))
+    } else {
+        render_text(args, prog, &index, &names, &target, &rows, &data)
     })
 }
 
@@ -859,6 +941,13 @@ struct DataRef {
 /// relocations list every `push offset f` and `jmp [slot]` in `.text`. A word
 /// past the instruction's end (a table in `.text` after a `mov eax, offset f`)
 /// stays a pointer, and so does one no decoded instruction covers.
+///
+/// (kuna) `picpool`: each pointer is filed as the walk files the Thumb pointers
+/// it composes ([`XrefIndex::stored_pointer`]), so on 32-bit ARM a Thumb
+/// function's stored pointer answers `--to` the function, without bit 0, and
+/// an odd pointer outside code, a byte's address, answers `--to` that byte.
+/// An odd pointer into code the walk cannot file is a row as stored; the count
+/// beside the rows is how many of them are.
 fn data_rows(
     prog: &ConsoleProgram,
     index: &XrefIndex,
@@ -867,12 +956,20 @@ fn data_rows(
     direction: Direction,
     pointers: &[kuna_analysis::loader::kuna_dataptrs::DataPointer],
     operands: bool,
-) -> Vec<DataRef> {
+) -> (Vec<DataRef>, usize) {
     let in_code = |vma: u64| {
         prog.sections().iter().any(|&(lo, size, flags)| {
             flags & kuna_sleigh::loadimage::section_flags::CODE != 0 && vma >= lo && vma - lo < size
         })
     };
+    let filed: Vec<_> = pointers
+        .iter()
+        .map(|p| kuna_analysis::loader::kuna_dataptrs::DataPointer {
+            target: index.stored_pointer(p.target).unwrap_or(p.target),
+            ..*p
+        })
+        .collect();
+    let pointers = filed.as_slice();
     let selected: Vec<_> = match direction {
         Direction::To => pointers.iter().filter(|p| target.class.contains(&p.target)).collect(),
         Direction::From if in_code(target.addr) || index.is_function_entry(target.addr) => Vec::new(),
@@ -901,8 +998,9 @@ fn data_rows(
     };
     let selected: Vec<_> = selected.into_iter().filter(|p| !operand(p)).collect();
     if selected.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    let undecided = selected.iter().filter(|p| index.stored_pointer(p.target).is_none()).count();
     let data = prog.global_data_symbols();
     let holder = |slot: u64| -> Option<String> {
         data.iter()
@@ -913,7 +1011,7 @@ fn data_rows(
             })
             .or_else(|| name_at(prog, index, names, slot))
     };
-    selected
+    let rows = selected
         .into_iter()
         .map(|p| DataRef {
             slot: p.slot,
@@ -922,7 +1020,8 @@ fn data_rows(
             slot_name: holder(p.slot),
             target_name: name_at(prog, index, names, p.target),
         })
-        .collect()
+        .collect();
+    (rows, undecided)
 }
 
 // --- target resolution -------------------------------------------------------
@@ -943,11 +1042,12 @@ fn data_rows(
 ///
 /// A data symbol the image imports is looked up last: it resolves to the
 /// lowest slot the loader fills with its address, whatever `importdata` paints.
-fn target_address(prog: &ConsoleProgram, file: &object::File, spec: &str) -> Result<Resolution, String> {
+fn target_address(prog: &ConsoleProgram, file: Option<&object::File>, spec: &str) -> Result<Resolution, String> {
     let spec = spec.trim();
     if let Some(body) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
         let addr = u64::from_str_radix(body, 16)
             .map_err(|_| format!("invalid address {spec:?}"))?;
+        let addr = prog.input_address_offset(addr).map_err(|e| e.explain().to_string())?;
         return Ok(Resolution::Settled(TargetSpec { addr, name: None, fallback: None }));
     }
     match prog.resolve_entry(&EntrySelector::Name(spec.to_string())) {
@@ -990,10 +1090,13 @@ fn target_address(prog: &ConsoleProgram, file: &object::File, spec: &str) -> Res
             return Ok(Resolution::Settled(TargetSpec { addr: slot.address, name: Some(spec.to_string()), fallback: None }));
         }
     }
-    if let Some(&addr) = kuna_analysis::loader::kuna_importdataslots::slots(file, spec).first() {
-        return Ok(Resolution::Settled(TargetSpec { addr, name: Some(spec.to_string()), fallback: None }));
+    if let Some(file) = file {
+        if let Some(&addr) = kuna_analysis::loader::kuna_importdataslots::slots(file, spec).first() {
+            return Ok(Resolution::Settled(TargetSpec { addr, name: Some(spec.to_string()), fallback: None }));
+        }
     }
     if let Ok(addr) = u64::from_str_radix(spec, 16) {
+        let addr = prog.input_address_offset(addr).map_err(|e| e.explain().to_string())?;
         return Ok(Resolution::Settled(TargetSpec { addr, name: None, fallback: None }));
     }
     Err(format!("no symbol named {spec:?} (and it is not an address)"))
@@ -1037,7 +1140,7 @@ fn resolve_target(
             class.extend(slots.values().filter(|s| Some(&s.name) == name.as_ref()).map(|s| s.address));
         }
     }
-    Target { addr, name, class, by_name, slots: import_slots }
+    Target { addr, secondary: None, name, class, by_name, slots: import_slots }
 }
 
 /// Say on stderr when the name the target was selected by also names a function
@@ -1121,6 +1224,33 @@ fn function_name(prog: &ConsoleProgram, index: &XrefIndex, names: &EntryNames, e
 
 // --- rendering ---------------------------------------------------------------
 
+/// Keep a memory identifier alongside the number: a reference into SRAM does
+/// not name the function at the same numeric address in flash.
+#[derive(Clone, Copy)]
+struct DisplayAddress<'a> {
+    value: u64,
+    space: Option<&'a str>,
+}
+
+fn display_address(prog: &ConsoleProgram, offset: u64, secondary: Option<i32>) -> DisplayAddress<'_> {
+    match secondary.and_then(|i| prog.arch().manage().get_space(i)) {
+        Some(space) => DisplayAddress {
+            value: offset / u64::from(space.get_word_size()),
+            space: Some(space.get_name()),
+        },
+        None => DisplayAddress { value: prog.output_code_offset(offset), space: None },
+    }
+}
+
+impl std::fmt::Display for DisplayAddress<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(name) = self.space {
+            write!(f, "{name}:")?;
+        }
+        write!(f, "0x{:x}", self.value)
+    }
+}
+
 fn optional_function_json(f: Option<(u64, String)>) -> Json {
     match f {
         Some((addr, name)) => function_json(&name, addr),
@@ -1149,38 +1279,53 @@ fn result_json(
     let xrefs = Json::Array(
         rows.iter()
             .map(|r| {
+                let from = prog.output_code_offset(r.from);
+                let to = display_address(prog, r.to, r.secondary);
                 let other = match args.direction {
-                    Direction::To => r.from,
-                    Direction::From => r.to,
+                    Direction::To => from,
+                    Direction::From => to.value,
                 };
-                Json::Object(vec![
+                let mut fields = vec![
                     ("address".into(), Json::Number(other.to_string())),
                     ("address_hex".into(), Json::Str(format!("0x{other:x}"))),
                     ("kind".into(), Json::Str(r.kind.as_str().to_string())),
-                    ("from_address".into(), Json::Number(r.from.to_string())),
-                    ("from_address_hex".into(), Json::Str(format!("0x{:x}", r.from))),
-                    ("to_address".into(), Json::Number(r.to.to_string())),
-                    ("to_address_hex".into(), Json::Str(format!("0x{:x}", r.to))),
+                    ("from_address".into(), Json::Number(from.to_string())),
+                    ("from_address_hex".into(), Json::Str(format!("0x{from:x}"))),
+                    ("to_address".into(), Json::Number(to.value.to_string())),
+                    ("to_address_hex".into(), Json::Str(format!("0x{:x}", to.value))),
                     (
                         "from_function".into(),
                         optional_function_json(row_function(args, prog, index, names, target, r)),
                     ),
                     (
                         "to_function".into(),
-                        optional_function_json(owning_function(prog, index, names, r.to)),
+                        if to.space.is_some() {
+                            Json::Null
+                        } else {
+                            optional_function_json(owning_function(prog, index, names, r.to)
+                                .map(|(at, name)| (prog.output_code_offset(at), name)))
+                        },
                     ),
                     ("instruction".into(), Json::Str(r.instruction.to_string())),
-                ])
+                ];
+                if let Some(name) = to.space {
+                    fields.push(("to_space".into(), Json::Str(name.to_string())));
+                    if args.direction == Direction::From {
+                        fields.push(("space".into(), Json::Str(name.to_string())));
+                    }
+                }
+                Json::Object(fields)
             })
             .collect(),
     );
+    let location = display_address(prog, target.addr, target.secondary);
     let mut target_fields = vec![
         (
             "name".into(),
             target.name.clone().map(Json::Str).unwrap_or(Json::Null),
         ),
-        ("address".into(), Json::Number(target.addr.to_string())),
-        ("address_hex".into(), Json::Str(format!("0x{:x}", target.addr))),
+        ("address".into(), Json::Number(location.value.to_string())),
+        ("address_hex".into(), Json::Str(format!("0x{:x}", location.value))),
         (
             "aliases".into(),
             Json::Array(
@@ -1197,6 +1342,9 @@ fn result_json(
             ),
         ),
     ];
+    if let Some(name) = location.space {
+        target_fields.push(("space".into(), Json::Str(name.to_string())));
+    }
     let calls_selected = args.instructions && (args.kinds.is_empty() || args.kinds.contains(&XrefKind::Call));
     if let Some(site) = coverage.call_destination_site.filter(|_| calls_selected) {
         target_fields.push((
@@ -1262,9 +1410,10 @@ fn render_text(
 ) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
+    let location = display_address(prog, target.addr, target.secondary);
     let label = match &target.name {
-        Some(name) => format!("{name} @ 0x{:x}", target.addr),
-        None => format!("0x{:x}", target.addr),
+        Some(name) => format!("{name} @ {location}"),
+        None => location.to_string(),
     };
     let plural = if rows.len() == 1 { "reference" } else { "references" };
     let _ = writeln!(
@@ -1304,20 +1453,20 @@ fn render_text(
                 let _ = writeln!(
                     out,
                     "0x{:x}\t{}\t{}\t{}",
-                    r.from,
+                    prog.output_code_offset(r.from),
                     r.kind.as_str(),
-                    site_label(r.from, row_function(args, prog, index, names, target, r)),
+                    site_label(prog.output_code_offset(r.from), row_function(args, prog, index, names, target, r)),
                     r.instruction
                 );
             }
             Direction::From => {
                 let _ = writeln!(
                     out,
-                    "0x{:x}\t{}\t{}\t@0x{:x}\t{}",
-                    r.to,
+                    "{}\t{}\t{}\t@0x{:x}\t{}",
+                    display_address(prog, r.to, r.secondary),
                     r.kind.as_str(),
-                    name_at(prog, index, names, r.to).unwrap_or_else(|| "-".into()),
-                    r.from,
+                    r.secondary.is_none().then(|| name_at(prog, index, names, r.to)).flatten().unwrap_or_else(|| "-".into()),
+                    prog.output_code_offset(r.from),
                     r.instruction
                 );
             }
@@ -1388,6 +1537,7 @@ fn row_function(
 ) -> Option<(u64, String)> {
     let context = (args.direction == Direction::From).then_some(target.addr);
     source_function(prog, index, names, edge, context)
+        .map(|(at, name)| (prog.output_code_offset(at), name))
 }
 
 /// `name+0xoff` for an address inside its owning function; the bare address

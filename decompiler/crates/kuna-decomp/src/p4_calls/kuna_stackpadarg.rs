@@ -22,7 +22,8 @@ use crate::p4_calls::kuna_varargforward::undeclared_bytes;
 /// slot and every byte above its low int comes from incoming register bytes the
 /// caller cannot take as a parameter. It keeps the low 1, 2 or int-width bytes
 /// up to the first such byte; a `char` clang stores with `movl %edi` pads bytes
-/// 1-3 with the upper part of its own declared `dil` too.
+/// 1-3 with the upper part of its own declared `dil` too. Of a slot that was cut at the `int` in
+/// it (`p3_dataflow/kuna_pushedroom.rs`) the trial is that `int` alone, padded the same way.
 pub fn narrow_pad_upper(data: &mut Funcdata, idx: int4, i: int4) {
     let arch = data.get_arch();
     let Some(width) = arch.types().map(|t| t.get_size_of_int()) else { return };
@@ -32,20 +33,23 @@ pub fn narrow_pad_upper(data: &mut Funcdata, idx: int4, i: int4) {
     }
     let trial = fc.active_input().get_trial(i);
     let (addr, size, slot) = (trial.get_address().clone(), trial.get_size(), trial.get_slot());
-    if size <= width
+    let cut = size == width;
+    if size < width
         || addr.get_space().is_none_or(|s| s.get_type() != spacetype::IPTR_SPACEBASE)
         || !fc.proto().model().input().get_entry().iter().any(|e| {
-            e.get_align() == size && e.justified_contain(&addr, size) >= 0
+            let fits = if cut { e.get_align() > size } else { e.get_align() == size };
+            fits && e.justified_contain(&addr, size) >= 0
         })
     {
         return;
     }
     let Some(vn) = data.obank().get(fc.get_op()).and_then(|o| o.get_in(slot)) else { return };
-    if !undeclared_bytes(data, vn, width, size - width, &mut 64) {
+    if !cut && !undeclared_bytes(data, vn, width, size - width, &mut 64) {
         return;
     }
     let keep = (0..width).find(|&b| undeclared_bytes(data, vn, b, 1, &mut 64)).unwrap_or(width);
-    if !(keep == width || (keep > 0 && (keep & (keep - 1)) == 0))
+    if keep == size
+        || !(keep == width || (keep > 0 && (keep & (keep - 1)) == 0))
         || (keep < width && !undeclared_bytes(data, vn, keep, width - keep, &mut 64))
     {
         return;

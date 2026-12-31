@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897df88b45f88945f4c745f000000000837df4040f8f170000008b45f40345f08945f08b45f483c0018945f4e9dfffffff837df4040f870c0000006b45f0038945fce9090000008b45f083e8078945fc8b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="loopexit"/>
+<bytechunk space="ram" offset="0x100060" readonly="true">554889e5897df88b45f88945f4c745f000000000837df4040f8f170000008b45f40345f08945f08b45f483c0018945f4e9dfffffff837df4050f870c0000006b45f0058945fce9090000008b45f083e8098945fc8b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100060" name="stays"/>
+<bytechunk space="ram" offset="0x1000c0" readonly="true">554889e54088f88845fb8975f40fb645fb0d8000000083f87f0f8f0c0000006b45f40b8945fce9090000008b45f483c00d8945fc8b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x1000c0" name="narrow"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern int loopexit(int n);</com>
+<com>parse line extern int stays(int n);</com>
+<com>parse line extern int narrow(unsigned char x, int y);</com>
+<com>lo fu loopexit</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu narrow</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option opaquepredicate on</com>
+<com>lo fu loopexit</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu stays</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu narrow</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the arm behind a decided unsigned test prints only by default" min="1" max="1">\* 3</stringmatch>
+<stringmatch name="the reachable arm behind the loop prints both times" min="2" max="2">\+ -7</stringmatch>
+<stringmatch name="an exit value the second test still separates keeps both arms" min="1" max="1">\* 5</stringmatch>
+<stringmatch name="the other arm of the open test stays too" min="1" max="1">\+ -9</stringmatch>
+<stringmatch name="the arm behind a signed test no value passes prints only by default" min="1" max="1">\* 0?x?[bB1]</stringmatch>
+<stringmatch name="on returns what the signed test leaves" min="1" max="1">^  return y \+ (13|0xd);</stringmatch>
+</decompilertest>

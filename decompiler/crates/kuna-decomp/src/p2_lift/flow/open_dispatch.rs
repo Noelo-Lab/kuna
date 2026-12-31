@@ -8,20 +8,14 @@ use kuna_base::error::KunaResult;
 use kuna_base::space::AddrSpace;
 use kuna_num::opcodes::OpCode;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 impl<E: FlowEnvironment> FlowInfo<'_, E> {
     /// Entries into the dispatch block after its incoming range check. An edge
     /// can change the base or index before the load, or the target after it.
     pub(super) fn table_load_suffix(&self, jump: OpId) -> Option<Vec<(OpId, bool)>> {
         let bank = self.data.obank();
-        let storage = |vn| {
-            let value = self.data.vbank().get(vn)?;
-            Some((value.get_space().get_index(), value.get_offset(), value.get_offset() + value.get_size() as u64))
-        };
-        let overlaps = |a: &(i32, u64, u64), b: &(i32, u64, u64)| a.0 == b.0 && a.1 < b.2 && b.1 < a.2;
-        let covers = |outer: &(i32, u64, u64), inner: &(i32, u64, u64)| {
-            outer.0 == inner.0 && outer.1 <= inner.1 && inner.2 <= outer.2
-        };
+        let storage = |vn| storage_of(self.data.vbank().get(vn)?);
         let branch = bank.get(jump)?;
         let mut needed = vec![storage(branch.get_in(0)?)?];
         let mut entries = Vec::new();
@@ -34,8 +28,8 @@ impl<E: FlowEnvironment> FlowInfo<'_, E> {
             }
             if let Some(out) = op.get_out() {
                 let out = storage(out)?;
-                if !found_load && needed.iter().any(|need| overlaps(need, &out)) {
-                    needed.retain(|need| !covers(&out, need));
+                if !found_load && needed.iter().any(|need| storage_overlaps(need, &out)) {
+                    needed.retain(|need| !storage_covers(&out, need));
                     match op.code() {
                         OpCode::CPUI_LOAD => found_load = true,
                         OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_SEXT
@@ -278,5 +272,63 @@ impl<E: FlowEnvironment> FlowInfo<'_, E> {
         self.data.op_dead_insert_after(fallback, prev);
         self.op_mark_start_basic(fallback);
         self.truncate_indirect_jump(fallback, RecoveryMode::FailNormal)
+    }
+}
+
+/// A varnode's storage: its space, first byte and size. `None` for one whose
+/// offset names no bytes ([`AddrSpace::holds_bytes`]): a constant's offset is
+/// its value, so an 8-byte -1 is no range, though its offset plus its size
+/// passes `u64::MAX`.
+type Storage = (Rc<AddrSpace>, u64, u64);
+
+fn storage_of(value: &crate::varnode::Varnode) -> Option<Storage> {
+    let space = value.get_space();
+    space
+        .holds_bytes()
+        .then(|| (Rc::clone(space), value.get_offset(), u64::try_from(value.get_size()).unwrap_or(0)))
+}
+
+/// Whether two storages share a byte, in their space's own arithmetic.
+fn storage_overlaps(a: &Storage, b: &Storage) -> bool {
+    a.0.get_index() == b.0.get_index() && a.0.ranges_overlap(a.1, a.2, b.1, b.2)
+}
+
+/// Whether `outer` holds every byte of `inner`, in their space's own
+/// arithmetic.
+fn storage_covers(outer: &Storage, inner: &Storage) -> bool {
+    outer.0.get_index() == inner.0.get_index() && outer.0.range_contains(outer.1, outer.2, inner.1, inner.2)
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use std::rc::Rc;
+
+    use kuna_base::space::{spacetype, AddrSpace, ConstantSpace};
+
+    use super::{storage_covers, storage_overlaps};
+
+    /// A dispatch's storages at the top of a 64-bit space are compared in the
+    /// space's arithmetic, without passing `u64::MAX`: an 8-byte register at
+    /// -8 holds its 4-byte half, and shares no byte with the 8 bytes from 0.
+    #[test]
+    fn storages_at_the_top_of_a_space() {
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 3, 0, 0, 0));
+        let top = (Rc::clone(&ram), 8u64.wrapping_neg(), 8);
+        let half = (Rc::clone(&ram), 4u64.wrapping_neg(), 4);
+        let low = (Rc::clone(&ram), 0, 8);
+        assert!(storage_overlaps(&top, &half) && storage_covers(&top, &half));
+        assert!(!storage_overlaps(&top, &low) && !storage_covers(&low, &half));
+    }
+
+    /// A constant is no storage: its offset is its value, so an 8-byte -1,
+    /// whose offset plus its size passes `u64::MAX`, neither overlaps nor
+    /// covers anything (`storage_of` gives no storage for one).
+    #[test]
+    fn a_constant_is_no_storage() {
+        let constant = Rc::new(ConstantSpace::new());
+        assert!(!constant.holds_bytes());
+        let minus_one = (Rc::clone(&constant), u64::MAX, 8);
+        assert!(!storage_overlaps(&minus_one, &minus_one));
+        assert!(!storage_covers(&minus_one, &minus_one));
     }
 }

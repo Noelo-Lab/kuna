@@ -59,14 +59,14 @@ use kuna_sleigh::kuna_pcodeoverlay::PcodeOverlay;
 use kuna_sleigh::loadimage::{section_flags, LoadImageSection};
 use kuna_sleigh::translate::{PcodeEmit, UniqueLayout};
 
-use super::kuna_devirtemit::{emit, EmitConfig, EmitStats};
+use super::kuna_devirtemit::{emit, EmitConfig, EmitStats, XMM_BYTES};
 use super::kuna_symemu::{classify_space, LiftedInsn, SymTarget, RawOp, Space};
 use super::kuna_devirtflow::{Abi, Config, Explorer, NodeExit, Stats};
 use super::kuna_symstate::SymImage;
 use super::kuna_body::{BodyFacts, BodyPolicy, RecoveredBody};
 use super::kuna_deobf::{Deobfuscator, Engage};
 use crate::architecture::Architecture;
-use crate::fspec::EXTRAPOP_UNKNOWN;
+use crate::fspec::{effect_type, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
 
 /// The technique's name in `option deobfuscate`.
@@ -603,6 +603,13 @@ fn abi_for(arch: &Architecture, target: &ArchTarget<'_>) -> Option<Abi> {
     };
     let callee_saved = saved_names.iter().filter_map(|n| reg(n)).collect();
     let args = arg_names.iter().filter_map(|n| reg(n)).collect();
+    let vectors: Vec<(u64, u8)> = (0..VECTOR_REGISTERS).filter_map(|i| reg(&format!("ZMM{i}"))).collect();
+    let kept = registers_calls_keep(arch);
+    let vector_clobbers: Vec<(u64, u8)> = vectors.iter().flat_map(|&whole| outside(whole, &kept)).collect();
+    let x87_stack: Vec<(u64, u8)> = (0..X87_REGISTERS).filter_map(|i| reg(&format!("ST{i}"))).collect();
+    let x87_args = x87_stack.iter().take(if x64 { 0 } else { X87_HELPER_ARGS }).copied().collect();
+    let vector_args = vectors.iter().take(VECTOR_ARGS).filter(|&whole| vector_clobbers.contains(whole)).copied().collect();
+    let vector_returns = vectors.iter().take(if sysv { 2 } else { 1 }).copied().collect();
     let fixed_regs = match (&target.teb, thread_block_register(arch, ptr)) {
         (Some(teb), Some(off)) => vec![(off, ptr, teb.base)],
         _ => Vec::new(),
@@ -627,7 +634,45 @@ fn abi_for(arch: &Architecture, target: &ArchTarget<'_>) -> Option<Abi> {
             .collect(),
         callee_saved,
         args,
+        vector_clobbers,
+        x87_stack,
+        vector_args,
+        vector_returns,
+        x87_args,
     })
+}
+
+const VECTOR_REGISTERS: usize = 32;
+const VECTOR_ARGS: usize = 8;
+const X87_REGISTERS: usize = 8;
+const X87_HELPER_ARGS: usize = 2;
+
+fn registers_calls_keep(arch: &Architecture) -> Vec<(u64, u64)> {
+    let Some(model) = arch.default_fp() else { return Vec::new() };
+    model
+        .effect_list()
+        .iter()
+        .filter(|effect| effect.get_type() == effect_type::UNAFFECTED)
+        .map(|effect| (effect.get_address(), effect.get_size()))
+        .filter(|(at, _)| at.get_space().is_some_and(|space| space.get_name() == "register"))
+        .map(|(at, size)| (at.get_offset(), at.get_offset() + size as u64))
+        .collect()
+}
+
+fn outside((start, size): (u64, u8), kept: &[(u64, u64)]) -> Vec<(u64, u8)> {
+    let end = start + size as u64;
+    let mut left = Vec::new();
+    let mut from = start;
+    for &(kept_start, kept_end) in kept.iter().filter(|&&(lo, hi)| lo < end && start < hi) {
+        if from < kept_start {
+            left.push((from, (kept_start - from) as u8));
+        }
+        from = from.max(kept_end);
+    }
+    if from < end {
+        left.push((from, (end - from) as u8));
+    }
+    left
 }
 
 /// Smallest executable section a protector plausibly injected (PLT/init
@@ -780,7 +825,9 @@ pub fn devirtualize(arch: &Architecture, entry: u64) -> Result<DevirtProgram, St
     }
     let callee_saved = abi.callee_saved.clone();
     let return_reg = abi.return_reg;
+    let (vector_args, vector_returns, x87_args) = (abi.vector_args.clone(), abi.vector_returns.clone(), abi.x87_args.clone());
     let mut call_kills = abi.clobbers.clone();
+    call_kills.extend(&abi.vector_clobbers);
     call_kills.push((abi.return_reg, ptr));
     let probe = detect_vm_entry(&target, entry).is_none();
     let mut explorer = Explorer::new(&target, abi.clone(), Config::default(), entry);
@@ -835,6 +882,9 @@ pub fn devirtualize(arch: &Architecture, entry: u64) -> Result<DevirtProgram, St
         remat_sp: true,
         live_at_exit,
         call_args,
+        vector_args,
+        vector_returns,
+        x87_args,
         callee_saved,
         return_reg,
         call_arg_bytes: if ptr == 8 { 0xa8 } else { 0x44 },
@@ -861,7 +911,9 @@ pub fn devirtualize(arch: &Architecture, entry: u64) -> Result<DevirtProgram, St
         .call_args
         .iter()
         .filter(|(o, _)| *o != sp_reg)
-        .map(|&(off, size)| (super::kuna_devirtemit::undef_register(&conf, off), size))
+        .copied()
+        .chain(conf.vector_args.iter().map(|&(off, _)| (off, XMM_BYTES)))
+        .map(|(off, size)| (super::kuna_devirtemit::undef_register(&conf, off), size))
         .collect();
     placeholders.push((super::kuna_devirtemit::undef_register(&conf, return_reg), ptr));
     call_kills.extend(placeholders.iter().copied());

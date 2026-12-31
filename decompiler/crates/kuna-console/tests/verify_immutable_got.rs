@@ -40,6 +40,7 @@ fn an_immutable_slot_call_discovers_its_unseeded_target() {
         .iter()
         .any(|r| r.kind == XrefKind::Read && r.to == slot));
     assert!(index.has_indirect_calls(caller));
+    assert_eq!(index.indirect_call_sites().collect::<Vec<_>>(), [calls[0].from]);
 }
 
 #[test]
@@ -141,6 +142,11 @@ fn a_stated_callee_excludes_its_physical_site_from_got_proof() {
             );
         }
         assert!(index.has_indirect_calls(caller.get_offset()));
+        assert_eq!(
+            index.indirect_call_sites().collect::<Vec<_>>(),
+            [site.get_offset()],
+            "case {case}"
+        );
         assert_eq!(program.arch().kuna_callee_overrides, stated);
     }
 }

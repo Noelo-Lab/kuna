@@ -1088,3 +1088,43 @@ fn a_parameter_is_the_low_bytes_of_its_register() {
     assert!(in_low_bytes(&at(&big, 0x18 + 4), 4, &at(&big, 0x18), 8), "PowerPC64 int of r3");
     assert!(!in_low_bytes(&at(&big, 0x18), 4, &at(&big, 0x18), 8));
 }
+
+/// A callee's stack parameters count as filled only when an active trial fills
+/// each one and no other slot in front of the last is open.
+#[test]
+fn stack_parameters_are_filled_only_without_another_open_slot() {
+    let (reg, stack) = (reg_space(), stack_space());
+    let slot = |off: u64| Address::new(Rc::clone(&stack), off);
+    let stated = [(Address::new(reg, RDI), 8, ()), (slot(8), 8, ()), (slot(24), 8, ())];
+    let trials = |slots: &[(u64, int4)]| {
+        let mut active = crate::fspec::ParamActive::new(true);
+        for &(off, size) in slots {
+            active.register_trial(&slot(off), size);
+        }
+        for i in 0..active.get_num_trials() {
+            active.get_trial_mut(i).mark_active();
+        }
+        active
+    };
+    let filled = Some(vec![slot(8), slot(24)]);
+    assert_eq!(filled_stack(&stated, &trials(&[(8, 8), (24, 8)])), filled);
+    // A slot past the last parameter is the caller's own business.
+    assert_eq!(filled_stack(&stated, &trials(&[(8, 8), (24, 8), (32, 8)])), filled);
+    // A parameter the call omits, leaves unproven or fills in part.
+    assert_eq!(filled_stack(&stated, &trials(&[(24, 8)])), None);
+    assert_eq!(filled_stack(&stated, &trials(&[(8, 8), (24, 4)])), None);
+    let mut unproven = trials(&[(8, 8), (24, 8)]);
+    unproven.get_trial_mut(0).mark_inactive();
+    assert_eq!(filled_stack(&stated, &unproven), None);
+    // A scratch slot between the parameters, active or not, and once ruled out.
+    let mut scratch = trials(&[(8, 8), (16, 8), (24, 8)]);
+    assert_eq!(filled_stack(&stated, &scratch), None);
+    scratch.get_trial_mut(1).mark_inactive();
+    assert_eq!(filled_stack(&stated, &scratch), None);
+    scratch.get_trial_mut(1).mark_no_use();
+    assert_eq!(filled_stack(&stated, &scratch), filled);
+    // The last parameter is in a register, or in neither.
+    assert_eq!(filled_stack(&stated[..1], &trials(&[(8, 8)])), None);
+    let join = Rc::new(AddrSpace::new(spacetype::IPTR_JOIN, "join", false, 8, 1, 6, 0, 0, 0));
+    assert_eq!(filled_stack(&[(slot(8), 8, ()), (Address::new(join, 0), 16, ())], &trials(&[(8, 8)])), None);
+}
