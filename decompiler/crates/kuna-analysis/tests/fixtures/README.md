@@ -4511,3 +4511,13 @@ ld.lld -shared --image-base=0 -z norelro -z max-page-size=4096 --strip-all --bui
 clang and LLD 23.1.7; 2,884 bytes, SHA-256
 `7c81e37a4f62f37f0dac4fa2279e26f8b24beaee70ac8458cfc193564c9aa85e`. `hidden` is at
 0x11e0. Used by `kuna-cli/tests/hexagon_packet_start.rs`.
+## leftover_second_return_i386.elf
+
+```
+clang --target=i386-linux-gnu -O2 -ffreestanding -fno-pic -fno-asynchronous-unwind-tables -c leftover_second_return.c -o l.o
+ld.lld --image-base=0x10000 -e use --strip-debug --build-id=none l.o -o leftover_second_return_i386.elf
+```
+
+clang and LLD 23.1.7; 704 bytes, SHA-256
+`ef12811d2022d897e696a14b50c08f7bb2d767a53c991b067c03f457b9dac59b`. Used by
+`kuna-cli/tests/leftover_second_return.rs`.
