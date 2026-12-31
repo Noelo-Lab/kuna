@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8975f88955f4894df08b45f08b4dfc8b55f831f62b75f431f28b75f831ff2b7df421fed1e601f20fafca01c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="factor"/>
+<bytechunk space="ram" offset="0x100080" readonly="true">554889e5897dfc8975f88b45fc0b45f88b4dfc334df829c86bc00383c0035dc3</bytechunk>
+<symbol space="ram" offset="0x100080" name="constant"/>
+<bytechunk space="ram" offset="0x100100" readonly="true">554889e5897dfc8975f88b45fc0b45f88b4dfc334df829c86bc00383c0025dc3</bytechunk>
+<symbol space="ram" offset="0x100100" name="nearly"/>
+<bytechunk space="ram" offset="0x100180" readonly="true">554889e5897dfc8975f88b45fc3345f88b4dfc234df801c82b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100180" name="formula"/>
+<bytechunk space="ram" offset="0x100200" readonly="true">554889e5897dfc8b45fcd1e08b4dfc83c9018b55fc83e20101d183e90221c82b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100200" name="negation"/>
+<bytechunk space="ram" offset="0x100280" readonly="true">554889e548897df8488975f0488b45f8488b4df04883f107488b55f04883e20748d1e24801d18b4488045dc3</bytechunk>
+<symbol space="ram" offset="0x100280" name="element"/>
+<bytechunk space="ram" offset="0x100300" readonly="true">554889e5897dfc8975f88955f48b45fc0faf45f88b4dfc0faf4df401c85dc3</bytechunk>
+<symbol space="ram" offset="0x100300" name="source"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int factor(unsigned int x, unsigned int y, unsigned int z, unsigned int w);</com>
+<com>parse line extern unsigned int constant(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int nearly(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int formula(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int negation(unsigned int x);</com>
+<com>parse line extern unsigned int element(unsigned int *p, unsigned long i);</com>
+<com>parse line extern unsigned int source(unsigned int x, unsigned int y, unsigned int z);</com>
+<com>option deobfuscate mba</com>
+<com>lo fu factor</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu constant</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nearly</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu formula</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu negation</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu element</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu source</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="a common factor is taken out of a sum" min="1" max="1">^  return w \+ x \* \(y - z\);</stringmatch>
+<stringmatch name="a constant joins the complement with its multiplier" min="1" max="1">^  return ~\(x &amp; y\) \* -3;</stringmatch>
+<stringmatch name="a constant that is not the multiplier stays" min="1" max="1">^  return \(x &amp; y\) \* 3 \+ 2;</stringmatch>
+<stringmatch name="a bitwise term has its shortest formula" min="1" max="1">^  return y &amp; ~x;</stringmatch>
+<stringmatch name="a complemented sum is a negation" min="1" max="1">^  return -x \| x &lt;&lt; 1;</stringmatch>
+<stringmatch name="an index keeps its constant" min="1" max="1">^  return p\[i \+ 8\];</stringmatch>
+<stringmatch name="a function without obfuscation keeps its products" min="1" max="1">^  return x \* y \+ x \* z;</stringmatch>
+</decompilertest>

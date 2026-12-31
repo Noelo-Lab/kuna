@@ -30,50 +30,52 @@ use std::sync::OnceLock;
 use kuna_base::address::calc_mask;
 use kuna_num::opcodes::OpCode::{self, *};
 
+use super::kuna_consume::{new_unread_out, widen_inputs};
 use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
 const MAX_NODES: usize = 64;
 const MAX_VARS: usize = 6;
-const SAME_DEPTH: u32 = 5;
+pub(crate) const SAME_DEPTH: u32 = 5;
 
-fn size(data: &Funcdata, vn: VarnodeId) -> i32 {
+pub(super) fn size(data: &Funcdata, vn: VarnodeId) -> i32 {
     data.vbank().get(vn).unwrap().get_size()
 }
 
-fn constant_value(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
+pub(super) fn constant_value(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
     let v = data.vbank().get(vn).unwrap();
     v.is_constant().then(|| v.get_offset())
 }
 
-fn def_of(data: &Funcdata, vn: VarnodeId) -> Option<(OpCode, Vec<VarnodeId>)> {
+pub(super) fn def_of(data: &Funcdata, vn: VarnodeId) -> Option<(OpCode, Vec<VarnodeId>)> {
     let op = data.vbank().get(vn)?.get_def()?;
     let o = data.obank().get(op)?;
     let inputs = (0..o.num_input()).map(|i| o.get_in(i)).collect::<Option<Vec<_>>>()?;
     Some((o.code(), inputs))
 }
 
-fn unmovable(data: &Funcdata, vn: VarnodeId) -> bool {
+pub(super) fn unmovable(data: &Funcdata, vn: VarnodeId) -> bool {
     let v = data.vbank().get(vn).unwrap();
     v.is_free() && !v.is_constant()
 }
 
-fn set_op(data: &mut Funcdata, op: OpId, code: OpCode, inputs: &[VarnodeId]) {
+pub(super) fn set_op(data: &mut Funcdata, op: OpId, code: OpCode, inputs: &[VarnodeId]) {
     data.op_set_all_input(op, inputs).expect("residue rule inputs");
     data.op_set_opcode(op, crate::typeop::seam_type_op_for(code));
+    widen_inputs(data, op);
 }
 
-fn insert(data: &mut Funcdata, before: OpId, code: OpCode, width: i32, inputs: &[VarnodeId]) -> VarnodeId {
+pub(super) fn insert(data: &mut Funcdata, before: OpId, code: OpCode, width: i32, inputs: &[VarnodeId]) -> VarnodeId {
     let address = data.obank().get(before).unwrap().get_addr().clone();
     let op = data.new_op(inputs.len() as i32, address);
     set_op(data, op, code, inputs);
-    let out = data.new_unique_out(width, op).expect("residue rule output");
+    let out = new_unread_out(data, width, op);
     data.op_insert_before(op, before);
     out
 }
 
-fn pure(code: OpCode) -> bool {
+pub(super) fn pure(code: OpCode) -> bool {
     matches!(
         code,
         CPUI_COPY
@@ -111,7 +113,7 @@ fn pure(code: OpCode) -> bool {
     )
 }
 
-fn commutative(code: OpCode) -> bool {
+pub(super) fn commutative(code: OpCode) -> bool {
     matches!(
         code,
         CPUI_INT_ADD
@@ -132,7 +134,7 @@ fn commutative(code: OpCode) -> bool {
 /// Do `a` and `b` hold the same value? Structural comparison through pure ops,
 /// `depth` levels deep; the interpreter recomputes one value from separate loads
 /// of the same VM cell, so equal operands are rarely the same varnode.
-fn same_value(data: &Funcdata, a: VarnodeId, b: VarnodeId, depth: u32) -> bool {
+pub(crate) fn same_value(data: &Funcdata, a: VarnodeId, b: VarnodeId, depth: u32) -> bool {
     if a == b {
         return true;
     }
@@ -161,7 +163,7 @@ fn same_value(data: &Funcdata, a: VarnodeId, b: VarnodeId, depth: u32) -> bool {
         && same_value(data, ia[1], ib[0], depth - 1)
 }
 
-fn devirtualized_only(data: &Funcdata) -> bool {
+pub(crate) fn devirtualized_only(data: &Funcdata) -> bool {
     data.kuna_body().policy.residue_rules
 }
 
@@ -251,7 +253,7 @@ fn formulas(n: usize) -> &'static [Form] {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum Expr {
+pub(super) enum Expr {
     Leaf(usize),
     Const(u64),
     Not(Box<Expr>),
@@ -259,7 +261,7 @@ enum Expr {
 }
 
 impl Expr {
-    fn from_form(n: usize, tt: u16, vars: &[usize]) -> Expr {
+    pub(super) fn from_form(n: usize, tt: u16, vars: &[usize]) -> Expr {
         match formulas(n)[tt as usize] {
             Form::Zero => Expr::Const(0),
             Form::Ones => Expr::Const(u64::MAX),
@@ -286,7 +288,7 @@ impl Expr {
 
     /// Cost in half-operator units, constant subexpressions folding for free;
     /// `leaf` is what reading each leaf costs (a truncation, or nothing).
-    fn cost(&self, leaf: &[u32]) -> u32 {
+    pub(super) fn cost(&self, leaf: &[u32]) -> u32 {
         if self.is_const() {
             return 0;
         }
@@ -990,4 +992,4 @@ impl Rule for RuleResidueCarry {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

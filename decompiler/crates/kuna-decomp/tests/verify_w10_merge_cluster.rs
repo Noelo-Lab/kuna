@@ -20,7 +20,7 @@
 //!   A2 — SELECTIVITY / no over-fire on a constant-join: `boolless`'s `acc`
 //!        register joins a CONSTANT (`#1`), not a persist global, so the gate must
 //!        NOT fire; the function stays byte-identical to the C++ oracle
-//!        (`v1 = dat_52; ... return v1;`).
+//!        (`v1 = dat_INTMEM_52; ... return v1;`).
 //!   A3 — the cited byte-identical clusters (`readstruct`, `condconst_conn`) — a
 //!        pointer-deref return and a stack-local return — must be byte-identical
 //!        to the C++ oracle B5 (the gate must not perturb non-persist-join
@@ -196,7 +196,7 @@ fn w10_mc_a1_partial_restore_persist_fold_matches_cpp_return() {
 /// A2 — SELECTIVITY: the gate must NOT fire on a constant-joining return register.
 ///
 /// `boolless`'s `acc` return register is written by a MULTIEQUAL phi that joins the
-/// global `dat_52` AND a CONSTANT `1` (`v1 = 1;`).  A constant is NOT `persist`, so
+/// global `dat_INTMEM_52` AND a CONSTANT `1` (`v1 = 1;`).  A constant is NOT `persist`, so
 /// `all_marker_inputs_persist` is FALSE and the register stays tied — exactly the
 /// C++ ScopeLocal behavior (the register IS a whole-function local here).  The body
 /// must therefore stay BYTE-IDENTICAL to the C++ oracle B5.  This is the primary
@@ -213,11 +213,12 @@ fn w10_mc_a2_boolless_constant_join_stays_tied_byte_identical() {
     eprintln!("=== RUST boolless ===\n{body}");
 
     // The C++ oracle B5 for boolless (KUNA_DUMP, cpp engine).  The `acc` register
-    // stays an explicit whole-function local `v1` (NOT folded into `dat_52`).
-    // (Header gap adjusted for the kuna DIV-34 brace-placement default.)
+    // stays an explicit whole-function local `v1` (NOT folded into `dat_INTMEM_52`).
+    // (Header gap adjusted for the kuna DIV-34 brace-placement default, and the
+    // global named with its memory, as kuna does on a target that has several.)
     const CPP: &str = "uint1 boolless(void)\n\
-{\n  uint1 v1; // acc\n  \n  v1 = dat_52;\n  \
-if (dat_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}";
+{\n  uint1 v1; // acc\n  \n  v1 = dat_INTMEM_52;\n  \
+if (dat_INTMEM_52 <= 10) {\n    v1 = 1;\n  }\n  return v1;\n}";
     assert_eq!(
         normalize_sources(&body), normalize_sources(CPP),
         "boolless must stay byte-identical (constant-join register stays tied; gate \

@@ -76,5 +76,7 @@ pub mod kuna_symbolnamebound;
 // (kuna) `<eval_current_prototype>`: the compiler spec's model for evaluating the
 // current function's own unknown prototype (register-parameter recovery).
 pub mod kuna_evalcurrentproto;
+// (kuna) Memory identity of data on a target that has several memories.
+pub mod kuna_dataspace;
 
 pub(crate) mod kuna_wrappedstackmap;

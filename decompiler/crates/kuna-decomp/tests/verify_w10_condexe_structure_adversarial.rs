@@ -404,7 +404,7 @@ fn at_obs_ccmp_and_structuring_is_a_known_gap_not_this_diff() {
 
 // ===========================================================================
 // AT3 — NON-MERGEABLE condition stays SEPARATE (anti-mis-merge): boolless has a
-// single comparison `if (dat_52 <= 10)`.  It must NOT be structured into a
+// single comparison `if (dat_INTMEM_52 <= 10)`.  It must NOT be structured into a
 // BlockCondition and must NOT render a `&&`/`||`.  This is the negative control
 // the prompt requires: enabling emitBlockCondition must not pull an ordinary
 // single-condition `if` into the short-circuit path.
@@ -423,13 +423,13 @@ fn at3_single_condition_stays_plain_if_no_merge() {
     assert_eq!(
         count_condition_blocks(&fd),
         0,
-        "boolless's single `if (dat_52 <= 10)` must NOT be structured into a \
+        "boolless's single `if (dat_INTMEM_52 <= 10)` must NOT be structured into a \
          BlockCondition (no mergeable second clause)"
     );
 
     let rust = rust_render("boolless").expect("boolless render");
     eprintln!("=== RUST boolless ===\n{rust}");
-    assert!(rust.contains("if (dat_52 <= 10)"), "boolless must keep its plain `if`:\n{rust}");
+    assert!(rust.contains("if (dat_INTMEM_52 <= 10)"), "boolless must keep its plain `if`:\n{rust}");
     assert!(!rust.contains("&&"), "boolless must not gain a spurious `&&`:\n{rust}");
     assert!(!rust.contains("||"), "boolless must not gain a spurious `||`:\n{rust}");
 }

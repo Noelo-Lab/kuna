@@ -81,6 +81,9 @@ mod assert_import;
 #[path = "array_member_bits.rs"]
 mod array_member_bits;
 
+#[path = "mba_flag_cli.rs"]
+mod mba_flag_cli;
+
 #[path = "mapped_array_bits.rs"]
 mod mapped_array_bits;
 
@@ -1257,6 +1260,8 @@ mod post_call_resume;
 mod avr_ptr_machine_cast;
 #[path = "raw_regions.rs"]
 mod raw_regions;
+#[path = "harvard_data.rs"]
+mod harvard_data;
 
 #[path = "calleereadarg_forwarded.rs"]
 mod calleereadarg_forwarded;

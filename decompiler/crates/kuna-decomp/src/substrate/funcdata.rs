@@ -246,6 +246,13 @@ pub struct Funcdata {
     /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
     pub(crate) kuna_frame_bases_subtracted: bool,
     pub(crate) kuna_frame_rounding_assumed: std::cell::Cell<bool>,
+    pub(crate) kuna_mba_rewrote: bool,
+    pub(crate) kuna_mba_rewrites: u32,
+    pub(crate) kuna_mba_merged_copies: crate::kuna_fasthash::FxHashSet<OpId>,
+    pub(crate) kuna_mba_work: std::cell::Cell<u64>,
+    pub(crate) kuna_mba_effort: std::cell::Cell<u64>,
+    pub(crate) kuna_mba_round: std::cell::Cell<crate::kuna_mba::Round>,
+    pub(crate) kuna_folded_reads: crate::kuna_foldedreads::FoldedReads,
     /// (kuna) Whether the image says a call enters the function, read once
     /// (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_call_entered: std::cell::Cell<Option<bool>>,
@@ -481,6 +488,7 @@ pub struct Funcdata {
     /// dead-op removal took out and the Varnodes it read
     /// (`infra/action.rs (ActionPool::apply_wave)`).
     dead_wave_log: Option<(Vec<OpId>, Vec<VarnodeId>)>,
+    pub(crate) kuna_new_masks: crate::kuna_rulemasks::NewMasks,
     /// (kuna `deadcascade`) Does dead-op removal in the running pool pass take
     /// the dead chain behind the removed op out with it?
     dead_cascade_now: bool,
@@ -1104,6 +1112,13 @@ impl Funcdata {
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
             kuna_frame_rounding_assumed: std::cell::Cell::new(false),
+            kuna_mba_rewrote: false,
+            kuna_mba_rewrites: 0,
+            kuna_mba_merged_copies: Default::default(),
+            kuna_mba_work: std::cell::Cell::new(0),
+            kuna_mba_effort: std::cell::Cell::new(0),
+            kuna_mba_round: Default::default(),
+            kuna_folded_reads: Default::default(),
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
@@ -1174,6 +1189,7 @@ impl Funcdata {
             kuna_chainfold_granted: false,
             kuna_restart_now: false,
             dead_wave_log: None,
+            kuna_new_masks: Default::default(),
             dead_cascade_now: false,
             render_budget: None,
             flow_spent: std::time::Duration::ZERO,
@@ -4432,7 +4448,7 @@ impl Funcdata {
     pub fn kuna_view_casts(&self) -> impl Iterator<Item = &[Rc<crate::dtype::Datatype>; 2]> {
         self.kuna_headless.iter().flat_map(|h| h.view_casts.iter().map(|(_, _, types)| types))
     }
-    /// (kuna `calltargettype`) Forget every recorded call target type.
+    /// (kuna `calltargettype`) Forget every recorded call target type and field call.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
         self.kuna_field_calls.clear();
@@ -5630,6 +5646,14 @@ impl Funcdata {
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_rounding_assumed.set(false);
+        self.kuna_mba_rewrote = false;
+        self.kuna_mba_rewrites = 0;
+        self.kuna_mba_merged_copies.clear();
+        self.kuna_mba_work.set(0);
+        self.kuna_mba_effort.set(0);
+        self.kuna_mba_round = Default::default();
+        self.kuna_new_masks = Default::default();
+        self.kuna_folded_reads = Default::default();
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
