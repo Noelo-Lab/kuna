@@ -1,0 +1,33 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- 1000: { r1:0 = memb_fifo(r2+#1) }         { jumpr r31 }
+     1008: { r1:0 = memubh(r2+#0) }            { jumpr r31 }
+     1010: { r2 = memw(r1++I:circ(m0)) }       { r0 = r1 }  { jumpr r31 }
+     101c: { r0 = memw(r1++m0:brev) }          { jumpr r31 } -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+20c08290 00c09f52 00c0a290 00c09f52 02c28199 00c06170 00c09f52 00c0819f 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="push_byte"/>
+<symbol space="ram" offset="0x1008" name="unpack_bytes"/>
+<symbol space="ram" offset="0x1010" name="next_in_ring"/>
+<symbol space="ram" offset="0x101c" name="reversed"/>
+</binaryimage>
+<script>
+  <com>load function push_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function unpack_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function next_in_ring</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reversed</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXMEMORY #1: a pushed byte keeps the seven others" min="1" max="1">a1 &gt;&gt; 8 \| .*CONCAT44\(a1,a0\) &gt;&gt; 8</stringmatch>
+<stringmatch name="HEXMEMORY #2: the last byte goes to bits 48 to 55" min="1" max="1">0xff000000\) \* 0x1000000 </stringmatch>
+<stringmatch name="HEXMEMORY #3: a ring step is signed, scaled and has the ring start" min="1" max="1">circularAdd\(a1,.*0xffffff80.*&lt;&lt; 2,v1,v2\)</stringmatch>
+<stringmatch name="HEXMEMORY #4: sixteen address bits are reversed" min="0" max="0">bitReverse\(.*0xffff\)</stringmatch>
+</decompilertest>

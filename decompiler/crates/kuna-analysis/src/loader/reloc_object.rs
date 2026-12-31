@@ -36,7 +36,8 @@
 //!    8/16/32/64-bit widths in the object's byte order. [`super::reloc_apply`]
 //!    additionally decodes ARM branch/data fields, AArch64 branch/page/low-12
 //!    fields, PowerPC branch, 16-bit half and TOC fields, and 32-bit SPARC
-//!    call, `sethi`/`or` split-immediate, and `DISP32` fields without
+//!    call, `sethi`/`or` split-immediate, and `DISP32` fields, and Hexagon
+//!    branch, `immext` and GOT fields against a synthetic GOT, without
 //!    overwriting opcode bits. MIPS fields, with o32's paired `HI16`/`LO16`
 //!    addends and the `$gp`-relative and GOT forms against a synthetic `_gp`
 //!    and GOT laid out between the other sections and the small data, are
@@ -448,6 +449,14 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         gp = Some(g);
     }
     let got_base = gp.as_ref().map(|g| g.base());
+    // Every Hexagon is little-endian; a table is made for nothing else.
+    let mut hexagon_got = (architecture == Architecture::Hexagon && little_endian)
+        .then(|| hexagon_got_slots(file, &vma_of))
+        .flatten()
+        .map(|slots| SymbolGot::new(align_up(cursor, 16), slots));
+    if let Some(got) = &hexagon_got {
+        cursor = got.base.wrapping_add(got.size());
+    }
     let input_gp = if mips { kuna_mipsreloc::input_gp(file) } else { Ok(0) };
     let weak = |target: RelocationTarget| match target {
         RelocationTarget::Symbol(idx) => file.symbol_by_index(idx).is_ok_and(|s| s.is_undefined() && s.is_weak()),
@@ -486,7 +495,8 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
         .find(|section| section.name().ok() == Some(".toc"))
         .and_then(|section| vma_of.get(&section.index()).copied())
         .or_else(|| (architecture == Architecture::PowerPc64).then(|| align_up(cursor, 256)))
-        .map(|base| base.wrapping_add(0x8000));
+        .map(|base| base.wrapping_add(0x8000))
+        .or_else(|| hexagon_got.as_ref().map(|got| got.base));
     let opd = (architecture == Architecture::PowerPc64)
         .then(|| file.section_by_name(".opd"))
         .flatten()
@@ -607,6 +617,15 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 continue;
             }
             let spec = spec.refine_call_from_field(&laid[li].data[off..end], little_endian);
+            // The assembler sometimes puts both halves of a constant on the wrong words.
+            let behind_immext = || {
+                let front = off.checked_sub(4).and_then(|at| laid[li].data.get(at..off));
+                front.and_then(|w| w.try_into().ok()).is_some_and(|w| reloc_apply::is_immext(u32::from_le_bytes(w)))
+            };
+            if spec.hexagon().is_some_and(|h| h.follows_immext()) && !behind_immext() {
+                diagnostics.record(architecture, r_type, RelocationFailure::InvalidEncoding, sec_vma, offset);
+                continue;
+            }
             let special = match reloc.target() {
                 // `.TOC.`, which ELFv2 code reaches `r2` through, is the linker's.
                 RelocationTarget::Symbol(idx) if architecture == Architecture::PowerPc64 => toc
@@ -615,6 +634,9 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                             .is_ok_and(|sym| sym.is_undefined() && sym.name() == Ok(".TOC."))
                     })
                     .map(Some),
+                RelocationTarget::Symbol(idx) if hexagon_got.is_some() && names_got(file, idx) => {
+                    hexagon_got.as_ref().map(|got| Some(got.base))
+                }
                 _ => None,
             };
             // A call to a static function names `.opd` plus the descriptor's
@@ -689,12 +711,16 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 continue;
             };
             let place = sec_vma.wrapping_add(offset);
+            let address = match hexagon_got.as_mut().filter(|_| spec.hexagon().is_some_and(|h| h.needs_slot())) {
+                Some(got) => got.slot(target.address),
+                None => target.address,
+            };
             if let Err(reason) = reloc_apply::apply(
                 spec,
                 &reloc,
                 &mut laid[li].data[off..end],
                 little_endian,
-                target.address,
+                address,
                 place,
                 target.thumb,
                 toc,
@@ -841,12 +867,18 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
                 sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_WRITE),
             })));
     }
-    let got_range = match (&gp, got_base) {
-        (Some(g), Some(base)) if g.size() != 0 => {
-            segments.push((base, g.bytes()));
+    let got = match (&gp, got_base, &hexagon_got) {
+        (Some(g), Some(base), _) if g.size() != 0 => Some((base, g.bytes())),
+        (_, _, Some(got)) => Some((got.base, got.bytes())),
+        _ => None,
+    };
+    let got_range = match got {
+        Some((base, bytes)) => {
+            let size = bytes.len() as u64;
+            segments.push((base, bytes));
             sections.push((
                 base,
-                g.size(),
+                size,
                 fmt.section_bits(
                     ".got",
                     SectionKind::Data,
@@ -855,9 +887,9 @@ pub fn layout_relocatable(file: &object::File, fmt: &dyn ObjectFormat) -> RelocL
             ));
             segments.sort_by_key(|s| s.0);
             sections.sort_by_key(|s| s.0);
-            Some((base, base + g.size()))
+            Some((base, base + size))
         }
-        _ => None,
+        None => None,
     };
     let extern_range = extern_order
         .iter()
@@ -1033,6 +1065,67 @@ fn relocation_name(architecture: Architecture, r_type: u32) -> &'static str {
         (Architecture::Bpf, object::elf::R_BPF_64_32) => "R_BPF_64_32",
         _ => "ELF relocation",
     }
+}
+
+/// The global offset table a linker would make for a Hexagon object: one word for
+/// each address that code loads through it.
+struct SymbolGot {
+    base: u64,
+    /// How many words it has room for.
+    slots: usize,
+    /// What the words hold, in the order code first refers to them.
+    targets: Vec<u64>,
+    index: HashMap<u64, usize>,
+}
+
+impl SymbolGot {
+    fn new(base: u64, slots: usize) -> Self {
+        Self { base, slots, targets: Vec::new(), index: HashMap::new() }
+    }
+
+    fn size(&self) -> u64 {
+        self.slots.max(1) as u64 * 4
+    }
+
+    /// The address of the word that holds `target`.
+    fn slot(&mut self, target: u64) -> u64 {
+        let at = *self.index.entry(target).or_insert_with(|| {
+            self.targets.push(target);
+            self.targets.len() - 1
+        });
+        self.base + 4 * at as u64
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = self.targets.iter().flat_map(|t| (*t as u32).to_le_bytes()).collect();
+        out.resize(self.size() as usize, 0);
+        out
+    }
+}
+
+/// How many words the global offset table of a Hexagon object needs at most, or
+/// `None` if nothing refers to the table.
+fn hexagon_got_slots<'d, O: Object<'d>>(file: &O, vma_of: &HashMap<SectionIndex, u64>) -> Option<usize> {
+    let mut used = false;
+    let mut slots = 0;
+    for section in file.sections().filter(|s| vma_of.contains_key(&s.index())) {
+        for (_, reloc) in section.relocations() {
+            let kind = match reloc.flags() {
+                RelocationFlags::Elf { r_type } => reloc_apply::HexagonRelocation::from_type(r_type),
+                _ => None,
+            };
+            slots += usize::from(kind.is_some_and(|k| k.needs_slot()));
+            used |= kind.is_some_and(|k| k.uses_got())
+                || matches!(reloc.target(), RelocationTarget::Symbol(idx) if names_got(file, idx));
+        }
+    }
+    used.then_some(slots)
+}
+
+/// Is this undefined symbol the start of the global offset table, which only a
+/// linker defines?
+fn names_got<'d, O: Object<'d>>(file: &O, idx: SymbolIndex) -> bool {
+    file.symbol_by_index(idx).is_ok_and(|s| s.is_undefined() && s.name() == Ok("_GLOBAL_OFFSET_TABLE_"))
 }
 
 /// Round `value` up to a multiple of `align` (a power of two ≥ 1).
@@ -1638,6 +1731,42 @@ mod tests {
             .iter()
             .any(|(_, name)| name == b"external_status"));
         assert_eq!(le32(&code[12..16]) & 0x003f_fc00, 0x0000_8000);
+    }
+
+    #[test]
+    fn hexagon_got_words_follow_the_order_of_use() {
+        let mut object = write::Object::new(BinaryFormat::Elf, Architecture::Hexagon, Endianness::Little);
+        let text = object.section_id(write::StandardSection::Text);
+        // { immext; r1 = memw(r2+##) } three times, and a nop with the halves of a constant.
+        let load = [0x0000_4000u32, 0x9182_c001];
+        let words: Vec<u8> = [load, load, load, [0x7f00_4000, 0x9182_c001]].concat().iter().flat_map(|w| w.to_le_bytes()).collect();
+        object.append_section_data(text, &words, 16);
+        let undefined = |object: &mut write::Object, name: &[u8]| {
+            add_symbol(object, name, write::SymbolSection::Undefined, 0, SymbolKind::Unknown)
+        };
+        let (second, first) = (undefined(&mut object, b"second"), undefined(&mut object, b"first"));
+        for (at, symbol) in [(0, first), (8, second), (16, first), (24, second)] {
+            add_elf_relocation(&mut object, text, at, symbol, 69);
+            add_elf_relocation(&mut object, text, at + 4, symbol, 71);
+        }
+        let bytes = object.write().expect("write a Hexagon object");
+        let file = object::File::parse(&*bytes).expect("parse a Hexagon object");
+        let layout = layout_relocatable(&file, &ElfFormat);
+        let (got, end) = layout.got_range.expect("a global offset table");
+        let segment = |at: u64| &layout.segments.iter().find(|(vma, _)| *vma == at).unwrap().1;
+        let code: Vec<u32> = segment(RELOC_BASE).chunks(4).map(le32).collect();
+        // `first` has the first word, `second` the next one, and a second use shares its word.
+        assert_eq!(code[1], 0x9182_c001);
+        assert_eq!(code[3], 0x9182_c081);
+        assert_eq!(code[5], code[1]);
+        assert_eq!(code[6..], [0x7f00_4000, 0x9182_c001], "misplaced halves change nothing");
+        let held: Vec<u64> = segment(got).chunks(4).map(|w| u64::from(le32(w))).collect();
+        assert_eq!(end - got, 4 * held.len() as u64);
+        let address = |name: &str| layout.symbol_info.iter().find(|s| s.name == name).map(|s| s.vma);
+        assert_ne!(held[0], held[1]);
+        for (word, name) in [(held[0], "first"), (held[1], "second")] {
+            assert!(address(name).is_none_or(|vma| vma == word), "{name}");
+        }
     }
 
     #[test]
