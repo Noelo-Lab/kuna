@@ -201,9 +201,32 @@ pub struct InsnTrace {
     /// The op indices executed, in order (internal loops unrolled).  Empty
     /// when the instruction forked.
     pub path: Vec<usize>,
+    pub(super) step_values_follow: bool,
     /// The instruction was a `rep movs` the exploration modelled as a copy
     /// (`Explorer::rep_copy`) instead of running it.
     pub elided: bool,
+}
+
+impl InsnTrace {
+    pub(super) fn value_at(&self, step: usize, op_index: usize) -> Option<ExprId> {
+        let at = if self.step_values_follow { self.op_out.len() - self.path.len() + step } else { op_index };
+        self.op_out.get(at).copied().flatten()
+    }
+
+    pub(super) fn loaded_value(&self, load: &AccessRecord) -> Option<ExprId> {
+        if self.step_values_follow {
+            return None;
+        }
+        self.op_out.get(load.op_index).copied().flatten()
+    }
+
+    fn keep_step_values(&mut self, op_count: usize) {
+        let kept = self.op_out.len() - op_count;
+        for &op_index in &self.path[kept..] {
+            self.op_out.push(self.op_out[op_index]);
+        }
+        self.step_values_follow = true;
+    }
 }
 
 const MAX_SPLIT_CASES: usize = 4;
@@ -780,19 +803,22 @@ impl<'a> Emulator<'a> {
         trace.sp_before = vec![None; insn.ops.len()];
         trace.forked = false;
         trace.path.clear();
+        trace.step_values_follow = false;
         self.insn_copy_reads = 0;
         self.notes.clear();
         self.noreturn_target = None;
-        let mut visited = vec![false; insn.ops.len() + 1];
-        let r = self.run_from(state, arena, insn, 0, trace, &mut visited, 0);
+        let r = self.run_from(state, arena, insn, 0, trace, 0);
         trace.notes = std::mem::take(&mut self.notes);
         if trace.forked {
             trace.path.clear();
+            trace.op_out.truncate(insn.ops.len());
+            trace.step_values_follow = false;
+        } else if trace.step_values_follow {
+            trace.keep_step_values(insn.ops.len());
         }
         r
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_from(
         &mut self,
         state: &mut State,
@@ -800,15 +826,16 @@ impl<'a> Emulator<'a> {
         insn: &LiftedInsn,
         mut pc: usize,
         trace: &mut InsnTrace,
-        visited: &mut Vec<bool>,
         depth: u32,
     ) -> Exit {
         let next = insn.addr.wrapping_add(insn.len as u64);
         let mut steps = 0usize;
         while pc < insn.ops.len() {
             steps += 1;
-            if steps > 4 * insn.ops.len() + 16 {
-                return Exit::Halt(format!("p-code loop inside instruction at {:#x}", insn.addr));
+            if steps > oploop::max_steps(insn) {
+                if let Some(around) = OpLoop::around(insn, pc) {
+                    return self.leave_loop(state, arena, insn, &around, trace, depth);
+                }
             }
             let op = &insn.ops[pc];
             trace.path.push(pc);
@@ -818,12 +845,12 @@ impl<'a> Emulator<'a> {
             }
             match op.opc {
                 CPUI_BRANCH => {
-                    let t = &op.ins[0];
-                    if self.vn_space(t) == Space::Const {
-                        pc = (pc as i64 + t.offset as i64) as usize;
+                    if oploop::is_relative(op) {
+                        let Some(target) = follow_branch(insn, pc, trace) else { return misplaced_branch(insn) };
+                        pc = target;
                         continue;
                     }
-                    return Exit::Jump(arena.cst(self.target.ptr_size(), t.offset as u128));
+                    return Exit::Jump(arena.cst(self.target.ptr_size(), op.ins[0].offset as u128));
                 }
                 CPUI_CBRANCH => {
                     let t = op.ins[0].clone();
@@ -832,11 +859,12 @@ impl<'a> Emulator<'a> {
                     let c = arena.decide_atoms(c);
                     // A CBRANCH has no output: its slot records the decision.
                     trace.op_out[pc] = Some(c);
-                    let relative = self.vn_space(&t) == Space::Const;
+                    let relative = oploop::is_relative(op);
                     if let Some(v) = arena.is_const(c) {
                         if v & 1 == 1 {
                             if relative {
-                                pc = (pc as i64 + t.offset as i64) as usize;
+                                let Some(target) = follow_branch(insn, pc, trace) else { return misplaced_branch(insn) };
+                                pc = target;
                                 continue;
                             }
                             return Exit::Jump(arena.cst(self.target.ptr_size(), t.offset as u128));
@@ -848,7 +876,7 @@ impl<'a> Emulator<'a> {
                         let taken = Box::new(state.clone());
                         let target = arena.cst(self.target.ptr_size(), t.offset as u128);
                         // Ops after an external conditional branch run on the fall-through side.
-                        let rest = self.run_from(state, arena, insn, pc + 1, trace, visited, depth);
+                        let rest = self.run_from(state, arena, insn, pc + 1, trace, depth);
                         return match rest {
                             Exit::Fallthrough(_) => Exit::CondJump { arms: vec![(c, target, taken)], fallthrough: next },
                             Exit::CondJump { mut arms, fallthrough } => {
@@ -871,16 +899,19 @@ impl<'a> Emulator<'a> {
                             other => other,
                         };
                     }
+                    if let Some(around) = OpLoop::around(insn, pc) {
+                        return self.leave_loop(state, arena, insn, &around, trace, depth);
+                    }
                     if depth >= MAX_FORK_DEPTH {
                         return Exit::Halt(format!("deep p-code fork inside instruction at {:#x}", insn.addr));
                     }
+                    let Some(target) = oploop::relative_target(insn, pc) else { return misplaced_branch(insn) };
                     trace.forked = true;
                     let mut taken_state = state.clone();
                     let saved_prov = self.prov.clone();
-                    let tpc = (pc as i64 + t.offset as i64) as usize;
-                    let r_taken = self.run_from(&mut taken_state, arena, insn, tpc, trace, visited, depth + 1);
+                    let r_taken = self.run_from(&mut taken_state, arena, insn, target, trace, depth + 1);
                     self.prov = saved_prov;
-                    let r_fall = self.run_from(state, arena, insn, pc + 1, trace, visited, depth + 1);
+                    let r_fall = self.run_from(state, arena, insn, pc + 1, trace, depth + 1);
                     return self.join_exits(state, taken_state, arena, c, r_taken, r_fall, next);
                 }
                 CPUI_BRANCHIND => {
@@ -918,35 +949,7 @@ impl<'a> Emulator<'a> {
                         }
                     }
                 }
-                CPUI_LOAD => {
-                    let space = self
-                        .target
-                        .space_by_index(op.ins[0].offset as i32)
-                        .map(|s| classify_space(&s))
-                        .unwrap_or(Space::Other);
-                    let addr = self.read_vn(state, arena, &op.ins[1]);
-                    let out = op.out.clone().expect("LOAD without output");
-                    let size = out.size.min(MAX_SIZE as u32) as u8;
-                    trace.accesses.push(AccessRecord {
-                        op_index: pc,
-                        addr_expr: addr,
-                        via: self.address_provenance(&op.ins[1]),
-                        addr: arena.is_const(addr).map(|c| c as u64),
-                        size,
-                        is_store: false,
-                        trusted: false,
-                        lost: false,
-                    });
-                    self.last_trusted = false;
-                    let v = if out.size > MAX_SIZE as u32 { self.unknown(arena, size, "wide load") } else { self.load(state, arena, space, addr, size) };
-                    if self.last_trusted {
-                        if let Some(a) = trace.accesses.last_mut() {
-                            a.trusted = true;
-                        }
-                    }
-                    trace.op_out[pc] = Some(v);
-                    self.write_vn(state, arena, &out, v);
-                }
+                CPUI_LOAD => self.exec_load(state, arena, insn, pc, trace),
                 CPUI_STORE => {
                     let space = self
                         .target
@@ -1009,6 +1012,73 @@ impl<'a> Emulator<'a> {
         Exit::Fallthrough(next)
     }
 
+    fn exec_load(&mut self, state: &mut State, arena: &mut ExprArena, insn: &LiftedInsn, pc: usize, trace: &mut InsnTrace) {
+        let op = &insn.ops[pc];
+        let space = self
+            .target
+            .space_by_index(op.ins[0].offset as i32)
+            .map(|s| classify_space(&s))
+            .unwrap_or(Space::Other);
+        let addr = self.read_vn(state, arena, &op.ins[1]);
+        let out = op.out.as_ref().expect("LOAD without output");
+        let size = out.size.min(MAX_SIZE as u32) as u8;
+        trace.accesses.push(AccessRecord {
+            op_index: pc,
+            addr_expr: addr,
+            via: self.address_provenance(&op.ins[1]),
+            addr: arena.is_const(addr).map(|c| c as u64),
+            size,
+            is_store: false,
+            trusted: false,
+            lost: false,
+        });
+        self.last_trusted = false;
+        let v = if out.size > MAX_SIZE as u32 { self.unknown(arena, size, "wide load") } else { self.load(state, arena, space, addr, size) };
+        if self.last_trusted {
+            if let Some(a) = trace.accesses.last_mut() {
+                a.trusted = true;
+            }
+        }
+        trace.op_out[pc] = Some(v);
+        self.write_vn(state, arena, out, v);
+    }
+
+    fn forget_output(&mut self, state: &mut State, arena: &mut ExprArena, op: &RawOp) {
+        let Some(out) = &op.out else { return };
+        let left = self.unknown(arena, out.size.min(MAX_SIZE as u32) as u8, "value a p-code loop leaves");
+        self.write_vn(state, arena, out, left);
+        if self.vn_space(out) == Space::Unique {
+            self.prov.remove(&out.offset);
+        }
+    }
+
+    fn leave_loop(&mut self, state: &mut State, arena: &mut ExprArena, insn: &LiftedInsn, around: &OpLoop, trace: &mut InsnTrace, depth: u32) -> Exit {
+        let mut exits = around.exits.iter().copied();
+        let Some(first) = exits.next().filter(|_| depth < MAX_FORK_DEPTH && around.only_computes(insn)) else {
+            return Exit::Halt(format!("p-code loop inside instruction at {:#x}", insn.addr));
+        };
+        trace.forked = true;
+        for &at in &around.body {
+            self.forget_output(state, arena, &insn.ops[at]);
+        }
+        for &at in around.body.iter().filter(|&&at| insn.ops[at].opc == CPUI_LOAD) {
+            self.exec_load(state, arena, insn, at, trace);
+            self.forget_output(state, arena, &insn.ops[at]);
+        }
+        let others: Vec<(usize, State)> = exits.map(|exit| (exit, state.clone())).collect();
+        let prov = self.prov.clone();
+        let next = insn.addr.wrapping_add(insn.len as u64);
+        let mut left = self.run_from(state, arena, insn, first, trace, depth + 1);
+        for (exit, mut other) in others {
+            self.prov.clone_from(&prov);
+            let left_there = self.run_from(&mut other, arena, insn, exit, trace, depth + 1);
+            let way = self.unknown(arena, 1, "exit a p-code loop takes");
+            let way = self.as_bool(arena, way);
+            left = self.join_exits(state, other, arena, way, left_there, left, next);
+        }
+        left
+    }
+
     /// Combine the two sides of a symbolic intra-instruction fork.
     #[allow(clippy::too_many_arguments)]
     fn join_exits(
@@ -1043,6 +1113,18 @@ impl<'a> Emulator<'a> {
             (a, b) => Exit::Halt(format!("unsupported intra-instruction fork: {a:?} / {b:?}")),
         }
     }
+}
+
+fn follow_branch(insn: &LiftedInsn, pc: usize, trace: &mut InsnTrace) -> Option<usize> {
+    let target = oploop::relative_target(insn, pc)?;
+    if target <= pc {
+        trace.keep_step_values(insn.ops.len());
+    }
+    Some(target)
+}
+
+fn misplaced_branch(insn: &LiftedInsn) -> Exit {
+    Exit::Halt(format!("p-code branch out of the instruction's ops at {:#x}", insn.addr))
 }
 
 /// The conjunction of the literals of a case-split assignment.
@@ -1170,3 +1252,6 @@ pub fn merge_ite(state: &mut State, taken: &mut State, arena: &mut ExprArena, im
         state.copies.retain(|c| taken.copies.contains(c));
     }
 }
+
+mod oploop;
+use oploop::OpLoop;

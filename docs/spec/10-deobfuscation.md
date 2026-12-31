@@ -884,7 +884,19 @@ with these edits:
   that a dispatch's `ret` becomes a computed jump, since it is not the function
   returning; an unexplored node is a dead end.
   Within a node where nothing forked, the executed path is emitted (loops
-  unrolled) and the decided internal branches are dropped.
+  unrolled) and the decided internal branches are dropped. An instruction that
+  forked keeps its ops and relative branches, and a write one of those
+  branches may skip (the move of a `cmov`) does not end the life of the value
+  before it (`kuna_devirtemit.rs (skippable)`).
+- Loops inside one instruction. SLEIGH writes `bsf`, `bsr`, `tzcnt`, `pdep`,
+  `pext` and a nesting `enter` as loops over their own ops. The branch back is
+  an op distance in a sized constant and is sign-extended at that size
+  (`kuna_symemu/oploop.rs (relative_target)`). A loop whose conditions the
+  emulation decides runs pass by pass, up to 128 passes. Otherwise every
+  register and temporary the loop writes becomes a fresh unknown and emulation
+  goes on where the loop leaves to (`Emulator::leave_loop`), while the emitted
+  instruction keeps the whole loop. A loop that stores or runs a user-defined
+  op ends the path.
 - Folding. A data op whose result the emulation fixed to a constant becomes a
   COPY of that constant, which removes the bytecode fetches, key arithmetic and
   handler addresses. The exception is a load from writable memory, which stays
