@@ -2565,9 +2565,9 @@ impl ConsoleProgram {
         if size > i32::MAX as usize {
             return None;
         }
-        // A raw image is mapped in the code space alone, but its loader answers
-        // the same offset in any space.
-        if self.raw_address_units.is_some() {
+        // Only the flat raw loader answers the same offset in any space.
+        // A memory map checks the exact space handle on every read.
+        if self.raw_address_units.is_some() && self.memory_map.is_none() {
             let code_space = self.arch().manage().get_default_code_space()?;
             if !address.get_space().is_some_and(|space| Rc::ptr_eq(space, code_space)) {
                 return None;
@@ -4824,15 +4824,8 @@ fn minted_function_names(addr: &Address) -> [String; 3] {
     ]
 }
 
-/// The FID label gate: is `name` an engine-generated placeholder a FID match may
-/// overwrite (never a real `.symtab`/DWARF/imported name)?
-///
-/// kuna names an un-symboled function `sub_<addr>` (`kuna_function_name`, the
-/// default angr-style) or `func_<addr>` (`Architecture::name_function`, the upstream
-/// style); a Ghidra-imported binary uses `FUN_<addr>`. Those are the only names FID
-/// renames. The kuna analog of Ghidra's `!alwaysApplyFidLabels &&
-/// hasUserOrImportedSymbols` gate — on a stripped binary every function is a
-/// placeholder ⇒ FID fires; a function with a real name is left alone.
+/// Does the spelling resemble an engine placeholder? Signature renames
+/// separately protect supplied names, even those with these prefixes.
 fn is_generic_placeholder_name(name: &str) -> bool {
     name.starts_with("sub_")
         || name.starts_with("func_")
@@ -4853,13 +4846,13 @@ fn is_generic_placeholder_name(name: &str) -> bool {
 /// A recovered virtual method named by its VTABLE SLOT INDEX is the same kind of
 /// name and is treated the same way ([`is_vtable_slot_name`]).
 fn is_structural_entry_name(name: &str) -> bool {
-    name == "_DT_INIT"
-        || name == "_DT_FINI"
-        || name
-            .strip_prefix("_INIT_")
-            .or_else(|| name.strip_prefix("_FINI_"))
-            .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
-        || is_vtable_slot_name(name)
+    name == "_DT_INIT" || name == "_DT_FINI" || is_array_slot_name(name) || is_vtable_slot_name(name)
+}
+
+fn is_array_slot_name(name: &str) -> bool {
+    name.strip_prefix("_INIT_")
+        .or_else(|| name.strip_prefix("_FINI_"))
+        .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Does the function-symbol fact `name` replace `existing`, the basename the same
@@ -5815,12 +5808,38 @@ pub(crate) fn bootstrap_memory_map(
     }
 
     let manager = raw.sleigh().base().unwrap().manage();
+    let mut volatile = kuna_base::address::RangeList::new();
+    for (name, regions) in &map.data_regions {
+        let space = manager
+            .get_space_by_name(name)
+            .filter(|sp| {
+                sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR
+                    && sp.get_delay() != 0
+                    && !sp.is_other_space()
+                    && !sp.is_overlay()
+                    && !Rc::ptr_eq(sp, &code_space)
+            })
+            .ok_or_else(|| KunaError::lowlevel(format!("memory map: not a separate memory space: {name}")))?;
+        if regions.iter().any(|region| region.execute) {
+            return Err(KunaError::lowlevel(format!("memory map: executable region in data space {name}")));
+        }
+        let error = |e: String| KunaError::lowlevel(format!("memory map ({name}): {e}"));
+        let data = crate::kuna_memorymap::map_regions(
+            regions,
+            u64::from(space.get_word_size()),
+            space.get_highest(),
+        ).map_err(error)?;
+        for (start, size) in data.volatile {
+            volatile.insert_range(Rc::clone(space), start, start + (size - 1));
+        }
+        let bytes = MappedBytes::new(data.regions).map_err(error)?;
+        image.add_space(Rc::clone(space), Arc::new(bytes)).map_err(error)?;
+    }
     let readonly_ranges = loader_readonly_ranges(&image, manager);
     let litpool_const = kuna_decomp::kuna_litpoolconst::code_const_ranges(
         &image.section_snapshot(),
         &image.get_segments(),
     );
-    let mut volatile = kuna_base::address::RangeList::new();
     for &(start, size) in &plan.volatile {
         volatile.insert_range(Rc::clone(&code_space), start, start + (size - 1));
     }
@@ -7682,13 +7701,9 @@ fn commit_analysis_output(
     //     engine placeholder name of a function that DOES exist. Resolution is by
     //     ADDRESS (`find_function_across_scopes`, the no-return arm's resolver).
     //
-    //     The LABEL GATE (`is_generic_placeholder_name`) is kuna's analog of
-    //     Ghidra's `!alwaysApplyFidLabels && hasUserOrImportedSymbols` gate: FID
-    //     only ever overwrites the engine's OWN `sub_<addr>`/`func_<addr>`/`FUN_*`
-    //     placeholder, NEVER a real `.symtab`/DWARF/imported name. On a stripped
-    //     binary every function is a placeholder ⇒ FID fires; on a named binary it
-    //     defers (the real name wins). A fact with no function at `addr`, or whose
-    //     function already carries a real name, is the faithful no-op.
+    //     A signature can also name a function discovered through an ELF init
+    //     or fini array. Registering the new name leaves the composed slot name
+    //     available as an alias. A supplied name can have the same spelling.
     //
     //     Metadata names (PDB, ObjC, Swift) go first, so a code-signature guess
     //     (FID, FLIRT) never replaces one. Signature names at one address apply
@@ -7719,7 +7734,12 @@ fn commit_analysis_output(
         let addr = Address::new(Rc::clone(code_space), m.addr);
         let sid = prog.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
         if let Some(sid) = sid {
-            if !is_generic_placeholder_name(prog.arch().symboltab.symbol(sid).get_name()) {
+            let current = prog.arch().symboltab.symbol(sid).get_name();
+            let array_slot = m.by_signature && is_array_slot_name(current)
+                && prog.symbols.lookup_at(current, &addr)
+                    .and_then(|s| s.origin.as_ref())
+                    .is_some_and(|origin| origin.source == NameSource::Composed);
+            if !is_generic_placeholder_name(current) && !array_slot {
                 continue;
             }
             if m.by_signature {

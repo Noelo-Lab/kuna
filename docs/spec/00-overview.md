@@ -1271,6 +1271,16 @@ or writing an expression such as `fld + 0`, compiles
 (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (build_constructor_pattern)`,
 `decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (gen_min_pattern)`).
 
+A context assignment runs while the instruction is still being parsed, before
+its length is known, so it cannot use `inst_next` or `inst_next2`. The compiler
+follows the definitions of the operands an assignment names, so
+`[ tgt = inst_next + simm; mode = tgt; ]` is rejected like
+`[ mode = inst_next; ]`. An operand that only prints such an address, or names
+the target of a `globalset`, is still accepted: both are evaluated after the
+parse. If a malformed `.sla` file contains such an assignment, decoding returns
+an error (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (validate_context_expression)`,
+`decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (address_value)`).
+
 The consistency checker rejects a temporary that is read exactly once and
 written exactly once in the same semantic section when the read precedes or
 occurs in the write operation. This fatal error propagates through constructor
@@ -2802,6 +2812,7 @@ lowering) and applied by
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
+| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -2845,7 +2856,9 @@ excluded, or none: the register itself, or the stack bytes from the key's
 offset to the end of the widest instance that starts there (a Symbol with no
 instance there: to the end of the Symbol). A register name the language does not
 spell is matched against its register names without case, and must answer to one
-register. Exactly one match binds; none or
+register. A definition address counts units of the function's code space,
+just as in the listing; a stack offset still counts bytes. An address that
+overflows when scaled cannot name a definition. Exactly one match binds; none or
 several rejects the directive. A key after a directive
 that recorded a retype that is not a unit retype (`retypes_as_unit`), which
 can split or merge variables in the next decompile, is rejected.
@@ -3187,6 +3200,24 @@ token is ambiguous with an identifier (`abc` is both), so it takes the address
 path only when it resolves and nothing of that name exists, and never errors.
 The same resolution serves the cross-function `param <func>::<i>` /
 `return <func>::<storage>` qualifier.
+
+(kuna) The undo of `Architecture::set_function_prototype_pieces_at` is
+`Architecture::clear_function_prototype_pieces_at`
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs
+(clear_function_prototype_pieces_at)` ->
+`decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs
+(clear_function_proto_pieces)`), which takes the exact entry byte-offset
+`Address` of a `FunctionSymbol` (canonical normalized entry with the mode LSB
+cleared on ARM Thumb and on LSB-set MIPS16/microMIPS symbols), removes its parked pieces
+together with any stated `PrototypeSource`, `stated_entries` marks across its
+mapped entries, attached prototype metadata (such as Go string-input and
+pointer-receiver metadata), and cached callee forward/purge summaries, bumps
+`Database::kuna_generation` so cached callee-prototype snapshots refresh, and
+silently no-ops (without bumping `kuna_generation`) when no `FunctionSymbol`
+starts at the address. Calling-convention models (`declared_proto_models*`,
+`explicit_proto_models_at`, `loader_proto_models`), prototype-bearing
+`Symbol::dtype` values, unrelated function flags, and `ConsoleProgram` pending
+maps stay untouched.
 
 (kuna) **A by-address selection installs its own symbol, so a directive can name
 it.** `load addr <vma>` builds the `Funcdata` and follows flow from an address
@@ -4007,11 +4038,14 @@ against the target address space: at most 1024 non-empty regions that do not
 overlap in memory, none of them ending on the last byte of a 64-bit space
 (region ends are exclusive); byte-backed regions cannot be volatile; zero-filled regions
 may be marked executable (`CODE | NOLOAD`, skipped by raw call-target sweeps,
-though an entry the caller places in one is still decoded, reading zeros);
-at least one executable region is present; and at least one entry or vector table seeds discovery. All regions attach
-to the default code space (unified-space targets; Harvard architectures with
-separate data spaces are not modeled). Addresses arrive in target address units
-and scale by the code space's word size into byte offsets (which `MappedBytes` and `ImageView` walks report);
+though an entry the caller places in one is still decoded, reading zeros,
+unless a context assignment reads its tokens: the map does not supply those bytes);
+at least one executable region is present; and at least one entry or vector table seeds discovery.
+Ordinary regions, entries and vector tables attach to the default code space.
+`LoadMap::data_region` places non-executable regions in another SLEIGH memory
+space. Each space has its own address units and overlap checks. For example,
+AVR code word `0x100` and byte `0x200` in `mem` have the same byte offset but
+can hold different bytes. `MappedBytes` and `ImageView` walks report byte offsets;
 32-bit ARM entries drop bit 0, and the bootstrap's explicit ISA paints the
 executable ranges. Read-only and literal-pool folding apply only to byte-backed
 regions without write access, so zero-filled RAM or ROM regions never fold to
@@ -4036,11 +4070,35 @@ exceptions (slots 2–7, 11–12, 14–15, where slot 7 is ARMv8-M
 across any table points at the same handler; explicit `LoadEntry` names win over
 table names even after symbol-name sanitization, and the first table keeps any
 CMSIS name two tables would both claim.
-A memory-map program exposes its regions through
+A memory-map program exposes its primary regions through
 `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::image_view)` for
 the view-based reference and string queries, including
 `decompiler/crates/kuna-console/src/inspect.rs (function_xrefs_in)`,
 `string_uses_in`, and `data_uses_in`.
+
+(kuna) **Pointer-slot scan.** `decompiler/crates/kuna-console/src/inspect.rs (pointer_slots)`
+scans an `ImageView` at a caller-supplied byte width (`1..=8`) for words at
+`width`-byte-aligned addresses (`address % width == 0`) matching a target set,
+returning matched slot addresses per target in ascending, deduplicated order
+(unmatched targets are omitted). Returned slot addresses use the view's section
+or region address coordinates (byte offsets of the default code space on
+`MappedView`, already scaled by `word_size` on word-addressed targets; Harvard
+spaces are not disambiguated). Words are decoded in
+`ImageView::is_little_endian()` byte order from raw stored bytes, zero-extended
+to `u64`, and matched verbatim against `targets` without applying load-time
+relocations, scaling by `word_size`, or stripping architecture-specific mode
+bits. Over an object file it scans `file.sections()` matching
+`SectionKind::Data`, `ReadOnlyData`, or `ReadOnlyDataWithRel`, plus allocated
+non-executable, non-TLS, non-compressed ELF array sections by section type
+(`SHT_PREINIT_ARRAY`, `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY`); executable sections
+(including embedded literal pools), sectionless object files, and Mach-O
+sections that `object` reports as `SectionKind::Unknown` (such as
+`__DATA_CONST,__const` or `__mod_init_func`) are not scanned, and relocatable
+objects with `sh_addr == 0` overlay their sections at `0`. Over any other
+`ImageView` (such as `MappedView`) it scans non-code regions that hold backing
+bytes (clamped to `ImageRegion::size`). Empty target sets and widths outside
+`1..=8` return an empty map, and slots whose byte addresses (`base + skip` or
+`slot + width - 1`) would overflow `u64` are skipped.
 
 ## 0.3 The IR substrate
 
@@ -4668,6 +4726,24 @@ entry's snapshot at this copy rather than written into the track base at load, s
 live track base already pins at the entry keeps the user's value while the other
 seeds are added.
 
+(kuna) `entry-register` values (`decompiler/crates/kuna-console/src/kuna_entryregister.rs`)
+are kept apart from both, in `Architecture::stated_entry_registers`, because the analyses
+of other functions read the track base. They join the snapshot of the one entry they name,
+in a drive no other drive contains, so a callee recovered for its caller's sake is recovered
+without them. A run of several functions decompiles the named one without the values first,
+and records for the others what that drive found
+(`decompiler/crates/kuna-console/src/project.rs (record_for_others)`). A stated value replaces the tracked bytes it
+covers and goes first, which is the entry `tracked_value` returns and the one whose COPY
+`ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
+stands for what the storage already holds and is not printed
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+the function that recovers where an indirect jump goes keeps the register it returns through
+as an input (`returned_through`): a return is recognized by that input, not by its value.
+For the same reason `returnbranch` does not read a RETURN whose register still holds, or
+holds again, the value stated for it as a jump to a known address
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (forget_entry_values)`).
+
 Two of those snapshots — the global-symbol query and the callee-prototype list —
 are whole-database derivations, so re-deriving them once per function dominates
 per-function cost as soon as the symbol table is large. On an 18 MB Windows PE
@@ -5102,6 +5178,13 @@ the first name lookup scans the high variables. Further lookups share a name
 index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
+
+### Emulating byte ranges
+
+`MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
+word. They transfer just that byte range in the address space’s byte order.
+A write keeps the bytes outside the range, including at both ends when it
+crosses a word or a page.
 
 ### Raw p-code query
 
