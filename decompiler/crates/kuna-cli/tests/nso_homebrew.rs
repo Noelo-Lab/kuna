@@ -1,6 +1,7 @@
 //! Freestanding homebrew modules; only regeneration needs a cross compiler.
 use crate::common;
-use kuna_analysis::loader::nso::normalize;
+use kuna_analysis::{analyzers::entry::scan_eh_frame_starts, loader::nso::normalize};
+use object::{Object, ObjectSymbol};
 use serde_json::Value;
 
 const BASE: u64 = 0x7100000000;
@@ -60,16 +61,22 @@ fn minimal_entry_branches_into_compiled_arithmetic() {
 }
 
 #[test]
-fn segment_addresses_and_bss_match_the_linker() {
+fn segment_addresses_bss_and_relocated_pointer_match_the_linker() {
     for (name, hex) in [
         ("table", "0300000005000000070000000b000000".to_owned()),
         ("seed", "78563412".to_owned()),
+        (
+            "current",
+            format!("{:016x}", address("segments", "seed").swap_bytes()),
+        ),
         ("totals", "00".repeat(128)),
     ] {
         let addr = format!("{:#x}", address("segments", name));
         let bytes = (hex.len() / 2).to_string();
-        let doc = cli("segments", "read", &[&addr, "--bytes", &bytes]);
-        assert_eq!(doc["hex"], hex, "{name}: {doc}");
+        for module in ["segments", "packed"] {
+            let doc = cli(module, "read", &[&addr, "--bytes", &bytes]);
+            assert_eq!(doc["hex"], hex, "{module} {name}: {doc}");
+        }
     }
 }
 
@@ -89,5 +96,47 @@ fn compressed_image_matches_raw_and_authenticates_each_segment() {
     }
     let entry = address("segments", "nnMain");
     assert_eq!(code("compressed", entry), code("segments", entry));
+}
+
+#[test]
+fn dynamic_export_and_external_veneer_retain_cpp_names() {
+    let doc = cli("dynamic", "functions", &[]);
+    let functions = doc["functions"].as_array().unwrap();
+    let twice = address("dynamic", "_ZN2nn7fixture5twiceEj");
+    for (name, entry) in [
+        ("nnMain", address("dynamic", "nnMain")),
+        ("nn::fixture::twice", twice),
+    ] {
+        assert!(
+            functions
+                .iter()
+                .any(|f| f["address"] == entry && f["name"].as_str().unwrap().contains(name)),
+            "{doc}"
+        );
+    }
+    let body = code("dynamic", twice);
+    assert!(body.contains("transform("), "{body}");
+}
+
+#[test]
+fn unwind_recovers_unreferenced_leaf_without_a_symbol() {
+    let bytes = normalize(include_bytes!("fixtures/nso/unwind.nso").to_vec()).unwrap();
+    let elf = object::File::parse(bytes.as_slice()).unwrap();
+    let leaf = address("unwind", "isolated");
+    assert!(!elf
+        .symbols()
+        .chain(elf.dynamic_symbols())
+        .any(|s| s.address() == leaf));
+    let starts = scan_eh_frame_starts(&elf);
+    assert!(starts.contains(&leaf), "{starts:x?}");
+    let doc = cli("unwind", "functions", &[]);
+    assert!(
+        doc["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["address"] == leaf),
+        "{doc}"
+    );
 }
 

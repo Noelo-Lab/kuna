@@ -81,7 +81,7 @@ pub(crate) fn resolve_with_source(
     bytes: &[u8],
     bindings: Option<&super::elf_dynseg::Bindings<'_>>,
 ) -> (Vec<PltSym>, bool) {
-    let out = resolve_from_sections(file);
+    let out = resolve_from_sections(file, super::nso::is_view(bytes));
     if !out.is_empty() {
         return (out, false);
     }
@@ -94,7 +94,7 @@ pub(crate) fn resolve_with_source(
 /// The section-driven resolution: `.dynsym`/`SHT_RELA` for the names, `.plt*`
 /// for the stubs.  Unchanged behavior for any image whose section table is
 /// intact — which is every image that ever reached this code before.
-fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
+fn resolve_from_sections(file: &object::File, nso: bool) -> Vec<PltSym> {
     let arch = file.architecture();
     if arch == Architecture::PowerPc {
         return super::kuna_ppc32_imports::resolve(file);
@@ -124,6 +124,28 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
     // CET call target) and `.plt` (the lazy-resolution stub) is named once, at
     // the higher-priority section.
     let mut named_got: HashSet<u64> = HashSet::new();
+
+    if nso && arch == Architecture::Aarch64 {
+        if let Some(text) = file.section_by_name(".text") {
+            let data = text.data().unwrap_or_default();
+            for off in (0..data.len().saturating_sub(15)).step_by(4) {
+                let stub = &data[off..off + 16];
+                if stub[12..] != 0xd61f0220u32.to_le_bytes() {
+                    continue;
+                }
+                let add = u32::from_le_bytes(stub[8..12].try_into().unwrap());
+                let ldr = u32::from_le_bytes(stub[4..8].try_into().unwrap());
+                if add & 0xffc003ff != 0x91000210 || (add >> 10) & 4095 != ((ldr >> 10) & 4095) * 8 {
+                    continue;
+                }
+                let entry = text.address().wrapping_add(off as u64);
+                if let Some(slot) = aarch64_slot(entry, stub) {
+                    record(entry, slot, &got_to_name, &mut out, &mut named_got);
+                }
+            }
+        }
+        return out;
+    }
 
     // (kuna) i386-PIE PLT stubs are GOT-relative (`jmp *disp(%ebx)`, `FF A3
     // <disp32>`), so decoding them needs the GOT base that `%ebx` holds at the

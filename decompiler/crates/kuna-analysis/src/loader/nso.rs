@@ -4,8 +4,18 @@ use std::io::{self, Error, ErrorKind};
 
 const BASE: u64 = 0x7100000000;
 const SH: usize = 64 + 3 * 56;
-const STR: usize = SH + 6 * 64;
-const NAMES: &[u8] = b"\0.text\0.rodata\0.data\0.bss\0.shstrtab\0";
+const STR: usize = SH + 11 * 64;
+const NAMES: &[u8] = b"\0.text\0.rodata\0.data\0.bss\0.shstrtab\0.dynstr\0.dynsym\0.rela.dyn\0.rela.plt\0.eh_frame\0";
+
+mod dynamic;
+
+#[derive(Clone, Copy, Default)]
+struct Segment {
+    rva: u64,
+    offset: usize,
+    size: usize,
+    mem: u64,
+}
 
 /// The initial B skips the MOD0 pointer. Its target can be CRT startup,
 /// not necessarily nnMain, so supply an address without guessing a name.
@@ -34,6 +44,26 @@ pub(crate) fn startup_target(file: &object::File) -> Option<u64> {
         s.data_range(header, 28).ok().flatten().is_some_and(|h| h.starts_with(b"MOD0"))
     });
     (valid && !(header..header.checked_add(28)?).contains(&target)).then_some(target)
+}
+
+fn extra(out: &mut [u8], index: usize, offset: usize, size: usize, addr: u64) {
+    let s = &mut out[SH + index * 64..];
+    let (name, kind, link, entry) = match index {
+        6 => (36, 3, 0, 0),
+        7 => (44, 11, 6, 24),
+        8 => (52, 4, 7, 24),
+        9 => (62, 4, 7, 24),
+        10 => (72, 1, 0, 0),
+        _ => unreachable!(),
+    };
+    s[0] = name;
+    s[4] = kind;
+    put(s, 16, addr.to_le_bytes());
+    put(s, 24, (offset as u64).to_le_bytes());
+    put(s, 32, (size as u64).to_le_bytes());
+    s[40] = link;
+    s[48] = 1;
+    s[56] = entry;
 }
 
 pub fn normalize(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
@@ -79,7 +109,8 @@ pub(crate) fn decode(input: &[u8]) -> io::Result<Vec<u8>> {
     put(&mut out, 24, (BASE + word(0x14) as u64).to_le_bytes());
     out[32] = 64;
     put(&mut out, 40, (SH as u64).to_le_bytes());
-    put(&mut out, 52, [64, 0, 56, 0, 3, 0, 64, 0, 6, 0, 5, 0]);
+    put(&mut out, 52, [64, 0, 56, 0, 3, 0, 64, 0, 11, 0, 5, 0]);
+    let mut segments = [Segment::default(); 3];
     out[STR..STR + NAMES.len()].copy_from_slice(NAMES);
     section(&mut out, 5, 0, STR, NAMES.len() as u64);
     let mut previous_end = 0;
@@ -130,6 +161,12 @@ pub(crate) fn decode(input: &[u8]) -> io::Result<Vec<u8>> {
         if flags & (8 << i) != 0 && Sha256::digest(&out[offset..])[..] != input[hash..hash + 32] {
             return Err(invalid("NSO0: segment SHA-256 mismatch"));
         }
+        segments[i] = Segment {
+            rva,
+            offset,
+            size,
+            mem,
+        };
         let addr = BASE + rva;
         let p = &mut out[64 + 56 * i..];
         p[0] = 1;
@@ -145,6 +182,7 @@ pub(crate) fn decode(input: &[u8]) -> io::Result<Vec<u8>> {
             section(&mut out, 4, addr + size as u64, offset + size, bss);
         }
     }
+    dynamic::project(&mut out, &segments, &input[..0x100]);
     Ok(out)
 }
 
