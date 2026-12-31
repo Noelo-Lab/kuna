@@ -5965,6 +5965,7 @@
     "data:e500 slots #4: auto defines the call result",
     "data:e500 slots #5: auto keeps the non-tail return",
     "data:e500 slots #6: auto keeps the other arm's argument and result",
+    "data:e500 slots #7: first stack argument after eight register words",
     "data:e500mc ABI: double arguments and result",
     "data:e500mc ABI: no unassigned FPR inputs",
     "data:e500mc ABI: recovered floating-point addition",
