@@ -89,7 +89,7 @@ pub enum TokenKind {
     RegisterKey, EndianKey, WithKey, AlignKey,
     TokenKey, SignedKey, NoflowKey, HexKey, DecKey, BigKey, LittleKey,
     SizeKey, WordsizeKey, OffsetKey, NamesKey, ValuesKey, VariablesKey, PcodeopKey,
-    IsKey, LocalKey, DelayslotKey, CrossbuildKey, ExportKey, BuildKey, ContextKey,
+    IsKey, LocalKey, DelayslotKey, DelayslotIssuesKey, CrossbuildKey, ExportKey, BuildKey, ContextKey,
     EllipsisKey, GlobalsetKey, BitrangeKey,
 
     // Literals
@@ -1334,6 +1334,7 @@ fn match_keyword_sem(rest: &[u8]) -> Option<(TokenKind, usize)> {
         (b"call", TokenKind::CallKey),
         (b"return", TokenKind::ReturnKey),
         (b"delayslot", TokenKind::DelayslotKey),
+        (b"delayslot_issues", TokenKind::DelayslotIssuesKey),
         (b"crossbuild", TokenKind::CrossbuildKey),
         (b"export", TokenKind::ExportKey),
         (b"build", TokenKind::BuildKey),

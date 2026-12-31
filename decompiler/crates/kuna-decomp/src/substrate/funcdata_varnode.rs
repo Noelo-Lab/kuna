@@ -2256,7 +2256,7 @@ impl Funcdata {
     /// branch/load/store/non-matching-call/persistent-output use means the
     /// Varnode is *not* exclusively a parameter (returns `false`).  Uses the
     /// Varnode mark bit to bound cycles (set on entry, cleared on exit).
-    fn only_op_use(
+    pub(crate) fn only_op_use(
         &mut self,
         invn: VarnodeId,
         opmatch: OpId,
@@ -2433,6 +2433,12 @@ impl Funcdata {
                         if self.obank().get(opmatch).map(|m| m.code()) == Some(OpCode::CPUI_RETURN) {
                             // Different RETURN at the same slot is not a use.
                             if o.get_in(trial.get_slot()) == Some(vn) {
+                                continue;
+                            }
+                            if op == opmatch
+                                && self.kuna_return_scratch
+                                && crate::p4_calls::kuna_returnscratch::is_leftover(o, trial, vn, base_flags)
+                            {
                                 continue;
                             }
                         } else if active_output
@@ -2666,9 +2672,13 @@ impl Funcdata {
                 if self.obank().get(def).map(|o| o.is_mark()).unwrap_or(false) {
                     return Ancestry::Unused { cut: memo.cut_at(def), bounded: false };
                 }
+                // A caller already reads the result. Merges select its source without
+                // changing it. Don't spend the allowance for register joins here.
+                let free = self.kuna_forced_scoring() && memo.take_free_merge();
+                let next_level = if free { maxlevel } else { maxlevel - 1 };
                 // Every present input would return at maxlevel zero, before
                 // touching the memo, trial or marks. An empty phi has no bound.
-                if maxlevel == 1 {
+                if next_level == 0 {
                     let phi = self.obank().get(def).expect("ancestorOpUse: def");
                     let bounded = (0..phi.num_input()).any(|i| phi.get_in(i).is_some());
                     return Ancestry::Unused { cut: 0, bounded };
@@ -2685,7 +2695,7 @@ impl Funcdata {
                 for k in 0..phi.num_input() {
                     if let Some(slots) = &slots {
                         if let Some(Ancestry::Unused { cut: c, bounded: b }) =
-                            memo.recall_slot(self, slots[k as usize], maxlevel - 1)
+                            memo.recall_slot(self, slots[k as usize], next_level)
                         {
                             if crate::decompile_drive::budget_probe() {
                                 bounded = true;
@@ -2698,7 +2708,7 @@ impl Funcdata {
                     }
                     let ink = self.obank().get(def).and_then(|o| o.get_in(k));
                     if let Some(ink) = ink {
-                        match self.ancestor_op_use_in(memo, maxlevel - 1, ink, op, trial, offset, main_flags) {
+                        match self.ancestor_op_use_in(memo, next_level, ink, op, trial, offset, main_flags) {
                             Ancestry::Used => {
                                 memo.leave();
                                 self.obank_mut().get_mut(def).expect("ancestorOpUse: def").clear_mark();
@@ -2900,6 +2910,7 @@ struct AncestorMemo {
     saved_slots: usize,
     /// Level-free join steps taken ([`crate::p4_calls::kuna_laneglue`]).
     free: u32,
+    free_merges: u32,
     #[cfg(test)]
     every_path: bool,
     #[cfg(test)]
@@ -2966,6 +2977,15 @@ impl AncestorMemo {
 
     fn leave(&mut self) {
         self.path.pop();
+    }
+
+    /// Keep the extra depth inside the memo's 64-bit path mask.
+    fn take_free_merge(&mut self) -> bool {
+        if self.free_merges >= 32 || self.path.len() >= 63 {
+            return false;
+        }
+        self.free_merges += 1;
+        true
     }
 
     /// May the walk take one more level-free join step?
@@ -3295,6 +3315,7 @@ impl AncestorRealistic {
                     if self.trial_killed_by_call
                         && !self.reader.is_some_and(|reader| {
                             crate::p4_calls::kuna_calleepreserves::preserved_for_reader(fd, op, reader)
+                                || crate::p4_calls::kuna_argkeep::kept_for_return(fd, op, reader)
                         })
                     {
                         return AncestorCmd::PopFail;

@@ -1230,18 +1230,32 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 #   even though reserved to DblPrec, should decode, may not know at the time.
 #   if this instruction shows up, it is most likely in DblPrec mode but not set
 # arch    arch_sh4_up
+# FVn aliases four FR registers. Each double has its two halves swapped
+# in the little-endian register layout; the XF matrix is not swapped.
+@if ENDIAN == "big"
+@define FV_LANE0 "0"
+@define FV_LANE1 "4"
+@define FV_LANE2 "8"
+@define FV_LANE3 "12"
+@else
+@define FV_LANE0 "4"
+@define FV_LANE1 "0"
+@define FV_LANE2 "12"
+@define FV_LANE3 "8"
+@endif
+
 :fipr FVM_2t,FVN_2t         is OP_0=0xf & FVN_2t & FVM_2t & OP_4=0xed {
 
 	# note: this instruction is undefined if not running in SinglePrec mode.
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
 	# FVn dot FVm
-	temp1:4 =          ( *[register]:4 (&:4 FVN_2t +  0) f* *[register]:4 (&:4 FVM_2t +  0) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t +  4) f* *[register]:4 (&:4 FVM_2t +  4) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t +  8) f* *[register]:4 (&:4 FVM_2t +  8) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + 12) f* *[register]:4 (&:4 FVM_2t + 12) );
+	temp1:4 =          ( *[register]:4 (&:4 FVN_2t + $(FV_LANE0)) f* *[register]:4 (&:4 FVM_2t + $(FV_LANE0)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_LANE1)) f* *[register]:4 (&:4 FVM_2t + $(FV_LANE1)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_LANE2)) f* *[register]:4 (&:4 FVM_2t + $(FV_LANE2)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_LANE3)) f* *[register]:4 (&:4 FVM_2t + $(FV_LANE3)) );
 
 	# summation goes to FR[n + 3]
-	*[register]:4 (&:4 FVN_2t + 12) = temp1;
+	*[register]:4 (&:4 FVN_2t + $(FV_LANE3)) = temp1;
 	<skip>
 }
 
@@ -1586,31 +1600,31 @@ define pcodeop cos;
 :ftrv XMTRX_t,FVN_2t        is OP_0=0xf &  FVN_2t &  OP_8=0x1fd & XMTRX_t {
 
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
-	temp1:4 =          ( xf0  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp1   = temp1 f+ ( xf4  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp1   = temp1 f+ ( xf8  f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp1   = temp1 f+ ( xf12 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp1:4 =          ( xf0  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE0)) );
+	temp1   = temp1 f+ ( xf4  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE1)) );
+	temp1   = temp1 f+ ( xf8  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE2)) );
+	temp1   = temp1 f+ ( xf12 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE3)) );
 
-	temp2:4 =          ( xf1  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp2   = temp2 f+ ( xf5  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp2   = temp2 f+ ( xf9  f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp2   = temp2 f+ ( xf13 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp2:4 =          ( xf1  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE0)) );
+	temp2   = temp2 f+ ( xf5  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE1)) );
+	temp2   = temp2 f+ ( xf9  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE2)) );
+	temp2   = temp2 f+ ( xf13 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE3)) );
 
-	temp3:4 =          ( xf2  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp3   = temp3 f+ ( xf6  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp3   = temp3 f+ ( xf10 f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp3   = temp3 f+ ( xf14 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp3:4 =          ( xf2  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE0)) );
+	temp3   = temp3 f+ ( xf6  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE1)) );
+	temp3   = temp3 f+ ( xf10 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE2)) );
+	temp3   = temp3 f+ ( xf14 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE3)) );
 
-	temp4:4 =          ( xf3  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp4   = temp4 f+ ( xf7  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp4   = temp4 f+ ( xf11 f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp4   = temp4 f+ ( xf15 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp4:4 =          ( xf3  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE0)) );
+	temp4   = temp4 f+ ( xf7  f* *[register]:4 (&:4 FVN_2t + $(FV_LANE1)) );
+	temp4   = temp4 f+ ( xf11 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE2)) );
+	temp4   = temp4 f+ ( xf15 f* *[register]:4 (&:4 FVN_2t + $(FV_LANE3)) );
 
 	# summation goes to FR[n + 0] through FR[n + 3]
-	*[register]:4 (&:4 FVN_2t +  0) = temp1;
-	*[register]:4 (&:4 FVN_2t +  4) = temp2;
-	*[register]:4 (&:4 FVN_2t +  8) = temp3;
-	*[register]:4 (&:4 FVN_2t + 12) = temp4;
+	*[register]:4 (&:4 FVN_2t + $(FV_LANE0)) = temp1;
+	*[register]:4 (&:4 FVN_2t + $(FV_LANE1)) = temp2;
+	*[register]:4 (&:4 FVN_2t + $(FV_LANE2)) = temp3;
+	*[register]:4 (&:4 FVN_2t + $(FV_LANE3)) = temp4;
 	<skip>
 }
 
