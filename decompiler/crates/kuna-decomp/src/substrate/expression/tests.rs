@@ -544,6 +544,72 @@ fn boolean_match_unwritten_second_is_uncorrelated() {
 }
 
 #[test]
+fn repeated_bit_tests_require_the_same_mask_and_ssa_value() {
+    use OpCode::*;
+    let mut fd = build_fd();
+    let flags = mk_input(&mut fd, 0x100, 4);
+    let update = mk_op(&mut fd, 2, 0x1010, CPUI_INT_XOR);
+    let changed = mk_out(&mut fd, update, 0x100, 4);
+    let toggle = mk_const(&mut fd, 8, 4);
+    wire_read(&mut fd, update, flags, 0);
+    wire_read(&mut fd, update, toggle, 1);
+
+    let [a, b, c, d, e] = std::array::from_fn(|_| mk_const(&mut fd, 8, 4));
+    let four = mk_const(&mut fd, 4, 4);
+    let short_mask = mk_const(&mut fd, 8, 2);
+    let narrow = mk_input(&mut fd, 0x104, 2);
+    let runtime = mk_input(&mut fd, 0x108, 4);
+    let phi = mk_op(&mut fd, 2, 0x1000, CPUI_MULTIEQUAL);
+    fd.obank_mut().get_mut(phi).unwrap().set_flag(pcodeop_flags::marker);
+    let carried = mk_out(&mut fd, phi, 0x10c, 4);
+    wire_read(&mut fd, phi, flags, 0);
+    wire_read(&mut fd, phi, changed, 1);
+    let mut test = |addr, lhs, rhs, code, value| {
+        let size = fd.vbank().get(lhs).unwrap().get_size();
+        let and = mk_op(&mut fd, 2, addr, CPUI_INT_AND);
+        let masked = mk_out(&mut fd, and, 0x200, size);
+        wire_read(&mut fd, and, lhs, 0);
+        wire_read(&mut fd, and, rhs, 1);
+        let compare = mk_op(&mut fd, 2, addr, code);
+        let result = mk_out(&mut fd, compare, 0x300, 1);
+        let literal = mk_const(&mut fd, value, size);
+        wire_read(&mut fd, compare, masked, 0);
+        wire_read(&mut fd, compare, literal, 1);
+        result
+    };
+    let first = test(0x1000, flags, a, CPUI_INT_NOTEQUAL, 0);
+    let repeated = test(0x1004, b, flags, CPUI_INT_NOTEQUAL, 0);
+    let inverted = test(0x1008, flags, c, CPUI_INT_EQUAL, 0);
+    let other_bit = test(0x100c, flags, four, CPUI_INT_NOTEQUAL, 0);
+    let after_write = test(0x1014, changed, d, CPUI_INT_NOTEQUAL, 0);
+    let short = test(0x1018, narrow, short_mask, CPUI_INT_NOTEQUAL, 0);
+    let not_one = test(0x101c, flags, e, CPUI_INT_NOTEQUAL, 1);
+    let dynamic = test(0x1020, flags, runtime, CPUI_INT_NOTEQUAL, 0);
+    let swapped = test(0x1024, runtime, flags, CPUI_INT_NOTEQUAL, 0);
+    let before = test(0x1028, carried, runtime, CPUI_INT_NOTEQUAL, 0);
+    let next = test(0x102c, carried, runtime, CPUI_INT_NOTEQUAL, 0);
+    assert_eq!(BooleanMatch::evaluate(before, next, 1, fd.vbank(), fd.obank()), boolean_match::uncorrelated);
+    assert_eq!(BooleanMatch::evaluate(dynamic, swapped, 1, fd.vbank(), fd.obank()), boolean_match::same);
+    let compare = |other| BooleanMatch::evaluate(first, other, 1, fd.vbank(), fd.obank());
+    assert_eq!(compare(repeated), boolean_match::same);
+    assert_eq!(compare(inverted), boolean_match::complementary);
+    assert_eq!(compare(other_bit), boolean_match::uncorrelated);
+    assert_eq!(compare(after_write), boolean_match::uncorrelated);
+    assert_eq!(compare(short), boolean_match::uncorrelated);
+    assert_eq!(compare(not_one), boolean_match::uncorrelated);
+    assert_eq!(compare(dynamic), boolean_match::uncorrelated);
+
+    use crate::varnode::varnode_flags;
+    for property in [varnode_flags::addrtied, varnode_flags::persist, varnode_flags::volatil] {
+        fd.vbank_mut().get_mut(runtime).unwrap().set_flags_pub(property);
+        for (left, right) in [(dynamic, swapped), (swapped, dynamic)] {
+            assert_eq!(BooleanMatch::evaluate(left, right, 1, fd.vbank(), fd.obank()), boolean_match::uncorrelated);
+        }
+        fd.vbank_mut().get_mut(runtime).unwrap().clear_flags_pub(property);
+    }
+}
+
+#[test]
 fn boolean_match_same_compare_op_same() {
     // Two identical INT_LESS(a,b) ops => same.
     let mut fd = build_fd();
