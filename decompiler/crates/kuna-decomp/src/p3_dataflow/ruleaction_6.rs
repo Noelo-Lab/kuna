@@ -1731,6 +1731,38 @@ impl RuleDivTermAdd {
     }
 }
 
+/// (kuna) Does `ext(x) * factor >> n` lose its carry in `width` bytes, for some value of
+/// `x`, and stay in the output? `x + (x * m >> 32)` is a 65-bit product, right only as a
+/// step to the division that replaces it: `RuleDivOpt` matches the shift by a constant
+/// that reads `out`. A reader it cannot match, a phi or a predicated shift, would print
+/// the product itself.
+fn loses_carry(data: &Funcdata, x: VarnodeId, width: int4, factor: &[u64; 2], n: int4, out: VarnodeId, signed: bool) -> bool {
+    let mut factor = u128::from(factor[1]) << 64 | u128::from(factor[0]);
+    let mut largest = nz_mask(data, x);
+    if signed {
+        // Twice the largest magnitude, so that the sign bit of the product stays free.
+        largest = calc_mask(size(data, x));
+        if width < 16 {
+            factor &= (1u128 << (8 * width)) - 1;
+        }
+    }
+    if width > 16 || factor.checked_mul(u128::from(largest)).is_some_and(|v| width == 16 || v >> (8 * width) == 0) {
+        return false;
+    }
+    let bits = 64 - largest.leading_zeros() as int4;
+    let factor = [factor as u64, (factor >> 64) as u64];
+    let divides = |extra: u64| n as u64 + extra < 128 && RuleDivOpt::calc_divisor(n as u64 + extra, &factor, bits) != 0;
+    let readers = data.descend_snapshot(out);
+    !divides(0)
+        && !(!readers.is_empty()
+            && readers.iter().all(|&reader| {
+                // `RuleDivOpt` takes no arithmetic shift of an unsigned product: `RuleSignShift` makes one of `>> 15`.
+                (code(data, reader) == OpCode::CPUI_INT_RIGHT || signed && code(data, reader) == OpCode::CPUI_INT_SRIGHT)
+                    && is_const(data, in_vn(data, reader, 1))
+                    && divides(offset(data, in_vn(data, reader, 1)))
+            }))
+}
+
 impl Rule for RuleDivTermAdd {
     fn get_op_list(&self) -> Vec<OpCode> {
         vec![OpCode::CPUI_SUBPIECE, OpCode::CPUI_INT_RIGHT, OpCode::CPUI_INT_SRIGHT]
@@ -1801,6 +1833,11 @@ impl Rule for RuleDivTermAdd {
                 continue;
             }
             if in_vn(data, addop, 0) != x && in_vn(data, addop, 1) != x {
+                continue;
+            }
+            // A signed `x` has half the magnitude, and its factor is that of the product's width.
+            let signed = opc == OpCode::CPUI_INT_SEXT;
+            if (signed || opc == OpCode::CPUI_INT_ZEXT) && loses_carry(data, x, size(data, extvn), &mult_const, n, out_vn(data, addop), signed) {
                 continue;
             }
 
@@ -1963,6 +2000,9 @@ impl Rule for RuleDivTermAdd2 {
             leftshift128(&pow, &mut shifted, n); // Calculate 2^n
             let mut sum = [0u64; 2];
             add128(&mult_const, &shifted, &mut sum); // multConst = multConst + 2^n
+            if loses_carry(data, x, size(data, zextvn), &sum, n + 1, out_vn(data, addop), false) {
+                continue;
+            }
             mult_const = sum;
 
             let newmultop = data.new_op(2, op_addr(data, op));
