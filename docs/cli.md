@@ -815,6 +815,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `isolate [<func>::]<symbol>` | this local is its own variable: it is not merged with another |
 | `typedef <C declaration>` | intern a `struct`/`union`/`enum`/`typedef` so `type` can name it |
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
+| `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
@@ -841,6 +842,17 @@ including a `typedef` you asserted earlier in the same run.
 A `data` declaration replaces inferred strings that overlap its byte range,
 including one that runs past either end. Interior named data and previous
 explicit declarations retain their mappings.
+
+A `data-name` states a name alone. A global that starts at the address keeps its type,
+its extent and its locks under the new name; where no symbol is, the name is printed in
+place of `dat_<addr>` and the accesses there stay as they are. It is rejected, with why,
+for an address the image has no byte at, a function's code, an import's slot, or the
+inside of a larger object, and for a name that is not a C identifier, names a type or an
+enumeration's constant, is a macro of the exported C's header (`NULL`), or is something else's. A later `data-name` for the address, or a
+`data`, `import` or `function` at or over it, replaces the name, and the outcome's detail
+says so; a global that starts inside a `data` object keeps its name. A later `data`,
+`import` or `function` that gives something else the name is rejected, and so is a C
+declaration that gives it to a type or an enumeration's constant.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The
@@ -909,8 +921,10 @@ The key is looked up in the decompile the directives are applied to, and binds
 only when exactly one local matches: none, or several, is `rejected`, never the
 nearest match. A key does not name a wider or narrower register (`%rbx` is not
 the local in `ebx`), a part of a stack object, or a value printed inside an
-expression, and it is `rejected` in a function whose code is addressed in words
-rather than bytes. A key after a directive that can split or merge variables (a
+expression. Use the instruction address in the listing, even on a processor
+that addresses code in words. For example, `%R24@0x100` names a write at
+AVR word `0x100`, not at word `0x200`. Stack offsets always count bytes.
+A key after a directive that can split or merge variables (a
 `type` that changes a local's width or kind, or an `isolate` of a printed
 local) is `rejected`: which variable it names is known only in the next
 decompile.
@@ -1683,9 +1697,12 @@ read of it prints as `p->data[i]`; GNU's zero-length array (`char data[0];`) as
 the last member is read the same way. Not read, and reported as rejected: `sizeof` in a
 constant expression, a flexible or zero-length array member that is not a
 struct's last member or sits in a union, a `#pragma pack` inside a record's
-braces, an anonymous struct or union member,
-and an empty parameter list (`int f()`). Accepted wherever `--assert` is, with its limits: not with
-`--jobs` above 1 on a whole-binary run, and not with `--stream`.
+braces, and an anonymous struct or union member. An empty parameter list
+(`int f()`) states the return type alone: parameters that debug information, a library
+signature or an earlier declaration states stay, and otherwise they are recovered, as
+with no declaration. Write `int f(void)` for a function that takes none. Accepted
+wherever `--assert` is, with its limits: not with `--jobs` above 1 on a whole-binary
+run, and not with `--stream`.
 
 **`--svd <device.svd>`** names and types memory-mapped peripheral registers in
 `decompile`, `decompile-all`, `decompile-project`, and `decompile-graph`. Use

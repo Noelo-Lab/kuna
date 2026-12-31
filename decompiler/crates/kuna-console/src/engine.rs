@@ -1730,7 +1730,7 @@ impl ConsoleProgram {
         if !self.anonymous_entries.is_empty() {
             return self.compact_entries_containing(vmas);
         }
-        let entries = self.function_entries_canonical();
+        let entries = self.function_entries_shared();
         vmas.iter()
             .map(|&vma| {
                 let want = self.thumb_normalized(vma);
@@ -2206,7 +2206,7 @@ impl ConsoleProgram {
         self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
-    fn vma_is_mapped(&self, vma: u64) -> bool {
+    pub(crate) fn vma_is_mapped(&self, vma: u64) -> bool {
         let sections = self.sections();
         if sections.is_empty() {
             return self.vma_bytes_mapped(vma);
@@ -2548,8 +2548,8 @@ impl ConsoleProgram {
         let Ok(Ok(len)) = decoded else {
             return;
         };
-        let data_space = self.arch().manage().get_default_data_space().cloned();
-        into.harvest(data_space.as_ref(), vma.wrapping_add(len as u64));
+        // Only a read from the listed space can identify a literal pool in it.
+        into.harvest(addr.get_space(), vma.wrapping_add(len as u64));
     }
 
     /// This allocating convenience API is retained for occasional reads.
@@ -2564,6 +2564,14 @@ impl ConsoleProgram {
     pub fn read_bytes_at(&self, address: &Address, size: usize) -> Option<Vec<u8>> {
         if size > i32::MAX as usize {
             return None;
+        }
+        // A raw image is mapped in the code space alone, but its loader answers
+        // the same offset in any space.
+        if self.raw_address_units.is_some() {
+            let code_space = self.arch().manage().get_default_code_space()?;
+            if !address.get_space().is_some_and(|space| Rc::ptr_eq(space, code_space)) {
+                return None;
+            }
         }
         let mut bytes = vec![0; size];
         let loader_rc = self.arch().translate().loader_rc();
@@ -2595,15 +2603,10 @@ impl ConsoleProgram {
         loaded
     }
 
-    /// (kuna) Every **named global data symbol** mapped into the engine's
-    /// default data space, as `(name, vma, type_size)` — the label set a
-    /// whole-binary exporter cross-references against the `dat_<addr>` tokens
-    /// the C printer generates for unnamed data.
+    /// Named data in the image's address space as `(name, vma, type_size)`.
+    /// A flat VMA in a listing or xref cannot identify a second address
+    /// space. Use [`Self::global_data_symbol_addresses`] for both spaces.
     ///
-    /// Enumerates the global scope (`Database::get_global_scope`) and the
-    /// namespaces below it ([`Self::global_data_symbol_specs`]) via
-    /// `scope_space_symbol_specs` over the default data space (`ram` on every
-    /// vendored processor; Harvard-style splits follow the data space).
     /// FunctionSymbols live in the SAME per-space rangemap (`add_function` maps
     /// them at their entry address) and the specs tuple's `uint4` is the
     /// varnode `flags` word — which does NOT distinguish them (functions carry
@@ -2616,10 +2619,13 @@ impl ConsoleProgram {
     /// string symbols) is kept. `type_size` is the mapped datatype's byte size.
     /// Sorted by VMA.
     pub fn global_data_symbols(&self) -> Vec<(String, u64, i64)> {
-        self.global_data_symbol_addresses()
+        let mut out: Vec<(String, u64, i64)> = self
+            .global_data_symbol_specs()
             .into_iter()
-            .map(|(name, address, size)| (name, address.get_offset(), size))
-            .collect()
+            .map(|(name, ct, address)| (name, address.get_offset(), i64::from(ct.get_size())))
+            .collect();
+        out.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        out
     }
 
     /// (kuna) Every function name the program registered, at every entry, and
@@ -2724,8 +2730,15 @@ impl ConsoleProgram {
     }
 
     /// Resolve an imported data object's original spelling after identifier folding.
+    /// A name the caller stated for an address resolves to it as well.
     pub fn lookup_data_alias(&self, name: &str) -> Option<u64> {
-        self.data_name_aliases.get(name).copied()
+        let stated = || self.arch().stated_data_names.iter().find(|(_, given)| given.name == name).map(|(&vma, _)| vma);
+        self.data_name_aliases.get(name).copied().or_else(stated)
+    }
+
+    /// Whether the image or an analysis gives `name` to data elsewhere than at `vma`.
+    pub(crate) fn names_other_data(&self, name: &str, vma: u64) -> bool {
+        self.data_name_aliases.get(name).is_some_and(|&named| named != vma)
     }
 
     /// The data object `name` labels, for a name that selects no function: a
@@ -2748,7 +2761,6 @@ impl ConsoleProgram {
     /// (`decompile-project`), which can declare only that spelling. Lookups
     /// resolve both spellings either way. Runs once per program.
     pub fn use_linkage_data_names(&mut self) {
-        use kuna_decomp::varnode::varnode_flags::{namelock, typelock};
         let spellings = std::mem::take(&mut self.loader_data_spellings);
         let db = &mut self.arch_mut().symboltab;
         let Some(global) = db.get_global_scope() else { return };
@@ -2758,45 +2770,54 @@ impl ConsoleProgram {
             }
             let (Some(scope), base) = db.resolve_scope_from_symbol_name(&name, "::", None) else { continue };
             let found = db.find_by_name(scope, &base).into_iter().find_map(|sid| {
-                let sym = db.symbol(sid);
-                let [entry] = sym.mapentry.as_slice() else { return None };
-                let addr = db.entry(scope, *entry).addr.clone();
-                (addr.get_offset() == vma).then(|| (sid, addr, sym.dtype.clone(), sym.flags))
+                let [entry] = db.symbol(sid).mapentry.as_slice() else { return None };
+                (db.entry(scope, *entry).addr.get_offset() == vma).then_some(sid)
             });
-            let Some((sid, addr, Some(ty), flags)) = found else { continue };
-            db.remove_symbol(sid);
-            if let Ok((moved, _)) = db.add_symbol_mapped(global, &raw, ty, &addr, &Address::new_invalid()) {
-                db.set_attribute(moved, flags & (namelock | typelock));
+            if let Some(sid) = found {
+                // A symbol that cannot move keeps its namespaced name.
+                let _ = crate::kuna_dataname::respell(db, sid, global, &raw);
             }
         }
     }
 
-    /// Global data symbols with their address-space identity retained.
+    /// Global data symbols in the default data space and, where that is a space
+    /// of its own, in the default code space, which holds the image's data and
+    /// a `data` declaration that names no space. Each keeps its address space.
     pub fn global_data_symbol_addresses(&self) -> Vec<(String, Address, i64)> {
-        let mut out: Vec<(String, Address, i64)> = self
-            .global_data_symbol_specs()
+        let index = |space: &Rc<kuna_base::space::AddrSpace>| space.get_index() as usize;
+        let manage = self.arch().manage();
+        let data = manage.get_default_data_space().map(index);
+        let code = manage.get_default_code_space().map(index).filter(|&code| Some(code) != data);
+        let mut out: Vec<(String, Address, i64)> = data
             .into_iter()
+            .chain(code)
+            .flat_map(|space| self.data_symbol_specs_in(space))
             .map(|(name, ct, addr)| (name, addr, i64::from(ct.get_size())))
             .collect();
         out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
         out
     }
 
-    /// The non-code symbols mapped in the default data space by the global
-    /// scope and by every namespace below it, as `(name, type, address)`. A
-    /// namespaced name carries its path (`ns::counter`), as printed C and
-    /// lookups spell it.
+    /// Non-code symbols in the space read by [`Self::read_bytes`], including
+    /// namespaces below the global scope. A namespaced name carries its path
+    /// (`ns::counter`), as printed C and lookups spell it.
     pub fn global_data_symbol_specs(&self) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
+        let Some(image) = self.arch().manage().get_default_code_space() else {
+            return Vec::new();
+        };
+        self.data_symbol_specs_in(image.get_index() as usize)
+    }
+
+    /// [`Self::global_data_symbol_specs`] for the space at `space_index`.
+    fn data_symbol_specs_in(
+        &self,
+        space_index: usize,
+    ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
         use kuna_decomp::dtype::type_metatype;
-        let arch = self.arch();
-        let db = &arch.symboltab;
+        let db = &self.arch().symboltab;
         let Some(global) = db.get_global_scope() else {
             return Vec::new();
         };
-        let Some(data_space) = arch.manage().get_default_data_space() else {
-            return Vec::new();
-        };
-        let space_index = data_space.get_index() as usize;
         let mut out = Vec::new();
         let mut scopes = vec![global];
         while let Some(scope) = scopes.pop() {
@@ -3429,6 +3450,8 @@ impl ConsoleProgram {
             Some(n) => n.clone(),
             None => self.arch().name_function(&addr),
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &addr, &name).map_err(KunaError::lowlevel)?;
+        crate::kuna_dataname::forget_under(self, &addr, pending.size.unwrap_or(1), false);
         let type_code = self.arch().types().get_type_code()?;
         let min_size = self.arch().min_funcsymbol_size;
         let num_spaces = self.arch().manage().num_spaces() as int4;
@@ -3493,8 +3516,10 @@ impl ConsoleProgram {
         let Some(space) = slot.get_space().cloned() else {
             return Err(KunaError::lowlevel("import slot has no address space"));
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &slot, name).map_err(KunaError::lowlevel)?;
         let first = slot.get_offset();
         let ptr = self.arch().data_org().0 as u64;
+        crate::kuna_dataname::forget_under(self, &slot, ptr, false);
         let end = first.saturating_add(ptr);
         let flag = kuna_decomp::varnode::varnode_flags::externref;
         self.arch_mut().symboltab.set_property_range(flag, &slot, &Address::new(Rc::clone(&space), end));
@@ -4799,15 +4824,8 @@ fn minted_function_names(addr: &Address) -> [String; 3] {
     ]
 }
 
-/// The FID label gate: is `name` an engine-generated placeholder a FID match may
-/// overwrite (never a real `.symtab`/DWARF/imported name)?
-///
-/// kuna names an un-symboled function `sub_<addr>` (`kuna_function_name`, the
-/// default angr-style) or `func_<addr>` (`Architecture::name_function`, the upstream
-/// style); a Ghidra-imported binary uses `FUN_<addr>`. Those are the only names FID
-/// renames. The kuna analog of Ghidra's `!alwaysApplyFidLabels &&
-/// hasUserOrImportedSymbols` gate — on a stripped binary every function is a
-/// placeholder ⇒ FID fires; a function with a real name is left alone.
+/// Does the spelling resemble an engine placeholder? Signature renames
+/// separately protect supplied names, even those with these prefixes.
 fn is_generic_placeholder_name(name: &str) -> bool {
     name.starts_with("sub_")
         || name.starts_with("func_")
@@ -4828,13 +4846,13 @@ fn is_generic_placeholder_name(name: &str) -> bool {
 /// A recovered virtual method named by its VTABLE SLOT INDEX is the same kind of
 /// name and is treated the same way ([`is_vtable_slot_name`]).
 fn is_structural_entry_name(name: &str) -> bool {
-    name == "_DT_INIT"
-        || name == "_DT_FINI"
-        || name
-            .strip_prefix("_INIT_")
-            .or_else(|| name.strip_prefix("_FINI_"))
-            .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
-        || is_vtable_slot_name(name)
+    name == "_DT_INIT" || name == "_DT_FINI" || is_array_slot_name(name) || is_vtable_slot_name(name)
+}
+
+fn is_array_slot_name(name: &str) -> bool {
+    name.strip_prefix("_INIT_")
+        .or_else(|| name.strip_prefix("_FINI_"))
+        .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Does the function-symbol fact `name` replace `existing`, the basename the same
@@ -7657,13 +7675,9 @@ fn commit_analysis_output(
     //     engine placeholder name of a function that DOES exist. Resolution is by
     //     ADDRESS (`find_function_across_scopes`, the no-return arm's resolver).
     //
-    //     The LABEL GATE (`is_generic_placeholder_name`) is kuna's analog of
-    //     Ghidra's `!alwaysApplyFidLabels && hasUserOrImportedSymbols` gate: FID
-    //     only ever overwrites the engine's OWN `sub_<addr>`/`func_<addr>`/`FUN_*`
-    //     placeholder, NEVER a real `.symtab`/DWARF/imported name. On a stripped
-    //     binary every function is a placeholder ⇒ FID fires; on a named binary it
-    //     defers (the real name wins). A fact with no function at `addr`, or whose
-    //     function already carries a real name, is the faithful no-op.
+    //     A signature can also name a function discovered through an ELF init
+    //     or fini array. Registering the new name leaves the composed slot name
+    //     available as an alias. A supplied name can have the same spelling.
     //
     //     Metadata names (PDB, ObjC, Swift) go first, so a code-signature guess
     //     (FID, FLIRT) never replaces one. Signature names at one address apply
@@ -7694,7 +7708,12 @@ fn commit_analysis_output(
         let addr = Address::new(Rc::clone(code_space), m.addr);
         let sid = prog.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
         if let Some(sid) = sid {
-            if !is_generic_placeholder_name(prog.arch().symboltab.symbol(sid).get_name()) {
+            let current = prog.arch().symboltab.symbol(sid).get_name();
+            let array_slot = m.by_signature && is_array_slot_name(current)
+                && prog.symbols.lookup_at(current, &addr)
+                    .and_then(|s| s.origin.as_ref())
+                    .is_some_and(|origin| origin.source == NameSource::Composed);
+            if !is_generic_placeholder_name(current) && !array_slot {
                 continue;
             }
             if m.by_signature {

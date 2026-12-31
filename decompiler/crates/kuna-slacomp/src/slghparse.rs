@@ -53,11 +53,13 @@ pub enum PcodeOpc {
 }
 
 /// Constant-op constants the grammar passes to `pcode.createOpConst`
-/// (`BUILD`, `DELAY_SLOT`; slghparse.y:378,381).
+/// (`BUILD`, `DELAY_SLOT`; slghparse.y:378,381). `DelayIssues` is kuna's
+/// `delayslot_issues`, which counts whole instructions instead of bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstOp {
     Build,
     DelaySlot,
+    DelayIssues,
 }
 
 /// A symbol id in the driver's `SymbolTable` (alias of
@@ -154,6 +156,7 @@ pub trait ParserActions {
 
     // --- context block ---
     fn context_mod(&mut self, vec: &mut Vec<u32>, sym: SymId, pe: u32) -> bool;
+    fn context_fetch(&mut self, vec: &mut Vec<u32>, pe: u32, fields: &[SymId]);
     fn context_set(&mut self, vec: &mut Vec<u32>, sym: SymId, cvar: SymId);
     fn define_operand(&mut self, sym: SymId, patexp: u32);
 
@@ -1145,6 +1148,15 @@ impl SleighParser {
                 d.trace("pcode.createOpConst/DELAY");
                 Ok(d.pcode_create_op_const(ConstOp::DelaySlot, v))
             }
+            TokenKind::DelayslotIssuesKey => {
+                self.next(d)?;
+                self.expect(d, TokenKind::Char1(b'('))?;
+                let v = self.expect_integer(d)?;
+                self.expect(d, TokenKind::Char1(b')'))?;
+                self.expect(d, TokenKind::Char1(b';'))?;
+                d.trace("pcode.createOpConst/DELAY_ISSUES");
+                Ok(d.pcode_create_op_const(ConstOp::DelayIssues, v))
+            }
             TokenKind::GotoKey => {
                 self.next(d)?;
                 if self.peek(d)? == TokenKind::Char1(b'[') {
@@ -1534,6 +1546,25 @@ impl SleighParser {
                         d.report_error("Cannot use 'inst_next' or 'inst_next2' to set context variable");
                         return Err(KunaError::parse("bad context mod".to_string()));
                     }
+                }
+                // A local action name, not a new reserved word: existing
+                // tokens, operands and tables named `fetch` keep their meaning.
+                TokenKind::String => {
+                    if self.expect_string(d)? != b"fetch" {
+                        d.report_error("Expecting context symbol");
+                        return Err(KunaError::parse("Unknown context action".to_string()));
+                    }
+                    self.expect(d, TokenKind::Char1(b'('))?;
+                    let address = self.pexpression(d)?;
+                    let mut fields = Vec::new();
+                    while self.peek(d)? == TokenKind::Char1(b',') {
+                        self.next(d)?;
+                        fields.push(self.expect_symbol(d, TokenKind::ContextSym)?);
+                    }
+                    self.expect(d, TokenKind::Char1(b')'))?;
+                    self.expect(d, TokenKind::Char1(b';'))?;
+                    d.trace("contextFetch");
+                    d.context_fetch(&mut vec, address, &fields);
                 }
                 TokenKind::GlobalsetKey => {
                     self.next(d)?;

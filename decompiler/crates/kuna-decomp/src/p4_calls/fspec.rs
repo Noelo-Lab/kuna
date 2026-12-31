@@ -286,8 +286,17 @@ impl ParamEntry {
     pub fn get_join_record(&self) -> Option<&Rc<JoinRecord>> {
         self.joinrec.as_ref()
     }
-    /// Get the data-type class associated with this (C++ `getType`).
+    /// The data-type class of the values this holds. (kuna) A register of `class1` holds
+    /// general values: `x86delphi.cspec`, the one spec that uses the class, keeps its
+    /// registers apart from the stack with it.
     pub fn get_type(&self) -> type_class {
+        match self.type_ {
+            type_class::TYPECLASS_CLASS1 => type_class::TYPECLASS_GENERAL,
+            class => class,
+        }
+    }
+    /// Get the storage class that sections and rules name (C++ `getType`).
+    pub fn storage_class(&self) -> type_class {
         self.type_
     }
     /// Return `true` if this holds a single parameter exclusively (C++
@@ -706,6 +715,11 @@ impl ParamEntry {
         if justify_right {
             // Adjust for right justified (big endian)
             res = &res + ((spaceused - sz) as i64);
+        }
+        // A short object in joined registers needs its own pieces. The
+        // address alone still names the full entry, even at offset zero.
+        if self.joinrec.is_some() && sz != spaceused {
+            manager.renormalize_join_address(&mut res, sz)?;
         }
         Ok(res)
     }
@@ -2432,7 +2446,7 @@ impl ParamListStandard {
             if !cur_entry.is_exclusion() {
                 continue;
             }
-            if cur_entry.get_type() != type_ || cur_entry.get_all_groups().len() != 1 {
+            if cur_entry.storage_class() != type_ || cur_entry.get_all_groups().len() != 1 {
                 continue;
             }
             tiles.push(i);
@@ -2850,8 +2864,8 @@ impl ParamListStandard {
             if status[grp as usize] < 0 {
                 continue;
             }
-            if resource != cur_entry.get_type()
-                && (match_exact || cur_entry.get_type() != type_class::TYPECLASS_GENERAL)
+            if resource != cur_entry.storage_class()
+                && (match_exact || cur_entry.storage_class() != type_class::TYPECLASS_GENERAL)
             {
                 continue; // Wrong type
             }
@@ -3951,7 +3965,7 @@ impl ParamListStandard {
                 if back.is_grouped() {
                     type_class::TYPECLASS_GENERAL
                 } else {
-                    back.get_type()
+                    back.storage_class()
                 }
             }
         };
@@ -3959,7 +3973,7 @@ impl ParamListStandard {
         let current_class = if e.is_grouped() {
             type_class::TYPECLASS_GENERAL
         } else {
-            e.get_type()
+            e.storage_class()
         };
         // splitFloat is true by default: open a new resource section whenever
         // the storage class changes (entries must be ordered by storage class).
@@ -6076,6 +6090,10 @@ impl FuncProto {
     pub fn is_dotdotdot(&self) -> bool {
         (self.flags & func_proto_flags::DOTDOTDOT) != 0
     }
+    /// (kuna) Is this the declaration `f()`, which says nothing of the parameters?
+    pub fn states_no_parameters(&self) -> bool {
+        (self.flags & func_proto_flags::RECOVERED_INPUT_TAIL) != 0 && self.num_params() == 0
+    }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
         self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
@@ -7277,6 +7295,9 @@ pub struct FuncCallSpecs {
     /// recorded where the callee pops above its return address. See
     /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
     caller_cleanup: u32,
+    /// (kuna) The addresses of the pops that remove this call's stack arguments in a Delphi
+    /// program. See [`crate::p4_calls::kuna_delphiregister`].
+    argument_pops: std::ops::Range<uintb>,
     /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
@@ -7343,6 +7364,7 @@ impl FuncCallSpecs {
             callee_return_immediate: None,
             declared_return_immediate: None,
             caller_cleanup: 0,
+            argument_pops: 0..0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
             callee_continues: false,
@@ -7391,6 +7413,7 @@ impl FuncCallSpecs {
         res.callee_return_immediate = self.callee_return_immediate;
         res.declared_return_immediate = self.declared_return_immediate;
         res.caller_cleanup = self.caller_cleanup;
+        res.argument_pops = self.argument_pops.clone();
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
         res.callee_continues = self.callee_continues;
@@ -7834,6 +7857,17 @@ impl FuncCallSpecs {
         self.declared_return_immediate = extrapop;
     }
 
+    /// (kuna) Record [`Self::argument_pops`].
+    pub fn set_argument_pops(&mut self, pops: std::ops::Range<uintb>) {
+        self.argument_pops = pops;
+    }
+
+    /// (kuna) The addresses of the pops right after this call that remove its stack
+    /// arguments; empty but in a Delphi program.
+    pub fn argument_pops(&self) -> &std::ops::Range<uintb> {
+        &self.argument_pops
+    }
+
     /// Record the stack bytes the caller removes right after the direct call.
     pub fn set_caller_cleanup(&mut self, bytes: u32) {
         self.caller_cleanup = bytes;
@@ -8165,8 +8199,13 @@ impl FuncCallSpecs {
         // Record the indirect->direct redirect so that, on the restart this method
         // schedules, `FlowInfo::setupCallindSpecs` (`applyIndirect`) rebuilds the
         // CALLIND straight as a direct CALL to the resolved target.
+        // (kuna) The redirect is kept by address. With another computed transfer in
+        // the instruction it would reach both, so this call is only rebuilt in place.
         let site = self.op_addr(data);
-        data.get_override_mut().insert_indirect_override(site, newfd_entry);
+        let shared = self.shares_site(data);
+        if !shared {
+            data.get_override_mut().insert_indirect_override(site.clone(), newfd_entry);
+        }
 
         // Try our best to merge existing prototype with the one just handed.
         let mut newinput: Vec<Option<VarnodeId>> = Vec::new();
@@ -8185,9 +8224,12 @@ impl FuncCallSpecs {
                 return Ok(()); // don't restart
             }
         }
+        if shared {
+            data.warning("Callee prototype not applied: the instruction has several computed jumps or calls", &site);
+            return Ok(());
+        }
         data.set_restart_pending(true);
         // (kuna) restart observability
-        let site = self.op_addr(data);
         restartlog.record_at(data, KunaRestartReason::ProtoDeindirect, &site);
         Ok(())
     }
@@ -8209,13 +8251,19 @@ impl FuncCallSpecs {
         let mut newoutput: Vec<VarnodeId> = Vec::new();
 
         let site = self.op_addr(data);
-        let mut saved = FuncProto::new();
-        saved.copy(fp);
-        data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        // (kuna) Kept by address, like the redirect of `deindirect`.
+        let shared = self.shares_site(data);
+        if !shared {
+            let mut saved = FuncProto::new();
+            saved.copy(fp);
+            data.get_override_mut().insert_proto_override(site.clone(), Box::new(saved));
+        }
 
         if self.late_restriction(data, fp, &mut newinput, &mut newoutput)? {
             self.commit_new_inputs(data, &mut newinput)?;
             self.commit_new_outputs(data, &mut newoutput)?;
+        } else if shared {
+            data.warning("Prototype not applied: the instruction has several computed jumps or calls", &site);
         } else {
             // Too late to make restrictions to correct prototype: force a restart.
             data.set_restart_pending(true);
@@ -8227,6 +8275,20 @@ impl FuncCallSpecs {
         self.proto.set_input_errors(fp.has_input_errors());
         self.proto.set_output_errors(fp.has_output_errors());
         Ok(())
+    }
+
+    /// Does the instruction hold another computed jump or call, also one that
+    /// was already made direct? An override kept by address would reach both.
+    fn shares_site(&self, data: &Funcdata) -> bool {
+        let op = data.obank().get(self.op).expect("FuncCallSpecs::shares_site: stale call op");
+        data.shares_transfer_address(self.op)
+            || data.call_specs().iter().any(|other| {
+                other.through_slot
+                    && other.op != self.op
+                    && data.obank().get(other.op).is_some_and(|other| {
+                        other.is_dead() == op.is_dead() && other.get_addr() == op.get_addr()
+                    })
+            })
     }
 
     /// The address of this call site's CALL op (C++ `op->getAddr()`).

@@ -283,20 +283,7 @@ fn decompile_one_prefollowed_once(
             flow_overrides.push((site.clone(), kuna_decomp::overrides::flow_type::BRANCH));
         }
     }
-    flow_overrides.extend(seed.flow_overrides.iter().filter_map(|(site, kind)| {
-        // RETURN on a raw RETURN link is the original instruction semantics,
-        // not an override the engine can apply. Treat it as a clean veto.
-        if *kind == kuna_decomp::overrides::flow_type::RETURN
-            && (entry_chain.iter().any(|derived| derived == site)
-                || push_immediate_ret
-                    .as_ref()
-                    .is_some_and(|(derived, _)| derived == site))
-        {
-            None
-        } else {
-            Some((site.clone(), *kind))
-        }
-    }));
+    flow_overrides.extend(seed.flow_overrides.iter().cloned());
     // `load function` followed the entry before automatic recognition ran.
     // Rebuild only this uncommon shape; every ordinary function still adopts
     // the already-followed IR. A parked format-string override is the same

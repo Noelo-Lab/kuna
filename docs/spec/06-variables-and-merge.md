@@ -2142,7 +2142,12 @@ COPY ranges). Every surviving range becomes a Symbol in the local scope
 (`adjust_fit`/`create_entry`), and `funcdata_spacebase.rs
 (Funcdata::sync_varnodes_with_symbols)` paints the resulting
 `mapped`/`addrtied`/`addrforce`/`nolocalalias` flags (and, in the final sync
-only, data-types) onto the Varnodes. Unmapped locations gain `nolocalalias`
+only, data-types) onto the Varnodes. A value that several locals cover (a
+4-byte store into one half of an 8-byte slot that `push rax` wrote) gains
+`nolocalalias` only where each of them has it and no address handed out lies in
+a gap between them (`varmap.rs (ScopeLocal::is_unaliased_throughout)`):
+upstream takes the flag of the first, so a call given the address of the upper
+half did not touch the value, and the store was removed as dead. Unmapped locations gain `nolocalalias`
 only when the caller enables alias checking and the local map proves the
 location unaliased. The first restructuring pass disables this check;
 later passes and the final sync enable it. After `fullloop` exits,
@@ -3001,6 +3006,9 @@ comparisons read no memory; a value narrower than a pointer, or the pointer's
 difference with a stack address, is an integer and is not followed. A variable
 offset that reaches a dereference, or the pointer reaching a call, an INDIRECT,
 a store as a value, a return, or any other phi, declines the walk.
+Offsets, steps and spans are bytes: where an address names a wider unit,
+`kuna_endptrbound.rs (constant_step)` scales the constants it reads, and the rebuilt
+bound is written in address units again.
 `kuna_endptrbound.rs (controlling_bounds)` looks for the comparison that bounds
 the loop: `t == end`, `t != end`, `t < end` or `end <= t`, where `t` is the
 pointer itself or the one value every back edge carries, and `end` is a stack
@@ -3648,6 +3656,11 @@ re-materialize those COPYs (`decompiler/crates/kuna-decomp/src/p6_variables/core
 still sees the binding and keeps the dynamic temporary a distinct variable.
 
 ## 6.4 kuna extensions
+
+**An integer read from a union.** A copy inserted to shorten a live range
+keeps the common integer type of the fields when every redirected reader
+copies that type or joins integers of the same width. A join can change the
+signedness, not the bits. Mixed field types do not qualify.
 
 Shipped defaults below are the `phases.toml` settable rows (mirrored into
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs
@@ -4489,6 +4502,20 @@ address-tied memory retains its physical aliasing. A native byte-hash/pointer
 fixture checks that independent RAX values remain separately typed, including a
 pointer branch join, with and without a declared prototype in both stackviews
 modes.
+
+The tie covers only the values as wide as the returned one. `mergeAddrTied`
+collects every value that overlaps the register in one window, so the low half of
+an argument or of a call's result (`w0` in `x0`, `eax` in `rax`) was grouped with
+the tied variable as a piece of it, and `markInternalCopies` hid the `SUBPIECE`
+that defines the half as a copy of the variable onto itself. The half is no part of
+the variable's symbol, though: it prints under a name of its own, which nothing
+assigned, or under the name of a parameter in the same register. A storage range
+in which no value is address-tied therefore stays out of the window
+(`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_merge.rs
+(addr_tied_ranges)`): its value is a separate variable with a printed assignment,
+or a cast of the wide one (`!(int)v1`). Pinned by
+`tests/stages/kuna-returnreg-lowhalf.xml` and
+`tests/stages/kuna-returnreg-lowhalf-x64.xml`.
 
 
 ### Shared stack-object views

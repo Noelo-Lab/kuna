@@ -509,6 +509,24 @@ so the piece at offset 0 of a 32-bit space is the right `SUBPIECE` in both byte
 orders. This keeps the value byte for byte, and no Varnode heritage sees wraps,
 so its cover stays linear. Code with no wrapping access is unchanged.
 
+**A pushed slot cut at the locals in it**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pushedroom.rs (cuts)`,
+always on). clang makes an eight-byte frame with `push rax`. The push covers the
+slot, so the size test above does not refine it, and a four-byte local in it is
+joined to the pushed value through a `PIECE`: one value over two locals. Where all
+writes that cover a stack range copy a register that neither passes an argument
+nor is kept for the caller, narrower writes stand beside them and nothing reads
+the whole, the range is cut at each end of a narrower access that no other
+narrower access crosses. The push itself is dropped (`forget`): its halves would print
+as first values of the locals, `v2 = v1 >> 0x20`, which no register gave them. It stays,
+cut, where some path reads a byte of it before a narrower store has replaced that byte
+(`read_back`), and where it is not as wide as an address: 32-bit x86 stores a double with
+`movsd [esp], xmm0`, and a callee may be all that reads it. Not decided: a register stored
+in an address-wide slot whose address goes to a call before a narrower store follows
+counts as a push, because `push rax; f(&x); x = n;` writes the same. A register passes an
+argument where the stated prototype has it or the model of an unstated function could: DWARF
+puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access
@@ -1615,6 +1633,11 @@ STOREs already recorded by indexed stack-pointer discovery qualify; globals and
 unknown pointers retain the explicit `full` policy. The gate lives in
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stackstoreguard.rs`.
 
+On a word-addressed stack, pointer displacements, index steps and value-set
+bounds count words. The guard and the local array layout compare them in bytes
+with each stack slot. An indexed write to the second of two words can therefore
+change the value returned by a later pop (`kuna-word-frame-guard.xml`).
+
 Before heritage, `kuna_stackbytecopy.rs` expands a short frame byte-copy loop
 whose control flow and scalar setup prove that it exits after two to four
 iterations. The loop must consist of one basic block with one byte LOAD and
@@ -1781,6 +1804,32 @@ nine argument slots, as a cdecl struct push does, and `indexaliasguard off`
 turns the expansion off with the other stack guards. A larger move, a move
 whose destination is not the stack pointer, one whose count is not a constant,
 and one no call takes as its arguments stay loops.
+
+On x86-64, `kuna_repframecopy/by_value.rs (copy_all)` rewrites only a move into a
+structure passed by value on the stack: the next call's prototype is locked, and one of
+its stack parameters holds every byte the move writes, up to 1024. A locked call has no
+register trials that could take `RCX` or `RSI`. The loop becomes one load and one store
+of all the bytes, so `sub rsp,0x180; mov rdi,rsp; rep movsq; call print_record` prints
+`print_record(r)`. Before, heritage did not see what the loop wrote: the call took a
+variable no statement writes, with an earlier call's return address among its bytes, and
+the copy went to an undeclared `&Stackfffffffffffffcf8`, since `ActionRestrictLocal`
+maps no local over a locked call's stack parameters. One wide copy equals the loop
+unless the source starts below the destination and overlaps it; the destination is the
+stack pointer, and a move from a frame address below it (the red zone) keeps the loop.
+The rule about other stores that reach the frame (`walks_frame`) holds here too; a stack
+pointer a loop moves and moves back (`sub rsp,0x180` … `add rsp,0x180`) is placed there
+(`frame_offset`). A call whose callee has no locked prototype keeps the loop.
+
+Two calls can take their structures from the same bytes. gcc then loads the count and the
+pointers of the second move before the first call, whose code it knows to leave them alone.
+Where the callee's body proves the same (`kuna_argkeep.rs (leaves_alone)`), the value
+crosses the call (`cross_calls`), and both moves are rewritten. A `rep movs` or `rep stos`
+that stays a loop writes through a pointer nothing connects with the structure in the C.
+So a call that takes a structure slot such a loop may reach (`lowest_write`, the lowest
+address its pointer starts from) gets the warning `A loop may write a structure
+argument of this call`, unless a rewritten move fills the slot on
+every way to the call (`fills`). No move into the slot of such a call is rewritten. Before, `leaf(p[1]) + leaf(p[2])` could print the second call with
+the first call's structure.
 
 Right after the first heritage pass, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_unoptimized.rs
 (detect)` decides once per decompile whether the function's code is
@@ -2243,6 +2292,16 @@ is the (kuna) cooperative deadline probed every 1024 op-visits
 occurred in kuna's history (the lowered-switch repair, §3.1), and it presented
 as mainloop reporting one change per iteration for good.
 
+(kuna) `RuleSignForm` rewrites `SUBPIECE(SEXT(a), c)`, with `c` at or beyond the
+size of `a`, into the sign bits of `a`. The shift is as wide as `a`; where the
+output is wider or narrower than `a`, the op becomes an `INT_SEXT` or a `SUBPIECE`
+of the shift (`p3_dataflow/kuna_signform.rs (replace_with_sign)`). One
+`INT_SRIGHT` on the matched op, whatever its output size, is not valid p-code: the
+mask of an `INT_SRIGHT` tests the sign bit at the width of the output, so it claimed
+that only the low bits could be set. `(u32)((u64)(s64)(s8)a >> 8 | b) >> 4` printed
+as `b >> 4`, and `(u8)((u64)(s64)(s16)(x & 0xff00) >> 32) >> 3` as 0. Pinned by
+`tests/stages/kuna-signform-width.xml`.
+
 (kuna dead-removal waves) Dead-op removal (`RuleEarlyRemoval`, first in
 every opcode's list) takes out an op only when the cursor reaches it, and the
 op that defined what it read usually sits earlier in sequence order, so a chain
@@ -2345,6 +2404,23 @@ takes `extra_pool_rules`); the engine currently always passes an empty list
 (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
 (Architecture::build_action)`).
 
+**Elements and address units.** (kuna) A `PTRADD` counts elements in address
+units. In a space with words of 3 bytes an element of 4 aligned bytes is no
+whole number of units, so `RulePtrArith` leaves the `INT_ADD`
+(`decompiler/crates/kuna-decomp/src/substrate/addtreestate.rs (calc_subtype)`).
+A rounded step would be undone by `RulePtraddUndo` and made again in each pass
+of the main loop, without end. A member must also start at an addressable
+byte. If the address points into a field that begins in the middle of a
+word, keep the word offset after any valid array index, rather than making
+and undoing a `PTRSUB` to the wrong byte.
+
+`SplitDatatype` checks the pointer path on each side of a word-addressed
+load, store or copy before splitting it. Every access, field displacement
+and index step must be representable in whole words. If the step used by
+the split would omit tail padding, the access stays whole. On CP1600,
+splitting a word across two byte fields would read the first byte twice,
+or write it twice.
+
 **Binary64 sign-word operations.** (kuna) Before its commute logic,
 `RuleConcatCommute` recognizes the exact binary64 sign-word idioms in
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_floatnegpiece.rs`.
@@ -2362,7 +2438,9 @@ with no inference option; they add no floating-status or exception model.
 (RuleSwitchSingle)` rewrites a BRANCHIND whose block has one out-edge and
 whose recovered jump table is labelled into a BRANCH to the table's first
 address, then drops the table and the structured-block graph so no `switch`
-is emitted. A header warning (`Switch with 1 destination removed at <addr>`,
+is emitted. `substrate/funcdata_block.rs (remove_jump_table)` also takes the
+switch mark off the block, or the structurer would fold it as a switch with no
+case and lose the conditions around it. A header warning (`Switch with 1 destination removed at <addr>`,
 plus `: N cases all go to same destination` when every entry matches) is
 added unless the table has one entry and the switch value is a constant
 (`tests/stages/kuna-switchsingle.xml`). Unlike upstream, a one-entry table
@@ -2482,6 +2560,10 @@ group):
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_6.rs` | pointer-op undo, division strength-reduction inversion, cleanup arithmetic | `RulePtraddUndo`/`RulePtrsubUndo`, `RuleDivOpt`/`RuleDivTermAdd`/`RuleSubNormal` (recover `/`, `%` from magic-number multiplies), cleanup-pool `RuleMultNegOne`/`RuleAddUnsigned`/`RuleSubRight`/`RulePieceStructure` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_7.rs` | signed div/mod idioms, segments, pointer flow, predication, float compares | `RuleSignDiv2`, `RuleSignMod2nOpt`, `RuleModOpt`, `RuleSegment`, `RulePtrFlow`, `RuleConditionalMove` (group `conditionalexe`), `RuleFloatCast`, `RuleIgnoreNan` |
 | `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_8.rs` | int↔float conversion recovery, bit-counting booleans, float sign ops, compare splitting | `RuleUnsigned2Float`, `RuleThreeWayCompare`, `RulePopcountBoolXor`, `RuleLzcountShiftBool`, `RuleFloatSign`, `RuleOrCompare`, `RuleFuncPtrEncoding`, `RulePiecePathology` (group `protorecovery`), cleanup-pool `RuleExpandLoad` |
+
+`RuleSborrow` always folds the signed overflow bit of `x - x` to false
+when both inputs are the same SSA value. Two reads of the same register
+separated by a write need not be the same value.
 
 `RulePiecePathology` keeps a function from returning bits a call left
 undefined. A call whose prototype declares an output narrower than its register
@@ -2653,6 +2735,12 @@ of the stack-pointer or the frame register (`subtracts_bases`). A difference
 of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
 difference of the two objects and keeps the realigned frame.
 
+(kuna) **Known bits of a collected sum.** `RuleCollectTerms` moves a term into an inner
+addition, whose output then has another value under the known zero bits of the old one:
+`v += (f + v) << 7; h[v & 3]` indexed element 0. The masks of the partial sums are
+computed again (`ruleaction_1.rs (refresh_partial_sums)`).
+`kuna-cli/tests/collected_terms_cli.rs` pins it.
+
 `RuleMultiCollapse` keeps its operand traversal, marked-output list and
 temporary rewrite operands in local inline scratch. Wide or deeply nested
 phis can spill to owned buffers without changing visit order. Both success and
@@ -2782,6 +2870,18 @@ emptied arm and the branch. A read of another kind (an unsigned comparison of
 the join, a shift by another amount) keeps the join and its branch. A join of
 one byte of each arm (`mov %ah` after which `%eax` stays live) and `abs` are
 not recognized.
+
+(kuna) `RuleDivOpt` divides no signed value by more than its type holds. The rounding term of
+`x / 43200` is the sign of `x * 0xc22e4507`, which printed as `x / -0x57400000`.
+`kuna-cli/tests/sign_of_product_cli.rs` pins it.
+
+(kuna) `V + (V * m >> 32)`, the 33-bit reciprocal that `RuleDivTermAdd` and `RuleDivTermAdd2`
+form, needs one bit more than the 64-bit product has. It is right as a step to the division that
+`RuleDivOpt` makes of it, so it is formed only where that rule can match every reader, or where no
+value of `V` reaches the carry (`loses_carry`). `RuleDivOpt` takes no arithmetic shift of an
+unsigned product, and `RuleSignShift` makes one where only the top bit is read: `x / 25 >> 11` of an
+`unsigned short` lost that bit. `kuna-cli/tests/lost_carry_cli.rs` and
+`kuna-cli/tests/reciprocal_carry_cli.rs` pin it.
 
 ARM gcc computes the signed remainder `x % 2^n` the same way, without a shift:
 `rsbs r3,r0,#0; and r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0` with
@@ -3035,6 +3135,13 @@ into a reader of the copy when a write lies between the copy and the reader, and
 chapter 06 keeps the copy as its own variable, so
 `r = gi; *pp2 = p + 1; return r[1];` keeps `r` where the binary loads it rather
 than reading `gi` after the second store.
+
+(kuna) `RulePushMulti` can hand the readers of the values it merges to a `MULTIEQUAL` that exists
+already, and `RuleMultiCollapse`, `RulePullsubMulti` and `RulePullsubIndirect` hand new readers to an
+existing op the same way. That value is from then on read for all that the replaced value was read for
+(`funcdata_op.rs (Funcdata::join_consume)`, `ruleaction_1.rs (reuse_subpiece)`). Without that,
+`v % 10` read a value of which only the low five bits had been used so far, and as those are zero,
+the whole value was taken for zero. `kuna-cli/tests/new_reader_cli.rs` pins it.
 
 These questions are asked again every time the rule pool visits a reader
 (issue #818). One search for an earlier value read after the store first sets
@@ -3459,6 +3566,18 @@ operands are never widened. Upstream sets sub-variable flow's aggressive mode
 for a pointer-flow value; kuna does not, since the mark says nothing about the
 upper bits of the full register.
 
+On e500, `stwu r1,-32(r1)` shares a wide sum between the back-chain
+store and the stack register update. That sum can outlive the synthetic
+LOAD used to find a call's stack pointer. In a truncated space,
+`RuleLoadVarnode` can resolve this placeholder from the low address-width
+bytes of `PIECE(upper, input_sp) + constant`. The low input must be the
+active logical stack pointer. The offset wraps at the address width.
+The call keeps its model's original input recovery delay after the
+placeholder is removed, so a later stack heritage pass can register the
+ninth scalar argument at `8(r1)`. Ordinary memory accesses, including
+accesses through copies of the pointer, still simplify together
+(`kuna_truncatedstack.rs (placeholder_offset)`).
+
 Octeon memory user operations identify only their first payload input as an
 address. On N32, `RulePtrFlow` applies the same narrowing to that input; atomic
 values, returned old values and other consumers of the original GPR retain
@@ -3570,7 +3689,7 @@ readers use then reads as unconsumed until the next pass, and `RuleOrConsume`
 or `ActionVarnodeProps` may drop the value in between (a `SUBPIECE` kept for
 its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
-(`funcdata_op.rs (Funcdata::cse_join_consume)`).
+(`funcdata_op.rs (Funcdata::join_consume)`).
 
 `RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
 member offer: the first offer already collects, sorts and eliminates the whole
@@ -3646,6 +3765,16 @@ flow is expressible at the smaller size commits the rewrite
 logically-sized ones. It is all-or-nothing by construction: any placeholder the
 trace cannot legalize aborts the whole transform with no IR change (marks are
 cleared, `subflow.rs (SubvariableFlow::do_trace)`).
+
+(kuna) Tracing forward, a reader whose output the trace already holds is left to
+the walk back from that output. An output that already has the logical size and
+mask (a byte-sized boolean result, for one) is kept as it is and never walked back,
+so such a reader is traced like any other
+(`subflow.rs (SubvariableFlow::stands_for_itself)`). Upstream's `traceForward`
+skips it, and the op then keeps reading the old wide value: in
+`u16 r = a & 1; r += (a & 1) != 1;` the argument is narrowed to a byte, the old
+2-byte input moves to a temporary nothing writes, and the comparison prints that
+temporary as an unset local. Pinned by `tests/stages/kuna-keptcompare.xml`.
 
 An aligned, contiguous byte slice also retains its original machine-storage
 slice for P9 source comments. Its address respects the source space's byte
@@ -3888,6 +4017,10 @@ value-correctness repair with no option.
 per-field transfers using recovered types — described with the type system in
 chapter 05, as is lane division (`ActionLaneDivide` in stackstall, over
 `subflow.rs (LaneDivide)` (built over `transform.rs (TransformManager)`)).
+Splitting a STORE of a loaded value frees the pointer computation of the LOAD and
+then the STORE's. When both read the same pointer (`*p = *p`), freeing the first
+also frees where the second starts, so `RootPointer::free_pointer_chain` moves the
+STORE's start past each Varnode it frees; upstream continues from the freed one.
 A constant for a register stays whole where its type is text: the string analysis takes a
 number of a literal pool, `0x0a333d70`, for `"p=3\n"`. A register that only carries the
 constant to memory is split, because `strcpy(buf, "null")` compiles to that.
@@ -4751,6 +4884,38 @@ loop with `~v3 - 1`. `kuna-cli/tests/strlenscan_round_trip.rs` prints gcc 9
 x86-64 ones beside the source, with buffers whose bytes past the terminator are
 not zero, to check each printed function computes the same values.
 
+**Divide steps** (`option divsteps`, values `off`, `on` and `always`, default
+**on**) — `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_divsteps.rs
+(ActionDivSteps)`, in the fullloop tail right after `strlenscan`. TriCore 1.3
+divides a word with `DVINIT`, four `DVSTEP` and, for signed operands, `DVADJ`.
+SLEIGH lifts each step as an eight-round loop inside one instruction, so `a % 7`
+printed as four loops. The pass takes a loop of one block whose operations all
+sit at one address, whose counter leaves after a fixed number of rounds, and
+which carries one remainder and one quotient. It evaluates a round over sums of
+those two values, the quotient's top bit and the divisor, for both outcomes of
+the comparison and, for a signed step, each pair of operand signs. The result
+must be a step of restoring division: the divisor is taken off the shifted
+remainder exactly when it fits, and the outcome enters the quotient.
+
+Loops form a division when each starts with the pair the previous one leaves,
+all have one divisor, the first remainder is zero (or the dividend's sign), and
+the rounds consume every dividend bit, at the top of a zero-filled word for the
+byte and halfword `DVINIT`. The remainder then never exceeds the dividend bits
+read so far, so the shift cannot wrap. For a signed division the values computed
+after the last step must be the corrected quotient and remainder, evaluated for
+each sign and for a remainder of `-|d|` and any other. Then `INT_DIV`/`INT_REM`
+or their signed forms take their place and the back edges are removed. The
+sequences are matched again after each rewrite, because one division may read the
+result of another (`a % 7 % 5`).
+
+The hardware gives a result for a zero divisor and for the most negative word
+divided by -1, where C has none. Under `on` the divisor must be a constant other
+than those, or a branch above the steps must be decided by it and lead elsewhere
+for them. `always` drops this condition, like the C of a `DIV` instruction.
+Three steps, a second divisor, a remainder read between steps and a signed
+sequence without its correction keep their loops.
+`tests/stages/kuna-divsteps.xml` shows each of these cases.
+
 **Inline copies, fills and compares** (`option repstring`, values `off`, `on`
 and `frame`, default **frame**) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_repstring.rs
@@ -5127,6 +5292,19 @@ stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
 
+**trivialshift** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
+(RuleTrivialShift)`, oppool1. A constant shift by zero is its operand, and a
+logical or left shift by the operand's width or more is zero. An arithmetic
+right shift by that much gives the sign in every bit, so its count becomes the
+width less one: `asr r0,r0,r1` with `r1 = 32` prints `a0 >> 0x1f`, where C
+leaves `a0 >> 0x20` undefined. A count below the width of `int` stays, because C
+promotes a narrower operand. The nonzero mask
+(`decompiler/crates/kuna-decomp/src/substrate/op.rs (get_nz_mask_local)`) keeps
+every bit for such a count. It used to wrap a count of 64 to zero and proved the
+whole value zero, and the function returned 0. Not settable: the count is
+defined in p-code and the value is the same.
+
 **x87truncate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_x87truncate.rs
 (RuleX87Truncate)`, oppool1, fires on CALLOTHER. *Pattern:* one of the x87
@@ -5152,6 +5330,27 @@ upward rounding keeps the opaque operation; out-of-range and NaN operands, which
 x87 converts to the integer indefinite value when invalid is masked, take
 `FLOAT_TRUNC`'s unspecified result, as for `FISTTP`. Not settable: the rewrite
 is the conversion the instruction performs under that control word.
+
+**hexfloat** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_hexfloat.rs
+(RuleHexFloat)`, oppool1, fires on CALLOTHER. *Pattern:* the last operation of
+one of the two sequences LLVM writes for a Hexagon floating operation. A V67
+`double` product is `dfmpyfix` of both operands, `dfmpyll`, the two `dfmpylh`
+and `dfmpyhh`. A `float` quotient starts from `sfrecipa`, `sffixupn` and
+`sffixupd`, refines the reciprocal twice and the quotient twice, and ends in
+`sfmpy:scale` with the exponent `sfrecipa` returned. *Rewrite:* the last
+operation becomes `FLOAT_MULT` or `FLOAT_DIV` of the original operands, and the
+named operations that nothing reads any more are deleted. *Bounds:* every
+operation, its operands and their order must match, with one freedom: either
+`dfmpylh` may come first. No intermediate value may be read elsewhere. Each sum
+with a product in the quotient must be one `sfmpy` instruction with `:lib`, which
+the specification lifts as `multiplyAddLib` or `multiplySubtractLib`. A separate
+`sfmpy` and `sfadd`, or the forms without `:lib`, round differently and stay
+`FLOAT_MULT` with `FLOAT_ADD` or `FLOAT_SUB`. The
+shorter division of `-ffast-math` keeps its operations, because its result is
+not correctly rounded. As for the other floating operations, the sticky status
+bits in `USR` are not modeled. Not settable: each sequence returns the IEEE
+result in all four rounding modes.
 
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
@@ -5422,9 +5621,15 @@ pools (§0.6 places them; this section says what each computes).
 `ActionStart`/`ActionStop` are no-ops in kuna — the start/stop bookkeeping the
 C++ did there happens in the drive, which follows flow before the tree runs
 (§0.6) — and exist so the tree's listing stays oracle-identical.
-`ActionConstbase` injects a `COPY #val` at the entry block for every *tracked
-register* the context database pins to a constant at this function's address
-(the console `set track` surface). `ActionStartTypes` flips the function's
+`ActionConstbase` injects a `COPY #val` at the entry block for each nonvolatile
+*tracked register* the context database pins at this function's address
+(the console `set track` surface). A tracked global register starts with
+that value; the function does not write it. For example, tracking MIPS
+`Status` lets `mfc0` return a constant without printing an assignment to
+`Status`. An actual write such as `di` still appears.
+Volatile registers such as Hexagon's `S8` are read at the instruction
+that uses them, even when an entry value is supplied.
+`ActionStartTypes` flips the function's
 type-recovery flag — the gate the oppool2 pointer rules and
 `ActionInferTypes` key on (chapter 05) — and `ActionStartCleanUp` marks the
 transition into the cleanup phase. `ActionNormalizeSetup` (normalize variant

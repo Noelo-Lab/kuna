@@ -156,7 +156,10 @@ fn minimal_rust_names_cannot_borrow_a_libc_signature() {
 fn load_edited(bin: &str, edit: impl FnOnce(&mut Vec<u8>)) -> ConsoleProgram {
     let mut bytes = std::fs::read(fixture(bin)).expect("read the fixture");
     edit(&mut bytes);
-    let path = std::env::temp_dir().join(format!("kuna_prototype_sources_{}_{bin}", std::process::id()));
+    // The tests of one process run at the same time, and several edit one fixture.
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("kuna_prototype_sources_{}_{count}_{bin}", std::process::id()));
     std::fs::write(&path, bytes).expect("write the edited image");
     let prog = load(&path);
     let _ = std::fs::remove_file(&path);

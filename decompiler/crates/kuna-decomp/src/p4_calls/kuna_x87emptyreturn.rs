@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Clone)]
 pub struct Storage {
     pub(super) free: u64,
-    top: VarnodeData,
+    pub(super) top: VarnodeData,
     pub(super) tags: VarnodeData,
     pub(super) bank: Vec<VarnodeData>,
 }
@@ -100,7 +100,7 @@ fn states(preds: &[Vec<usize>], effects: &[Effect]) -> (Vec<bool>, Vec<bool>) {
     (reachable, input)
 }
 
-fn overlaps(data: &Funcdata, id: crate::context::VarnodeId, top: &VarnodeData) -> bool {
+pub(super) fn overlaps(data: &Funcdata, id: crate::context::VarnodeId, top: &VarnodeData) -> bool {
     let Some(v) = data.vbank().get(id) else {
         return false;
     };

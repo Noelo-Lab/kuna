@@ -173,7 +173,7 @@ mod tests {
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",
-                "stated_entries", "stated_jump_targets",
+                "stated_data_names", "stated_entries", "stated_jump_targets",
             ],
         ),
         (
