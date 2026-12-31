@@ -958,15 +958,18 @@ fn converge_callee_first(
         let keep = |k: &(i32, u64)| !admitted.contains(k);
         let protos: Vec<_> =
             arch.kuna_protoorder_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
+        let variadic: Vec<_> =
+            arch.kuna_protoorder_variadic.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
         let rets: Vec<_> =
             arch.kuna_callret_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
-        (protos, rets)
+        (protos, variadic, rets)
     });
     kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);
-    if let Some((protos, rets)) = unredone {
+    if let Some((protos, variadic, rets)) = unredone {
         prog.arch_mut().kuna_protoorder_types.extend(protos);
+        prog.arch_mut().kuna_protoorder_variadic.extend(variadic);
         prog.arch_mut().kuna_callret_types.extend(rets);
     }
     // (kuna `pltlocal`) A bound PLT stub has only its export's statement, which
