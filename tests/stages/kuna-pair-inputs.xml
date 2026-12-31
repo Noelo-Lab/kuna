@@ -2,7 +2,8 @@
 <!-- clang -mv68 -O2:
        int first(double a, int c) { return c + (int)a; }
        long long cat(int a, int b) { return (long long)a << 32 | (unsigned)b; }
-     a of first arrives in R1:R0. The two arguments of cat arrive in R0 and R1. -->
+       int below(unsigned long long t, unsigned long long *p) { return p[3] < t; }
+     a of first and t of below arrive in R1:R0. The two arguments of cat arrive in R0 and R1. -->
 <binaryimage arch="Hexagon:LE:32:default">
 <bytechunk space="ram" offset="0x1000" readonly="true">
 20c0e088 004002f3 00c09f52
@@ -10,8 +11,12 @@
 <bytechunk space="ram" offset="0x1020" readonly="true">
 02c100f5 004203f5 00c09f52
 </bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">
+62c0c291 80c280d2 2040007a 00c09f52
+</bytechunk>
 <symbol space="ram" offset="0x1000" name="first"/>
 <symbol space="ram" offset="0x1020" name="cat"/>
+<symbol space="ram" offset="0x1040" name="below"/>
 </binaryimage>
 <script>
   <com>lo fu first</com>
@@ -20,8 +25,12 @@
   <com>lo fu cat</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu below</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="PAIRINPUTS #1: a double in R1:R0 is one argument" min="1" max="1">^int4 first\(float8 a0,int4 a1\)$</stringmatch>
 <stringmatch name="PAIRINPUTS #2: two joined words stay two arguments" min="1" max="1">^unsigned long long cat\([^,]*,[^,]*\)$</stringmatch>
+<stringmatch name="PAIRINPUTS #3: a pair that is only compared is one argument" min="1" max="1">^[^(]* below\([^,]* a0,[^,]* \*a1\)$</stringmatch>
 </decompilertest>
