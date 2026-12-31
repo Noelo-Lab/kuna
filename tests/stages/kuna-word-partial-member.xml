@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!--
+    ptrarith: a word address cannot name a member that starts at an odd byte.
+    Word 1 of `part` is byte 2, the second byte of b. Word 1 of `whole` is the
+    first byte of b.
+
+        inside, start:  ADDI #1,R1; MVI@ R1,R0; JR R5
+        indexed:        SLL R2; ADDR R2,R1; ADDI #1,R1; MVI@ R1,R0; JR R5
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">02f90001028800af</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">02f90001028800af</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">004a00d102f90001028800af</bytechunk>
+<symbol space="ram" offset="0x1000" name="inside"/>
+<symbol space="ram" offset="0x1010" name="start"/>
+<symbol space="ram" offset="0x1020" name="indexed"/>
+</binaryimage>
+<script>
+  <com>parse line struct part { uint1 a; uint1 b[2]; uint1 c; };</com>
+  <com>parse line struct whole { uint1 a[2]; uint1 b[2]; };</com>
+  <com>map param inside::0 %R1 part *p</com>
+  <com>map return inside::%R0 uint2</com>
+  <com>map param start::0 %R1 whole *p</com>
+  <com>map return start::%R0 uint2</com>
+  <com>map param indexed::0 %R1 part *p</com>
+  <com>map param indexed::1 %R2 uint2 i</com>
+  <com>map return indexed::%R0 uint2</com>
+  <com>lo fu start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu indexed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu inside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WORD-MEMBER #1: a word inside a member keeps its address" min="1" max="1">^  return \*\(uint2 \*\)\(\(int2\)p \+ 1\);$</stringmatch>
+<stringmatch name="WORD-MEMBER #2: a member at a word boundary keeps its name" min="1" max="1">^  return \*\(uint2 \*\)p-&gt;b;$</stringmatch>
+<stringmatch name="WORD-MEMBER #3: an indexed element keeps the word past it" min="1" max="1">^  return \*\(uint2 \*\)\(\(int2\)&amp;p\[i\] \+ 1\);$</stringmatch>
+</decompilertest>

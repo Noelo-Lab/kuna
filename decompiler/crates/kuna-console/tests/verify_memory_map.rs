@@ -104,6 +104,22 @@ fn entry(offset: u64, name: &str) -> LoadEntry {
     LoadEntry::new(FLASH + offset + 1).named(name)
 }
 
+#[test]
+fn zcmt_reads_the_jump_vector_csr_not_a_word_in_the_listing() {
+    let map = LoadMap::new()
+        .entry(LoadEntry::new(0))
+        .region(LoadRegion::bytes(0, [2, 0xa0, 0x82, 0xa0]).executable(true));
+    for target in ["RISCV:LE:32:Zcmp", "RISCV:LE:64:Zcmp"] {
+        let prog = Bootstrap::new(&specs()).target(target).memory_map("jump", &map).unwrap();
+        for (at, mnemonic) in [(0, "cm.jt"), (2, "cm.jalt")] {
+            assert_eq!(prog.disassemble_at(at).unwrap().1, mnemonic);
+            let mut refs = kuna_console::engine::FixedRefs::default();
+            prog.add_fixed_refs_at(at, &mut refs);
+            assert!(refs.reads.is_empty(), "{target} {mnemonic}: {:?}", refs.reads);
+        }
+    }
+}
+
 fn firmware_map() -> LoadMap {
     LoadMap::new()
         .region(LoadRegion::bytes(FLASH, flash()).executable(true))
@@ -871,6 +887,14 @@ fn real_elf_through_non_object_image_view_matches_object_walks() {
     let obj_index = xrefs::build(&file, prog.arch(), prog.arch().translate(), &entries);
     let view_index = xrefs::build_in(&no_obj, prog.arch(), prog.arch().translate(), &entries);
     assert_eq!(view_index.instruction_count(), obj_index.instruction_count());
+    assert_eq!(
+        view_index.decoded_instructions().collect::<Vec<_>>(),
+        obj_index.decoded_instructions().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        view_index.indirect_call_sites().collect::<Vec<_>>(),
+        obj_index.indirect_call_sites().collect::<Vec<_>>()
+    );
     for &entry in &entries {
         let obj_refs: Vec<(u64, u64, XrefKind)> = obj_index
             .refs_from_function(entry)
@@ -883,5 +907,38 @@ fn real_elf_through_non_object_image_view_matches_object_walks() {
             .map(|r| (r.from, r.to, r.kind))
             .collect();
         assert_eq!(view_refs, obj_refs, "entry 0x{entry:x}");
+    }
+}
+
+#[test]
+fn raw_views_resolve_code_banks_and_data_in_their_own_units() {
+    use kuna_base::address::Address;
+    use kuna_decomp::varnode::varnode_flags;
+    for (target, code, data) in [
+        ("avr8:LE:16:default:gcc", "code", "mem"),
+        ("PIC-16:LE:16:PIC-16", "CODE", "DATA"),
+    ] {
+        let primary = LoadRegion::bytes(0x100, [0x12, 0x34]).executable(true);
+        let regions = vec![
+            (code.to_owned(), LoadRegion::bytes(0x300, [0xab, 0xcd]).executable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x200, [0xaa, 0xbb]).writable(true)),
+            (data.to_owned(), LoadRegion::bytes(0x100, [0xcc, 0xdd])),
+        ];
+        let prog = Bootstrap::new(&specs()).target(target)
+            .raw_regions("banks", primary, regions, None).unwrap();
+        let addr = |name, offset| {
+            Address::new(prog.arch().manage().get_space_by_name(name).unwrap().clone(), offset)
+        };
+        assert_eq!(prog.read_bytes(0x200, 2).unwrap(), [0x12, 0x34]);
+        assert_eq!(prog.read_bytes(0x600, 2).unwrap(), [0xab, 0xcd]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x200), 2).unwrap(), [0xaa, 0xbb]);
+        assert_eq!(prog.read_bytes_at(&addr(data, 0x100), 2).unwrap(), [0xcc, 0xdd]);
+        assert!(prog.read_bytes(0x100, 2).is_none());
+        assert!(prog.read_bytes_at(&addr(data, 0x400), 2).is_none());
+        assert_eq!(prog.sections().len(), 2);
+        let flags = |name, offset| prog.arch().symboltab.get_property(&addr(name, offset));
+        assert_ne!(flags(code, 0x200) & varnode_flags::readonly, 0);
+        assert_eq!(flags(data, 0x200) & varnode_flags::readonly, 0);
+        assert_ne!(flags(data, 0x100) & varnode_flags::readonly, 0);
     }
 }

@@ -295,6 +295,7 @@ fn minter<'a>(f: &'a TypeFactoryImpl, classes: &'a mut Classes) -> Minter<'a> {
         classes,
         types: f,
         ptr_size: 8,
+        unit: 1,
         trace: false,
         done: BTreeMap::new(),
         open: BTreeSet::new(),
@@ -308,29 +309,33 @@ fn minter<'a>(f: &'a TypeFactoryImpl, classes: &'a mut Classes) -> Minter<'a> {
 /// retyped to the union, and `job_owner`'s record still takes the job's.
 #[test]
 fn a_member_typed_with_a_record_the_merge_renames_follows_the_rename() {
-    let f = core_factory();
-    let name = record(&f, &[(0, Ty::CharPtr), (0x10, Ty::Int)]);
-    let uid = record(&f, &[(8, Ty::Long), (0x10, Ty::Int)]);
-    let to_name = f.get_type_pointer(8, Rc::clone(&name), 1).unwrap();
-    let owner_of = record_with(&f, &[(8, Ty::Int)], &[(0x18, to_name)]);
-    let due = record(&f, &[(0, Ty::CharPtr), (0x10, Ty::Long)]);
-    let mut classes = Classes::default();
-    for (n, r) in [(node(0x1240, 0), &name), (node(0x1250, 0), &uid), (node(0x1260, 0), &owner_of), (node(0x1270, 0), &due)] {
-        assert!(classes.add(n, Some(r)));
+    for unit in [1, 2] {
+        let f = core_factory();
+        let name = record(&f, &[(0, Ty::CharPtr), (0x10, Ty::Int)]);
+        let uid = record(&f, &[(8, Ty::Long), (0x10, Ty::Int)]);
+        let to_name = f.get_type_pointer(8, Rc::clone(&name), unit).unwrap();
+        let owner_of = record_with(&f, &[(8, Ty::Int)], &[(0x18, to_name)]);
+        let due = record(&f, &[(0, Ty::CharPtr), (0x10, Ty::Long)]);
+        let mut classes = Classes::default();
+        for (n, r) in [(node(0x1240, 0), &name), (node(0x1250, 0), &uid), (node(0x1260, 0), &owner_of), (node(0x1270, 0), &due)] {
+            assert!(classes.add(n, Some(r)));
+        }
+        assert!(classes.union(node(0x1240, 0), node(0x1250, 0)));
+        assert!(classes.union(node(0x1260, 0), node(0x1270, 0)));
+        let own = value(0x1260, 5);
+        assert!(classes.add(own, Some(&name)) && classes.union(own, node(0x1240, 0)));
+        classes.link(node(0x1260, 0), 0x18, own);
+        let job = classes.find(node(0x1260, 0));
+        let owner = classes.find(node(0x1240, 0));
+        let mut m = minter(&f, &mut classes);
+        m.unit = unit;
+        let owner_union = m.resolve(owner).unwrap();
+        let job_union = m.resolve(job).unwrap();
+        let field = (0..job_union.num_depend()).filter_map(|i| job_union.get_field(i)).find(|fl| fl.offset == 0x18).unwrap();
+        assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), owner_union.get_name());
+        assert_eq!(field.field_type.get_word_size(), Some(unit));
+        assert!(m.taken[&job].1.contains(owner_of.get_name()), "the reader that named the old record takes the union");
     }
-    assert!(classes.union(node(0x1240, 0), node(0x1250, 0)));
-    assert!(classes.union(node(0x1260, 0), node(0x1270, 0)));
-    let own = value(0x1260, 5);
-    assert!(classes.add(own, Some(&name)) && classes.union(own, node(0x1240, 0)));
-    classes.link(node(0x1260, 0), 0x18, own);
-    let job = classes.find(node(0x1260, 0));
-    let owner = classes.find(node(0x1240, 0));
-    let mut m = minter(&f, &mut classes);
-    let owner_union = m.resolve(owner).unwrap();
-    let job_union = m.resolve(job).unwrap();
-    let field = (0..job_union.num_depend()).filter_map(|i| job_union.get_field(i)).find(|fl| fl.offset == 0x18).unwrap();
-    assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), owner_union.get_name());
-    assert!(m.taken[&job].1.contains(owner_of.get_name()), "the reader that named the old record takes the union");
 }
 
 /// `parent_key` typed a node's `parent` as a pointer to the record `node_key`

@@ -329,21 +329,19 @@ fn verify_w2emulate_default_page_word_loop_chunk_oracle() {
     assert_eq!(bank.get_value(0x108, 3).unwrap(), 0xDEADBF);
 }
 
-/// Upstream anomaly: the default getPage compares the first partial word
-/// against `addr` (the page start) instead of `addr + skip`
-/// (memstate.cc:113), so a chunk read at a non-word-aligned offset through
-/// a default-page bank overruns the caller's buffer in C++ (UB).  ADR 0004
-/// maps that UB state to a panic; pin it so a silent "fix" (which would
-/// diverge from any C++ execution that survives the overrun) is caught.
+/// The default getPage and setPage take a range that starts within a word.
+/// Upstream (memstate.cc:113) copies from the start of the word instead and
+/// overruns the caller's buffer.
 #[test]
-#[should_panic]
-fn verify_w2emulate_unaligned_chunk_default_getpage_cpp_overrun_panics() {
+fn verify_w2emulate_unaligned_chunk_default_page() {
     let m = manager(false);
-    let bank = MemoryHashOverlay::new(ram(&m), 8, 16, 16, None);
+    let mut bank = MemoryHashOverlay::new(ram(&m), 8, 16, 16, None);
+    bank.set_value(0x100, 8, 0x8877665544332211).unwrap();
     let mut out = [0u8; 4];
-    // offset 0x103: skip=3 within the page, not word-aligned -> C++ copies
-    // wordsize bytes from the word start and overruns `out` by 3
-    let _ = bank.get_chunk(0x103, &mut out);
+    bank.get_chunk(0x103, &mut out).unwrap();
+    assert_eq!(out, [0x44, 0x55, 0x66, 0x77]);
+    bank.set_chunk(0x103, &[0xDE, 0xAD]).unwrap();
+    assert_eq!(bank.find(0x100).unwrap(), 0x887766ADDE332211);
 }
 
 // ---------------------------------------------------------------------------

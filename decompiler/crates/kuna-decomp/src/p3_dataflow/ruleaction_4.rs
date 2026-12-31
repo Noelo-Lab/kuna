@@ -100,13 +100,6 @@ fn seqnum_of(data: &Funcdata, op: OpId) -> SeqNum {
 
 /// \brief Convert LOAD operations using a constant offset to COPY (C++
 /// `RuleLoadVarnode`).
-///
-/// STUB(W4): the C++ classifies the pointer with `checkSpacebase`, which calls
-/// `Varnode::getSpaceFromConst` and `Architecture::getSpaceBySpacebase` — neither
-/// is on the W4 `Architecture`/`Varnode` skeleton.  The conversion body is fully
-/// transcribed below the classification, but the classifier short-circuits to
-/// "not a spacebase load" (the C++ `baseoff == 0` early-out), so the rule is a
-/// no-op until W4 supplies the space machinery.  Recorded as a loss.
 pub struct RuleLoadVarnode;
 
 impl RuleLoadVarnode {
@@ -273,11 +266,21 @@ impl Rule for RuleLoadVarnode {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
-        let (baseoff, offoff) = match RuleLoadVarnode::check_spacebase(data, op) {
-            Some(v) => v,
+        let refvn = out_vn(data, op);
+        let is_ph = data.vbank().get(refvn).is_some_and(|v| v.is_spacebase_placeholder());
+        let (baseoff, offoff, delayed_call) = match Self::check_spacebase(data, op) {
+            Some((space, offset)) => (space, offset, None),
+            None if is_ph => {
+                let Some((space, offset, index)) =
+                    super::kuna_truncatedstack::placeholder_offset(data, op)
+                else {
+                    return 0;
+                };
+                (space, offset, Some(index))
+            }
             None => return 0,
         };
-        let size = size_of(data, out_vn(data, op));
+        let size = size_of(data, refvn);
         let offoff = kuna_base::space::AddrSpace::address_to_byte(offoff, baseoff.get_word_size());
         // A read-only relocated pointer is the weak binding plus its addend,
         // not the synthetic display address stored in its pre-link bytes.
@@ -296,32 +299,34 @@ impl Rule for RuleLoadVarnode {
             data.op_remove_input(op, 1);
             set_opcode(data, op, OpCode::CPUI_COPY);
         }
-        crate::p3_dataflow::kuna_stackreadscope::mark_stack_read(data, op);
+        // A synthetic stack-pointer placeholder reads no machine memory.
+        if delayed_call.is_none() {
+            crate::p3_dataflow::kuna_stackreadscope::mark_stack_read(data, op);
+        }
         // C++ ruleaction.cc:4316-4324 — the spacebase-placeholder tail.  When the
         // converted COPY output is the stack-pointer placeholder the call set up,
         // clear the trigger and resolve the call's relative stack offset (the RSP
         // keystone's resolveSpacebaseRelative wire: required so `tryreg=true` yields
         // the proper stack offset and `&val` arg).
-        let refvn = out_vn(data, op);
-        let is_ph = data
-            .vbank()
-            .get(refvn)
-            .map(|v| v.is_spacebase_placeholder())
-            .unwrap_or(false);
         if is_ph {
             // Clear the trigger
             if let Some(v) = data.vbank_mut().get_mut(refvn) {
                 v.clear_spacebase_placeholder();
             }
-            if let Some(place_op) = data.lone_descend(refvn) {
-                if let Some(fc_idx) = data.get_call_specs_index(place_op) {
-                    // The C++ mutates `fc` (a `FuncCallSpecs *`) while passing
-                    // `&data`; lift the call-spec out with take/restore so the
-                    // `&mut FuncCallSpecs` and `&mut Funcdata` borrows don't alias.
-                    let mut qlst = data.take_call_specs();
-                    let _ = qlst[fc_idx as usize].resolve_spacebase_relative(data, refvn);
-                    data.restore_call_specs(qlst);
+            let call_index = delayed_call.or_else(|| {
+                data.lone_descend(refvn).and_then(|call| data.get_call_specs_index(call))
+            });
+            if let Some(index) = call_index {
+                let mut qlst = data.take_call_specs();
+                let fc = &mut qlst[index as usize];
+                // Freeing the placeholder normally ends input recovery. A shared
+                // adjustment leaves real stack stores for later heritage passes,
+                // so keep the model's original delay for this call.
+                let delay = fc.active_input().get_max_pass();
+                if fc.resolve_spacebase_relative(data, refvn).is_ok() && delayed_call.is_some() {
+                    fc.get_active_input().set_max_pass(delay);
                 }
+                data.restore_call_specs(qlst);
             }
         }
         1
