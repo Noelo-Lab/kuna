@@ -661,7 +661,11 @@ a byte that is the same value through two different identities would keep the
 top byte of Themida's frame pointer (saved in a context slot whose low bytes
 hold junk that differs every loop iteration) through a loop merge, but costs
 VMProtect samples symbolization rounds (blaster_ultra_vmp: 5 to 9, +70% time),
-so it is not done; that Themida exit stays unresolved and says so. Each
+so it is not done; that Themida exit stays unresolved and says so. A
+difference inside a location already recorded is read again at that location's
+width, and a difference that overlaps other recorded locations is recorded at
+each of them, at their own widths, so a jump on the upper half of a register
+also sees the value of a path that set all of it. Each
 recorded location keeps the constants it was seen to hold (up to 32) and the
 bits all of them agreed on. A side that is not a constant contributes the
 constants its atoms decide, nothing when it is the location's own symbol, and
