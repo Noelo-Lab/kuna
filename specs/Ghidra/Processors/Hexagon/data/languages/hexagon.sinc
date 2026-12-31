@@ -253,6 +253,9 @@ Pd0506: pu0506		is pu0506 & pu0506_ {
   	pu0506 = pu0506_;
 }
 
+# A shift count in a register is the signed low 7 bits. A negative one shifts the other way.
+ShiftCount: rt5	is rt5 { cnt:4 = (rt5 << 25) s>> 25; export cnt; }
+
 NotPs2: "!"^pu1617	is pu1617	{ tmp:1 = !pu1617; export tmp; }
 
 # Relative Destination Address (relative to start of packet) 
@@ -2721,7 +2724,7 @@ VcmpbEq: "vcmpb.eq("^rss5,rtt5^")"  is rss5 & rtt5 { tmp:1 = vcmpb.eq(rss5,rtt5)
 #    1  0  0  0  1  1  0  0  0  0  0  s  s  s  s  s  P  P  0  i  i  i  i  i  0  1  1  d  d  d  d  d  
 
 :rol Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x60 & op13=0 & op0507=3 & Rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = (rs5 << Uimm8_0812) | zext((rs5 s< 0) * 1);
+	Rd5 = (rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812));
 	build EndPacket;
 }
 
@@ -2752,9 +2755,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  1  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
-:asl Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=4 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	Rd5 = (zext(right) * (rs5 s>> -rt5)) + (zext(!right) * (rs5 << rt5));
+:asl Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=4 & Rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	Rd5 = (zext(right) * (rs5 s>> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	build EndPacket;
 }
 
@@ -2784,7 +2787,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  0  0  0  0  +  s  s  s  s  s  P  P  i  i  i  i  i  i  0  1  1  d  d  d  d  d  
 
 :rol Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x00 & op0507=3 & Rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = (rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1);
+	Rdd5 = (rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813));
 	build EndPacket;
 }
 
@@ -2793,9 +2796,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
-:asl Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=4 & Rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	Rdd5 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=4 & Rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	Rdd5 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	build EndPacket;
 }
 
@@ -2815,7 +2818,7 @@ define pcodeop aslSat;
 #    1  0  0  0  1  1  1  0  0  1  +  s  s  s  s  s  P  P  0  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol&= Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x72 & op13=0 & op0507=3 & Rd5 & rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = rd5 & ((rs5 << Uimm8_0812) | zext((rs5 s<0) * 1));
+	Rd5 = rd5 & ((rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812)));
 	build EndPacket;
 }
 
@@ -2824,9 +2827,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 s>> -rt5)) + (zext(!right) * (rs5 << rt5));
+:asl&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 s>> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 & result;
 	build EndPacket;
 }
@@ -2847,7 +2850,7 @@ define pcodeop aslSat;
 #    1  0  0  0  1  1  1  0  0  0  +  s  s  s  s  s  P  P  0  i  i  i  i  i  1  1  1  x  x  x  x  x  
 
 :rol+= Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x70 & op13=0 & op0507=7 & Rd5 & rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = rd5 + ((rs5 << Uimm8_0812) | zext((rs5 s< 0) * 1));
+	Rd5 = rd5 + ((rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812)));
 	build EndPacket;
 }
 
@@ -2856,9 +2859,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 s>> -rt5)) + (zext(!right) * (rs5 << rt5));
+:asl+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 s>> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 + result;
 	build EndPacket;
 }
@@ -2879,7 +2882,7 @@ define pcodeop aslSat;
 #    1  0  0  0  1  1  1  0  0  0  +  s  s  s  s  s  P  P  0  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol-= Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x70 & op13=0 & op0507=3 & Rd5 & rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = rd5 - ((rs5 << Uimm8_0812) | zext((rs5 s< 0) * 1));
+	Rd5 = rd5 - ((rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812)));
 	build EndPacket;
 }
 
@@ -2888,9 +2891,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 s>> -rt5)) + (zext(!right) * (rs5 << rt5));
+:asl-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 s>> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 - result;
 	build EndPacket;
 }
@@ -2911,7 +2914,7 @@ define pcodeop aslSat;
 #    1  0  0  0  1  1  1  0  1  0  +  s  s  s  s  s  P  P  0  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol"^=" Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x74 & op13=0 & op0507=3 & Rd5 & rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = rd5 ^ ((rs5 << Uimm8_0812) | zext((rs5 s< 0) * 1));
+	Rd5 = rd5 ^ ((rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812)));
 	build EndPacket;
 }
 
@@ -2931,7 +2934,7 @@ define pcodeop aslSat;
 #    1  0  0  0  1  1  1  0  0  1  +  s  s  s  s  s  P  P  0  i  i  i  i  i  1  1  1  x  x  x  x  x  
 
 :rol|= Rd5,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x72 & op13=0 & op0507=7 & Rd5 & rd5 & rs5 & Uimm8_0812 & $(END_PACKET) {
-	Rd5 = rd5 | ((rs5 << Uimm8_0812) | zext((rs5 s< 0) * 1));
+	Rd5 = rd5 | ((rs5 << Uimm8_0812) | (rs5 >> (32 - Uimm8_0812)));
 	build EndPacket;
 }
 
@@ -2940,9 +2943,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 s>> -rt5)) + (zext(!right) * (rs5 << rt5));
+:asl|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=4 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 s>> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 | result;
 	build EndPacket;
 }
@@ -2963,7 +2966,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  1  0  0  1  +  s  s  s  s  s  P  P  i  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol&= Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x12 & op0507=3 & Rdd5 & rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = rdd5 & ((rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1));
+	Rdd5 = rdd5 & ((rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813)));
 	build EndPacket;
 }
 
@@ -2972,9 +2975,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 & result;
 	build EndPacket;
 }
@@ -2995,7 +2998,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  1  0  0  0  +  s  s  s  s  s  P  P  i  i  i  i  i  i  1  1  1  x  x  x  x  x  
 
 :rol+= Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x10 & op0507=7 & Rdd5 & rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = rdd5 + ((rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1));
+	Rdd5 = rdd5 + ((rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813)));
 	build EndPacket;
 }
 
@@ -3004,9 +3007,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 + result;
 	build EndPacket;
 }
@@ -3027,7 +3030,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  1  0  0  0  +  s  s  s  s  s  P  P  i  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol-= Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x10 & op0507=3 & Rdd5 & rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = rdd5 - ((rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1));
+	Rdd5 = rdd5 - ((rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813)));
 	build EndPacket;
 }
 
@@ -3036,9 +3039,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 - result;
 	build EndPacket;
 }
@@ -3059,7 +3062,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  1  0  1  0  +  s  s  s  s  s  P  P  i  i  i  i  i  i  0  1  1  x  x  x  x  x  
 
 :rol"^=" Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x14 & op0507=3 & Rdd5 & rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = rdd5 ^ ((rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1));
+	Rdd5 = rdd5 ^ ((rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813)));
 	build EndPacket;
 }
 
@@ -3068,9 +3071,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 ^ result;
 	build EndPacket;
 }
@@ -3091,7 +3094,7 @@ define pcodeop aslSat;
 #    1  0  0  0  0  0  1  0  0  1  +  s  s  s  s  s  P  P  i  i  i  i  i  i  1  1  1  x  x  x  x  x  
 
 :rol|= Rdd5,rss5,Uimm8_0813 EndPacket	is iclass=8 & op2127=0x12 & op0507=7 & Rdd5 & rdd5 & rss5 & Uimm8_0813 & $(END_PACKET) {
-	Rdd5 = rdd5 | ((rss5 << Uimm8_0813) | zext((rss5 s< 0) * 1));
+	Rdd5 = rdd5 | ((rss5 << Uimm8_0813) | (rss5 >> (64 - Uimm8_0813)));
 	build EndPacket;
 }
 
@@ -3100,9 +3103,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  x  x  x  x  x  
 
-:asl|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 s>> -rt5)) + (zext(!right) * (rss5 << rt5));
+:asl|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=4 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 s>> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 | result;
 	build EndPacket;
 }
@@ -3185,9 +3188,9 @@ define pcodeop aslSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  1  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:asr Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=0 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	Rd5 = (zext(!left) * (rs5 s>> rt5)) + (zext(left) * (rs5 << -rt5));
+:asr Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=0 & Rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	Rd5 = (zext(!left) * (rs5 s>> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	build EndPacket;
 }
 
@@ -3218,9 +3221,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:asr Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=0 & Rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	Rdd5 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=0 & Rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	Rdd5 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	build EndPacket;
 }
 
@@ -3239,9 +3242,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 s>> rt5)) + (zext(left) * (rs5 << -rt5));
+:asr&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 s>> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 & result;
 	build EndPacket;
 }
@@ -3261,9 +3264,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 s>> rt5)) + (zext(left) * (rs5 << -rt5));
+:asr+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 s>> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 + result;
 	build EndPacket;
 }
@@ -3283,9 +3286,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 s>> rt5)) + (zext(left) * (rs5 << -rt5));
+:asr-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 s>> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 - result;
 	build EndPacket;
 }
@@ -3305,9 +3308,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 s>> rt5)) + (zext(left) * (rs5 << -rt5));
+:asr|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 s>> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 | result;
 	build EndPacket;
 }
@@ -3327,9 +3330,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 & result;
 	build EndPacket;
 }
@@ -3349,9 +3352,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 + result;
 	build EndPacket;
 }
@@ -3371,9 +3374,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 - result;
 	build EndPacket;
 }
@@ -3383,9 +3386,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 ^ result;
 	build EndPacket;
 }
@@ -3405,9 +3408,9 @@ define pcodeop asrSat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  x  x  x  x  x  
 
-:asr|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 s>> rt5)) + (zext(left) * (rss5 << -rt5));
+:asr|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 s>> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 | result;
 	build EndPacket;
 }
@@ -4014,7 +4017,7 @@ define pcodeop clip;
 #    1  1  0  0  0  1  1  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  d  d  d  d  d  
 
 :clrbit Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x34 & op13=0 & op0507=2 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	mask:4 = 1 << rt5;
+	mask:4 = 1 << (rt5 & 0x7f); # zero for a negative count
 	Rd5 = rs5 & ~mask;
 	build EndPacket;
 }
@@ -5432,7 +5435,7 @@ define pcodeop dmsyncht;
 	tmp:4 = (rs5 >> Uimm8_2122_0507) & mask;
 	# force sign extension
 	ext:1 = 32 - Uimm8_0812;
-	Rd5 = (tmp << ext) >> ext;
+	Rd5 = (tmp << ext) s>> ext;
 	build EndPacket;
 }
 
@@ -5441,14 +5444,15 @@ define pcodeop dmsyncht;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  0  1  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  d  d  d  d  d  
 
-:extract Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x48 & op13=0 & op0507=2 & Rd5 & rs5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:extract Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x48 & op13=0 & op0507=2 & Rd5 & rs5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	mask:4 = ~(-1 << rtt5h);
-	tmp:4 = (rs5 >> rt5) & mask;
-	# force sign extension
-	ext:4 = 32 - rtt5h;
-	Rd5 = (tmp << ext) >> ext;
+	# offset: ShiftCount (lo-word of rtt5)
+	ext:4 = 64 - (rtt5h & 0x3f);
+	left:1 = ShiftCount s< 0;
+	src:8 = zext(rs5);
+	tmp:8 = (zext(!left) * (src >> ShiftCount)) + (zext(left) * (src << -ShiftCount));
+	tmp = (tmp << ext) s>> ext;
+	Rd5 = tmp:4;
 	build EndPacket;
 }
 
@@ -5464,7 +5468,7 @@ define pcodeop dmsyncht;
 	tmp:8 = (rss5 >> Uimm8_2123_0507) & mask;
 	# force sign extension
 	ext:1 = 64 - Uimm8_0813;
-	Rdd5 = (tmp << ext) >> ext;
+	Rdd5 = (tmp << ext) s>> ext;
 	build EndPacket;
 }
 
@@ -5473,14 +5477,15 @@ define pcodeop dmsyncht;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  0  1  1  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
-:extract Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x0e & op13=0 & op0507=4 & Rdd5 & rss5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:extract Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x0e & op13=0 & op0507=4 & Rdd5 & rss5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	mask:8 = ~(-1 << rtt5h);
-	tmp:8 = (rss5 >> rt5) & mask;
-	# force sign extension
-	ext:4 = 64 - rtt5h;
-	Rdd5 = (tmp << ext) >> ext;
+	# offset: ShiftCount (lo-word of rtt5)
+	ext:4 = 64 - (rtt5h & 0x3f);
+	left:1 = ShiftCount s< 0;
+	src:8 = rss5;
+	tmp:8 = (zext(!left) * (src >> ShiftCount)) + (zext(left) * (src << -ShiftCount));
+	tmp = (tmp << ext) s>> ext;
+	Rdd5 = tmp;
 	build EndPacket;
 }
 
@@ -5502,11 +5507,12 @@ define pcodeop dmsyncht;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  0  1  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:extractu Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x48 & op13=0 & op0507=0 & Rd5 & rs5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:extractu Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x48 & op13=0 & op0507=0 & Rd5 & rs5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	mask:4 = ~(-1 << rtt5h);
-	Rd5 = (rs5 >> rt5) & mask;
+	# offset: ShiftCount (lo-word of rtt5)
+	mask:4 = ~(-1 << (rtt5h & 0x3f));
+	left:1 = ShiftCount s< 0;
+	Rd5 = ((zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount))) & mask;
 	build EndPacket;
 }
 
@@ -5528,11 +5534,12 @@ define pcodeop dmsyncht;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  0  1  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:extractu Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x08 & op13=0 & op0507=0 & Rdd5 & rss5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:extractu Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x08 & op13=0 & op0507=0 & Rdd5 & rss5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	mask:8 = ~(-1 << rtt5h);
-	Rdd5 = (rss5 >> rt5) & mask;
+	# offset: ShiftCount (lo-word of rtt5)
+	mask:8 = ~(-1 << (rtt5h & 0x3f));
+	left:1 = ShiftCount s< 0;
+	Rdd5 = ((zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount))) & mask;
 	build EndPacket;
 }
 
@@ -5721,12 +5728,13 @@ Uimm32_1627_0013_6: "#"^val	is i1627 & i0013 [ val = (i1627 <<  20) | (i0013 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  0  0  +  +  +  s  s  s  s  s  P  P  +  t  t  t  t  t  +  +  +  x  x  x  x  x  
 
-:insert Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x40 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:insert Rd5,rs5,rtt5 EndPacket	is iclass=12 & op2127=0x40 & op13=0 & op0507=0 & Rd5 & rd5 & rs5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	clrMask:4 = ~(((1 << rtt5h) - 1) << rt5);
-	setMask:4 = (rs5 & ((1 << rtt5h) - 1)) << rt5;
-	Rd5 = (rd5 & clrMask) | setMask;
+	# offset: ShiftCount (lo-word of rtt5)
+	width:4 = rtt5h & 0x3f;
+	clrMask:4 = ~(((1 << width) - 1) << ShiftCount);
+	setMask:4 = (rs5 & ((1 << width) - 1)) << ShiftCount;
+	Rd5 = zext(ShiftCount s>= 0) * ((rd5 & clrMask) | setMask);
 	build EndPacket;
 }
 
@@ -5749,12 +5757,13 @@ Uimm32_1627_0013_6: "#"^val	is i1627 & i0013 [ val = (i1627 <<  20) | (i0013 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  0  0  +  +  s  s  s  s  s  P  P  +  t  t  t  t  t  +  +  +  x  x  x  x  x  
 
-:insert Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x50 & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rtt5 & rtt5h & rt5 & $(END_PACKET) {
+:insert Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2127=0x50 & op13=0 & op0507=0 & Rdd5 & rdd5 & rss5 & rtt5 & rtt5h & ShiftCount & $(END_PACKET) {
 	# width: rtt5h (hi-word of rtt5)
-	# offset: rt5  (lo-word of rtt5)
-	clrMask:8 = ~(((1 << rtt5h) - 1) << rt5);
-	setMask:8 = (rss5 & ((1 << rtt5h) - 1)) << rt5;
-	Rdd5 = (rdd5 & clrMask) | setMask;
+	# offset: ShiftCount (lo-word of rtt5)
+	width:4 = rtt5h & 0x3f;
+	clrMask:8 = ~(((1 << width) - 1) << ShiftCount);
+	setMask:8 = (rss5 & ((1 << width) - 1)) << ShiftCount;
+	Rdd5 = zext(ShiftCount s>= 0) * ((rdd5 & clrMask) | setMask);
 	build EndPacket;
 }
 
@@ -6632,8 +6641,10 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  1  0  1  0  +  i  i  i  i  i  P  P  +  t  t  t  t  t  1  1  i  d  d  d  d  d  
 
-:lsl Rd5,Simm8_1620_05,rt5 EndPacket	is iclass=12 & op2127=0x34 & op13=0 & op0607=3 & Rd5 & rt5 & Simm8_1620_05 & $(END_PACKET) {
-	Rd5 = sext(Simm8_1620_05) << rt5;
+:lsl Rd5,Simm8_1620_05,rt5 EndPacket	is iclass=12 & op2127=0x34 & op13=0 & op0607=3 & Rd5 & rt5 & ShiftCount & Simm8_1620_05 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	val:4 = sext(Simm8_1620_05);
+	Rd5 = (zext(right) * (val >> -ShiftCount)) + (zext(!right) * (val << ShiftCount));
 	build EndPacket;
 }
 
@@ -6642,9 +6653,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  1  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  d  d  d  d  d  
 
-:lsl Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=6 & Rd5 & rt5 & rs5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	Rd5 = (zext(right) * (rs5 >> -rt5)) + (zext(!right) * (rs5 << rt5));
+:lsl Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=6 & Rd5 & rt5 & ShiftCount & rs5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	Rd5 = (zext(right) * (rs5 >> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	build EndPacket;
 }
 
@@ -6653,9 +6664,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  d  d  d  d  d  
 
-:lsl Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=6 & Rdd5 & rt5 & rss5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	Rdd5 = (zext(right) * (rss5 >> -rt5)) + (zext(!right) * (rss5 << rt5));
+:lsl Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=6 & Rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	Rdd5 = (zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	build EndPacket;
 }
 
@@ -6664,9 +6675,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & rs5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 >> -rt5)) + (zext(!right) * (rs5 << rt5));
+:lsl&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & ShiftCount & rs5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 >> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 & result;
 	build EndPacket;
 }
@@ -6676,9 +6687,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & rs5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 >> -rt5)) + (zext(!right) * (rs5 << rt5));
+:lsl+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & ShiftCount & rs5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 >> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 + result;
 	build EndPacket;
 }
@@ -6688,9 +6699,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & rs5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 >> -rt5)) + (zext(!right) * (rs5 << rt5));
+:lsl-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & ShiftCount & rs5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 >> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 - result;
 	build EndPacket;
 }
@@ -6700,9 +6711,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & rs5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:4 = (zext(right) * (rs5 >> -rt5)) + (zext(!right) * (rs5 << rt5));
+:lsl|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=6 & Rd5 & rd5 & rt5 & ShiftCount & rs5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:4 = (zext(right) * (rs5 >> -ShiftCount)) + (zext(!right) * (rs5 << ShiftCount));
 	Rd5 = rd5 | result;
 	build EndPacket;
 }
@@ -6712,8 +6723,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & rss5 & $(END_PACKET) {
-	Rdd5 = rdd5 & (rss5 << rt5);
+:lsl&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	Rdd5 = rdd5 & ((zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount)));
 	build EndPacket;
 }
 
@@ -6722,9 +6734,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & rss5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 >> -rt5)) + (zext(!right) * (rss5 << rt5));
+:lsl+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 + result;
 	build EndPacket;
 }
@@ -6734,9 +6746,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & rss5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 >> -rt5)) + (zext(!right) * (rss5 << rt5));
+:lsl-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 - result;
 	build EndPacket;
 }
@@ -6746,9 +6758,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & rss5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 >> -rt5)) + (zext(!right) * (rss5 << rt5));
+:lsl"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 ^ result;
 	build EndPacket;
 }
@@ -6758,9 +6770,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  1  1  +  x  x  x  x  x  
 
-:lsl|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & rss5 & $(END_PACKET) {
-	right:1 = rt5 s< 0;
-	result:8 = (zext(right) * (rss5 >> -rt5)) + (zext(!right) * (rss5 << rt5));
+:lsl|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=6 & Rdd5 & rdd5 & rt5 & ShiftCount & rss5 & $(END_PACKET) {
+	right:1 = ShiftCount s< 0;
+	result:8 = (zext(right) * (rss5 >> -ShiftCount)) + (zext(!right) * (rss5 << ShiftCount));
 	Rdd5 = rdd5 | result;
 	build EndPacket;
 }
@@ -6780,9 +6792,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  1  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  d  d  d  d  d  
 
-:lsr Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=2 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	Rd5 = (zext(!left) * (rs5 >> rt5)) + (zext(left) * (rs5 << -rt5));
+:lsr Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x32 & op13=0 & op0507=2 & Rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	Rd5 = (zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	build EndPacket;
 }
 
@@ -6801,9 +6813,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  d  d  d  d  d  
 
-:lsr Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=2 & Rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	Rdd5 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1c & op13=0 & op0507=2 & Rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	Rdd5 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	build EndPacket;
 }
 
@@ -6822,9 +6834,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 >> rt5)) + (zext(left) * (rs5 << -rt5));
+:lsr&= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x62 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 & result;
 	build EndPacket;
 }
@@ -6844,9 +6856,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 >> rt5)) + (zext(left) * (rs5 << -rt5));
+:lsr+= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x66 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 + result;
 	build EndPacket;
 }
@@ -6866,9 +6878,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 >> rt5)) + (zext(left) * (rs5 << -rt5));
+:lsr-= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x64 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 - result;
 	build EndPacket;
 }
@@ -6898,9 +6910,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  1  0  0  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:4 = (zext(!left) * (rs5 >> rt5)) + (zext(left) * (rs5 << -rt5));
+:lsr|= Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x60 & op13=0 & op0507=2 & Rd5 & rd5 & rs5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:4 = (zext(!left) * (rs5 >> ShiftCount)) + (zext(left) * (rs5 << -ShiftCount));
 	Rd5 = rd5 | result;
 	build EndPacket;
 }
@@ -6920,9 +6932,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr&= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5a & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 & result;
 	build EndPacket;
 }
@@ -6942,9 +6954,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr+= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5e & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 + result;
 	build EndPacket;
 }
@@ -6964,9 +6976,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr-= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5c & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 - result;
 	build EndPacket;
 }
@@ -6986,9 +6998,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr"^=" Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x5b & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 ^ result;
 	build EndPacket;
 }
@@ -7008,9 +7020,9 @@ LoopUimm10: "#"^val  is i1620 & i0507 & i0001  [ val = (i1620 << 5) | (i0507 << 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  1  0  1  1  0  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  1  +  x  x  x  x  x  
 
-:lsr|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & $(END_PACKET) {
-	left:1 = rt5 s< 0;
-	result:8 = (zext(!left) * (rss5 >> rt5)) + (zext(left) * (rss5 << -rt5));
+:lsr|= Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x58 & op13=0 & op0507=2 & Rdd5 & rdd5 & rss5 & rt5 & ShiftCount & $(END_PACKET) {
+	left:1 = ShiftCount s< 0;
+	result:8 = (zext(!left) * (rss5 >> ShiftCount)) + (zext(left) * (rss5 << -ShiftCount));
 	Rdd5 = rdd5 | result;
 	build EndPacket;
 }
@@ -7041,6 +7053,7 @@ define pcodeop maskGenerate;
 
 :mask Rd5,Uimm8_0812,Uimm8_2122_0507 EndPacket	is iclass=8 & op2327=0x1a & op13=1 & Rd5 & op1620=0 & Uimm8_0812 & Uimm8_2122_0507 & $(END_PACKET) {
 	Rd5 = ((1<<Uimm8_0812)-1) << Uimm8_2122_0507;
+	build EndPacket;
 }
 
 
@@ -13211,7 +13224,7 @@ define pcodeop roundArithmeticPSat;
 #    1  1  0  0  0  1  1  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
 :setbit Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x34 & op13=0 & op0507=0 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	mask:4 = 1 << rt5;
+	mask:4 = 1 << (rt5 & 0x7f); # zero for a negative count
 	Rd5 = rs5 | mask;
 	build EndPacket;
 }
@@ -13953,10 +13966,8 @@ define pcodeop tlbw;
 #    1  1  0  0  0  1  1  0  1  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
 :togglebit Rd5,rs5,rt5 EndPacket	is iclass=12 & op2127=0x34 & op13=0 & op0507=4 & Rd5 & rs5 & rt5 & $(END_PACKET) {
-	if (rt5 > 31) goto <end>;
-	mask:4 = 1 << rt5;
+	mask:4 = 1 << (rt5 & 0x7f); # zero for a negative count
 	Rd5 = rs5 ^ mask;
-  <end>
 	build EndPacket;
 }
 
@@ -14045,7 +14056,7 @@ define pcodeop getTrap1Vector;
 #    1  1  0  0  0  1  1  1  0  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  +  +  +  +  +  +  d  d  
 
 :tstbit Pd2,rs5,rt5 EndPacket  is iclass=12 & op2127=0x38 & op13=0 & op0207=0 & rs5 & rt5 & Pd2 & $(END_PACKET) {
-	mask:4 = 1 << rt5;
+	mask:4 = 1 << (rt5 & 0x7f); # zero for a negative count
 	bool:1 = (rs5 & mask) != 0;
 	Pd2 = Pd2 & (bool * 0xff);
 	build EndPacket;
@@ -14057,7 +14068,7 @@ define pcodeop getTrap1Vector;
 #    1  1  0  0  0  1  1  1  0  0  1  s  s  s  s  s  P  P  +  t  t  t  t  t  +  +  +  +  +  +  d  d  
 
 :"!tstbit" Pd2,rs5,rt5 EndPacket  is iclass=12 & op2127=0x39 & op13=0 & op0207=0 & rs5 & rt5 & Pd2 & $(END_PACKET) {
-	mask:4 = 1 << rt5;
+	mask:4 = 1 << (rt5 & 0x7f); # zero for a negative count
 	bool:1 = (rs5 & mask) == 0;
 	Pd2 = Pd2 & (bool * 0xff);
 	build EndPacket;
@@ -14366,18 +14377,18 @@ macro valignb(d, s, t, align) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
-:vaslh Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1a & op13=0 & op0507=4 & rss5 & rt5 & Rdd5 & $(END_PACKET)
+:vaslh Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1a & op13=0 & op0507=4 & rss5 & rt5 & ShiftCount & Rdd5 & $(END_PACKET)
 {
 	# TODO: should we assume positive shift amount to avoid conditional ?
-	right:1 = rt5 s< 0;
+	right:1 = ShiftCount s< 0;
 	h:2 = rss5[0,16];
-	Rdd5[0,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[0,16] = (zext(right) * (h s>> -ShiftCount)) + (zext(!right) * (h << ShiftCount));
 	h = rss5[16,16];
-	Rdd5[16,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[16,16] = (zext(right) * (h s>> -ShiftCount)) + (zext(!right) * (h << ShiftCount));
 	h = rss5[32,16];
-	Rdd5[32,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[32,16] = (zext(right) * (h s>> -ShiftCount)) + (zext(!right) * (h << ShiftCount));
 	h = rss5[48,16];
-	Rdd5[48,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[48,16] = (zext(right) * (h s>> -ShiftCount)) + (zext(!right) * (h << ShiftCount));
 	build EndPacket;
 }
 
@@ -14398,14 +14409,14 @@ macro valignb(d, s, t, align) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  1  0  +  d  d  d  d  d  
 
-:vaslw Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x18 & op13=0 & op0507=4 & rss5 & rt5 & Rdd5 & $(END_PACKET)
+:vaslw Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x18 & op13=0 & op0507=4 & rss5 & rt5 & ShiftCount & Rdd5 & $(END_PACKET)
 {
 	# TODO: should we assume positive shift amount to avoid conditional ?
-	right:1 = rt5 s< 0;
+	right:1 = ShiftCount s< 0;
 	w:4 = rss5[0,32];
-	Rdd5[0,32] = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	Rdd5[0,32] = (zext(right) * (w s>> -ShiftCount)) + (zext(!right) * (w << ShiftCount));
 	w = rss5[32,32];
-	Rdd5[32,32] = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	Rdd5[32,32] = (zext(right) * (w s>> -ShiftCount)) + (zext(!right) * (w << ShiftCount));
 	build EndPacket;
 }
 
@@ -14430,10 +14441,18 @@ macro valignb(d, s, t, align) {
 
 :vasrh":raw" Rdd5,rss5,Uimm8_0811 EndPacket	is iclass=8 & op2127=0x01 & op1213=0 & op0507=0 & rss5 & Uimm8_0811 & Rdd5 & $(END_PACKET)
 {
-	Rdd5[0,16] = ((rss5[0,16] s>> Uimm8_0811) + 1) >> 1;
-	Rdd5[16,16] = ((rss5[16,16] s>> Uimm8_0811) + 1) >> 1;
-	Rdd5[32,16] = ((rss5[32,16] s>> Uimm8_0811) + 1) >> 1;
-	Rdd5[48,16] = ((rss5[48,16] s>> Uimm8_0811) + 1) >> 1;
+	h:4 = sext(rss5[0,16]);
+	h = ((h s>> Uimm8_0811) + 1) s>> 1;
+	Rdd5[0,16] = h:2;
+	h = sext(rss5[16,16]);
+	h = ((h s>> Uimm8_0811) + 1) s>> 1;
+	Rdd5[16,16] = h:2;
+	h = sext(rss5[32,16]);
+	h = ((h s>> Uimm8_0811) + 1) s>> 1;
+	Rdd5[32,16] = h:2;
+	h = sext(rss5[48,16]);
+	h = ((h s>> Uimm8_0811) + 1) s>> 1;
+	Rdd5[48,16] = h:2;
 	build EndPacket;
 }
 
@@ -14442,18 +14461,18 @@ macro valignb(d, s, t, align) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  0  1  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:vasrh Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1a & op13=0 & op0507=0 & rss5 & rt5 & Rdd5 & $(END_PACKET)
+:vasrh Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x1a & op13=0 & op0507=0 & rss5 & rt5 & ShiftCount & Rdd5 & $(END_PACKET)
 {
 	# TODO: should we assume positive shift amount to avoid conditional ?
-	right:1 = rt5 s>= 0;
+	left:1 = ShiftCount s< 0;
 	h:2 = rss5[0,16];
-	Rdd5[0,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[0,16] = (zext(!left) * (h s>> ShiftCount)) + (zext(left) * (h << -ShiftCount));
 	h = rss5[16,16];
-	Rdd5[16,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[16,16] = (zext(!left) * (h s>> ShiftCount)) + (zext(left) * (h << -ShiftCount));
 	h = rss5[32,16];
-	Rdd5[32,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[32,16] = (zext(!left) * (h s>> ShiftCount)) + (zext(left) * (h << -ShiftCount));
 	h = rss5[48,16];
-	Rdd5[48,16] = (zext(right) * (h s>> -rt5)) + (zext(!right) * (h << rt5));
+	Rdd5[48,16] = (zext(!left) * (h s>> ShiftCount)) + (zext(left) * (h << -ShiftCount));
 	build EndPacket;
 }
 
@@ -14503,15 +14522,15 @@ define pcodeop vasrhub_sat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  1  0  1  -  -  -  s  s  s  s  s  P  P  -  t  t  t  t  t  0  1  0  d  d  d  d  d  
 
-:vasrw Rd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x28 & op13=0 & op0507=2 & rss5 & rt5 & Rd5 & $(END_PACKET)
+:vasrw Rd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x28 & op13=0 & op0507=2 & rss5 & rt5 & ShiftCount & Rd5 & $(END_PACKET)
 {
 	# TODO: should we assume positive shift amount to avoid conditional ?
-	right:1 = rt5 s>= 0;
+	left:1 = ShiftCount s< 0;
 	w:4 = rss5[0,32];
-	res:4 = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	res:4 = (zext(!left) * (w s>> ShiftCount)) + (zext(left) * (w << -ShiftCount));
 	Rd5[0,16] = res:2;
 	w = rss5[32,32];
-	res = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	res = (zext(!left) * (w s>> ShiftCount)) + (zext(left) * (w << -ShiftCount));
 	Rd5[16,16] = res:2;
 	build EndPacket;
 }
@@ -14533,14 +14552,14 @@ define pcodeop vasrhub_sat;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  0  0  0  0  1  1  0  0  +  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  +  d  d  d  d  d  
 
-:vasrw Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x18 & op13=0 & op0507=0 & rss5 & rt5 & Rdd5 & $(END_PACKET)
+:vasrw Rdd5,rss5,rt5 EndPacket	is iclass=12 & op2127=0x18 & op13=0 & op0507=0 & rss5 & rt5 & ShiftCount & Rdd5 & $(END_PACKET)
 {
 	# TODO: should we assume positive shift amount to avoid conditional ?
-	right:1 = rt5 s>= 0;
+	left:1 = ShiftCount s< 0;
 	w:4 = rss5[0,32];
-	Rdd5[0,32] = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	Rdd5[0,32] = (zext(!left) * (w s>> ShiftCount)) + (zext(left) * (w << -ShiftCount));
 	w = rss5[32,32];
-	Rdd5[32,32] = (zext(right) * (w s>> -rt5)) + (zext(!right) * (w << rt5));
+	Rdd5[32,32] = (zext(!left) * (w s>> ShiftCount)) + (zext(left) * (w << -ShiftCount));
 	build EndPacket;
 }
 
