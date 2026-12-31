@@ -1,4 +1,7 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "andes_instruction_table.rs"]
+mod andes_instruction_table;
+
 #[path = "arm_coprocessor_selectors.rs"]
 mod arm_coprocessor_selectors;
 

@@ -161,6 +161,33 @@ stays opaque when the base is not stated, the image lacks any byte of the entry,
 or the entry is a 16-bit instruction. An unsupported 32-bit entry stops
 decoding just as it would in the instruction stream.
 
+### Andes EXEC.IT tables
+
+Andes compilers can replace a repeated 32-bit instruction with a two-byte
+`exec.it` that names an entry in a table. The `uitb` register holds the table's
+address, which startup code normally sets once. Kuna does not guess it: by default
+`exec.it` is a jump into the `ExecTable` overlay. To decode the entries, copy
+`specs/Ghidra/Processors/RISCV/data/languages` (with its `.sla` files) and add
+the address, **shifted right by two**, to the `<context_set>` in the copy's
+`RV32.pspec`. For a table at `0x20ead4`:
+
+```xml
+<set name="xtable" val="1"/>
+<set name="uitb" val="0x83ab5"/>
+```
+
+```sh
+kuna decompile firmware.elf main --target RISCV:LE:32:AndeStar_v5:gcc --sleighpath COPY
+```
+
+In an ELF file the table is at `_ITB_BASE_` or `_EXECIT_BASE_` if the symbol was kept.
+Otherwise look for the write to `uitb`. Load a raw image at the address its
+code runs from: a call in the table holds the low 21 bits of its target,
+not an offset. An entry the image lacks prints as
+`exec.it ?`, and one Kuna has no table row for prints as `exec.it .word VALUE`.
+Both are unimplemented. Examples without a row include branches, `jalr`,
+atomics, and floating-point, DSP and vector instructions.
+
 ## Adding a module Ghidra does not have
 
 Cortus APS3 is the reference: four files and a README (`d3617d648`), and one stage
