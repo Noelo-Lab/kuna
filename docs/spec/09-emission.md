@@ -2767,7 +2767,11 @@ variable, keeps its array declaration: its right-hand side prints as an array
 (`*(char (*)[16])p`), which C would convert to a pointer and assign to the
 integer as an address instead of rejecting the statement. It does not retype
 explicit arrays, parameters, globals, or addressable storage, and does not
-change the IR or the volatile access count. GCC/Clang's wide-integer extension
+change the IR or the volatile access count. The operands of a signed division are
+cast to `__int128` (`printc.rs (divides_wide_signed)`), since at the declared type C
+would divide unsigned. That holds for an array read as a number too,
+`(__int128)*(unsigned __int128 *)v1 / ..`: a dividend that the caller passed in two
+registers stays a `char[16]`. GCC/Clang's wide-integer extension
 is the same one used by the existing sixteen-byte pointer views. Other
 wide-container cases retain their existing rendering.
 
@@ -2818,10 +2822,14 @@ variable's own type, which differs when a temporary of the other signedness was
 merged into it: an unsigned byte kept in a `char` array printed
 `buf[5] >> 4` for a logical shift, which C evaluates as an arithmetic one.
 When the walk ends on a member whose declared type is an integer of the same
-size and the other signedness than the Varnode read
-(`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
-`(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts. A member
+size and the other signedness than the merged variable
+(`kuna_piecesign.rs (changes_sign)`), which the casts were set by, the read is
+cast to the variable's type, `(unsigned char)buf[5] >> 4`, through the same
+`finalcast` the truncating read of a member uses. The Varnode read may have the
+element's own type, so an operation whose result depends on the sign
+(`reads_sign`) looks at the merged variable. A write is not cast: the assignment converts. A right shift,
+a division or a remainder of such a member prints as
+`r[2] = (unsigned long)r[2] >> 3`, since `r[2] >>= 3` has no place for the cast. A member
 declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
 where the op dereferences it or steps through it
 (`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE

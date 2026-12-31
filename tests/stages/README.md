@@ -2334,6 +2334,12 @@ ST0 (#5), and an argument when it is stored for the next call (#6).
 `kuna-zerofillbesidecall.xml` checks that an AArch64 function that returns a double in `d0` on
 one path and a call's result on another returns a double, and that one that writes all of `q0`,
 that starts a vector with a load or a move, or whose callee returns 16 bytes, keeps 16.
+`kuna-unsignedelement.xml` checks that an unsigned shift, division and remainder of an array
+element keep their sign when a loop makes the array signed, and that the signed ones stay
+compound assignments.
+
+`kuna-widesigneddivide.xml` checks that both operands of a signed 16-byte division are cast to
+`__int128` where the dividend comes in two registers, and that an unsigned one has no cast.
 
 `kuna-copiedargument.xml` checks that a structure `rep movsq` copies to the stack for a
 call with a locked prototype is that call's argument, and that the copy is printed as
