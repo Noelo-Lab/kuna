@@ -1274,3 +1274,5 @@ mod context_bytes;
 mod hexagon_packet_start;
 #[path = "view_casts.rs"]
 mod view_casts;
+#[path = "constant_call_target.rs"]
+mod constant_call_target;

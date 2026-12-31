@@ -416,6 +416,9 @@ impl Action for ActionHeritage {
         if data.get_arch().pass_through {
             crate::kuna_entryreads::capture(data);
         }
+        if data.get_arch().call_target_c {
+            crate::p4_calls::kuna_forwardedargs::capture(data);
+        }
         // (kuna) Expand a frame `rep movs` with a known count before the stack's
         // first heritage (`kuna_repframecopy.rs`).
         crate::p3_dataflow::kuna_repframecopy::expand_all(data);
