@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- A store to a global in front of a call and a loop the function never leaves. The
+     guard kept what the global holds behind the call. Copy propagation then gave the
+     call's INDIRECT the stored register itself, and the store had no reader left. A
+     preserved register that nothing else reads merged with the global, so nothing
+     printed at all. In AT&T syntax:
+         start:   mov %ebx,g1; call callee; jmp .
+         twice:   mov %ebx,g1; call callee; mov %ebp,g1; call callee; jmp .
+         returns: "twice", but it returns. The control.
+         callee:  movl $1,g2; ret
+     "callee" does not read g1, so both drop the store that the next one overwrites. -->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+891c2500000200e844000000ebfe6690891c2500000200e834000000892c2500
+000200e828000000ebfe660f1f44000050891c2500000200e813000000892c25
+00000200e80700000058c30f1f440000c704250800020001000000c3
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="start"/>
+<symbol space="ram" offset="0x10010" name="twice"/>
+<symbol space="ram" offset="0x10030" name="returns"/>
+<symbol space="ram" offset="0x10050" name="callee"/>
+</binaryimage>
+<script>
+  <com>lo fu start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu returns</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="HALTLOOPCALL #1: a store in front of a call and an endless loop is kept" min="2" max="2">20000 = \w+;
+callee\(.*\);
+while\( true \) \{</stringmatch>
+<stringmatch name="HALTLOOPCALL #2: the last store is kept, as in a function that returns" min="3" max="3">20000 = \w+;$</stringmatch>
+</decompilertest>

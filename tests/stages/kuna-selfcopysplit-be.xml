@@ -1,0 +1,44 @@
+<decompilertest>
+<!--
+    GH-2576 in big-endian: the PowerPC64 twin of kuna-selfcopysplit.xml.
+
+        self_copy:     addi r5,r3,8;  ld r4,0(r5); std r4,0(r5); blr
+        shared_prefix: addi r5,r3,8;  ld r4,8(r5); std r4,0(r5); blr
+        shared_suffix: addi r5,r3,8;  ld r4,0(r5); std r4,8(r5); blr
+        deep:          addi r5,r3,32; ld r4,0(r5); std r4,0(r5); blr
+-->
+<binaryimage arch="PowerPC:BE:64:default:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+38a30008e8850000f88500004e80002038a30008e8850008f88500004e800020
+38a30008e8850000f88500084e80002038a30020e8850000f88500004e800020
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="self_copy"/>
+<symbol space="ram" offset="0x100010" name="shared_prefix"/>
+<symbol space="ram" offset="0x100020" name="shared_suffix"/>
+<symbol space="ram" offset="0x100030" name="deep"/>
+</binaryimage>
+<script>
+<com>parse line struct S { long x; int a; int b; };</com>
+<com>parse line struct T { long x; int a; int b; int c; int d; };</com>
+<com>parse line struct N { long y; struct S s[2]; };</com>
+<com>parse line extern void self_copy(struct S *p);</com>
+<com>parse line extern void shared_prefix(struct T *p);</com>
+<com>parse line extern void shared_suffix(struct T *p);</com>
+<com>parse line extern void deep(struct N *p);</com>
+<com>lo fu self_copy</com><com>decompile</com><com>print C</com>
+<com>lo fu shared_prefix</com><com>decompile</com><com>print C</com>
+<com>lo fu shared_suffix</com><com>decompile</com><com>print C</com>
+<com>lo fu deep</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="SELFCOPYSPLITBE: no function fails" min="0" max="0">decompilation failed</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: shared_prefix loads past the shared pointer, first field" min="1" max="1">^  p-&gt;a = p-&gt;c;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: shared_prefix, second field" min="1" max="1">^  p-&gt;b = p-&gt;d;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: shared_suffix stores past the shared pointer, first field" min="1" max="1">^  p-&gt;c = p-&gt;a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: shared_suffix, second field" min="1" max="1">^  p-&gt;d = p-&gt;b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: deep copies the first field of the nested record onto itself" min="1" max="1">^  p-&gt;s\[1\]\.a = p-&gt;s\[1\]\.a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: deep reads the second field" min="1" max="1">^  v[0-9]+ = p-&gt;s\[1\]\.b;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: and stores it back" min="1" max="1">^  p-&gt;s\[1\]\.b = v[0-9]+;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: self_copy copies the first field onto itself" min="1" max="1">^  p-&gt;a = p-&gt;a;$</stringmatch>
+<stringmatch name="SELFCOPYSPLITBE: and the second" min="1" max="1">^  p-&gt;b = p-&gt;b;$</stringmatch>
+</decompilertest>

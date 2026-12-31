@@ -1,0 +1,108 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A store through a pointer that moves by a choice of steps, or by an amount only
+    known at run time, may come back to an element the pointer already passed.  The
+    elements read after the loop are what the loop left there.  Before, no layout check
+    could follow such a pointer, the function was analyzed again without its store
+    guard, and the C returned the initial values (`*a3 = 5;`) and dropped the
+    initial stores.
+
+    gcc 15.2.0 -O1 -fno-stack-protector -fcf-protection=none, .text at 0x100000:
+
+        struct R { int state; int len; long pad; };
+        long ring(unsigned long n, unsigned long m, int in0, int *out) {
+            int t[4], i, *p, *q; t[0]=5; t[1]=6; t[2]=7; t[3]=8;
+            p = t;
+            for (i = 0; i < 4; i++) {
+                q = p + 1;
+                if (m > 1 && q == t + 4) q -= (n & 3) + 1;
+                *p = in0 + i; p = q; }
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3];
+            return 0; }
+        long pairs(int a, int b, unsigned long n, int *out) {
+            struct R r[2]; struct R *p = r; int i;
+            r[0].state = a; r[0].len = 3; r[1].state = b; r[1].len = 4;
+            for (i = 0; i < 3; i++) {
+                p->state = i;
+                if ((n >> i) & 1) p = r + (p == r); }
+            out[0] = r[0].state; out[1] = r[1].state;
+            return 0; }
+
+    beside is ring with `long k = n * 3` kept in the slot below t by an empty asm
+    statement, and returned.  The pointer starts at t and never moves below it, so k
+    keeps its value and stays out of the array.
+
+    pairs walks structures of 16 bytes: the second one is four stores away, past the
+    four elements a store with no bound is taken to reach.
+
+    wrap, at 0x100200, always wraps:
+
+        void wrap(unsigned long n, int in, int *out) {
+            int t[4] = {5, 6, 7, 8}, *p = t;
+            for (int i = 0; i < 4; i++) {
+                int *q = p + 1;
+                if (q == t + 4) q -= (n & 3) + 1;
+                *p = in + i; p = q; }
+            for (int i = 0; i < 4; i++) out[i] = t[i]; }
+
+    gcc computes the wrapped pointer from `&t[3]`, so the walk has two starts.  The end
+    of the array is named on the array, as before: fixing the array's end where the
+    guarded slots end made the end address a second local, which the pointer never
+    equals.
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`stackstoreguard`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4989fa4989c8c74424e805000000c74424ec06000000c74424f007000000c744
+24f4080000004883fe01410f97c189d183c204488d7424e8eb12660f1f440000
+890e83c10139d174324889c6488d4604488d7c24f84839f875e64c89d783e703
+4c8d1cbd000000004889c74c29df4883ef044584c9480f45c7ebc58b4424e841
+89008b4424ec418940048b4424f0418940088b4424f44189400cb800000000c3
+897c24d8897424e8b800000000488d7424d84889f7eb11660f1f840000000000
+83c00183f803741c8906480fa3c273f04839fe400f94c6400fb6f648c1e60448
+01feebdc8b4424d889018b4424e8894104b800000000c34989f84989c9488d04
+7f48894424e0c74424e805000000c74424ec06000000c74424f007000000c744
+24f4080000004883fe01410f97c289d183c204488d7424e8eb12660f1f440000
+890e83c10139d174324889c6488d4604488d7c24f84839f875e64c89c783e703
+4c8d1cbd000000004889c74c29df4883ef044584d2480f45c7ebc58b4424e841
+89018b4424ec418941048b4424f0418941088b4424f44189410c488b4424e0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">
+4989d0c74424e805000000c74424ec06000000c74424f007000000c74424f408
+00000083e703488d04bd0000000048c7c7fcffffff4829c7488d47f8488d3c04
+89f283c604488d4c24e8eb17660f1f84000000000066662e0f1f840000000000
+4889c1488d41044c8d4c24f84c39c8480f44c7891183c20139f275e48b4424e8
+4189008b4424ec418940048b4424f0418940088b4424f44189400cc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="ring"/>
+<symbol space="ram" offset="0x100200" name="wrap"/>
+<symbol space="ram" offset="0x1000a0" name="pairs"/>
+<symbol space="ram" offset="0x1000f7" name="beside"/>
+</binaryimage>
+<script>
+  <com>lo fu ring</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pairs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu beside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wrap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WALKSTOREGUARD #1: ring and beside read the first element after the loop" min="2" max="2">^\s*\*a3 = v3\[0\];$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #2: ring and beside read the last element after the loop" min="2" max="2">^\s*a3\[3\] = v3\[3\];$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #3: the initial stores stay before the loop" min="3" max="3">^\s*v3\[0\] = 5;$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #4: the array has its four elements" min="3" max="3">^\s*int4 v3 \[4\]; // stack - 0x18$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #5: no initial value is returned as the final one" min="0" max="0">^\s*(\*a3|a3\[[1-3]\]) = [5-8];$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #6: pairs reads the second structure after the loop" min="1" max="1">^\s*a3\[1\] = v2\[4\];$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #7: pairs keeps the store before the loop to the second structure" min="1" max="1">^\s*v2\[4\] = a1;$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #8: the slot below the array keeps its value in beside" min="1" max="1">^\s*return a0 \* 3;$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #9: wrap compares with the end of its own array" min="1" max="1">^\s*if \(&amp;v2\[1\] == &amp;v3\[4\]\)$</stringmatch>
+<stringmatch name="WALKSTOREGUARD #10: wrap reads the array after the loop" min="1" max="1">^\s*\*a2 = v3\[0\];$</stringmatch>
+</decompilertest>
