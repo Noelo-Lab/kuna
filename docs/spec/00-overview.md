@@ -2850,6 +2850,19 @@ several rejects the directive. A key after a directive
 that recorded a retype that is not a unit retype (`retypes_as_unit`), which
 can split or merge variables in the next decompile, is rejected.
 
+A processor's `<data_space>` selects the default space for C data pointers
+before the compiler model is built. Its address size and addressable unit
+apply even when the program counter is wider or counts larger words. On an
+ATmega256, for example, an array of data pointers has two-byte elements
+in `mem`, not three-byte elements sized like the PC. Without this declaration
+the code space remains the default for data.
+An indirect call or jump identifies its target as a code pointer. A link
+saved by a call on a separate hardware stack is not a data pointer: on
+PIC16F, for instance, the saved return offset can coincide with a peripheral.
+Flat image listings use code-space labels, not a peripheral at the same byte
+offset. The project data listing retains both spaces, but a raw CODE image
+cannot supply the bytes of a separate data space.
+
 A data assertion with `[space,addr]` resolves the named processor space and
 scales the hexadecimal address by that space's word size before inserting the
 symbol. The mapping and any outer `volatile` qualifier apply only to that
