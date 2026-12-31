@@ -3751,7 +3751,7 @@ a distinct default destination.
 (kuna) A range check is not folded into the switch where its way out brings a value of its own to
 a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
 it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
-register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
+register is no such value, at a low address too. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.
