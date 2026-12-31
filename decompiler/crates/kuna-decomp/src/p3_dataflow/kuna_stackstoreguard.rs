@@ -88,6 +88,8 @@ pub(super) struct StoreReach {
     /// Where the pointer starts and by what it moves, where every start is known. Only
     /// asked for once the analysis without it has given a guard up.
     walk: Option<PointerWalk>,
+    /// Every address of a pointer that is a choice of fixed ones, with no index or step.
+    fixed: Option<PointerWalk>,
     slots: Vec<u64>,
 }
 
@@ -97,17 +99,13 @@ fn store_bound<'a>(
     bounds: &'a mut StoreBounds,
 ) -> &'a StoreReach {
     bounds.entry(guard.op).or_insert_with(|| {
-        let pointer = fd
-            .obank()
-            .get(guard.op)
-            .and_then(|op| op.get_in(1))
-            .zip(fd.find_spacebase_input(&guard.spc));
+        let walked = fd.find_spacebase_input(&guard.spc).and_then(|base| store_walk(fd, guard.op, base, &guard.spc));
+        let follow = fd.stack_store_walks() != StoreWalks::Off;
         StoreReach {
+            fixed: walked.clone().filter(|walk| walk.stride == 0),
             bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
                 .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
-            walk: pointer
-                .filter(|_| fd.stack_store_walks() != StoreWalks::Off)
-                .and_then(|(_, base)| store_walk(fd, guard.op, base, &guard.spc)),
+            walk: walked.filter(|_| follow),
             slots: index_slots(fd, guard.op, &guard.spc),
         }
     })
@@ -257,37 +255,23 @@ fn overlaps(
     size: int4,
 ) -> bool {
     let (bound, slots) = (reach.bound, reach.slots.as_slice());
+    // A range over a choice of addresses holds the slots between them, or starts above one.
+    if let Some(fixed) = reach.fixed.as_ref().filter(|_| guard.analysis_state != 0) {
+        return fixed.touches(store_size, signed_offset(&guard.spc, lo), size);
+    }
     // The guard's own base is the address on the one path discovery took. For a pointer
     // that moves by a choice of steps that may be `start + 1`, or 0 where it came through
-    // `sp + i`. The walk knows every start, and the stride: each start opens a window.
-    let walk = reach.walk.as_ref().filter(|_| guard.analysis_state == 1);
-    if walk.is_some_and(|walk| !walk.touches(store_size, signed_offset(&guard.spc, lo), size)) {
-        return false;
-    }
-    if let Some((first, last)) = walk.and_then(|walk| walk.extent) {
-        let lo = signed_offset(&guard.spc, lo);
-        return first < lo + size.max(1) as i64 && lo < last + store_size.max(1) as i64;
-    }
-    let started = |&entry: &i64| {
-        let entry = guard.spc.wrap_offset(entry as u64);
-        let mut started = guard.clone();
-        started.pointer_base = entry;
-        started.minimum_offset = entry;
-        if started.maximum_offset < entry {
-            started.maximum_offset = guard.spc.get_highest();
-        }
-        started
-    };
+    // `sp + i`. And the value sets may call a range final that ends after two steps of a
+    // loop. The walk knows every start, and the stride: each start opens a window.
+    let at = signed_offset(&guard.spc, lo);
+    let walk = reach.walk.as_ref().filter(|_| guard.analysis_state != 0);
     let within = |narrow: bool| match walk {
         Some(walk) => {
-            let elements = (if narrow { NARROW_ELEMENTS } else { WIDE_ELEMENTS }) as i64;
-            let at = signed_offset(&guard.spc, lo);
-            walk.steps_into(store_size, at, size)
-                || walk.below(store_size, at, size, elements)
-                || walk
-                    .entries
-                    .iter()
-                    .any(|entry| window_overlaps(&started(entry), store_size, bound, lo, size, narrow, slots))
+            let elements = if narrow { NARROW_ELEMENTS } else { WIDE_ELEMENTS };
+            walk.may_write(store_size, at, size, elements as i64)
+                && bound.is_none_or(|(first, last)| {
+                    signed_offset(&guard.spc, first) < at + size.max(1) as i64 && at <= signed_offset(&guard.spc, last)
+                })
         }
         None => window_overlaps(guard, store_size, bound, lo, size, narrow, slots),
     };
@@ -350,7 +334,7 @@ fn walk_reaches(
     lo: u64,
     size: int4,
 ) -> bool {
-    guard.analysis_state == 1
+    guard.analysis_state != 0
         && !guard.dynamic_stack
         && fd
             .obank()

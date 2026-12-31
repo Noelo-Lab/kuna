@@ -15,6 +15,10 @@
 //! the body of `for (i = 0; i <= 13; i++)` reads 14 bytes, not 15.
 //! `kuna_storereach.rs (index_bound)` reads this bound where the counter's
 //! known bits give none.
+//!
+//! How often a loop goes round ([`loop_visits`]) is also known where a header value
+//! starts at one address and is compared for inequality with another that is a constant
+//! away: `for (p = t; p != t + 12; p += 4)`, whatever `t` is.
 
 use std::collections::BTreeSet;
 
@@ -27,6 +31,9 @@ use crate::funcdata::Funcdata;
 
 /// Loop blocks walked before the bound gives up.
 const MAX_LOOP_BLOCKS: usize = 4096;
+
+/// Most additions followed from a value to the one it is a constant away from.
+const MAX_ADDITIONS: usize = 8;
 
 /// Header `MULTIEQUAL`s read as tested counters; later ones are skipped.
 const MAX_HEADER_PHIS: usize = 64;
@@ -44,12 +51,15 @@ enum Test {
     AtLeast,
 }
 
-/// A loop-header counter: per header input its entry constant (`None` on a
+/// A value as a constant added to another one, or as the constant alone.
+type Placed = (Option<VarnodeId>, uintb);
+
+/// A loop-header counter: per header input its entry value (`None` on a
 /// back edge), the constant every back edge adds, and the values they carry.
 struct Counter {
     vn: VarnodeId,
     full: uintb,
-    inits: Vec<Option<uintb>>,
+    inits: Vec<Option<Placed>>,
     step: uintb,
     carried: Vec<VarnodeId>,
 }
@@ -62,16 +72,16 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -
         .get(fd.vbank().get(vn)?.get_def()?)
         .filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?
         .get_parent()?;
-    let mut counters = vec![counter(fd, vn, head)?];
+    let mut counters = vec![counter(fd, vn, head, false)?];
     if counters[0].inits.iter().all(Option::is_none) {
         return None;
     }
-    counters.extend(header_phis(fd, head).into_iter().filter(|&p| p != vn).filter_map(|p| counter(fd, p, head)));
+    counters.extend(header_phis(fd, head).into_iter().filter(|&p| p != vn).filter_map(|p| counter(fd, p, head, false)));
     let last = last_visits(fd, head, &counters, at)?;
     let target = &counters[0];
     let mut best = 0;
     for (slot, init) in target.inits.iter().enumerate() {
-        if let Some(init) = *init {
+        if let Some((_, init)) = *init {
             best = best.max(value_after(init, target.step, last[slot]?, target.full)?);
         }
     }
@@ -81,7 +91,7 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -
 /// How often the loop with header `head` has gone round at most when `at` runs, whichever
 /// way it was entered: 0 on the first visit.
 pub(crate) fn loop_visits(fd: &Funcdata, head: BlockId, at: BlockId) -> Option<uintb> {
-    let counters: Vec<Counter> = header_phis(fd, head).into_iter().filter_map(|p| counter(fd, p, head)).collect();
+    let counters: Vec<Counter> = header_phis(fd, head).into_iter().filter_map(|p| counter(fd, p, head, true)).collect();
     let last = last_visits(fd, head, &counters, Some(at))?;
     let graph = fd.bblocks_ref();
     let hb = graph.block(head);
@@ -113,7 +123,7 @@ fn last_visits(fd: &Funcdata, head: BlockId, counters: &[Counter], at: Option<Bl
                 let Some(var) = fd.vbank().get(name) else { continue };
                 for cmp in var.descend_iter() {
                     for exit_when in [false, true] {
-                        let Some((test, limit, signed)) = comparison(fd, cmp, &names, tested.full, exit_when) else {
+                        let Some((test, (base, limit), signed)) = comparison(fd, cmp, &names, tested.full, exit_when) else {
                             continue;
                         };
                         let Some(stay) = leaves_loop(fd, cmp, exit_when, &body, &latches) else {
@@ -123,7 +133,7 @@ fn last_visits(fd: &Funcdata, head: BlockId, counters: &[Counter], at: Option<Bl
                         let passed =
                             at.is_some_and(|u| graph.block(stay).size_in() == 1 && graph.dominates(stay, Some(u)));
                         for (slot, init) in tested.inits.iter().enumerate() {
-                            let Some(init) = *init else { continue };
+                            let Some((_, init)) = init.filter(|init| init.0 == base) else { continue };
                             let first = if after_step { init.wrapping_add(tested.step) & tested.full } else { init };
                             let Some(fails) = first_fail(test, limit, signed, first, tested.step, tested.full) else {
                                 continue;
@@ -222,8 +232,9 @@ fn first_fail(test: Test, limit: uintb, signed: bool, first: uintb, step: uintb,
 
 /// A comparison of one of `names` against a constant, as the test the loop
 /// runs while `cmp` is not `exit_when`: the test, its limit and whether it
-/// orders the value signed.
-fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb, exit_when: bool) -> Option<(Test, uintb, bool)> {
+/// orders the value signed. A limit that is a constant away from another value
+/// serves for inequality only, which no wrap can disturb.
+fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb, exit_when: bool) -> Option<(Test, Placed, bool)> {
     let o = fd.obank().get(cmp)?;
     if o.num_input() != 2 {
         return None;
@@ -233,8 +244,9 @@ fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb, exit_w
     if left == names.contains(&b) {
         return None;
     }
-    let other = fd.vbank().get(if left { b } else { a }).filter(|v| v.is_constant())?.get_offset() & full;
-    run_while(o.code(), left, other, full, exit_when)
+    let (base, limit) = placed(fd, if left { b } else { a }, full);
+    let (test, limit, signed) = run_while(o.code(), left, limit, full, exit_when)?;
+    (base.is_none() || test == Test::NotEqual).then_some((test, (base, limit), signed))
 }
 
 /// The test a loop runs while `code` comparing the value (on the left when
@@ -310,9 +322,33 @@ fn leaves_loop(
     None
 }
 
+/// `vn` as a constant added to the value it comes from by copies and additions of
+/// constants, or as a constant alone.
+fn placed(fd: &Funcdata, vn: VarnodeId, full: uintb) -> Placed {
+    let (mut from, mut added) = (vn, 0 as uintb);
+    for _ in 0..MAX_ADDITIONS {
+        let Some(value) = fd.vbank().get(from) else { break };
+        if value.is_constant() {
+            return (None, added.wrapping_add(value.get_offset()) & full);
+        }
+        let Some(op) = value.get_def().and_then(|d| fd.obank().get(d)) else { break };
+        let constant = op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant());
+        match (op.code(), constant, op.get_in(0)) {
+            (OpCode::CPUI_COPY, _, Some(input)) => from = input,
+            (OpCode::CPUI_INT_ADD, Some(c), Some(input)) => {
+                added = added.wrapping_add(c.get_offset());
+                from = input;
+            }
+            _ => break,
+        }
+    }
+    (Some(from), added & full)
+}
+
 /// `vn` as a counter of the loop at `head`, when its back-edge inputs all add
-/// one constant step to it and its other inputs are constants.
-fn counter(fd: &Funcdata, vn: VarnodeId, head: BlockId) -> Option<Counter> {
+/// one constant step to it and its other inputs are constants, or with `moved` a
+/// constant away from any value.
+fn counter(fd: &Funcdata, vn: VarnodeId, head: BlockId, moved: bool) -> Option<Counter> {
     let value = fd.vbank().get(vn)?;
     let full = calc_mask(value.get_size());
     let op = fd.obank().get(value.get_def()?).filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?;
@@ -338,7 +374,11 @@ fn counter(fd: &Funcdata, vn: VarnodeId, head: BlockId) -> Option<Counter> {
             }
             inits.push(None);
         } else {
-            inits.push(Some(fd.vbank().get(input).filter(|v| v.is_constant())?.get_offset() & full));
+            let start = placed(fd, input, full);
+            if start.0.is_some() && !moved {
+                return None;
+            }
+            inits.push(Some(start));
         }
     }
     Some(Counter { vn, full, inits, step: step?, carried })

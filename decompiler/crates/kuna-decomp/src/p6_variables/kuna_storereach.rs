@@ -1151,36 +1151,18 @@ impl PointerWalk {
         })
     }
 
-    /// Do `width` bytes stored one step past an entry touch `[lo, lo + size)`? A loop over
-    /// an array of structures takes at least that step, however wide the structure is.
-    pub fn steps_into(&self, width: int4, lo: intb, size: int4) -> bool {
-        let (width, size) = (width.max(1) as intb, size.max(1) as intb);
-        self.entries
-            .iter()
-            .flat_map(|entry| [Some(entry + self.stride as intb), self.down.then(|| entry - self.stride as intb)])
-            .flatten()
-            .any(|next| next < lo + size && lo < next + width)
-    }
-
-    /// Does the window of `elements` stores below an entry hold `[lo, lo + size)`, for a
-    /// walk that goes down?
-    pub fn below(&self, width: int4, lo: intb, size: int4, elements: intb) -> bool {
-        let (width, size) = (width.max(1) as intb, size.max(1) as intb);
-        self.down && self.entries.iter().any(|&entry| lo < entry + width && entry - (elements - 1) * width < lo + size)
-    }
-
-    /// May the store write `[lo, lo + size)`? Without an extent it is taken to reach its
-    /// next step and `elements` stores from an entry.
+    /// May the store write `[lo, lo + size)`? Without an extent it is taken to make
+    /// `elements` steps from an entry, each no shorter than the store.
     pub fn may_write(&self, width: int4, lo: intb, size: int4, elements: intb) -> bool {
-        let bytes = width.max(1) as intb;
+        let (bytes, bytes_read) = (width.max(1) as intb, size.max(1) as intb);
+        let reach = elements * bytes.max(self.stride as intb);
         self.touches(width, lo, size)
             && match self.extent {
-                Some((first, last)) => first < lo + size.max(1) as intb && lo < last + bytes,
-                None => {
-                    self.steps_into(width, lo, size)
-                        || self.below(width, lo, size, elements)
-                        || self.entries.iter().any(|&entry| entry <= lo && lo < entry + elements * bytes)
-                }
+                Some((first, last)) => first < lo + bytes_read && lo < last + bytes,
+                None => self.entries.iter().any(|&entry| {
+                    let below = if self.down { reach - bytes } else { 0 };
+                    lo < entry + reach && entry - below < lo + bytes_read
+                }),
             }
     }
 
@@ -2427,18 +2409,18 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_steps_into_the_next_structure_only() {
-        let up = PointerWalk { entries: vec![-0x28], stride: 16, down: false, extent: None };
-        assert!(up.steps_into(4, -0x18, 4));
-        assert!(!up.steps_into(4, -0x14, 4) && !up.steps_into(4, -0x08, 4) && !up.steps_into(4, -0x38, 4));
-        assert!(PointerWalk { down: true, ..up }.steps_into(4, -0x38, 4));
-    }
-
-    #[test]
-    fn a_walk_down_has_its_window_below_the_entry() {
+    fn a_window_holds_four_steps_however_long_they_are() {
+        // The int at offset 4 of each 16 bytes.
+        let up = PointerWalk { entries: vec![-0x44], stride: 16, down: false, extent: None };
+        for step in 0..4 {
+            assert!(up.may_write(4, -0x44 + 16 * step, 4, 4), "step {step}");
+        }
+        assert!(!up.may_write(4, -0x04, 4, 4) && !up.may_write(4, -0x54, 4, 4) && !up.may_write(4, -0x40, 4, 4));
         let down = PointerWalk { entries: vec![-0xc], stride: 4, down: true, extent: None };
-        assert!(down.below(4, -0x18, 4, 4) && down.below(4, -0xc, 4, 4));
-        assert!(!down.below(4, -0x1c, 4, 4) && !down.below(4, -0x8, 4, 4));
-        assert!(!PointerWalk { down: false, ..down }.below(4, -0x10, 4, 4));
+        assert!(down.may_write(4, -0x18, 4, 4) && !down.may_write(4, -0x1c, 4, 4));
+        assert!(!PointerWalk { down: false, ..down }.may_write(4, -0x10, 4, 4));
+        // A known end leaves out what lies behind it.
+        let known = PointerWalk { extent: Some((-0x44, -0x24)), ..up };
+        assert!(known.may_write(4, -0x24, 4, 4) && !known.may_write(4, -0x14, 4, 4));
     }
 }
