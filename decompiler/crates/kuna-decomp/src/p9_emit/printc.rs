@@ -2770,6 +2770,32 @@ impl PrintC {
         }
     }
 
+    /// Record where the cast `op` to `ct`, whose `(` and type were just printed,
+    /// begins, when it casts the target of a call through a field of a
+    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)). A
+    /// call printed twice, in a duplicated return, has a site for each.
+    fn record_field_cast(&mut self, fd: &Funcdata, op: OpId, ct: &std::rc::Rc<crate::dtype::Datatype>) {
+        let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) else { return };
+        let Some(target) = fd.obank().get(op).and_then(|o| o.get_out()) else { return };
+        let Some(call) = fd.lone_descend(target) else { return };
+        if fd.obank().get(call).and_then(|o| o.get_in(0)) != Some(target) {
+            return;
+        }
+        let Some(mut at) = fd.kuna_field_calls().iter().position(|c| c.op == call) else { return };
+        let mut position = emit.position();
+        let printed = declaration_text(ct, "", self.rt_ctx.clone()).len() + 1;
+        let Some(column) = position.column.checked_sub(printed) else { return };
+        position.column = column;
+        if record.fields.get(at).is_some_and(|site| site.position.line != 0) {
+            record.fields.push(record.fields[at].clone());
+            at = record.fields.len() - 1;
+        }
+        let Some(site) = record.fields.get_mut(at) else { return };
+        site.position = position;
+        site.declaration = crate::kuna_calltargettype::declarable_in_record(ct)
+            .then(|| declaration_text(ct, &site.field, self.rt_ctx.clone()));
+    }
+
     /// Record pointer-argument facts during the next plain C render, discarding
     /// any record a previous render left behind.
     pub fn set_record_pointer_arguments(&mut self, on: bool) {
@@ -3393,7 +3419,11 @@ impl PrintC {
     /// renderer `kuna decompile-project` builds its `.h` type block with, so a
     /// preamble line and a header line for one type are one line.  A project
     /// export's bodies therefore suppress it (they include that header);
-    /// see [`crate::kuna_structdefs`].
+    /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
+    /// it, the definition the JSON `types` array lists: what this function's
+    /// own calls through a field state is cast at those calls, never declared
+    /// here (`kuna_calltargettype`); a finished batch declares the fields its
+    /// calls agree on, in this text too.
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the
@@ -3416,7 +3446,6 @@ impl PrintC {
         if types.is_empty() {
             return;
         }
-        let types = crate::kuna_calltargettype::with_declared_fields(types, fd);
         let text = render_type_definitions(&types, self.rt_ctx.clone());
         for line in text.trim_end_matches('\n').split('\n') {
             self.emit.tag_line();
@@ -9053,6 +9082,7 @@ impl PrintC {
         }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
+            self.record_field_cast(fd, op, ct);
         }
         if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
             let covered = cast_ty.as_ref().filter(|_| self.out_lang == crate::kuna_lang::OutLang::C)
@@ -12871,6 +12901,7 @@ impl PrintC {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
+            self.globalref.record_volatile(arch, &vaddr, size);
             kuna_global_data_name(fd, arch, &vaddr)
         } else {
             let mut s = String::new();
@@ -15416,6 +15447,27 @@ pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
     }
 }
 
+/// (kuna) The name the printer gives the data at byte `offset` of `space` that
+/// no symbol covers. Outside the default data space it carries the space, since
+/// another memory has data at the same offset ([`crate::kuna_dataspace`]).
+pub fn data_name_in(arch: &Architecture, space: &kuna_base::space::AddrSpace, offset: u64) -> String {
+    let manage = arch.manage();
+    if manage.get_default_data_space().is_some_and(|data| data.get_index() == space.get_index()) {
+        return global_data_name(arch, offset);
+    }
+    let style = arch.kuna_name_style();
+    match crate::kuna_dataspace::qualifier(manage, space) {
+        Some(space) if style != crate::database::KunaNameStyle::Ghidra => format!("dat_{space}_{offset:x}"),
+        _ => kuna_address_data_name(style, offset),
+    }
+}
+
+/// (kuna) `<type> <name>` as the exported C declares it; an empty `name` gives
+/// the type alone, as a cast spells it.
+pub fn declaration_of(arch: &Architecture, ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str) -> String {
+    declaration_text(ct, name, RealTypeCtx::from_arch(arch, arch.print().out_lang()))
+}
+
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
 /// builder [`declarator_parts`] — the same front/name spacing rule the emit
 /// loop uses (`a `*` front glues to the identifier with no space).
@@ -15887,10 +15939,12 @@ fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> St
 /// states names in the default data space alone.
 fn kuna_global_data_name(fd: &Funcdata, arch: &Architecture, loc: &kuna_base::address::Address) -> String {
     let index = |space: &std::rc::Rc<kuna_base::space::AddrSpace>| space.get_index();
-    if loc.get_space().map(index) == arch.manage().get_default_data_space().map(index) {
-        return body_data_name(fd, arch, loc.get_offset());
+    match loc.get_space() {
+        Some(space) if Some(index(space)) != arch.manage().get_default_data_space().map(index) => {
+            data_name_in(arch, space, loc.get_offset())
+        }
+        _ => body_data_name(fd, arch, loc.get_offset()),
     }
-    kuna_address_data_name(arch.kuna_name_style(), loc.get_offset())
 }
 
 /// [`global_data_name`] as the body of `fd` spells it: a caller's name that a

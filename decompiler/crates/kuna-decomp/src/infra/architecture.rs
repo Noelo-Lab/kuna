@@ -6094,6 +6094,11 @@ impl Architecture {
         self.proto_models.keys().map(|s| s.as_str())
     }
 
+    /// The `<returnaddress>` storage of the compiler specification, if it names one.
+    pub fn default_return_address(&self) -> Option<&kuna_num::pcoderaw::VarnodeData> {
+        self.default_return_addr.as_ref()
+    }
+
     /// The default prototype model (C++ `glb->defaultfp`).  `None` until a
     /// cspec is parsed / [`build_default_proto`](Architecture::build_default_proto).
     pub fn default_fp(&self) -> Option<&Rc<ProtoModel>> {

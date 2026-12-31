@@ -351,7 +351,7 @@ pub fn render_variables_section(results: &[FuncResult]) -> String {
 
 /// `; --- data ---`: the `.asm` data tail, identical to the one
 /// [`crate::project::build_asm`] appends.
-pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> String {
+pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &project::DatNames) -> String {
     let mut out = String::new();
     project::emit_data_tail(prog, &prog.sections(), dat_addrs, None, &mut out);
     out
@@ -363,7 +363,7 @@ pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> Str
 /// operands its sweep printed ([`AsmSweep::take_operands`]).
 pub fn render_selection_data_tail(
     prog: &ConsoleProgram,
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &project::DatNames,
     scope: &crate::kuna_asmscope::TailScope,
 ) -> String {
     let mut out = String::new();
