@@ -85,6 +85,15 @@ pub trait ImageBytes: Send + Sync + std::fmt::Debug {
     /// failure, so with this true of every address a walk visits, the staging
     /// window in front of the bytes cannot change an answer.
     fn mapped_covers(&self, lo: u64, hi: u64) -> bool;
+
+    /// Does the image state the value of every byte in `[lo, hi)`?
+    ///
+    /// This is [`LoadImage::supplied_bytes`] without an address space, and the
+    /// two must agree. Override it when [`Self::mapped_covers`] also accepts
+    /// memory the file does not back, such as a `.bss` tail.
+    fn supplied_covers(&self, lo: u64, hi: u64) -> bool {
+        self.mapped_covers(lo, hi)
+    }
 }
 
 /// Byte coverage in the address space attached to an image, without staging.

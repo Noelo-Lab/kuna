@@ -931,6 +931,27 @@ mod decompile_project_type_render {
         Rc::new(dt)
     }
 
+    #[test]
+    fn occupied_bits_not_container_offsets_order_mixed_members() {
+        let byte = named(1, type_metatype::TYPE_UINT, "uint1");
+        for big in [false, true] {
+            let mut s = struct_of("mixed", 4, &[(1, "middle", byte.clone()), (3, "tail", byte.clone())]);
+            let DatatypeKind::Struct { bitfield, .. } = &mut Rc::get_mut(&mut s).unwrap().kind else {
+                unreachable!()
+            };
+            for (i, name) in ["first", "next"].into_iter().enumerate() {
+                let mut bf = crate::dtype::TypeBitField::new(i as i32, 3, big, name, byte.clone());
+                bf.byte_size = 4;
+                let start = i as i32 * 16;
+                bf.least_sig_bit = if big { 32 - start - 3 } else { start };
+                bitfield.push(bf);
+            }
+            let body = compose_type_body(&s, "mixed", RealTypeCtx::OFF);
+            let members: Vec<_> = body.lines().filter_map(|line| line.trim().strip_prefix("uint1 ")).collect();
+            assert_eq!(members, ["first : 3;", "middle;", "next : 3;", "tail;"], "{body}");
+        }
+    }
+
     /// Struct body with a scalar, a pointer, an array, an interior padding gap
     /// AND trailing padding: every member/padding shape at once.
     #[test]
