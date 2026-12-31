@@ -159,6 +159,11 @@ pub(crate) mod kuna_registerslots;
 pub(crate) mod kuna_pairslots;
 pub(crate) mod kuna_sharedslots;
 pub(crate) mod kuna_loopkeep; // (kuna) a hardware loop's registers across a callee that never names them
+pub(crate) mod kuna_coldinputs; // (kuna) registers that only a pending write lets through are no arguments
+pub(crate) mod kuna_guarddemand; // (kuna) the guard bytes that Carmel functions need, from raw p-code
+pub(crate) mod kuna_valueparts; // (kuna) which bytes of a value an operation moves
+pub mod kuna_liveresults; // (kuna) the results of void functions that live code uses, for a spec with positional="all"
+pub mod kuna_callguards; // (kuna) a Carmel caller sets the guard bytes that its callee reads at the entry
 pub mod kuna_cycleargs; // (kuna) a caller decompiled before its callee stated its list drops the slots it leaves out
 pub mod kuna_terminalargs; // (kuna) an endless function takes the slots its callers place
 

@@ -481,9 +481,11 @@ fn reads_above(
                 CPUI_INT_SRIGHT if r.get_in(0) == Some(vn) => return true,
                 CPUI_INT_SLESS | CPUI_INT_SLESSEQUAL | CPUI_INT_SEXT | CPUI_INT_SDIV | CPUI_INT_SREM | CPUI_FLOAT_INT2FLOAT
                 | CPUI_INT_SCARRY | CPUI_INT_SBORROW => return true,
+                // The other side of a call may read the sign, and the compiler clears nothing on the way.
+                CPUI_CALL | CPUI_CALLIND | CPUI_RETURN => return true,
                 CPUI_INT_RIGHT if unsigned_reads && r.get_in(0) == Some(vn) => return true,
                 CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL | CPUI_INT_LESS | CPUI_INT_LESSEQUAL | CPUI_INT_ZEXT | CPUI_INT_DIV | CPUI_INT_REM
-                | CPUI_INT_CARRY | CPUI_LZCOUNT | CPUI_CALL | CPUI_CALLIND | CPUI_RETURN
+                | CPUI_INT_CARRY | CPUI_LZCOUNT
                     if unsigned_reads => return true,
                 CPUI_COPY | CPUI_CAST | CPUI_MULTIEQUAL | CPUI_INDIRECT | CPUI_INT_AND | CPUI_INT_OR | CPUI_INT_XOR | CPUI_INT_NEGATE => {
                     work.extend(r.get_out().filter(|&out| fd.vbank().get(out).is_some_and(|v| v.get_size() == 4)));

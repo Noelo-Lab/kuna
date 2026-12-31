@@ -415,6 +415,9 @@ fn clobber_is_read(data: &Funcdata, op: OpId) -> bool {
             .and_then(|iop| data.vbank().get(iop))
             .is_some_and(|iop| crate::funcdata_varnode::op_iop_decode(iop.get_addr().get_offset()) == op);
         let read = o.get_out().and_then(|v| data.vbank().get(v)).is_some_and(|v| !v.has_no_descend());
+        // (kuna) A Carmel guard byte that is only handed on is no value the C still reads.
+        let read = read && !o.get_out().is_some_and(|vn| data.get_arch().carmel_entry_word
+            && crate::p4_calls::kuna_callguards::only_passed_on(data, vn));
         if ours && o.is_indirect_creation() && read {
             return true;
         }

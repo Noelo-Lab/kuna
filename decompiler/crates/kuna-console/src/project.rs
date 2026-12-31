@@ -366,6 +366,10 @@ fn record_for_others(
         kuna_decomp::kuna_narrowret::record(prog.arch_mut(), entry, fd);
         // (kuna `voidret`) And whether it returns nothing a caller reads.
         kuna_decomp::kuna_voidret::record(prog.arch_mut(), entry, fd);
+        // (kuna) And where the results it reads and its parameters go.
+        kuna_decomp::kuna_liveresults::record(prog.arch_mut(), entry, fd);
+        // (kuna) And the guard bytes its callers set.
+        kuna_decomp::kuna_callguards::record(prog.arch_mut(), entry, fd);
         // (kuna `cycleargs`) And the slots it passes its callees.
         kuna_decomp::kuna_cycleargs::record(prog.arch_mut(), entry, fd);
         // (kuna) And whether it never returns, with the slots it passes.

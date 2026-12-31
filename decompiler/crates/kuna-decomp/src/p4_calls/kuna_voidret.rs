@@ -334,7 +334,8 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         let before = data.kuna_narrowret_read(fc.get_op()).cloned();
         let outvn = crate::kuna_narrowret::widened_read(data, outvn);
         let result = holder(data, outvn);
-        if hands_on(data, result) {
+        let handed_on = hands_on(data, result);
+        if handed_on {
             handed.insert(callee);
         }
         if arch.kuna_voidret.returns.get(&callee) == Some(&Returns::Float)
@@ -358,8 +359,16 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
             Some(b) => (b.used, b.read),
             None => (used_storage(data, result), data.vbank().get(result).and_then(read_storage)),
         };
+        let passed_on = used.is_none() && !handed_on;
         if let Some(used) = used {
             file_use(arch, callee, used);
+        }
+        // What is only passed on is no evidence against a whole body recovered without
+        // a result, unless it has a use further on (`kuna_liveresults`). That follows each
+        // byte, where a use here can be one of the bytes beside the result.
+        let undecided = passed_on || crate::kuna_liveresults::applies(data);
+        if undecided && fc.assumed_result && !arch.kuna_liveresults.demanded(callee) {
+            continue;
         }
         let Some(storage) = read else { continue };
         if let Some(stub) = fc.plt_stub().and_then(key) {
@@ -367,7 +376,16 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         }
         file_claim(arch, own, callee, storage);
     }
+    let pair = crate::p4_calls::kuna_pairslots::result_registers(data.get_func_proto())
+        .filter(|_| data.kuna_demanded_return());
     for (callee, storage) in data.kuna_forced_claims().to_vec() {
+        use crate::p4_calls::kuna_pairslots::{result_part, ResultPart};
+        // The second register of a demanded pair is asked for in `kuna_liveresults`.
+        let storage = match pair.as_ref().map(|pair| (pair, result_part(pair, &storage))) {
+            Some((_, ResultPart::Second(_) | ResultPart::Beside)) => continue,
+            Some(([first, _], ResultPart::First(size))) => (first.0.clone(), size),
+            Some((_, ResultPart::Other)) | None => storage,
+        };
         file_claim(arch, own, callee, storage);
     }
     file_handed(arch, own, handed);
@@ -387,6 +405,17 @@ fn file_handed(arch: &mut Architecture, own: (int4, uintb), handed: BTreeSet<(in
         }
     }
     arch.kuna_voidret.handed.insert(own, handed);
+}
+
+/// The storage of the call result `out`, for [`crate::kuna_liveresults`].
+pub(crate) fn result_storage(data: &Funcdata, out: crate::context::VarnodeId) -> Option<(Address, int4)> {
+    data.vbank().get(holder(data, out)).and_then(read_storage)
+}
+
+/// File that `own` uses the result of the `void` function `callee`.
+pub(crate) fn file_live_result(arch: &mut Architecture, own: (int4, uintb), callee: (int4, uintb), storage: (Address, int4)) {
+    arch.kuna_voidret.readers.entry(callee).or_default().insert(own);
+    file_claim(arch, own, callee, storage);
 }
 
 /// The Varnode holding the call result `outvn` in the caller's storage: the
@@ -492,26 +521,25 @@ fn held_as_float(data: &Funcdata, outvn: crate::context::VarnodeId, result: crat
 /// `f2u(..); return v1;` where the call's argument, joined from two registers,
 /// kept its output from being recovered.
 fn returns_a_call_clobber(data: &Funcdata) -> bool {
+    use crate::p4_calls::kuna_valueparts::{origins, Part};
     use kuna_num::opcodes::OpCode;
-    let mut work: Vec<crate::context::VarnodeId> = data
+    let mut work: Vec<Part> = data
         .obank()
         .iter_code(OpCode::CPUI_RETURN)
         .filter_map(|r| data.obank().get(r).filter(|o| !o.is_dead() && o.get_halt_type() == 0))
         .flat_map(|o| (1..o.num_input()).filter_map(|s| o.get_in(s)).collect::<Vec<_>>())
+        .filter_map(|vn| Some(Part { vn, at: 0, size: data.vbank().get(vn)?.get_size() }))
         .collect();
     let mut seen = BTreeSet::new();
-    while let Some(v) = work.pop() {
-        if !seen.insert(v) || seen.len() > 256 {
+    while let Some(part) = work.pop() {
+        if !seen.insert(part) || seen.len() > 256 {
             continue;
         }
-        let Some(def) = data.vbank().get(v).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d)) else { continue };
-        match def.code() {
-            OpCode::CPUI_INDIRECT if def.is_indirect_creation() => return true,
-            OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_SUBPIECE | OpCode::CPUI_CAST | OpCode::CPUI_INT_ZEXT
-            | OpCode::CPUI_INT_SEXT => work.extend(def.get_in(0)),
-            OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_PIECE => work.extend((0..def.num_input()).filter_map(|k| def.get_in(k))),
-            _ => {}
+        let Some(def) = data.vbank().get(part.vn).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d)) else { continue };
+        if def.code() == OpCode::CPUI_INDIRECT && def.is_indirect_creation() {
+            return true;
         }
+        work.extend(origins(data, def, part).unwrap_or_default());
     }
     false
 }
@@ -1268,6 +1296,9 @@ pub fn stale_readers(
             || pointer
             || arch.kuna_callret_types.contains_key(callee)
             || arch.kuna_narrowret.contains_key(callee);
+        // Its readers wait for a value that it did not return before, or hold one of
+        // another size.
+        let demanded = arch.kuna_liveresults.decides();
         let scaled = arch.kuna_callret_types.get(callee).is_some_and(|s| {
             s.ct.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
                 && s.ct.get_ptr_to().is_some_and(|p| {
@@ -1280,7 +1311,7 @@ pub fn stale_readers(
         for reader in debts.iter().filter(|d| d.reads).map(|d| &d.owner) {
             let waiting = arch.kuna_voidret.forced.contains_key(reader)
                 && arch.kuna_voidret.returns.get(reader) == Some(&Returns::Void);
-            if !states && !waiting && !widened {
+            if !states && !waiting && !widened && !demanded {
                 continue;
             }
             let large = arch.kuna_voidret.ops.get(reader).is_some_and(|&n| n > crate::kuna_callrettype::AUDIT_MAX_OPS);
@@ -1295,7 +1326,7 @@ pub fn stale_readers(
                         || (withdrawn && h.float)
                         || (widened && h.signed)
                 });
-            if !large || wrong {
+            if !large || wrong || demanded {
                 out.insert(*reader);
             }
         }
@@ -1521,6 +1552,13 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
         .filter_map(|k| Some((k, *arch.kuna_voidret.returns.get(&k)?)))
         .collect();
     data.kuna_set_callee_returns(returns);
+    if key(data.get_address()).is_some_and(|own| arch.kuna_liveresults.demanded(own)) {
+        let callees = (0..data.num_calls())
+            .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
+            .filter(|k| arch.kuna_liveresults.demanded(*k))
+            .collect();
+        data.kuna_set_demanded_return(callees);
+    }
     let params: BTreeMap<(int4, uintb), Vec<Option<bool>>> = (0..data.num_calls())
         .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
         .filter_map(|k| Some((k, arch.kuna_voidret.params.get(&k)?.clone())))
@@ -1575,7 +1613,20 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
             Err(_) => Vec::new(),
         }
     };
-    data.kuna_set_forced_return(pieces);
+    data.kuna_set_forced_return(with_second(arch, own, pieces));
+}
+
+/// `pieces`, high first. Of a result in two registers a demanded function returns as
+/// much of the second one as its callers use.
+fn with_second(arch: &Architecture, own: Option<(int4, uintb)>, mut pieces: Vec<(Address, int4)>) -> Vec<(Address, int4)> {
+    let Some(own) = own.filter(|own| arch.kuna_liveresults.demanded(*own)) else { return pieces };
+    if pieces.len() > 1 {
+        pieces.drain(..pieces.len() - 1);
+    }
+    if let Some(second) = arch.kuna_liveresults.second(own) {
+        pieces.insert(0, second.clone());
+    }
+    pieces
 }
 
 /// Where the bound PLT stub keyed `stub` hands back its export's return value
@@ -1780,7 +1831,13 @@ pub fn whole_or_none(data: &Funcdata, active: &mut crate::fspec::ParamActive) {
                     .is_some_and(|vn| defined_width(data, vn, 0, &mut BTreeSet::new()) > 0)
             })
     };
-    let left = trials.iter().any(|&i| !active.get_trial(i).is_used() && set(active.get_trial(i).get_slot()));
+    // Two words joined to a long leave the trial of the second one behind.
+    let joined = |i: int4| {
+        let t = active.get_trial(i);
+        trials.iter().map(|&k| active.get_trial(k)).any(|k| k.is_used() && within(t.get_address(), t.get_size(), k.get_address(), k.get_size()))
+    };
+    let left =
+        trials.iter().any(|&i| !active.get_trial(i).is_used() && !joined(i) && set(active.get_trial(i).get_slot()));
     if left && trials.iter().any(|&i| active.get_trial(i).is_used()) {
         for &i in &trials {
             active.get_trial_mut(i).mark_no_use();
@@ -1850,6 +1907,26 @@ fn score_trial(
             }
         }
         return false;
+    }
+    let mut demanded = false;
+    // Every path sets the register or leaves the argument in it, and code behind a
+    // call uses that. A call overwrites a register for results, so what the caller
+    // finds there comes from here, also where the source had no `return`. A long can
+    // come as two halves.
+    if data.kuna_demanded_return() {
+        let wanted = read_width(data, &addr, size).unwrap_or(size);
+        let set = |r: &crate::context::OpId| {
+            let vn = data.obank().get(*r).and_then(|o| o.get_in(slot));
+            vn.map_or(0, |vn| width_set(data, vn, 0, true, &mut BTreeSet::new()))
+        };
+        let strict = live.iter().map(set).min().unwrap_or(0);
+        demanded = strict >= wanted && (wanted >= size || narrow(data, active, i, live, slot, wanted));
+    }
+    if demanded {
+        // What a call leaves is the value here, not a remainder.
+        active.get_trial_mut(i).clear_ind_create_formed();
+        active.get_trial_mut(i).mark_active();
+        return true;
     }
     if hands_on_unstated(data, &addr, size, width, live, slot) || (width >= size && merges_in_pieces(data, live, slot))
     {
@@ -2026,6 +2103,27 @@ fn hands_on_unstated(
     })
 }
 
+/// Does nothing say what the callee of `fc` returns?
+fn returns_unknown(data: &Funcdata, fc: Option<&crate::p4_calls::fspec::FuncCallSpecs>) -> bool {
+    fc.is_none_or(|fc| matches!(callee_return(data, fc), CalleeReturn::Unknown))
+}
+
+/// How many bytes of the register `node` the callee of `fc` last returned, where that
+/// was in two registers.
+fn returned_here(
+    data: &Funcdata,
+    fc: &crate::p4_calls::fspec::FuncCallSpecs,
+    node: &crate::varnode::Varnode,
+) -> Option<int4> {
+    let (addr, _) = data.kuna_callee_return_storage(key(fc.get_entry_address())?)?;
+    if !addr.is_join() {
+        return None;
+    }
+    let join = data.get_arch().manage.find_join(addr.get_offset()).ok()?;
+    let pieces = (0..join.num_pieces()).map(|i| (join.get_piece(i).get_addr(), join.get_piece(i).size as int4));
+    Some(pieces.filter(|(at, _)| at == node.get_addr()).map(|(_, size)| size).max().unwrap_or(0))
+}
+
 /// How many bytes of storage `[raddr, raddr+rsize)` hold from the byte `low`
 /// up (down, big-endian), or `None` when they are in another space.
 fn covered_from(low: &Address, raddr: &Address, rsize: int4) -> Option<int4> {
@@ -2159,28 +2257,64 @@ fn defined_width(
     offset: int4,
     seen: &mut BTreeSet<(crate::context::VarnodeId, int4)>,
 ) -> int4 {
+    width_set(data, vn, offset, false, seen)
+}
+
+/// [`defined_width`]. For a demanded result (`strict`) a call counts only for what its
+/// callee is known to return, since a caller computes with the value.
+fn width_set(
+    data: &Funcdata,
+    vn: crate::context::VarnodeId,
+    offset: int4,
+    strict: bool,
+    seen: &mut BTreeSet<(crate::context::VarnodeId, int4)>,
+) -> int4 {
     use kuna_num::opcodes::OpCode;
     let Some(node) = data.vbank().get(vn) else { return 0 };
     let size = node.get_size() - offset;
-    if node.is_constant() || !seen.insert((vn, offset)) || seen.len() > 256 {
+    if node.is_constant() || !seen.insert((vn, offset)) {
         return size;
+    }
+    // Past the limit a demanded result is not known to be set.
+    if seen.len() > if strict { 4096 } else { 256 } {
+        return if strict { 0 } else { size };
     }
     let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else {
         return if node.is_input() && !parameter_register(data, node) { 0 } else { size };
     };
     let from = |k: int4, start: int4, seen: &mut BTreeSet<_>| {
-        def.get_in(k).map_or(0, |v| defined_width(data, v, start, seen))
+        def.get_in(k).map_or(0, |v| width_set(data, v, start, strict, seen))
     };
     let piece_size = |k: int4| def.get_in(k).and_then(|v| data.vbank().get(v)).map_or(0, |v| v.get_size());
     let set = match def.code() {
         OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
+            // Two functions that return each other's result each count on the other.
+            let counted_on = |fc: &crate::p4_calls::fspec::FuncCallSpecs| {
+                !fc.proto().is_output_locked() && key(fc.get_entry_address()).is_some_and(|k| data.kuna_demanded_callee(k))
+            };
+            if data.kuna_demanded_return() && call_of(data, def).is_some_and(counted_on) {
+                return size;
+            }
+            if strict && returns_unknown(data, call_of(data, def)) {
+                return 0;
+            }
             if def.get_in(0).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_indirect_zero())
                 || !node.get_def().is_some_and(|d| becomes_the_calls_output(data, d))
             {
                 0
             } else {
-                returned_by_the_call(data, def, node) - offset
+                let returned = returned_by_the_call(data, def, node);
+                let known = if strict { call_of(data, def).and_then(|fc| returned_here(data, fc, node)) } else { None };
+                known.unwrap_or(returned).min(returned) - offset
             }
+        }
+        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND
+            if strict && returns_unknown(
+                data,
+                node.get_def().and_then(|d| data.get_call_specs_index(d)).map(|i| data.get_call_specs(i)),
+            ) =>
+        {
+            0
         }
         OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => from(0, offset, seen),
         OpCode::CPUI_MULTIEQUAL => (0..def.num_input()).map(|k| from(k, offset, seen)).min().unwrap_or(0),
@@ -2274,6 +2408,12 @@ fn returned_by_the_call(data: &Funcdata, ind: &crate::op::PcodeOp, node: &crate:
     if a.get_space().map(|s| s.get_index()) != r.get_space().map(|s| s.get_index()) {
         return size;
     }
+    // The RETURN of the callee can read its value where it was computed, and the
+    // statement then names a register that passes no result.
+    let positional = data.get_func_proto().has_model() && data.get_func_proto().model().output().is_positional();
+    if positional && !data.get_func_proto().model().possible_output_param(r, rsize) {
+        return size.min(rsize);
+    }
     let (off, roff, rend) = (a.get_offset(), r.get_offset(), r.get_offset().wrapping_add(rsize as u64));
     let low = if a.is_big_endian() { off + size as u64 - 1 } else { off };
     if low < roff || low >= rend {
@@ -2334,6 +2474,7 @@ pub(super) fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode
             .model()
             .input_opt()
             .is_some_and(|l| l.find_entry(node.get_addr(), node.get_size(), true).is_some())
+        || proto.has_model() && crate::p4_calls::kuna_sharedslots::holds_long(proto, node.get_addr(), node.get_size())
 }
 
 /// Return the least significant `width` bytes of trial `i` at every live
@@ -2352,8 +2493,11 @@ fn narrow(
         (t.get_address().clone(), t.get_size())
     };
     let low = if addr.is_big_endian() { &addr + ((size - width) as i64) } else { addr.clone() };
+    // One word of the second register makes a 48-bit value with the first.
+    let second = crate::p4_calls::kuna_pairslots::result_registers(data.get_func_proto())
+        .is_some_and(|[_, (second, half)]| data.kuna_demanded_return() && low == second && 2 * width == half);
     if !active.test_shrink(i, &low, width)
-        || data.get_func_proto().characterize_as_output(&low, width) != crate::fspec::Containment::ContainsJustified
+        || !second && data.get_func_proto().characterize_as_output(&low, width) != crate::fspec::Containment::ContainsJustified
     {
         return false;
     }

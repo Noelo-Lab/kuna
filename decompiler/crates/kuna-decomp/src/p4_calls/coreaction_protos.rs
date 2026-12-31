@@ -2077,6 +2077,7 @@ impl Action for ActionReturnRecovery {
             crate::p4_calls::kuna_pairslots::join_result_words(data, &mut active, &return_ops);
             let _ = data.get_func_proto().derive_output_map(&mut active, &manager_rc);
             crate::p4_calls::kuna_voidret::whole_or_none(data, &mut active);
+            crate::kuna_liveresults::keep_void(data, &mut active);
             crate::kuna_retinputhalf::note_moved_back_returns(data, &active, &return_ops, own_input);
             let order = if (whole_pair.is_some() || handed_back) && crate::kuna_bejoin::live(data) {
                 active.join_pair_order()
@@ -2221,6 +2222,7 @@ impl Action for ActionInputPrototype {
             let mut triallist: Vec<crate::context::VarnodeId> = Vec::new();
             let input_vns: Vec<crate::context::VarnodeId> =
                 data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).collect();
+            let cold = crate::p4_calls::kuna_coldinputs::Cold::new(data);
             for vn in input_vns {
                 let (addr, size, no_descend) = {
                     let v = match data.vbank().get(vn) {
@@ -2234,10 +2236,13 @@ impl Action for ActionInputPrototype {
                     && !crate::kuna_armfloatreturn::split_double_input(data, vn)
                     && !crate::kuna_armfloatreturn::bank_saved_input(data, vn)
                     && !crate::kuna_armfloatargs::stray_vector_input(data, vn)
+                    && !crate::p4_calls::kuna_sharedslots::passed_guard(data, vn)
                 {
                     let slot = active.get_num_trials();
                     active.register_trial(&addr, size);
-                    if !no_descend {
+                    // (kuna) A register that only a pending write lets through is as good as
+                    // unread, but keeps its place in front of a later argument.
+                    if !no_descend && !cold.as_ref().is_some_and(|cold| cold.unused(vn)) {
                         active.get_trial_mut(slot).mark_active(); // has descendants
                     }
                     triallist.push(vn);

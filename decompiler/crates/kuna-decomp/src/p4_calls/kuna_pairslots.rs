@@ -107,6 +107,40 @@ pub(crate) fn beside_first(proto: &FuncProto, addr: &Address, size: int4) -> Opt
     output_pair(proto).filter(|p| addr == &p.low && size == p.half).map(|p| p.high)
 }
 
+/// What `storage` is of the two registers in `pair` that a 64-bit result comes in.
+pub(crate) enum ResultPart {
+    /// This many bytes from the low end of the first register.
+    First(int4),
+    /// This many bytes from the low end of the second register.
+    Second(int4),
+    /// Above what the register returns, like the guard byte of an accumulator.
+    Beside,
+    /// Another register.
+    Other,
+}
+
+pub(crate) fn result_part(pair: &[(Address, int4); 2], (addr, size): &(Address, int4)) -> ResultPart {
+    let index = |a: &Address| a.get_space().map(|space| space.get_index());
+    let [first, second] = pair;
+    if index(addr) != index(&first.0) || index(addr) != index(&second.0) {
+        return ResultPart::Other;
+    }
+    let (at, low, high) = (addr.get_offset(), first.0.get_offset(), second.0.get_offset());
+    // The registers lie one after the other, with the same distance to the next.
+    let Some(stride) = high.checked_sub(low) else { return ResultPart::Other };
+    match at {
+        _ if at == low => ResultPart::First((*size).min(first.1)),
+        _ if at == high => ResultPart::Second((*size).min(second.1)),
+        _ if at > low && at < high + stride => ResultPart::Beside,
+        _ => ResultPart::Other,
+    }
+}
+
+/// The two registers that a 64-bit result comes in, the low one first.
+pub(crate) fn result_registers(proto: &FuncProto) -> Option<[(Address, int4); 2]> {
+    output_pair(proto).map(|p| [(p.low, p.half), (p.high, p.half)])
+}
+
 /// The registers of a pair stated in the join space, the low one first.
 fn halves(manage: &AddrSpaceManager, addr: &Address, size: int4) -> Option<[(Address, int4); 2]> {
     pieces_of(manage, addr, size).filter(|[(_, l), (_, h)]| l == h)

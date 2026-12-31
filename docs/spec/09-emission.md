@@ -5724,7 +5724,8 @@ drops them, so `>> 1`, `< 0` or a call reads another value than the original.
 `kuna_wordhelpers.rs (wrapping)` finds the sums, differences and negations whose sign or
 upper bits are read, also through copies, variables and bit operations. They print as
 `SEXT44((unsigned long)gm + gn)`, a helper that puts the `long` together from its two words,
-or as `ZEXT44(...)` for an unsigned value.
+or as `ZEXT44(...)` for an unsigned value. An argument and a returned value always count as
+read: the other side may look at the sign, and the compiler clears nothing on the way.
 
 `0x8000` is an unsigned word there, and `-0x8000` stays positive. `negative_literal`
 spells the word `(int)0x8000`, the `long` minimum `(long)0x80000000`, and the other `long`
@@ -5808,8 +5809,14 @@ would be wrong for some callers.
 
 **Precondition:** whoever enters such a function sets the variable first, to bits 39 to 32
 of the accumulator, for every entry. Only its low byte counts. A comment ahead of each read
-says so. The C of a caller does not do it: the argument has 32 bits, and what the original
-left above them at the call is not recovered. A linked program has to add the assignment.
+says so. A caller that is decompiled in the same run does it: `kuna_callguards.rs (insert)`
+copies the byte to the variable ahead of the call in the raw p-code, so it is the value that
+reaches the call, whatever the sign of the argument. A caller that only passes on what it was
+entered with reads the variable itself. `kuna_callguards.rs (due)` decompiles a caller again if
+its callee turns out to read a byte that it did not set. Another call leaves no known byte in
+these registers; the C then has an `entry-guard` warning at the call and no assignment. An
+indirect call, and a caller or callee outside the run, are not covered: a linked program has
+to add the assignment there.
 Missing definitions fail at link time; supplying a stale byte is not detected. A match of the function on its own says nothing about its callers.
 
 With `carmelc tasking`, a sum or product that is exact in 40 bits and then limited to 32
@@ -5833,6 +5840,16 @@ A limiter stays explicit when:
 - an operand reads a volatile place, since the call could change how often it is read.
 
 The header does not declare these functions, because the compiler does.
+
+A caller can also read the byte that a call left above its result. A function whose callers
+do so sets `resultGuard0`, or `resultGuard1` for `a1`, to it ahead of each return, and the
+caller reads the variable behind the call (`kuna_callguards.rs (insert_results)`). The value
+is what the code leaves there; the sign of the result plays no part. A function that returns
+the result of another call reads that one's byte in turn. Where the byte is not known, as
+behind an indirect call, the next statement asks for it, `v4 = callGuard0();`, with a warning
+(`ActionCallGuards`). The call is a statement of its own there. The header declares
+`callGuard0` and `callGuard1` and nothing defines them, so the program does not link until
+someone supplies the byte. If nothing reads the byte, nothing is asked.
 
 A function that needs the entry stack pointer captures it first. Its provider must preserve
 all three guard bytes. The function then copies each guard it reads before calling any

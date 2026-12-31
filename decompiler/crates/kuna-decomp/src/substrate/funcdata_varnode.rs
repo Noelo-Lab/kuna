@@ -2500,7 +2500,8 @@ impl Funcdata {
                 let subvn = self.obank().get(op).and_then(|o| o.get_out());
                 if let Some(subvn) = subvn {
                     if self.vbank().get(subvn).map(|v| v.is_persist()).unwrap_or(false) {
-                        if forced_return {
+                        // (kuna) A guard byte goes along with the argument or result below it.
+                        if forced_return || crate::p4_calls::kuna_callguards::is_guard(self, subvn) {
                             continue;
                         }
                         res = false;

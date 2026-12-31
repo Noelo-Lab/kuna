@@ -1228,7 +1228,22 @@ its list, that list decides which slots are passed. `narrowargs` can state only 
 low byte of a word, which still names the whole half (`states_word`), and never the
 long that starts at the same address. The result of a call that the
 caller reads at 40 bits is the 32-bit result with undefined guard bits
-(`output_extension`), unless the callee states that it returns nothing.
+(`output_extension`). That includes a callee recovered as `void`, whose body can still
+leave a value there: its argument, or the result of a call that it wraps. `kuna_liveresults.rs`
+follows the read through copies, arguments and returns, byte by byte (`kuna_valueparts.rs
+(moved)`): the guard byte beside a long in one 40-bit value is not the long, and replacing half
+of a register by a mask, a shift and an OR does not use the other half. If it reaches an operation, in
+this function or another, the callee is decompiled again and returns what each of its paths
+leaves in the register (`kuna_voidret.rs (score_trial)`). Functions that only pass a value
+around demand nothing. If every function on the way was decompiled and none uses it, the
+caller is decompiled again with 0 in its place, and says so (`unused`). A callee that is stated `void`, or was not decompiled, stays as it
+is. If some path has no value to return, the C keeps `v = f()` for a `void f`, which
+does not compile, rather than a variable without a value. A guard byte says nothing about
+the value below it. One that is only passed on makes no parameter (`kuna_sharedslots.rs
+(passed_guard)`), and setting its variable is no other use of a result or argument
+(`kuna_callguards.rs (is_guard)`). When what a function returns changes its size, its readers are
+decompiled again. A function that prints more than `HELD_LINES` lines waits until the smaller
+ones have settled, so all that changed for it costs one decompile (`callee_first.rs (settle)`).
 A used slot also means that the ones before it are taken, as for the pointers. A
 half before a word is a word. A whole accumulator before one is stated as one long,
 which takes the same register as two words would. A `double` takes two of these registers.
@@ -5769,7 +5784,10 @@ In the one-shot tail, after merge has built HighVariables:
 re-derives the function's own parameter list from its input Varnodes — each
 input that the model admits as a possible parameter becomes a trial, active
 iff it has readers (or, on Windows x64, the body spilled it to its home slot:
-see the (kuna) home-slot section in 4.4); `fillin_map` orders them (with the (kuna) own-input
+see the (kuna) home-slot section in 4.4). (kuna) On Carmel a register that is read only
+where a pointer write still in flight at the entry lets it through is not active either
+(`kuna_coldinputs.rs (Cold::unused)`): the C takes its value from `entryR5()`, and it is a
+parameter only in front of a later pointer argument. `fillin_map` orders them (with the (kuna) own-input
 gap-tolerance above, which applies only to this call of it); recovered-but-unreferenced
 parameters get fresh input Varnodes unless something already overlaps the
 slot; and the store is rewritten with each parameter typed from its

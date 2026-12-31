@@ -107,6 +107,8 @@ impl Architecture {
         self.kuna_callerargs = Default::default();
         self.kuna_voidret = Default::default();
         self.kuna_cycleargs = Default::default();
+        self.kuna_liveresults = Default::default();
+        self.kuna_callguards = Default::default();
         self.kuna_terminalargs = Default::default();
         self.kuna_gottailcall = Default::default();
         // The per-image caches.

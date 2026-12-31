@@ -903,6 +903,18 @@ pub struct Funcdata {
     kuna_zext_word: Option<(Address, int4, bool)>,
     /// (kuna `voidret`) What each callee's last decompile recovered it returns.
     kuna_callee_returns: std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::kuna_voidret::Returns>,
+    /// (kuna) Nothing uses what this `void` function leaves in its result register
+    /// ([`crate::kuna_liveresults::keep_void`]).
+    pub(crate) kuna_kept_void: bool,
+    /// (kuna) Live code behind a call uses what this function leaves in its result
+    /// register ([`crate::kuna_liveresults`]): the functions it calls of which that is
+    /// so as well.
+    kuna_demanded_return: Option<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
+    /// (kuna) The guard bytes set ahead of the calls of each Carmel function.
+    pub(crate) kuna_call_guards:
+        std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::p4_calls::kuna_callguards::Guards>,
+    /// (kuna) And the bytes above the results of calls and returns.
+    pub(crate) kuna_result_guards: crate::p4_calls::kuna_callguards::ResultGuards,
     /// (kuna `floatbits`) The callees whose float return the bits of a
     /// float-register input made one.
     kuna_callee_float_bits: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
@@ -1351,6 +1363,10 @@ impl Funcdata {
             kuna_signed_result: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
+            kuna_kept_void: false,
+            kuna_demanded_return: None,
+            kuna_call_guards: std::collections::BTreeMap::new(),
+            kuna_result_guards: Default::default(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
             kuna_callee_params: std::collections::BTreeMap::new(),
             kuna_callee_return_storage: std::collections::BTreeMap::new(),
@@ -2141,6 +2157,25 @@ impl Funcdata {
         returns: std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::kuna_voidret::Returns>,
     ) {
         self.kuna_callee_returns = returns;
+    }
+
+    /// (kuna) Seed that live code uses what this function leaves in its result register,
+    /// with the functions it calls of which that is so as well.
+    pub(crate) fn kuna_set_demanded_return(
+        &mut self,
+        callees: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
+    ) {
+        self.kuna_demanded_return = Some(callees);
+    }
+
+    /// (kuna) Does live code use what the function keyed `callee` leaves there, too?
+    pub(crate) fn kuna_demanded_callee(&self, callee: (int4, kuna_base::types::uintb)) -> bool {
+        self.kuna_demanded_return.as_ref().is_some_and(|callees| callees.contains(&callee))
+    }
+
+    /// (kuna) Does live code use what this function leaves in its result register?
+    pub(crate) fn kuna_demanded_return(&self) -> bool {
+        self.kuna_demanded_return.is_some()
     }
 
     /// (kuna `voidret`) Note a `void` callee's result this function's return would be.

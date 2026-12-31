@@ -265,7 +265,11 @@ fn a_short_pair_keeps_its_extent_at_the_call() {
                 let result = caller.lines().find_map(|line| line.split_once(" = sub_4c(")).unwrap().0.trim();
                 assert!(caller.contains(&format!("return {result};")), "{caller}");
             }
-            "low" => assert!(caller.contains("SUB64(sub_4c("), "{caller}"),
+            // The store reads the byte above a0 as well, and only the call sets that.
+            "low" => {
+                let result = caller.lines().find_map(|line| line.split_once(" = sub_4c(")).unwrap().0.trim();
+                assert!(caller.contains(&format!("CONCAT14(SEXT12((char)resultGuard0),(unsigned long)(long)SUB64({result},0));")), "{caller}");
+            }
             _ => {
                 let result = caller.lines().find_map(|line| line.split_once(" = sub_4c(")).unwrap().0.trim();
                 assert!(caller.contains(&format!("undefined6 {result};")), "{caller}");
@@ -511,6 +515,347 @@ fn a_wrapper_returns_what_its_callers_read() {
         assert!(body.contains(" sub_50();") && body.contains("return ") && !body.contains("\n  sub_50();"), "{name}: {c}");
         std::fs::remove_file(file).unwrap();
     }
+}
+
+/// `long g(long x) { return h(x); }` keeps `x` in its frame and has the code of
+/// `void g(long x) { h(x); }`. Only a caller that uses all of a0 tells them apart.
+#[test]
+fn a_caller_decides_whether_a_framed_wrapper_returns_a_long() {
+    // link(r7, -3); *(long *)(r7 - 1) = a0; two empty issues; a0 = *(long *)(r7 - 1)
+    const ENTER: [u32; 8] = [0xbffffd, 0xc6029f, 0x8800ff, 0xc3619e, 0xabec00, N, 0xa700ff, 0xc36221];
+    const LEAVE: [u32; 2] = [0x2c580e, N];
+    const STORE: [u32; 2] = [0x880002, 0xc361e2]; // *(long *)2 = a0
+    const LOAD: [u32; 2] = [0xb80000, 0xc36221]; // a0 = *(long *)0
+    let program = |after: &[u32]| {
+        let caller = [&ENTER[..], &call(6 + after.len() as i32), after, &LEAVE, &RETURN].concat();
+        let wrapper = 0x40 + caller.len();
+        ([&caller[..], &ENTER, &call(6), &LEAVE, &RETURN, &LOAD, &RETURN].concat(), wrapper)
+    };
+    for (name, after, stated, returns) in [
+        ("long-used", &STORE[..], false, true),
+        ("long-ignored", &[], false, false),
+        ("long-overwritten", &SEVEN, false, false),
+        ("long-stated-void", &STORE, true, false),
+    ] {
+        let (code, wrapper) = program(after);
+        let file = write(name, &ieee695(&code));
+        let fact = format!("prototype {wrapper:#x} void sub_{wrapper:x}(long a0)");
+        let options: &[&str] = if stated { &["--assert-strict", "--assert", &fact] } else { &[] };
+        let (c, h, _) = export(&file, options);
+        let ty = if returns { "long" } else { "void" };
+        let line = h.lines().map(|l| l.trim_start_matches("unsigned ")).find(|l| l.contains(&format!(" sub_{wrapper:x}("))).unwrap();
+        assert!(line.starts_with(&format!("{ty} sub_")) && line.ends_with("long a0);"), "{name}: {h}\n{c}");
+        assert_eq!(function(&c, &format!("sub_{wrapper:x}")).contains("return "), returns, "{name}: {c}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// `double g(void) { return h(); }` has the code of `void g(void) { h(); }` too. A caller
+/// that uses a1 as well as a0 gets the whole value. One that uses a0 alone takes that
+/// part of it: `g` hands on all that `h` returns without being asked.
+#[test]
+fn a_caller_decides_whether_a_wrapper_returns_both_registers() {
+    const STORE: [u32; 2] = [0x880002, 0xc361e2]; // *(long *)2 = a0
+    const STORE_HIGH: [u32; 2] = [0x890006, 0xc361e2]; // *(long *)6 = a1
+    const LOAD: [u32; 6] = [0xb80000, 0xc36221, 0xb1820e, N, 0x319212, N]; // a0 = *(long *)0; a1l = 7; a1h = 9
+    const STORE_WORD: [u32; 2] = [0x910005, 0xc3608e]; // *(r3+5) = a1l
+    for (name, second, size) in [("both-registers", STORE_HIGH, 8), ("a-word-more", STORE_WORD, 6), ("one-register", [N, N], 8)] {
+        // Without a1h, h returns 48 bits.
+        let leaf = if size == 6 { [&LOAD[..4], &[N, N]].concat() } else { LOAD.to_vec() };
+        let code = [&call(8)[..], &STORE, &second, &RETURN, &call(4), &RETURN, &leaf, &RETURN].concat();
+        let file = write(name, &ieee695(&code));
+        let (c, h, _) = export(&file, &[]);
+        let line = h.lines().find(|l| l.contains(" sub_48(")).unwrap_or_else(|| panic!("{h}"));
+        let returned = match line.split(' ').next().unwrap() {
+            "undefined8" | "xunknown8" => 8,
+            "undefined6" => 6,
+            "void" => 0,
+            _ => 4,
+        };
+        assert_eq!(returned, size, "{name}: {h}\n{c}");
+        assert_eq!(function(&c, "sub_48").matches("return ").count(), 1, "{name}: {c}");
+        // Nothing that the caller stores comes from a local without a value.
+        let caller = function(&c, "sub_40");
+        for local in caller.lines().filter_map(|l| l.trim().split_once("; // a1").and_then(|(l, _)| l.split_whitespace().last())) {
+            assert!(caller.contains(&format!("{local} = ")), "{name}: {c}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// Each call is evidence of its own, in either order: one that uses the long, one that
+/// uses a word, and one that uses nothing.
+#[test]
+fn each_call_of_a_wrapper_is_evidence_of_its_own() {
+    const ENTER: [u32; 8] = [0xbffffd, 0xc6029f, 0x8800ff, 0xc3619e, 0xabec00, N, 0xa700ff, 0xc36221];
+    const LEAVE: [u32; 2] = [0x2c580e, N];
+    const STORE: [u32; 2] = [0x880002, 0xc361e2]; // *(long *)2 = a0
+    const WORD: [u32; 2] = [0x3150a0, N]; // *r5 = a0l
+    const LOAD: [u32; 2] = [0xb80000, 0xc36221]; // a0 = *(long *)0
+    for (name, first, second, ty) in [
+        ("long-then-word", &STORE[..], &WORD[..], "long"),
+        ("word-then-long", &WORD, &STORE, "long"),
+        ("ignored-then-word", &LOAD, &WORD, "unsigned int"),
+        ("word-then-ignored", &[WORD, LOAD].concat(), &[], "unsigned int"),
+    ] {
+        let tail = 4 + second.len() as i32;
+        let caller =
+            [&ENTER[..], &call(4 + first.len() as i32 + tail), first, &call(2 + tail), second, &LEAVE, &RETURN].concat();
+        let code = [&caller[..], &ENTER, &call(6), &LEAVE, &RETURN, &LOAD, &RETURN].concat();
+        let file = write(name, &ieee695(&code));
+        let (c, h, _) = export(&file, &[]);
+        let wrapper = format!("sub_{:x}", 0x40 + caller.len());
+        assert!(h.contains(&format!("{ty} {wrapper}(")), "{name}: {h}\n{c}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// One function only lets the result of the wrapper drift into its next call,
+/// another stores it. Whichever is decompiled first, the wrapper returns a long.
+#[test]
+fn a_caller_that_ignores_a_result_does_not_hide_one_that_uses_it() {
+    const ENTER: [u32; 8] = [0xbffffd, 0xc6029f, 0x8800ff, 0xc3619e, 0xabec00, N, 0xa700ff, 0xc36221];
+    const LEAVE: [u32; 2] = [0x2c580e, N];
+    const STORE: [u32; 2] = [0x880002, 0xc361e2]; // *(long *)2 = a0
+    const LOAD: [u32; 2] = [0xb80000, 0xc36221]; // a0 = *(long *)0
+    const SINK: [u32; 2] = [0x880006, 0xc361e2]; // *(long *)6 = a0
+    // Two callers of 6 words, the wrapper at 12, what it calls at 26, the sink at 30.
+    let caller = |used: bool, at: i32| {
+        let next = if used { STORE } else { call(30 - at - 2) };
+        [call(12 - at), next, RETURN].concat()
+    };
+    for used_first in [false, true] {
+        let code = [
+            &caller(used_first, 0)[..],
+            &caller(!used_first, 6),
+            &ENTER,
+            &call(6),
+            &LEAVE,
+            &RETURN,
+            &LOAD,
+            &RETURN,
+            &SINK,
+            &RETURN,
+        ]
+        .concat();
+        let file = write(&format!("two-callers-{used_first}"), &ieee695(&code));
+        let (c, h, _) = export(&file, &[]);
+        assert!(h.contains("long sub_4c("), "used first: {used_first}: {h}\n{c}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// Two functions call each other twice, and what the first call leaves in a0 is passed
+/// to the second. If either compares it, both return what they leave there: the
+/// argument, or what the last call returned. If neither does, nothing uses it, both
+/// are `void`, and no call has a result. The first function is decompiled before
+/// anything is known of the second.
+#[test]
+fn a_cycle_returns_a_value_only_if_it_uses_it() {
+    // cmp(a0, a2) or cmp(a1, a2); if (lt1) return {5}
+    let early = |used: bool| [if used { 0x209d04 } else { 0x209d14 }, N, 0x2be095, N];
+    // Two functions of 20 words.
+    let half = |used: bool, other: i32| {
+        [&early(used)[..], &[N; 10], &call(other - 14), &call(other - 16), &RETURN].concat()
+    };
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let code = [half(first, 20), half(second, -20)].concat();
+        let file = write(&format!("cycle-{first}-{second}"), &ieee695(&code));
+        let (c, h, _) = export(&file, &["--option", "protoorder", "cycles"]);
+        for (name, callee) in [("sub_40", "sub_54"), ("sub_54", "sub_40")] {
+            let returns = !h.contains(&format!("void {name}("));
+            assert_eq!(returns, first || second, "{first} {second}: {h}\n{c}");
+            let body = function(&c, name);
+            let results = body.matches(&format!(" = {callee}(")).count();
+            let calls = body.lines().filter(|l| l.split("//").next().unwrap().contains(&format!("{callee}("))).count();
+            assert_eq!((results, calls), (if returns { 2 } else { 0 }, 2), "{first} {second}: {c}");
+            assert_eq!(body.contains("return;"), !returns, "{first} {second}: {c}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// `a0 += a1` on all 40 bits, and then the guard byte of the sum: a function whose
+/// result depends on the bytes above both of its arguments.
+const SUM_GUARD: [u32; 6] = [0x930c02, N, 0xbe00c0, N, 0x2bd800, N];
+
+/// The caller passes the byte that its own code left above the argument: 0xff behind
+/// `a1 = -0x8000; a1 <<= 16`, and 0 behind the same with 0x4000. The long is
+/// positive in neither or both, so its sign does not tell. What it did not
+/// write comes from its own caller.
+#[test]
+fn a_caller_sets_the_guard_bytes_that_its_callee_reads() {
+    for (name, word, byte) in [("guard-ff", 0x808000, "0xff"), ("guard-zero", 0x804000, "0")] {
+        for callee_first in [false, true] {
+            // a1 = word; a1 <<= 16; call; return
+            let load = [word, 0xc64224, 0x3e0920, N];
+            let caller = |offset: i32| [&load[..], &call(offset), &RETURN].concat();
+            let code = if callee_first {
+                [&SUM_GUARD[..], &caller(-10)].concat()
+            } else {
+                [&caller(4)[..], &SUM_GUARD].concat()
+            };
+            let file = write(name, &raw(&code));
+            let entries: [&str; 2] = if callee_first { ["0x40", "0x46"] } else { ["0x40", "0x48"] };
+            let (caller, callee) = if callee_first { ("sub_46", "sub_40") } else { ("sub_40", "sub_48") };
+            let options = [&RAW[..], &["--entry", entries[0], "--entry", entries[1]]].concat();
+            let (c, _, _) = export(&file, &options);
+            let body = function(&c, caller);
+            let set = body.find(&format!("\n  entryGuard1 = {byte};\n")).unwrap_or_else(|| panic!("{c}"));
+            let passed = body.find("\n  entryGuard0 = ").unwrap_or_else(|| panic!("{c}"));
+            let called = body.find(&format!("{callee}(")).unwrap_or_else(|| panic!("{c}"));
+            let taken = body.find(" = entryGuard0 & 0xff;").unwrap_or_else(|| panic!("{c}"));
+            assert!(taken < passed && set < called && passed < called, "{c}");
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+/// A function that only passes a guard byte on does not take a long for that. It
+/// passes a0l as a word, and its callee reads the byte above.
+#[test]
+fn a_guard_byte_that_is_passed_on_does_not_widen_the_argument() {
+    // *5 = a0l; call; return, and in the callee a0 <<= -32; *r5 = a0l; return
+    let caller = [&[0x3150a0, N][..], &call(4), &RETURN].concat();
+    let callee = [0xbe00c0, N, 0x3150a0, N, 0x2bd800, N];
+    let file = write("guard-passed", &raw(&[&caller[..], &callee].concat()));
+    let (c, _, _) = export(&file, &[&RAW[..], &["--entry", "0x40", "--entry", "0x46"]].concat());
+    let body = function(&c, "sub_40");
+    assert!(body.contains("\n  entryGuard0 = "), "{c}");
+    let head = body.trim_start().lines().next().unwrap();
+    assert!(!head.contains("long a0"), "{c}");
+    std::fs::remove_file(file).unwrap();
+}
+
+/// Every call sets the bytes again. The byte above the result of a call is the one that
+/// the callee left there. The callee leaves a1 alone, so its byte is still the caller's
+/// own.
+#[test]
+fn each_call_sets_the_guard_bytes() {
+    // clr(a0); call; clr(a0); call; call; return
+    let clear = [0x2d8800, N];
+    let code = [&clear[..], &call(10), &clear, &call(6), &call(4), &RETURN, &SUM_GUARD].concat();
+    let file = write("guard-nested", &raw(&code));
+    let (c, _, _) = export(&file, &[&RAW[..], &["--entry", "0x40", "--entry", "0x4c"]].concat());
+    let body = function(&c, "sub_40");
+    assert_eq!(body.matches("\n  entryGuard0 = 0;\n").count(), 2, "{c}");
+    assert_eq!(body.matches("\n  entryGuard0 = resultGuard0 & 0xff;\n").count(), 1, "{c}");
+    assert_eq!(body.matches("\n  entryGuard1 = ").count(), 3, "{c}");
+    assert!(!body.contains("not known"), "{c}");
+    std::fs::remove_file(file).unwrap();
+}
+
+/// In the same cycle one function calls `(*a5)` behind its first call. Nothing says what
+/// that reads, so nothing there is set to 0.
+#[test]
+fn what_an_unresolved_call_gets_is_never_taken_for_unused() {
+    // cmp(a1, a2); if (lt1) return {5}
+    let early = [0x209d14, N, 0x2be095, N];
+    for unresolved_first in [true, false] {
+        let half = |unresolved: bool, other: i32| {
+            let last = if unresolved { CALL_A5 } else { call(other - 16) };
+            [&early[..], &[N; 10], &call(other - 14), &last, &RETURN].concat()
+        };
+        let code = [half(unresolved_first, 20), half(!unresolved_first, -20)].concat();
+        let file = write(&format!("cycle-unresolved-{unresolved_first}"), &ieee695(&code));
+        let (c, _, _) = export(&file, &["--option", "protoorder", "cycles"]);
+        for (name, unresolved) in [("sub_40", unresolved_first), ("sub_54", !unresolved_first)] {
+            assert!(!unresolved || !function(&c, name).contains("so 0 is passed"), "{name}: {c}");
+            // Each call passes what the other function takes, whichever was first.
+            let other = if name == "sub_40" { "sub_54" } else { "sub_40" };
+            for call in function(&c, name).lines().filter(|l| l.contains(&format!("{other}("))) {
+                assert!(!call.contains(&format!("{other}()")), "{name}: {c}");
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// The caller reads the byte above a result: `a0 = a0 + a1` on all 40 bits leaves the
+/// carry there, not the sign. The function that computes it sets the byte ahead of its
+/// return, the caller reads it behind the call, and a function between them passes it
+/// on. One that uses a word of the result needs none of this. A store of the whole long can,
+/// as the mode may halve or limit it.
+#[test]
+fn a_caller_reads_the_guard_byte_that_a_result_has() {
+    let (sum, guard) = ([0x930c02, N], [0xbe00c0, N]);
+    const WORD: [u32; 2] = [0x3150a0, N]; // *r5 = a0l
+    for reads in [true, false] {
+        for between in [false, true] {
+            for caller_first in [true, false] {
+                let last = if reads { guard } else { WORD };
+                let leaf = [&sum[..], &RETURN].concat();
+                let wrapper = |to: i32| [call(to), RETURN].concat();
+                let caller = |to: i32| [&call(to)[..], &last, &RETURN].concat();
+                // The words of the caller, the function between and the leaf.
+                let (code, at) = match (caller_first, between) {
+                    (true, true) => ([caller(6), wrapper(4), leaf].concat(), [0, 6, 10]),
+                    (true, false) => ([caller(6), leaf].concat(), [0, 6, 6]),
+                    (false, true) => ([leaf, wrapper(-4), caller(-4)].concat(), [8, 4, 0]),
+                    (false, false) => ([leaf, caller(-4)].concat(), [4, 0, 0]),
+                };
+                let file = write("result-guard", &raw(&code));
+                let entries: Vec<String> = at.iter().map(|at| format!("{:#x}", 0x40 + at)).collect();
+                let entries: Vec<&str> = entries.iter().flat_map(|at| ["--entry", at.as_str()]).collect();
+                let (c, _, _) = export(&file, &[&RAW[..], &entries].concat());
+                let body = |i: usize| function(&c, &format!("sub_{:x}", 0x40 + at[i])).to_owned();
+                let case = format!("{reads} {between} {caller_first}: {c}");
+                let (caller, leaf) = (body(0), body(2));
+                assert!(!c.contains("not known"), "{case}");
+                if !reads {
+                    assert!(!c.contains("resultGuard"), "{case}");
+                } else {
+                    assert!(leaf.contains("\n  resultGuard0 = "), "{case}");
+                    let called = caller.find(&format!("sub_{:x}(", 0x40 + at[1])).unwrap_or_else(|| panic!("{case}"));
+                    let read = caller.rfind("resultGuard0").unwrap_or_else(|| panic!("{case}"));
+                    assert!(called < read, "{case}");
+                    // The function between has the byte in the same variable already.
+                    let between = body(1);
+                    assert!(between.contains("\n  resultGuard0 &= 0xff;") || at[1] == at[2], "{case}");
+                }
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+    }
+}
+
+/// Nothing tells what `(*a5)` leaves above its result. The next statement asks for it, so
+/// that no local without a value is read. A copy of `lc` behind the call comes later.
+#[test]
+fn the_guard_byte_behind_an_unknown_call_is_asked_for() {
+    const PUSH_LC: [u32; 2] = [0xb027c8, N];
+    for between in [&[][..], &PUSH_LC] {
+        let code = [&CALL_A5[..], between, &[0xbe00c0, N], &RETURN].concat();
+        let file = write("result-guard-unknown", &raw(&code));
+        let (c, _, _) = export(&file, &RAW);
+        assert!(c.contains("Bits 39 to 32 of a0 are read after this call and not known"), "{c}");
+        assert!(!c.contains("resultGuard0"), "{c}");
+        assert_eq!(c.matches("callGuard0()").count(), 1, "{c}");
+        let lines: Vec<&str> = c.lines().map(str::trim).collect();
+        let asked = lines.iter().position(|line| line.contains("callGuard0()")).unwrap();
+        assert!(lines[asked].starts_with('v') && lines[asked - 1].contains("(*"), "{c}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// `if (x < y) return; g = h;` leaves the argument in a0 on one path and `h` on the
+/// other. The second call compares what the first one left, so the C returns it.
+#[test]
+fn a_leftover_that_live_code_uses_is_returned() {
+    // link(r7, -3); *(long *)(r7 - 1) = a0; two empty issues; a0 = *(long *)(r7 - 1)
+    let enter = [0xbffffd, 0xc6029f, 0x8800ff, 0xc3619e, 0xabec00, N, 0xa700ff, 0xc36221];
+    let leave = [0x2c580e, N];
+    // cmp(a0, a2); if (lt1) return {5}
+    let early = [0x209d04, N, 0x2be095, N];
+    // a0 = *(long *)0; *(long *)6 = a0
+    let scratch = [0xb80000, 0xc36221, 0x880006, 0xc361e2];
+    let code = [&enter[..], &call(8), &call(6), &leave, &RETURN, &early, &[N; 12], &scratch, &RETURN].concat();
+    let file = write("leftover", &ieee695(&code));
+    let (c, h, _) = export(&file, &[]);
+    assert!(h.contains("long sub_50(long"), "{h}\n{c}");
+    assert!(function(&c, "sub_50").contains("return a0;"), "{c}");
+    assert!(function(&c, "sub_40").contains(" = sub_50("), "{c}");
+    std::fs::remove_file(file).unwrap();
 }
 
 // r5 = load(a0l, lin); two empty issues; a0l = *r5 + a0h; return
@@ -932,6 +1277,58 @@ fn a_written_pointer_yields_to_a_stated_or_read_result() {
     assert_eq!(seen[0], seen[1]);
     assert!(seen[0].1.contains("int sub_48("), "{}", seen[0].1);
     std::fs::remove_file(file).unwrap();
+}
+
+/// `f` saves gb3, gb4, a3 and a4 on the stack across the call and pops them behind it.
+/// The callee writes a3 and takes two longs in registers, so the saved words are no
+/// arguments, whichever of the two is decompiled first. With nothing in flight at the
+/// entry the frame is known, and with it which words lie above the link.
+#[test]
+fn registers_saved_across_a_call_are_not_its_arguments() {
+    // a1 = 7L || push(gb3); a0 += a2 || push(gb4); push(a3); push(a4)
+    let save = [0x31c20e, 0x302756, 0x130c04, 0x302758, 0xb03786, 0x303788];
+    let restore = [0xb03388, 0x303386, 0xb02658, 0x302656];
+    let store = [0x880060, 0xc361e2]; // *(long *)0x60 = a0
+    let leaf = [&[0x31d340, N, 0x930c02, N][..], &RETURN].concat(); // a3 = a0; a0 += a1
+    let caller = |to: i32| [&save[..], &call(to), &store, &restore, &RETURN].concat();
+    for (name, code, entries, names) in [
+        ("saved-caller-first", [caller(10), leaf.clone()].concat(), ["0x40", "0x50"], ("sub_40", "sub_50")),
+        ("saved-callee-first", [leaf.clone(), caller(-12)].concat(), ["0x46", "0x40"], ("sub_46", "sub_40")),
+    ] {
+        let file = write(name, &raw(&code));
+        const IN_FLIGHT: [&str; 19] = [
+            "wbReadyN", "wbYoungN", "d2P0", "d2P1", "lateD1", "lateD2", "lateDA", "lateOF", "extYoungAt", "extMiddleAt",
+            "extReadyAt", "lsaAge", "leaAge", "lcAge", "statusAge", "countAge", "startAge", "onePass", "ofValid",
+        ];
+        let facts: Vec<String> = [names.0, names.1]
+            .iter()
+            .flat_map(|name| IN_FLIGHT.map(|state| format!("entry-register {name} {state} 0")))
+            .collect();
+        let facts: Vec<&str> = facts.iter().flat_map(|fact| ["--assert", fact.as_str()]).collect();
+        let options = [&RAW[..], &["--entry", entries[0], "--entry", entries[1]], &facts].concat();
+        let (c, h, _) = export(&file, &options);
+        std::fs::remove_file(file).unwrap();
+        let taken = arguments(h.lines().find(|l| l.contains(&format!(" {}(", names.1))).unwrap(), names.1);
+        assert_eq!(taken.len(), 2, "{name}: {h}\n{c}");
+        // Commas in helpers of the first argument, so look at what stands behind it.
+        let call = function(&c, names.0).lines().find(|l| l.contains(&format!("{}(", names.1))).unwrap();
+        assert!(call.ends_with(",7);"), "{name}: {c}");
+    }
+}
+
+/// A pointer that the caller left in `r0` is no argument of a function that takes
+/// nothing. One that calls through a pointer can hand it on, so there it stays.
+#[test]
+fn a_leftover_pointer_is_no_argument_of_a_function_without_parameters() {
+    // r0 = 0x3000; *r0++ = a2h; call 0x4a; return
+    let caller = [&[0x8f3000, 0xc26282, 0x315214, N, N, N][..], &call(4), &RETURN].concat();
+    for (name, leaf, passed) in [("takes-nothing", [0x31c20e, N], 0), ("calls-a-pointer", CALL_A5, 1)] {
+        let file = write(name, &raw(&[&caller[..], &leaf, &RETURN].concat()));
+        let (c, h, _) = export(&file, &[&RAW[..], &["--entry", "0x4a"]].concat());
+        let given = arguments(function(&c, "sub_40").split_once('{').unwrap().1, "sub_4a");
+        assert_eq!(given.iter().filter(|a| !a.is_empty()).count(), passed, "{name}: {h}\n{c}");
+        std::fs::remove_file(file).unwrap();
+    }
 }
 
 /// Words that the caller did place, after a call that overwrites the accumulators.
@@ -1902,17 +2299,34 @@ fn a_register_that_a_callee_keeps_lives_across_the_call() {
         ("untouched", vec![SEVEN, RETURN], true),
         ("only-returns", vec![RETURN], false), // what a stub looks like
         ("not-popped", vec![PUSH, WORK, [N, N], [0x120202, 0x303384], GUARD], false), // pop(a2)
-        ("no-guard", vec![[N, 0x303782], WORK, [N, N], POP, [N, 0x2bd800]], false),
+        // a1 comes back, and the byte above it is the one that the helper sets.
+        ("no-guard", vec![[N, 0x303782], WORK, [N, N], POP, [N, 0x2bd800]], true),
         ("too-early", vec![[0xb03782, 0x303382], RETURN], false), // the push is still in flight
         ("stored-over", vec![PUSH, WORK, [0x315214, N], [N, N], POP, GUARD], false), // *r0++ = a2h
     ] {
         let (c, h) = export_with(name, &leaf);
         assert_eq!(h.contains("xunknown8 sub_60("), kept, "{name}: {h}\n{c}");
         if kept {
+            // The function between adds 1 to all of `a1`, so it can set the byte in any case.
+            assert_eq!(function(&c, "sub_80").contains("resultGuard1 = "), name == "no-guard", "{name}: {c}");
             let first = function(&c, "sub_40");
             assert!(first.contains("sub_60(") && first.contains(",4)"), "{name}: {first}");
         }
     }
+}
+
+/// All that the helper does stands in the slots of its `return`, and it leaves `r0` alone.
+/// Its caller hands the same pointer to it twice, so the helper returns nothing.
+#[test]
+fn a_pointer_survives_a_helper_that_works_in_the_slots_of_its_return() {
+    // nop || return {2}; a0l = 0x4c0; *(r0+0x15) |= a0l
+    let helper = [N, 0x2bd804, 0x8004c0, 0xc64240, 0x900015, 0xe21882];
+    let file = write("return-slots", &raw(&[&call(6)[..], &call(4), &RETURN, &helper].concat()));
+    let (c, h, _) = export(&file, &RAW);
+    std::fs::remove_file(file).unwrap();
+    assert!(h.contains("void sub_46("), "{h}\n{c}");
+    let caller = function(&c, "sub_40");
+    assert_eq!(caller.matches("  sub_46(a0);").count(), 2, "{caller}");
 }
 
 /// The helper reads `*r0`, and its caller stores through the same `r0` afterwards. That
@@ -1952,6 +2366,8 @@ fn a_register_that_a_nested_block_leaves_alone_lives_across_the_call() {
         code
     };
     let blocks = |second, body| blocks_of(3, 7, second, body);
+    // cmp(a0,a2); if (lt1) return {5}; five empty issues; body; return
+    let early = |body| [&[0x209d04, N, 0x2be095, N][..], &[N; 10], &[body, N], &RETURN].concat();
     const LATE: [u32; 2] = [0x313560, N]; // rn3 = a0l
     const EARLY: [u32; 2] = [0x2c3b8a, N]; // rn6 == r5
     const EMPTY: [u32; 2] = [N, N];
@@ -1964,6 +2380,9 @@ fn a_register_that_a_nested_block_leaves_alone_lives_across_the_call() {
         ("loop-keeps-inner-once", [EMPTY; 3], blocks_of(3, 1, N, INC), true),
         ("loop-writes-once", [EMPTY; 3], blocks_of(1, 1, N, TO_RN5), false),
         ("loop-writes-inner-once", [EMPTY; 3], blocks_of(3, 1, N, TO_RN5), false),
+        // What follows a return that can be skipped still belongs to the helper.
+        ("early-return-keeps", [EMPTY; 3], early(INC), true),
+        ("early-return-writes", [EMPTY; 3], early(TO_RN5), false),
         ("loop-popped-start", [EMPTY; 3], blocks(0x303204, INC), false), // pop(lsa)
         // The late write has landed at the call, and in the next two it has not.
         ("loop-after-slots", [LATE, EARLY, EARLY], blocks(N, INC), true),
@@ -2030,4 +2449,26 @@ fn an_indirect_call_is_typed_by_the_register_of_its_result() {
     );
     let (c, _, _) = export(&wide, &RAW);
     assert!(c.contains("(*(code *)"), "{c}");
+}
+
+/// `void push(int *f, int value) { int i; for (i = 8; i > 0; i--) f[i] = f[i - 1]; f[0] = value; }`
+/// writes `r5` before it reads it. Only a write of `r5` that is still in flight at the entry
+/// would win, so neither the function nor its caller has a parameter for it.
+#[test]
+fn a_register_that_only_a_pending_write_lets_through_is_no_argument() {
+    let push = [
+        0x319410, 0x2c3970, 0xabec00, 0x2a9438, 0xb135b4, 0x2bec00, 0xabec00, 0x31ac2a, 0x2c328a, 0x212eb4, 0x316404, N, 0xb15000,
+        0x2bd800,
+    ];
+    let mut code = [&call(0x20)[..], &RETURN].concat();
+    code.resize(0x20, N);
+    code.extend(push);
+    code.extend([N; 8]);
+    let file = write("pending-pointer", &raw(&code));
+    let (c, h, _) = export(&file, &RAW);
+    std::fs::remove_file(file).unwrap();
+    for name in ["sub_60", "sub_40"] {
+        assert_eq!(arguments(&h, name).len(), 2, "{name}: {h}\n{c}");
+    }
+    assert!(function(&c, "sub_60").contains("entryR5()"), "{c}");
 }

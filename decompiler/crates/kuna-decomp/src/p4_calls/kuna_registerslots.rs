@@ -305,10 +305,12 @@ pub(crate) fn guard_output(
     size: i32,
     write: &mut Vec<crate::context::VarnodeId>,
 ) -> bool {
-    let Some(extension) = extensions(call.proto().model().output().get_entry())
+    let declared = extensions(call.proto().model().output().get_entry())
         .find(|e| e.output.size as i32 == size && e.output.get_addr() == *translated)
-        .cloned()
-        .or_else(|| crate::p4_calls::kuna_sharedslots::output_extension(data, call, translated, size))
+        .cloned();
+    let shared = declared.is_none();
+    let Some(extension) =
+        declared.or_else(|| crate::p4_calls::kuna_sharedslots::output_extension(data, call, translated, size))
     else {
         return false;
     };
@@ -352,6 +354,7 @@ pub(crate) fn guard_output(
         .set_active_heritage();
     write.push(output);
     call.get_active_output().register_trial(&slot, slot_size);
+    call.assumed_result |= shared && crate::p4_calls::kuna_sharedslots::recovered_void(data, call);
     true
 }
 

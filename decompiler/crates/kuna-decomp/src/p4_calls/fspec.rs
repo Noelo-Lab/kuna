@@ -7404,6 +7404,9 @@ pub struct FuncCallSpecs {
     /// (kuna) For a call through a register, the argument slots its caller
     /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
     register_call_backing: Option<Box<crate::p4_calls::kuna_slotargs::Backing>>,
+    /// (kuna `voidret`) The caller reads a result in a register that shorter
+    /// results share, although the callee was recovered as `void`.
+    pub(crate) assumed_result: bool,
 }
 
 impl FuncCallSpecs {
@@ -7459,6 +7462,7 @@ impl FuncCallSpecs {
             callee_return_pop: None,
             callind_cleanup: 0,
             register_call_backing: None,
+            assumed_result: false,
         }
     }
 

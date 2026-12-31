@@ -113,6 +113,13 @@ pub(crate) fn declaration(name: &str) -> Option<String> {
         return Some("/* A function needs a register as the original program enters it, and this C has no way to take it.\n   \
              If you supply this function, it must not return. */\nextern void entryStateUnknown(void);\n".to_owned());
     }
+    if let Some(number) = crate::p4_calls::kuna_callguards::BEHIND_CALL.iter().position(|guard| *guard == name) {
+        return Some(format!(
+            "/* Bits 39 to 32 of a{number} as the call in the statement before left them. The C has no way to take them.\n   \
+             If you supply this function, it must know them or stop; 0 is not a default. */\n\
+             extern unsigned int {name}(void);\n",
+        ));
+    }
     let provider = WORDS.iter().chain(&CALLER_WORDS).chain(ACCUMULATORS.iter().flatten()).chain(&ARGUMENTS).find(|p| p.name == name)?;
     if matches!(provider.register, "estNow" | "estPrior") {
         let age = if provider.register == "estNow" { "most recent" } else { "preceding" };
@@ -169,6 +176,8 @@ pub(super) struct Saved {
     pub register: &'static str,
     /// The convention has the function give the register back.
     pub preserved: bool,
+    /// The value matters only where a pointer write is in flight at the entry.
+    pub pending: bool,
     source: Source,
     /// The cast a pointer needs.
     cast: String,
@@ -234,6 +243,7 @@ impl PrintC {
     ) -> (Vec<Saved>, BTreeSet<String>) {
         let mut found: Vec<Saved> = Vec::new();
         let mut unknown = BTreeSet::new();
+        let cold = crate::p4_calls::kuna_coldinputs::Cold::new(fd);
         for vn in fd.vbank().iter_def_flag(varnode_flags::input) {
             let Some(v) = fd.vbank().get(vn).filter(|v| v.descend_iter().next().is_some()) else { continue };
             let (addr, size) = (v.get_addr(), v.get_size());
@@ -248,7 +258,10 @@ impl PrintC {
                 continue;
             }
             match self.entry_register(fd, arch, vn, high) {
-                Some(saved) => found.push(saved),
+                Some(mut saved) => {
+                    saved.pending = !saved.preserved && cold.as_ref().is_some_and(|cold| cold.unused(vn));
+                    found.push(saved);
+                }
                 None => {
                     let name = arch.translate().get_register_name(v.get_space(), addr.get_offset(), size);
                     unknown.insert(if name.is_empty() { format!("register {:#x}", addr.get_offset()) } else { name });
@@ -305,6 +318,7 @@ impl PrintC {
             name: self.emitted_high_name(fd, high)?,
             register,
             preserved: fd.get_func_proto().has_effect(v.get_addr(), size) == effect_type::UNAFFECTED,
+            pending: false,
             source,
             cast,
         })

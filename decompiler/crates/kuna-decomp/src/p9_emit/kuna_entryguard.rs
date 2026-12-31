@@ -18,15 +18,14 @@
 //! 39 to 32 of that accumulator, for every entry. Only the low byte counts.
 //!
 //! Limits:
-//! - The C of a caller does not do this: it passes 32 bits, and the guard that the
-//!   original left at the call is not recovered. A linked program has to add it.
+//! - A caller decompiled in the same run does this itself
+//!   ([`crate::p4_calls::kuna_callguards`]). Any other caller has to be given it.
 //! - A missing provider fails at link time. Supplying stale state is not detected.
 
 use std::collections::BTreeSet;
-use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_base::error::KunaResult;
+use kuna_sleigh::translate::Translate;
 
 use super::kuna_entrysaved::Saved;
 use super::kuna_widedouble::{is_guard_input, ACCUMULATOR};
@@ -39,8 +38,8 @@ use crate::prettyprint::{Emit, MarkupRef, SyntaxHighlight};
 use crate::varnode::varnode_flags;
 
 /// The guards of the accumulators that pass an argument, by number.
-pub(super) const INCOMPLETE: &str = "Incomplete without entry state";
-pub(super) const STATE: [&str; 3] = ["entryGuard0", "entryGuard1", "entryGuard2"];
+pub(crate) const INCOMPLETE: &str = "Incomplete without entry state";
+pub(crate) const STATE: [&str; 3] = ["entryGuard0", "entryGuard1", "entryGuard2"];
 
 /// Bytes of the variable: one word.
 const WORD: i32 = 2;
@@ -66,23 +65,27 @@ struct Guard {
 
 /// The accumulator whose guard byte `addr`, `size` bytes, ends with. The value ends
 /// where the accumulator does, whatever the prototype passes in it.
-fn number(arch: &Architecture, addr: &Address, size: i32) -> Option<usize> {
+fn number(translate: &dyn Translate, addr: &Address, size: i32) -> Option<usize> {
+    let space = addr.get_space()?.get_index();
     ["a0", "a1", "a2"].iter().position(|name| {
-        arch.get_register_varnode(name.as_bytes()).is_ok_and(|reg| {
-            reg.space.as_ref().is_some_and(|space| addr.get_space().is_some_and(|s| s.get_index() == space.get_index()))
+        translate.get_register_data(name).is_ok_and(|reg| {
+            reg.space.as_ref().is_some_and(|s| s.get_index() == space)
                 && addr.get_offset() + size as u64 == reg.offset + u64::from(reg.size)
         })
     })
 }
 
-/// Make the guards part of the processor state that a project declares and whose
-/// names the program's own data cannot take.
-pub(crate) fn install(arch: &mut Architecture) -> KunaResult<()> {
-    let ty = arch.types().get_base(WORD, type_metatype::TYPE_UINT)?;
-    for name in STATE {
-        arch.pipeline_registers.insert(name.to_owned(), Rc::clone(&ty));
+/// The guard bytes that the body reads as its caller left them, also those that no
+/// local of the C holds.
+pub(crate) fn needed(fd: &Funcdata, arch: &Architecture) -> [bool; 3] {
+    let mut needed = [false; 3];
+    for vn in fd.vbank().iter_def_flag(varnode_flags::input) {
+        let Some(v) = fd.vbank().get(vn).filter(|v| v.descend_iter().next().is_some()) else { continue };
+        if let Some(n) = number(arch.translate(), v.get_addr(), v.get_size()) {
+            needed[n] = true;
+        }
     }
-    Ok(())
+    needed
 }
 
 /// The value of a guard in `form`, from the word `source` with the byte in its
@@ -140,6 +143,11 @@ impl PrintC {
             let names: Vec<String> = saved.providers().map(|p| format!("{}()", p.name)).collect();
             let what = if saved.preserved {
                 format!("The environment supplies the caller's {} in {}.", saved.register, names.join(" and "))
+            } else if saved.pending {
+                format!(
+                    "Only a pointer write in flight at the entry lets the caller's {} through. The environment supplies it in {}.",
+                    saved.register, names.join(" and "),
+                )
             } else {
                 let prototype = if fd.get_func_proto().is_input_locked() { "declared" } else { "recovered" };
                 format!(
@@ -185,7 +193,7 @@ impl PrintC {
         let mut missing = [false; 3];
         for vn in fd.vbank().iter_def_flag(varnode_flags::input) {
             let Some(v) = fd.vbank().get(vn).filter(|v| v.descend_iter().next().is_some()) else { continue };
-            let Some(number) = number(arch, v.get_addr(), v.get_size()) else { continue };
+            let Some(number) = number(arch.translate(), v.get_addr(), v.get_size()) else { continue };
             match self.entry_guard(fd, vn, number) {
                 Some(guard) => guards.push(guard),
                 None => missing[number] = true,

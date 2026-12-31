@@ -1924,6 +1924,12 @@ pub struct Architecture {
     /// (kuna) The argument slots each function passed before its callee stated
     /// a list, for a compiler spec with `positional="all"`.
     pub kuna_cycleargs: crate::kuna_cycleargs::Ledger,
+    /// (kuna) Where the results and parameters of each function go, for a compiler
+    /// spec with `positional="all"`.
+    pub kuna_liveresults: crate::kuna_liveresults::Ledger,
+    /// (kuna) The guard bytes each Carmel function reads at its entry, and those
+    /// its callers set.
+    pub kuna_callguards: crate::p4_calls::kuna_callguards::Ledger,
     /// (kuna) The calls of a callee-first run and its functions that never
     /// return, for a compiler spec with `positional="all"`.
     pub kuna_terminalargs: crate::kuna_terminalargs::Ledger,
@@ -3374,6 +3380,8 @@ impl Architecture {
             kuna_callret_refused: std::collections::HashSet::new(),
             kuna_voidret: Default::default(),
             kuna_cycleargs: Default::default(),
+            kuna_liveresults: Default::default(),
+            kuna_callguards: Default::default(),
             kuna_terminalargs: Default::default(),
             kuna_gottailcall: Default::default(),
             kuna_elemptr: crate::kuna_elemptr::Ledger::default(),
@@ -4765,6 +4773,8 @@ impl Architecture {
                 .iter()
                 .filter_map(|name| self.userops.get_op_by_name(name).map(|op| op.get_index() as u32))
                 .collect();
+            ctx.carmel_call_guards = crate::p4_calls::kuna_callguards::BEHIND_CALL
+                .map(|name| self.userops.get_op_by_name(name.as_bytes()).map(|op| op.get_index() as u32));
         }
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
         ctx.x64_syscall_memory_target = self.archid == "x86:LE:64:default:gcc";
@@ -8236,7 +8246,6 @@ impl Architecture {
         self.kuna_install_goreg()?;
         if self.archid.starts_with("Carmel:") {
             crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::install(self)?;
-            crate::p9_emit::kuna_entryguard::install(self)?;
         }
         self.build_default_proto();
         self.kuna_go_stack_default()?;

@@ -135,6 +135,9 @@ pub(crate) fn decompile_callee_first(
     kuna_decomp::kuna_elemptr::start(prog.arch_mut(), true);
     prog.arch_mut().kuna_voidret = Default::default();
     prog.arch_mut().kuna_cycleargs = Default::default();
+    prog.arch_mut().kuna_liveresults = Default::default();
+    prog.arch_mut().kuna_callguards = Default::default();
+    kuna_decomp::decompile_drive::expect_guards(prog.arch_mut(), targets.iter().map(|t| &t.addr));
     prog.arch_mut().kuna_terminalargs = Default::default();
     // (kuna `structmerge flow`) Summarize every decompile for the merge the
     // convergence sweep applies.
@@ -153,8 +156,9 @@ pub(crate) fn decompile_callee_first(
             reads.decompiled(k);
             prog.arch_mut().kuna_gottailcall.seen.insert(k);
         }
-        reads.settle(prog, &targets, &plan, &base, &mut slots);
+        reads.settle(prog, &targets, &plan, &base, &mut slots, false);
     }
+    reads.settle(prog, &targets, &plan, &base, &mut slots, true);
     if let Some(expected) = expected {
         callee_vote_rounds(prog, &targets, &plan, &base, &mut slots, &expected);
     }
@@ -180,11 +184,14 @@ pub(crate) fn decompile_callee_first(
     if let Some(before) = returned {
         super::return_units::follow(prog, &targets, &plan, &base, &mut slots, &before);
     }
+    reads.finish(prog, &targets, &plan, &base, &mut slots);
     // A stub's last decompile can return more than the one its callers saw.
     reads.settle_tests(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_cycleargs = Default::default();
+    prog.arch_mut().kuna_liveresults = Default::default();
+    prog.arch_mut().kuna_callguards = Default::default();
     prog.arch_mut().kuna_terminalargs = Default::default();
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
@@ -203,6 +210,10 @@ pub(crate) fn decompile_callee_first(
 /// once the wrapper returns.
 const VOID_READ_ROUNDS: usize = 10;
 
+/// (kuna `liveresults`) Where callers decide what a function returns, one that prints more
+/// lines than this waits for the smaller ones ([`VoidReads::held`]).
+const HELD_LINES: usize = 64;
+
 /// (kuna `voidret`) When each function was last decompiled, in decompiles
 /// counted from the start of the run, and the readers each redo that changed a
 /// function's recovered return may leave stale.
@@ -211,6 +222,11 @@ struct VoidReads {
     stamp: usize,
     stamp_of: BTreeMap<(i32, u64), usize>,
     owed: kuna_decomp::kuna_voidret::Owed,
+    /// Large functions to decompile again once the smaller ones have settled, so that all
+    /// that changed for one until then costs one decompile.
+    held: BTreeSet<(i32, u64)>,
+    /// The functions whose first body must not stay, even if the redo fails.
+    outdated: BTreeSet<(i32, u64)>,
     ranks: RedoRanks,
 }
 
@@ -268,6 +284,8 @@ impl VoidReads {
     /// planned callee it copied in decompiled, is decompiled again
     /// (`kuna_decomp::kuna_gottailcall`), so the callee's return is settled
     /// before the caller reads it. A redo that fails keeps the first body.
+    /// Large functions are held back for a target whose callers decide what a function
+    /// returns, and decompiled if `all`.
     fn settle(
         &mut self,
         prog: &mut ConsoleProgram,
@@ -275,20 +293,69 @@ impl VoidReads {
         plan: &[(usize, bool)],
         base: &kuna_console::project::DecompileOptions,
         slots: &mut ResultStore,
+        all: bool,
     ) {
-        for _ in 0..VOID_READ_ROUNDS {
-            let mut redo = kuna_decomp::kuna_voidret::due(prog.arch_mut());
-            redo.extend(kuna_decomp::kuna_voidret::withdrawals(prog.arch_mut()));
-            redo.extend(kuna_decomp::kuna_voidret::stale_readers(prog.arch(), &self.stamp_of, &mut self.owed));
-            redo.extend(kuna_decomp::kuna_voidret::extension::misread(prog.arch_mut()));
-            redo.extend(kuna_decomp::kuna_cycleargs::due(prog.arch_mut()));
-            if redo.is_empty() {
-                redo = kuna_decomp::kuna_gottailcall::due(prog.arch_mut());
+        let mut round = 0;
+        let mut large_rounds = 0;
+        loop {
+            // These end by themselves, however long the chain is.
+            let mut redo = kuna_decomp::kuna_liveresults::due(prog.arch_mut());
+            redo.extend(kuna_decomp::kuna_callguards::due(prog.arch_mut()));
+            if round < VOID_READ_ROUNDS {
+                redo.extend(kuna_decomp::kuna_voidret::due(prog.arch_mut()));
+                redo.extend(kuna_decomp::kuna_voidret::withdrawals(prog.arch_mut()));
+                redo.extend(kuna_decomp::kuna_voidret::stale_readers(prog.arch(), &self.stamp_of, &mut self.owed));
+                redo.extend(kuna_decomp::kuna_voidret::extension::misread(prog.arch_mut()));
+                redo.extend(kuna_decomp::kuna_cycleargs::due(prog.arch_mut()));
+                if redo.is_empty() {
+                    redo = kuna_decomp::kuna_gottailcall::due(prog.arch_mut());
+                }
             }
+            if prog.arch().kuna_liveresults.decides() && !redo.is_empty() {
+                for (index, target) in targets.iter().enumerate() {
+                    let Some(k) = vote_key(target).filter(|k| redo.contains(k)) else { continue };
+                    if slots.get(index).is_some_and(|first| redo_charge(first.code.as_deref()) > HELD_LINES) {
+                        redo.remove(&k);
+                        self.held.insert(k);
+                    }
+                }
+            }
+            round += 1;
+            if redo.is_empty() {
+                if !all || self.held.is_empty() {
+                    break;
+                }
+                redo = std::mem::take(&mut self.held);
+                large_rounds += 1;
+                round = if large_rounds < VOID_READ_ROUNDS { 0 } else { VOID_READ_ROUNDS };
+            }
+            self.redo_in_plan_order(prog, targets, plan, base, slots, &redo);
+        }
+    }
+
+    /// Take out the results that nothing uses, now that every function is known
+    /// (`kuna_decomp::kuna_liveresults`), and put back those that are used after all.
+    /// It ends with every result that is out proved unused, since each function is
+    /// tried a limited number of times.
+    fn finish(
+        &mut self,
+        prog: &mut ConsoleProgram,
+        targets: &[FunctionEntry],
+        plan: &[(usize, bool)],
+        base: &kuna_console::project::DecompileOptions,
+        slots: &mut ResultStore,
+    ) {
+        // The rounds before this one can have changed what is read.
+        self.settle(prog, targets, plan, base, slots, true);
+        loop {
+            let (redo, outdated) = kuna_decomp::kuna_liveresults::unused(prog.arch_mut());
             if redo.is_empty() {
                 break;
             }
+            self.outdated = outdated;
             self.redo_in_plan_order(prog, targets, plan, base, slots, &redo);
+            self.outdated.clear();
+            self.settle(prog, targets, plan, base, slots, true);
         }
     }
 
@@ -344,14 +411,16 @@ impl VoidReads {
             let Some(k) = vote_key(&targets[index]).filter(|k| keys.contains(k)) else { continue };
             let redo = Redo::of(prog, &targets[index], park, base);
             let before = redo.before.said();
-            if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+            if self.outdated.contains(&k)
+                || slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again))
+            {
                 slots.put(index, redo.again);
             } else {
                 redo.discard(prog);
             }
             self.decompiled(k);
             if kuna_decomp::kuna_voidret::returns(prog.arch(), k) != before.returns()
-                || (kuna_decomp::kuna_voidret::widened(prog.arch(), k)
+                || ((kuna_decomp::kuna_voidret::widened(prog.arch(), k) || prog.arch().kuna_liveresults.decides())
                     && kuna_decomp::kuna_voidret::return_storage(prog.arch(), k) != before.return_storage())
                 || !kuna_decomp::kuna_callrettype::same_statement(
                     before.returned(),

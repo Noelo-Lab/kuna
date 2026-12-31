@@ -111,6 +111,14 @@ pub(crate) fn may_hold(proto: &FuncProto, addr: &Address, size: int4) -> bool {
     shared(proto).any(|s| s.at(addr, size).is_some_and(|at| at < s.slot_size()))
 }
 
+/// Is the input `vn` a guard byte that the function only passes on? It says nothing about
+/// an argument in the register.
+pub(crate) fn passed_guard(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    shared(data.get_func_proto()).any(|s| s.at(v.get_addr(), v.get_size()).is_some_and(|at| at >= s.slot_size()))
+        && crate::p4_calls::kuna_callguards::only_passed_on(data, vn)
+}
+
 /// Is `[addr, addr+size)` a slot of a shared register of `proto`?
 pub(crate) fn is_slot(proto: &FuncProto, addr: &Address, size: int4) -> bool {
     shared(proto).any(|s| {
@@ -158,7 +166,8 @@ pub(crate) fn split_inputs(data: &mut Funcdata) -> int4 {
     }
     let mut count = 0;
     for s in shared(data.get_func_proto()).collect::<Vec<_>>() {
-        let inputs = overlapping(data, &s);
+        let mut inputs = overlapping(data, &s);
+        inputs.retain(|&(vn, _)| !passed_guard(data, vn));
         // `narrowargs` can leave the low byte of a word, which is a slot as well.
         let legal = |data: &Funcdata, vn: VarnodeId| {
             data.vbank().get(vn).is_some_and(|v| data.get_func_proto().possible_input_param(v.get_addr(), v.get_size()))
@@ -534,7 +543,7 @@ pub(crate) fn fill_own(data: &Funcdata, active: &mut ParamActive) {
         }
         let inputs = overlapping(data, s);
         let read = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|v| v.descend_iter().next().is_some());
-        inputs.iter().any(|&(vn, at)| at >= s.slot_size() && read(vn)) && !saved(data, s, &inputs)
+        inputs.iter().any(|&(vn, at)| at >= s.slot_size() && read(vn) && !passed_guard(data, vn)) && !saved(data, s, &inputs)
     });
     active.sort_trials(data.get_func_proto().model().input().get_entry());
 }
@@ -769,6 +778,15 @@ pub(crate) fn arrange_call(fc: &mut FuncCallSpecs, data: &mut Funcdata) {
         None => states_wide(data, fc, s),
     });
     let whole_body = data.kuna_binding_statement(&entry).is_some();
+    if let Some(stated) = data.kuna_binding_statement(&entry) {
+        use crate::kuna_cycleargs::{left_out, on_stack};
+        for i in 0..active.get_num_trials() {
+            let t = active.get_trial(i);
+            if on_stack(t.get_address()) && left_out(stated, t.get_address(), t.get_size()) {
+                active.get_trial_mut(i).mark_no_use();
+            }
+        }
+    }
     for s in &slots {
         let stated_wide = states_wide(data, fc, s);
         let words = [0, 1].map(|k| states_word(data, fc, s, k));
@@ -866,11 +884,23 @@ fn join(
     Ok(Some(out))
 }
 
-/// The result slot in the register `[addr, addr+size)` that wider results share. None where the callee states that it returns nothing.
+/// Is `[addr, addr+size)` a whole register that shorter arguments share, from the slot
+/// of a long to the guard bits above it?
+pub(crate) fn holds_long(proto: &FuncProto, addr: &Address, size: int4) -> bool {
+    shared(proto).any(|s| s.slot() == *addr && size > s.slot_size() && s.at(addr, size).is_some())
+}
+
+/// Was the callee's whole body recovered without a result?
+pub(crate) fn recovered_void(data: &Funcdata, fc: &FuncCallSpecs) -> bool {
+    data.kuna_binding_statement(fc.get_entry_address()).is_some_and(|t| t.output.is_none() && t.result.is_none())
+}
+
+/// The result slot in the register `[addr, addr+size)` that wider results share.
+/// Also where the callee was recovered as `void`: a wrapper of another call looks
+/// like that until `kuna_voidret` sees a caller read the result.
 pub(crate) fn output_extension(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<Extension> {
     let list = fc.proto().model().output();
-    let returns_nothing = || data.kuna_binding_statement(fc.get_entry_address()).is_some_and(|t| t.output.is_none() && t.result.is_none());
-    if !list.is_positional() || returns_nothing() {
+    if !list.is_positional() {
         return None;
     }
     list.get_entry()

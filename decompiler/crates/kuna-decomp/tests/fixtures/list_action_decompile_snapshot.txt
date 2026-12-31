@@ -295,9 +295,10 @@
 0287              pull_absorb
 0288              insert_absorb
 
-0289                  prefercomplement
-0290                  structuretransform
-0291        !         armfloatargs
+0288                  prefercomplement
+0289                  structuretransform
+0290        !         armfloatargs
+0291        !         callguards
 0292                  returnselector
 0293                  teststep
 0294        !         assignhigh
@@ -313,41 +314,42 @@
 0304        !         mergetype
 0305        !         hideshadow
 0306        !         copymarker
-0307                  typevote
-0308                  headsink
-0309                  testsink
-0310                  latedonothing
-0311                  blockstructure
-0312                  prefercomplement
-0313                  structuretransform
-0314                  branchflip
-0315                  presentcompareform
-0316        !         outputprototype
-0317        !         inputprototype
-0318        !         mapglobals
-0319        !         dynamicsymbols
-0320        !         namevars
-0321                  calltargettype
-0322        !         setcasts
-0323                  finalstructure
-0324                  postinc
-0325                  gotoreduce
-0326                  taildup
-0327                  ifelseflatten
-0328                  crossjumprevert
-0329                  dedupitetail
-0330                  fatalchain
-0331                  retshape
-0332                  tailform
-0333                  armtail
-0334                  flaghoist
-0335                  tailjoin
-0336                  boolret
-0337                  iteregion
-0338                  iteboolean
-0339                  nestand
-0340                  condnest
-0341                  paramcopyhoist
-0342                  lowerswitchkeep
-0343        !         prototypewarnings
-0344                  stop
+0307        !         placecallguards
+0308                  typevote
+0309                  headsink
+0310                  testsink
+0311                  latedonothing
+0312                  blockstructure
+0313                  prefercomplement
+0314                  structuretransform
+0315                  branchflip
+0316                  presentcompareform
+0317        !         outputprototype
+0318        !         inputprototype
+0319        !         mapglobals
+0320        !         dynamicsymbols
+0321        !         namevars
+0322                  calltargettype
+0323        !         setcasts
+0324                  finalstructure
+0325                  postinc
+0326                  gotoreduce
+0327                  taildup
+0328                  ifelseflatten
+0329                  crossjumprevert
+0330                  dedupitetail
+0331                  fatalchain
+0332                  retshape
+0333                  tailform
+0334                  armtail
+0335                  flaghoist
+0336                  tailjoin
+0337                  boolret
+0338                  iteregion
+0339                  iteboolean
+0340                  nestand
+0341                  condnest
+0342                  paramcopyhoist
+0343                  lowerswitchkeep
+0344        !         prototypewarnings
+0345                  stop

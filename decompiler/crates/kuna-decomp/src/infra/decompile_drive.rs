@@ -1292,6 +1292,66 @@ pub(crate) fn has_known_exits(arch: &Architecture, at: &Address) -> bool {
     crate::flow::kuna_carmelloops::has_known_exits(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
 }
 
+/// Find the guard bytes that the Carmel functions at `entries` need before the first of them
+/// is decompiled. A body that does not lift tells nothing.
+pub fn expect_guards<'a>(arch: &mut Architecture, entries: impl Iterator<Item = &'a Address>) {
+    use crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::{guards_left_alone, in_flight, Stops};
+    use crate::p4_calls::kuna_guarddemand::{solve, Flow};
+    if !arch.archid.starts_with("Carmel:") {
+        return;
+    }
+    use std::collections::BTreeMap;
+    let Some(in_flight) = in_flight(arch) else { return };
+    let lift = |at: &Address, instructions: u32| {
+        let _load = arch.load_scope();
+        let _context = arch.translate().decode_context_scope();
+        let env = ArchFlowEnv {
+            arch, ppc32_lr: None, return_discard_memo: Default::default(),
+            mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+        };
+        let mut flow = env.callee_flow(at, instructions)?;
+        flow.close_loops(Stops::new(arch)).ok()?;
+        flow.generate_blocks().ok()?;
+        flow.data.structure_reset();
+        Some(flow.data)
+    };
+    let mut flows = BTreeMap::new();
+    let mut places = BTreeMap::new();
+    let mut declared = BTreeSet::new();
+    for at in entries {
+        let Some(space) = at.get_space() else { continue };
+        let key = (space.get_index(), at.get_offset());
+        if arch.symboltab.function_proto_pieces_across_scopes(at).is_some() {
+            declared.insert(key);
+        }
+        let flow = lift(at, arch.max_instructions).and_then(|data| Flow::of(&data, arch, &in_flight, &BTreeMap::new()));
+        if let Some(flow) = flow {
+            flows.insert(key, flow);
+            places.insert(key, at);
+        }
+    }
+    // A callee can hand back the byte that its caller had. Look only at those whose byte
+    // seems to be read, and follow their callers again.
+    let (_, wanted) = solve(&flows, &declared);
+    let asked = |at: &Address| {
+        at.get_space().is_some_and(|space| wanted.get(&(space.get_index(), at.get_offset())).is_some_and(|w| *w != [false; 2]))
+    };
+    let mut known = BTreeMap::new();
+    for (key, at) in &places {
+        let calls = &flows[key].calls;
+        if !calls.iter().any(|(callee, _)| wanted.get(callee).is_some_and(|w| *w != [false; 2])) {
+            continue;
+        }
+        let Some(data) = lift(at, arch.max_instructions) else { continue };
+        let kept = guards_left_alone(arch, &data, asked, &mut known, lift);
+        if let Some(flow) = (!kept.is_empty()).then(|| Flow::of(&data, arch, &in_flight, &kept)).flatten() {
+            flows.insert(*key, flow);
+        }
+    }
+    let (needs, wanted) = solve(&flows, &declared);
+    crate::p4_calls::kuna_callguards::expect(arch, needs, wanted);
+}
+
 #[allow(clippy::mutable_key_type)]
 fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
     use crate::p2_lift::kuna_ppc32lrflow::{link_register, BranchPlans, Classification};
@@ -1314,6 +1374,7 @@ fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata>
             Some(flow.data)
         })?;
         data.sort_call_specs();
+        crate::kuna_liveresults::drop_unused(&mut data, arch)?;
     }
     let mut automatic = BranchPlans::new();
     let mut work = 0usize;

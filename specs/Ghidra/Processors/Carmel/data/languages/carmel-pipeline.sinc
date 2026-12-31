@@ -1,3 +1,8 @@
+# The guard byte that a call left above a0 or a1, where the decompiler does not
+# know it. No instruction has these.
+define pcodeop callGuard0;
+define pcodeop callGuard1;
+
 # Count DATA word reads in this issue, one nibble per zone. Locations in
 # the same bank cause a stall, not another pipeline clock. A third read in
 # one zone raises vector 2 with unreliable operand data. Don't substitute a
@@ -372,6 +377,12 @@ define register offset=0x1c38 size=2 [
     next_ofValid next_ofA0l next_ofA0h next_ofA1l next_ofA1h next_ofA2l next_ofA2h
     next_ofA3l next_ofA3h next_ofA4l next_ofA4h next_ofA5l next_ofA5h next_ofMinmax
 ];
+
+# Bits 39 to 32 of a0, a1 and a2 as a caller leaves them for a function whose C
+# takes 32-bit arguments. No instruction names these.
+define register offset=0x1c54 size=2 [ entryGuard0 entryGuard1 entryGuard2 ];
+# The same bits of a0 and a1 as a function leaves them for its caller.
+define register offset=0x1c5a size=2 [ resultGuard0 resultGuard1 ];
 
 @include "carmel-loop-state.sinc"
 

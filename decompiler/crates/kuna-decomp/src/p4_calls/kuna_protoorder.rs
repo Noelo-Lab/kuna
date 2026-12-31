@@ -1590,7 +1590,8 @@ pub enum Decline {
     /// so nothing was recovered to state.
     NoRecovery,
     /// No parameters and no return value to state: the prototype says nothing
-    /// a caller does not already assume.
+    /// a caller does not already assume. Where a list decides which registers a call
+    /// passes (`positional="all"`), the empty one of a whole body is stated.
     VoidVoid,
     /// The recovered prototype carries a `...`.
     ///
@@ -1682,6 +1683,11 @@ pub struct Recovered {
     pub trimmed: usize,
 }
 
+/// Does the list of a callee decide which registers a call passes?
+fn positional(proto: &FuncProto) -> bool {
+    proto.has_model() && crate::p4_calls::kuna_sharedslots::half_width(proto.model()).is_some()
+}
+
 /// Convert a function's recovered prototype into the pieces a caller's
 /// `ActionDefaultParams` reads back, or say why it must not be stated.
 ///
@@ -1721,7 +1727,7 @@ pub fn recovered_pieces(
     let nparams = proto.num_params();
     let outtype = proto.get_output_type().cloned();
     let out_is_void = outtype.as_ref().is_none_or(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_VOID);
-    if nparams == 0 && out_is_void {
+    if nparams == 0 && out_is_void && !positional(proto) {
         return Err(Decline::VoidVoid);
     }
     let outtype = if out_is_void { None } else { outtype };
@@ -2011,6 +2017,15 @@ pub fn park_recovered(
         let cut_short = crate::kuna_entryreads::cut_short(data)
             || (positional && crate::kuna_entryreads::stopped_unread(data));
         let binds = arch.pass_through && !cut_short;
+        // What a function without parameters calls through a pointer can take registers
+        // that it leaves alone. One that never returns takes what its callers place
+        // (`kuna_terminalargs`).
+        let returns = data.obank().iter_code(OpCode::CPUI_RETURN).filter_map(|id| data.obank().get(id))
+            .any(|op| !op.is_dead() && op.get_halt_type() == 0);
+        let says_nothing_taken = binds
+            && positional
+            && returns
+            && data.call_specs().iter().all(|fc| !fc.get_entry_address().is_invalid());
         let spilled = if binds {
             crate::p4_calls::kuna_passthrough::spilled_inputs(data, &storage)
         } else {
@@ -2074,10 +2089,8 @@ pub fn park_recovered(
             spilled,
             live,
             used,
-            returning_leaf: binds && data.get_arch().private_registers && data.num_calls() == 0
-                && data.obank().iter_code(OpCode::CPUI_RETURN).any(|id| {
-                    data.obank().get(id).is_some_and(|op| !op.is_dead() && op.get_halt_type() == 0)
-                }),
+            says_nothing_taken,
+            returning_leaf: binds && data.get_arch().private_registers && data.num_calls() == 0 && returns,
             cut_short,
         };
         return state_recovered_types(arch, entry, proto, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
@@ -2210,6 +2223,8 @@ struct Stated {
     live: Option<Vec<(Address, int4)>>,
     used: Vec<(Address, int4)>,
     cut_short: bool,
+    /// An empty list says that the function takes nothing.
+    says_nothing_taken: bool,
     returning_leaf: bool,
 }
 
@@ -2296,6 +2311,7 @@ fn state_recovered_types(
         live,
         used,
         cut_short,
+        says_nothing_taken,
         returning_leaf,
     } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
@@ -2303,7 +2319,7 @@ fn state_recovered_types(
         .zip(pieces.intypes.iter())
         .map(|((addr, size), ct)| (addr.clone(), *size, Rc::clone(ct)))
         .collect();
-    if inputs.is_empty() && output.is_none() {
+    if inputs.is_empty() && output.is_none() && !says_nothing_taken {
         return Err(Decline::VoidVoid);
     }
     let long = |size| arch.types().get_base(size, type_metatype::TYPE_UNKNOWN).ok();

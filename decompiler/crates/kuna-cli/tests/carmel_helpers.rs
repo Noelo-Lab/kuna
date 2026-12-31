@@ -419,6 +419,18 @@ fn export_ready(code: &[u32], facts: &[&str], dialect: &str) -> String {
     export_image(&bytes, &options).1
 }
 
+/// The compiler returns an unsigned sum with the bits it carries out of the `long`, and a
+/// caller that reads the sign of the result sees them. So the C drops them first.
+#[test]
+fn an_unsigned_sum_drops_its_guard_bits_where_it_is_returned() {
+    // a0 += a1; return
+    let code = [0x130c02, 0x2bec00, 0x2bd800, 0x2bec00];
+    for dialect in ["portable", "tasking"] {
+        let c = export_ready(&code, &["prototype f unsigned long f(unsigned long a, unsigned long b)"], dialect);
+        assert!(c.contains("return ZEXT44(a + b);"), "{c}");
+    }
+}
+
 /// The arithmetic that wraps is unsigned in C. What reads the sign of the result
 /// inside the same expression has to see a `long` again.
 #[test]

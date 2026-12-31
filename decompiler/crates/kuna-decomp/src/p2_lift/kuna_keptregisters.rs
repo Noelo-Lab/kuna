@@ -343,12 +343,17 @@ impl Body<'_> {
         Some(())
     }
 
-    /// The bytes that are back at every return, whatever way leads there.
-    fn follow(&self) -> Option<(Bytes, Option<u16>)> {
+    /// The bytes that are back at every return, whatever way leads there. The last value
+    /// says whether some way stores to DATA memory.
+    fn follow(&self) -> Option<(Bytes, Option<u16>, bool)> {
         let mut first = State { storage: BTreeMap::new(), memory: BTreeMap::new(), stale: false, at: None };
         for at in self.heads { self.write(&mut first, at, &literal(0)); }
         let mut exits = BTreeMap::new();
+        let mut stores = false;
         self.walk(first, |id, code, state| {
+            stores |= code == OpCode::CPUI_STORE && self.data.obank().get(id)
+                .and_then(|op| self.value(state, op.get_in(0)?))
+                .is_some_and(|(space, n)| number(&space, n) == Some(self.memory));
             if code != OpCode::CPUI_RETURN { return; }
             let back = (0..TRACKED).filter(|&at| {
                 self.byte(state, (self.sp.0, at)) == Byte::Entry(at as u8) // cast: below TRACKED
@@ -361,7 +366,8 @@ impl Body<'_> {
             };
             exits.insert(id, exit);
         })?;
-        exits.into_values().reduce(|(a, x), (b, y)| (a & b, x.filter(|_| x == y)))
+        let (kept, result) = exits.into_values().reduce(|(a, x), (b, y)| (a & b, x.filter(|_| x == y)))?;
+        Some((kept, result, stores))
     }
 
     /// The calls with nothing in flight, whatever way leads there and whatever the
@@ -427,6 +433,7 @@ fn jumps_known(body: &Funcdata) -> bool {
 }
 
 /// A bare `return` keeps everything, and is also what a stub or a placeholder looks like.
+/// Instructions in the slots of the `return` have its address, so there a store tells.
 fn works(body: &Funcdata) -> bool {
     let mut at = body.obank().iter_alive().filter_map(|id| body.obank().get(id)).map(|op| op.get_addr());
     let first = at.next();
@@ -455,10 +462,11 @@ impl<L: FnMut(&Address, u32) -> Option<Funcdata>> Callees<'_, L> {
         let Some(left) = self.left.checked_sub(1) else { return nothing };
         self.left = left;
         self.known.insert(at.get_offset(), nothing);
-        let Some(body) = (self.lift)(at, INSTRUCTIONS).filter(|body| returns(body) && works(body)) else { return nothing };
+        let Some(body) = (self.lift)(at, INSTRUCTIONS).filter(returns) else { return nothing };
         let calls = body.call_specs().iter().map(|fc| (fc.get_op(), self.held(fc.get_entry_address()))).collect();
         let (operands, stops, heads, sp, memory) = (self.operands, self.stops, self.heads, self.sp, self.memory);
-        let Some((kept, result)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory }.follow() else { return nothing };
+        let Some((kept, result, _)) = Body { data: &body, operands, calls: &calls, stops, heads, sp, memory }.follow()
+            .filter(|(_, _, stores)| *stores || works(&body)) else { return nothing };
         let (read, _) = demand(&body, self.captured, sp.0, |id| calls.get(&id).copied().unwrap_or_default());
         let held = Held { kept, read, result };
         self.known.insert(at.get_offset(), held);
@@ -520,6 +528,41 @@ fn whole(bytes: Bytes) -> Bytes {
     registers.filter(|register| bytes & register != 0).fold(0, |all, register| all | register)
 }
 
+/// The bytes that each direct call of the raw body `data` leaves as they were, where
+/// nothing is in flight at the call whatever way leads there. Unlike [`find`] this does not
+/// ask whether they are read again. `wanted` says which callees to look at, and `known`
+/// keeps what was found for them.
+pub(super) fn left_alone(
+    data: &Funcdata, operands: &Operands, groups: &Groups, stops: Stops, wanted: impl Fn(&Address) -> bool,
+    known: &mut BTreeMap<u64, Held>, mut lift: impl FnMut(&Address, u32) -> Option<Funcdata>,
+) -> BTreeMap<OpId, Bytes> {
+    let base = || {
+        let stack = data.get_arch().manage().get_stack_space()?;
+        let sp = stack.get_spacebase(0).ok()?;
+        let space = data.get_address().get_space()?.get_index();
+        Some((Loc(sp.space.as_ref()?.get_index(), sp.offset, sp.size as i32), stack.get_contain()?.get_index() as u64, space))
+    };
+    let Some((sp, memory, space)) = base() else { return BTreeMap::new() };
+    let captured: Vec<Loc> = groups[OF].payload.iter().map(|field| field.location()).collect();
+    let heads = HEADS.map(|i| groups[i].count_location());
+    let mut found: BTreeMap<OpId, Bytes> = BTreeMap::new();
+    for fc in data.call_specs().iter().filter(|fc| wanted(fc.get_entry_address())) {
+        let mut callees =
+            Callees { lift: &mut lift, operands, stops, heads, sp, memory, space, captured: &captured, known, left: MAX_BODIES };
+        let kept = callees.held(fc.get_entry_address()).kept;
+        if kept != 0 {
+            found.insert(fc.get_op(), kept);
+        }
+    }
+    if !found.is_empty() {
+        let calls = BTreeMap::new();
+        let body = Body { data, operands, calls: &calls, stops, heads, sp, memory };
+        let settled = if jumps_known(data) { body.settled_calls() } else { None }.unwrap_or_default();
+        found.retain(|call, _| settled.contains(call));
+    }
+    found
+}
+
 /// The bytes that each direct call of `data` leaves as they were, of the registers
 /// that are read again.
 pub(super) fn find(
@@ -549,9 +592,21 @@ pub(super) fn find(
         settled.contains(&fc.get_op()) && data.obank().get(fc.get_op()).is_some_and(|op| op.code() == OpCode::CPUI_CALL)
     }).collect();
     let mut found: BTreeMap<OpId, Held> = BTreeMap::new();
+    // A pointer that is only handed to the next call is read there.
+    let pointers = Bytes::MAX << R0;
+    let mut taken: BTreeMap<OpId, Bytes> = BTreeMap::new();
+    if direct.len() > 1 {
+        for fc in &direct {
+            let mut callees = Callees {
+                lift: &mut lift, operands, stops, heads, sp, memory, space, captured: &captured, known: &mut known, left: MAX_BODIES,
+            };
+            taken.insert(fc.get_op(), callees.held(fc.get_entry_address()).read & pointers);
+        }
+    }
     loop {
         let (_, read) = demand(data, &captured, sp.0, |id| {
-            Held { kept: found.get(&id).map_or(0, |held| held.kept), read: 0, result: None }
+            let read = taken.get(&id).copied().unwrap_or(0);
+            Held { kept: found.get(&id).map_or(0, |held| held.kept), read, result: None }
         });
         let mut more = false;
         for fc in &direct {

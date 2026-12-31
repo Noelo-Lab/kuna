@@ -44,6 +44,28 @@ const OF: usize = 21;
 const GROUP_COUNT: usize = OF + 1;
 type Groups = [Group; GROUP_COUNT];
 
+/// Which of the guard bytes `gb0` to `gb2` each call of the raw body `data` to one of the
+/// `wanted` functions leaves as they were ([`kuna_keptregisters::left_alone`]). The value
+/// below a byte has to stay as well, or the C takes both from the callee.
+pub(crate) fn guards_left_alone(
+    arch: &Architecture, data: &Funcdata, wanted: impl Fn(&Address) -> bool,
+    known: &mut BTreeMap<u64, kuna_keptregisters::Held>, lift: impl FnMut(&Address, u32) -> Option<Funcdata>,
+) -> BTreeMap<OpId, [bool; 3]> {
+    let (Some(groups), Some(operands)) = (groups(arch), Operands::new(arch)) else { return BTreeMap::new() };
+    let found = kuna_keptregisters::left_alone(data, &operands, &groups, Stops::new(arch), wanted, known, lift);
+    let whole = |kept: kuna_keptregisters::Bytes, n: usize| kept >> (8 * n) & 0x1f == 0x1f;
+    found.into_iter().map(|(call, kept)| (call, std::array::from_fn(|n| whole(kept, n)))).collect()
+}
+
+/// The bytes of what can be in flight where a function returns or calls another one. The
+/// copies of the accumulators that every issue makes for the next one are left out.
+pub(crate) fn in_flight(arch: &Architecture) -> Option<std::collections::BTreeSet<(i32, u64)>> {
+    let groups = groups(arch)?;
+    let counts = groups.iter().map(|group| group.count.location());
+    let fields = groups[..OF].iter().flat_map(|group| group.payload.iter().map(Field::location));
+    Some(counts.chain(fields).flat_map(|at| (0..at.2.max(0) as u64).map(move |i| (at.0, at.1 + i))).collect())
+}
+
 fn groups(arch: &Architecture) -> Option<Groups> {
     let scalar = |local, shared| Some(Group {
         count: Field::unsigned(arch, local, shared)?, payload: Vec::new(),
@@ -158,6 +180,7 @@ const CONTROL: &[&str] = &[
     "rf0", "rf4", "minmax", "pstatus", "interruptMask", "insideException", "lc", "lsa", "lea",
     "lc1", "lc2", "lc3", "lc4", "lsa1", "lsa2", "lsa3", "lsa4", "lea1", "lea2", "lea3", "lea4",
     "astatus", "r0s", "r1s", "rn0s", "rn1s", "rm0s", "rl0s", "pacfgs", "ests", "ecfgs", "a2s", "a3s",
+    "entryGuard0", "entryGuard1", "entryGuard2", "resultGuard0", "resultGuard1",
 ];
 
 // The words of est that a move to DATA can still read. Bit 15 marks one, so
@@ -826,6 +849,7 @@ pub(crate) fn apply(
     }
     super::kuna_carmelmask::apply(data, arch)?;
     kuna_reclaimedargs::find(data, arch);
+    crate::p4_calls::kuna_callguards::insert(data, arch)?;
     Ok(())
 }
 
