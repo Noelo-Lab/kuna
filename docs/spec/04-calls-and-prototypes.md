@@ -3794,6 +3794,9 @@ classified:
   bytes of an `xmm0` the caller zeroed whole with `pxor`, and the call prints
   `setf((float4)a0)`. A register the caller never touches gets no trial to
   score; forwarding one untouched is `passthrough`'s.
+- A definitely-unused trial has its dataflow **freed immediately** — the CALL
+  input is replaced with constant 0 so dead-code elimination can reap the
+  producer. This is why P4 must iterate with DCE inside mainloop.
 - **Unset argument slot** (kuna,
   `decompiler/crates/kuna-decomp/src/p4_calls/kuna_unsetarg.rs (keeps_place)`,
   always on): a compiler that sees a callee ignore a parameter need not load
@@ -3818,9 +3821,6 @@ classified:
   `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
   its calls. A callee that ignores its last parameters says nothing of them, so
   those stay unprinted.
-- A definitely-unused trial has its dataflow **freed immediately** — the CALL
-  input is replaced with constant 0 so dead-code elimination can reap the
-  producer. This is why P4 must iterate with DCE inside mainloop.
 
 Conditional-execution-affected actives set a *final-check* flag; when the
 container freezes, `funcdata_callsite.rs (final_input_check)` re-runs realism
