@@ -25,7 +25,9 @@
 //!   isolate [<func>::]<symbol>             isolate              P6 merge-aggressiveness
 //!   typedef <C declaration>                parse line           P5
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
+//!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
+//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -59,7 +61,7 @@
 //!   in-process surface — where the loader's symbols are
 //!   already mapped by the time a caller can say anything — re-applies the
 //!   property to the symbols the range covers.
-//! * **Program-scoped** (`function`, `typedef`, `prototype`, `data`, `import`) is applied
+//! * **Program-scoped** (`function`, `typedef`, `prototype`, `data`, `data-name`, `import`) is applied
 //!   by [`apply_program_scoped`] right after the analysis commit, so a declared
 //!   fact outranks whatever discovery decided.
 //! * **Function-scoped** (`param`, `return`, `comment`, `flow`, `callee`, `callproto`) is turned into
@@ -94,6 +96,7 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
+use kuna_decomp::database::{EntryRef, PrototypeSource, ScopeId};
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::{ParameterPieces, ProtoModel, PrototypePieces};
 use kuna_decomp::funcdata::Funcdata;
@@ -121,11 +124,17 @@ pub enum Body {
     Prototype { func: String, decl: String },
     /// `data <addr|[space,addr]> <C typedeclaration>` — a named, typed global.
     Data { addr: u64, space: Option<String>, decl: String },
+    /// `data-name <addr> <name>` — the name of the data at `addr`, and nothing
+    /// else of it: no type, no size and no lock.
+    DataName { addr: u64, name: String },
     /// `import <slot> <name>` — the pointer word at `slot` holds the address of
     /// the external function `name`, as an import table entry would say.
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
+    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// time the function is entered.
+    EntryRegister { func: String, register: String, value: u64 },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -199,7 +208,9 @@ impl Body {
             Body::Typedef { .. } => ("typedef", "P5", "type-propagation"),
             Body::Prototype { .. } => ("prototype", "P4", "prototype-source"),
             Body::Data { .. } => ("data", "P5", "const-pointer"),
+            Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
+            Body::EntryRegister { .. } => ("entry-register", "P1", "environment-binding"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
@@ -221,7 +232,7 @@ impl Body {
     /// The function this directive names, when it names one.
     fn qualifier(&self) -> Option<&str> {
         match self {
-            Body::Prototype { func, .. } => Some(func.as_str()),
+            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } => Some(func.as_str()),
             Body::Param { func, .. }
             | Body::Return { func, .. }
             | Body::Comment { func, .. }
@@ -496,7 +507,8 @@ fn overlay_bytes(prog: &mut ConsoleProgram, vma: u64, data: &[u8]) -> Result<(),
 
 /// Apply the program-scoped directives (`function`, `typedef`, `prototype`,
 /// `data`, `jumptable`) and record an [`Outcome`] for each. Jump destinations
-/// are checked against declared functions, so `jumptable` directives go last.
+/// are checked against declared functions, and entry registers against declared
+/// prototypes, so `jumptable` and `entry-register` directives go last.
 ///
 /// Called right after the analysis commit — a caller-declared fact outranks
 /// discovery — and before any function is selected.  The function- and
@@ -507,9 +519,9 @@ fn overlay_bytes(prog: &mut ConsoleProgram, vma: u64, data: &[u8]) -> Result<(),
 pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
     let _load = prog.arch().load_scope();
     let directives = prog.assertions().to_vec();
-    let jump = |d: &&Directive| matches!(d.body, Body::JumpTable { .. });
-    let others = directives.iter().enumerate().filter(|(_, d)| !jump(d));
-    for (i, directive) in others.chain(directives.iter().enumerate().filter(|(_, d)| jump(d))) {
+    let late = |d: &&Directive| matches!(d.body, Body::JumpTable { .. } | Body::EntryRegister { .. });
+    let others = directives.iter().enumerate().filter(|(_, d)| !late(d));
+    for (i, directive) in others.chain(directives.iter().enumerate().filter(|(_, d)| late(d))) {
         // A QUALIFIED `param`/`return` is a statement about the named function's
         // prototype and holds whether or not this run decompiles it, so it is
         // applied here rather than waiting for a selection that may never name
@@ -541,6 +553,7 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
         };
         prog.set_assertion_outcome(i, outcome);
     }
+    crate::kuna_dataname::settle(prog);
 }
 
 pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
@@ -561,6 +574,10 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::Prototype { func, decl } => apply_prototype(prog, func, decl, slot),
         Body::JumpTable { addr, targets } => crate::jump_targets::install(prog, *addr, targets),
         Body::Data { addr, space, decl } => apply_data(prog, space.as_deref(), *addr, decl),
+        Body::DataName { addr, name } => crate::kuna_dataname::apply(prog, *addr, name),
+        Body::EntryRegister { func, register, value } => {
+            crate::kuna_entryregister::apply(prog, func, register, *value)
+        }
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name, crate::engine::NameSource::Declared)
@@ -792,16 +809,30 @@ pub(crate) fn park_proto_pieces(
 
 /// The three things a full `prototype` directive does: park the pieces for the
 /// callers, record the calling convention it named, and lock the signature onto
-/// the symbol itself.
+/// the symbol itself. `pieces` with an empty parameter list are first settled on
+/// what is stated already ([`crate::kuna_openparams`]); `false` when that leaves
+/// nothing to park.
 pub(crate) fn park_prototype(
     prog: &mut ConsoleProgram,
     target: &ProtoTarget,
     pieces: &mut PrototypePieces,
     model: Option<&Rc<ProtoModel>>,
-) {
+) -> bool {
+    // A list the platform states stays the platform's under a new return type.
+    let stated = crate::kuna_openparams::states_no_parameters(pieces)
+        .then(|| target.address().filter(|entry| prog.arch().is_stated_entry(entry)).cloned())
+        .flatten();
+    let Some(model) = crate::kuna_openparams::settle(prog, target, pieces, model) else { return false };
     park_proto_pieces(prog, target, pieces);
-    park_proto_model(prog, target, model);
-    lock_prototype_on_symbol(prog, target, pieces, model);
+    if let Some(entry) = stated {
+        prog.arch_mut().set_stated_entry_prototype_at(&entry, pieces.clone());
+    }
+    park_proto_model(prog, target, model.as_ref());
+    // A declaration of the return value alone has no signature to lock.
+    if pieces.outtype.is_some() {
+        lock_prototype_on_symbol(prog, target, pieces, model.as_ref());
+    }
+    true
 }
 
 /// `prototype <func> <C declaration>` — the in-process twin of `parse line
@@ -837,7 +868,12 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usiz
         .ok_or_else(|| "not a function declaration".to_string())?;
     let target = resolve_proto_target(prog, func)?;
     let model = declared_model(prog, &model);
-    park_prototype(prog, &target, &mut pieces, model.as_ref());
+    if !park_prototype(prog, &target, &mut pieces, model.as_ref()) {
+        return Ok(());
+    }
+    if let Some(entry) = target.address() {
+        prog.arch_mut().symboltab.state_prototype_source(entry, PrototypeSource::Declared);
+    }
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
         kuna_decomp::kuna_callwide::DeclarationSource::Assertion);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Directive(slot));
@@ -1013,7 +1049,6 @@ pub(crate) fn apply_data(
     units: u64,
     decl: &str,
 ) -> Result<(), String> {
-    use kuna_decomp::varnode::varnode_flags;
     let addr = match space {
         Some(name) => named_data_addr(prog, name, units)?,
         None => data_addr(prog, units)?,
@@ -1025,8 +1060,22 @@ pub(crate) fn apply_data(
     if name.is_empty() {
         return Err("a data declaration must name the symbol".into());
     }
+    declare_global(prog, &addr, ct, &name, volatile).map(|_| ())
+}
+
+/// Declares the global `name` of type `ct` at `addr`, its name and type locked,
+/// in place of what a `data-name` stated there. Returns its scope and mapping.
+pub(crate) fn declare_global(
+    prog: &mut ConsoleProgram,
+    addr: &Address,
+    ct: Rc<Datatype>,
+    name: &str,
+    volatile: bool,
+) -> Result<(ScopeId, EntryRef), String> {
+    use kuna_decomp::varnode::varnode_flags;
+    crate::kuna_dataname::check_unstated(prog.arch(), addr, name)?;
     let size = ct.get_size();
-    let inherit = prog.arch().symboltab.get_property(&addr);
+    let inherit = prog.arch().symboltab.get_property(addr);
     let flags = varnode_flags::namelock
         | varnode_flags::typelock
         | inherit
@@ -1035,18 +1084,21 @@ pub(crate) fn apply_data(
     let arch = prog.arch_mut();
     let (scope, basename) = arch
         .symboltab
-        .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)
+        .find_create_scope_from_symbol_name(name, "::", None, num_spaces)
         .map_err(|e| e.explain().to_string())?;
     let invalid = Address::new_invalid();
-    let (sym, _) = arch
+    let (sym, entry) = arch
         .symboltab
-        .upsert_data_mapped(scope, &basename, ct, &addr, &invalid)
+        .upsert_data_mapped(scope, &basename, ct, addr, &invalid)
         .map_err(|e| e.explain().to_string())?;
     arch.symboltab.set_attribute(sym, flags);
+    // The declaration's name replaces one a `data-name` stated before it.
+    crate::kuna_dataname::replaced(arch, addr);
+    crate::kuna_dataname::forget_under(prog, addr, size.max(0) as u64, true);
     if volatile && size > 0 {
-        paint_property(prog, addr, size, varnode_flags::volatil)?;
+        paint_property(prog, addr.clone(), size, varnode_flags::volatil)?;
     }
-    Ok(())
+    Ok((scope, entry))
 }
 
 /// The function-scoped facts a decompile of `name` must be seeded with.
@@ -1151,6 +1203,32 @@ fn restated_sites<'a>(
     }
     replaced.sort_unstable();
     replaced
+}
+
+/// Says in the outcome of each applied `data-name` that a later applied
+/// directive names or declares the data at its address instead. This is what
+/// the directives alone show, for a run that keeps no program: not a `data` or
+/// an `import` that starts before the address, nor a function with no stated end
+/// that does.
+pub fn note_replaced_data_names(directives: &[Directive], outcomes: &mut [Outcome]) {
+    for (slot, directive) in directives.iter().enumerate() {
+        let Body::DataName { addr, name } = &directive.body else { continue };
+        let later = (slot + 1..directives.len()).rev().map(|later| (later, &directives[later].body));
+        let last = later.filter(|&(later, _)| outcomes[later].status == "applied").find_map(|(_, body)| match body {
+            Body::DataName { addr: at, name } if at == addr => Some(Some(name)),
+            Body::Import { addr: at, .. } if at == addr => Some(None),
+            Body::Function { start, end, .. } if start == addr || end.is_some_and(|end| (*start..end).contains(addr)) => Some(None),
+            // A declaration of the same name keeps it.
+            Body::Data { addr: at, space: None, decl } if at == addr => {
+                let mut words = decl.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+                Some(words.find(|word| word == name).map(|_| name))
+            }
+            _ => None,
+        });
+        if let Some(now) = last.filter(|now| *now != Some(name) && outcomes[slot].status == "applied") {
+            outcomes[slot].detail = Some(crate::kuna_dataname::replaced_by(*addr, now));
+        }
+    }
 }
 
 /// The outcome of a `callproto` a later one for the same call replaced.

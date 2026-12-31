@@ -782,8 +782,13 @@ impl Action for ActionExtraPopSetup {
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
         let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
         let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);
+        // (kuna) See [`crate::p4_calls::kuna_delphiregister`].
+        crate::p4_calls::kuna_delphiregister::settle_pops(data, &sb_addr);
         for i in 0..data.num_calls() {
             let mut extrapop = data.get_call_specs(i).get_extra_pop();
+            if extrapop == EXTRAPOP_UNKNOWN && data.get_arch().delphi_register {
+                extrapop = data.get_call_specs(i).get_effective_extra_pop();
+            }
             if extrapop == EXTRAPOP_UNKNOWN && exact {
                 // (kuna) A pop the callee's own returns prove; see
                 // [`crate::p4_calls::kuna_calleepurge`].
@@ -1194,6 +1199,8 @@ impl Action for ActionFuncLink {
             ActionFuncLink::func_link_output(i, data);
         }
         crate::p4_calls::kuna_calleereadarg::record_variadic_setups(data);
+        let stores = crate::p4_calls::kuna_stackargstores::read(data);
+        data.kuna_set_stack_arg_stores(stores);
         crate::p4_calls::kuna_passthrough::claim_untouched_registers(data);
         for i in 0..size {
             crate::kuna_armfloatargs::link_call_inputs(data, i);
@@ -1293,6 +1300,8 @@ impl Action for ActionParamDouble {
         // locked call in a function whose every pop is exact.
         self.base.count += crate::p4_calls::kuna_varargstale::split_tail_pieces(data);
         self.base.count += crate::p4_calls::kuna_varargstale::join_tail_halves(data);
+        // (kuna) A register pair the call passes as two arguments, or as one.
+        self.base.count += crate::p3_dataflow::kuna_multiregargs::pair_arguments(data, None);
         // C++ coreaction.cc:1641 — ActionParamDouble::apply. Over each call spec:
         //   - when fc->isInputActive(): walk active trials; for a checked,
         //     stack-relative, PIECE-written trial, splitTrial + reorder op inputs
@@ -1346,6 +1355,7 @@ impl ActionActiveParam {
         data: &mut Funcdata,
         aliascheck: &mut Option<crate::varmap::AliasChecker>,
         held: &mut crate::p4_calls::kuna_calleestackargs::Contenders,
+        removals: &[std::ops::Range<uintb>],
         idx: int4,
     ) -> bool {
         use crate::funcdata_callsite::check_input_trial_use;
@@ -1375,7 +1385,7 @@ impl ActionActiveParam {
 
         if !data.get_call_specs_mut(idx).get_active_input().is_fully_checked() {
             if let Some(ac) = aliascheck.as_mut() {
-                check_input_trial_use(idx, data, ac, held);
+                check_input_trial_use(idx, data, ac, held, removals);
             }
         }
         data.get_call_specs_mut(idx).get_active_input().finish_pass();
@@ -1437,6 +1447,7 @@ impl Action for ActionActiveParam {
             }
         }
         let mut held = crate::p4_calls::kuna_calleestackargs::Contenders::default();
+        let removals = crate::p4_calls::kuna_delphiregister::argument_removals(data);
         let manager_rc = data.get_arch().manage.clone();
         // (kuna) `calleearityfwd`: call sites that finalize with an empty argument
         // list, retried at the end of the pass against the siblings that finalize
@@ -1477,7 +1488,7 @@ impl Action for ActionActiveParam {
                 let mut ready = Vec::new();
                 let mut pause = false;
                 for idx in 0..data.num_calls() {
-                    if !self.check_call_trials(data, &mut aliascheck, &mut held, idx) {
+                    if !self.check_call_trials(data, &mut aliascheck, &mut held, &removals, idx) {
                         continue;
                     }
                     ready.push(idx);
@@ -1508,7 +1519,7 @@ impl Action for ActionActiveParam {
         let mut finalized = false;
         for position in 0..count {
             let idx = if bootstrap { ready.next().expect("checked call") } else { position as int4 };
-            if !bootstrap && !self.check_call_trials(data, &mut aliascheck, &mut held, idx) {
+            if !bootstrap && !self.check_call_trials(data, &mut aliascheck, &mut held, &removals, idx) {
                 continue;
             }
             {
@@ -1517,6 +1528,7 @@ impl Action for ActionActiveParam {
                 // can hold `&mut FuncCallSpecs` and `&mut Funcdata` at once, then
                 // put it back at the same index so the qlst stays index-stable for
                 // the remaining iterations.
+                crate::p3_dataflow::kuna_multiregargs::pair_arguments(data, Some(idx));
                 let call_op = data.get_call_specs(idx).get_op();
                 let before = aliascheck
                     .as_ref()
@@ -1540,8 +1552,8 @@ impl Action for ActionActiveParam {
                 // the next slot is on the stack -- the ABI reaches the stack
                 // only past a full register file.
                 fc.get_active_input().set_stack_arg_gap(true);
-                let (stored, takes, untaken) = crate::p4_calls::kuna_passthrough::forwarded_evidence(data, &fc);
-                fc.get_active_input().set_forwarded_evidence(stored, takes, untaken);
+                let evidence = crate::p4_calls::kuna_passthrough::forwarded_evidence(data, &fc);
+                fc.get_active_input().set_forwarded_evidence(evidence);
                 let reads = fc.callee_reg_model().is_some_and(|m| fc.proto().has_matching_model(m));
                 fc.get_active_input().set_callee_reads_registers(reads);
                 crate::kuna_armfloatargs::mark_single_floats(&mut fc, data);
@@ -1620,6 +1632,7 @@ impl Action for ActionActiveParam {
         // call once no call scores trials any more.
         if finalized {
             self.base.count += crate::p4_calls::kuna_stackcookie::shed_frame_cookies(data);
+            self.base.count += crate::p4_calls::kuna_wholeinputarg::widen_to_callee(data);
         }
         0
     }
@@ -1682,7 +1695,8 @@ impl Action for ActionActiveReturn {
             if !op_ok {
                 continue;
             }
-            let trialvn = check_output_trial_use(fc, data);
+            let mut trialvn = check_output_trial_use(fc, data);
+            crate::kuna_highbyteret::widen_trial(data, fc, &mut trialvn);
             let _ = fc.derive_output_map_self(&manager_rc);
             build_output_from_trials(fc, data, &trialvn);
             crate::p4_calls::kuna_passthrough::return_result_directly(data, fc.get_op());
@@ -1893,13 +1907,18 @@ impl Action for ActionReturnRecovery {
         }
         Some(Box::new(ActionReturnRecovery { base: self.base.clone() }))
     }
-    fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+    fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:1954 — ActionReturnRecovery::apply.  Gather the active
         // output trials at each RETURN, run ancestor-realism, and (once fully
         // checked) rewrite the RETURN ops to carry the recovered return value.
         let mut active = match data.take_active_output() {
             Some(a) => a,
-            None => return 0,
+            None => {
+                if crate::p4_calls::kuna_leftover::drop_unset_return(data) {
+                    self.base.count += 1;
+                }
+                return 0;
+            }
         };
         let maxancestor = data.get_arch().trim_recurse_max;
         let remembering = crate::p4_calls::kuna_condexeret::remembering(&active);
@@ -1988,6 +2007,7 @@ impl Action for ActionReturnRecovery {
         }
 
         crate::p4_calls::kuna_epiloguepop::note_pops(data, &mut active, &return_ops);
+        crate::p4_calls::kuna_restoredreturn::drop_unwritten(data, &mut active, &return_ops);
         crate::p4_calls::kuna_voidret::score_forced(data, &mut active, &return_ops, maxancestor);
         crate::p4_calls::kuna_condexeret::end_pass(&mut active, cond_failed);
         active.finish_pass();
@@ -1996,13 +2016,20 @@ impl Action for ActionReturnRecovery {
         }
 
         if active.is_fully_checked() {
+            crate::p4_calls::kuna_returnscratch::score(data, &mut active, &return_ops, maxancestor);
             crate::p4_calls::kuna_zerocallregs::drop_epilogue_zeros(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::kuna_retcallhalf::drop_stray_second(data, &mut active, &return_ops);
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
             crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
+            if let Err(error) = crate::p4_calls::kuna_pairleftover::narrow_returns(data, &mut active, &return_ops) {
+                data.restore_active_output(active);
+                ctx.error = Some(error);
+                return -1;
+            }
             crate::kuna_retsysreg::drop_set_aside(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_restoredreturn::drop_restored(data, &mut active, &return_ops);
             crate::p4_calls::kuna_x87emptyreturn::drop_empty(data, &mut active, &return_ops);
             crate::p4_calls::kuna_quotientreturn::drop_quotient(data, &mut active, &return_ops);
             crate::p4_calls::kuna_epiloguepop::yield_to_other_class(data, &mut active);

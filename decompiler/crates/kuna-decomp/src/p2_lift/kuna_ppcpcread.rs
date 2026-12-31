@@ -127,6 +127,8 @@ fn writes_gpr(word: u32, reg: u32) -> bool {
         31 if matches!(xo, 0 | 4 | 32 | 150 | 151 | 215 | 407 | 467 | 661..=663 | 725 | 727 | 918 | 983) => false,
         31 if matches!(xo, 339 | 371) => rt == reg,
         31 if matches!(xo, 183 | 247 | 439 | 695 | 759) => ra == reg,
+        // lfsux and lfdux write an FPR and update RA. Leave reserved forms to the fallback.
+        31 if matches!(xo, 567 | 631) && ra != 0 && word & 1 == 0 => ra == reg,
         31 if matches!(xo, 533 | 597) => true,
         _ => rt == reg || ra == reg,
     }

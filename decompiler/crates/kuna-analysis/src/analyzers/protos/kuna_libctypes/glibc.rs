@@ -503,7 +503,12 @@ pub(super) fn build_fields(
 /// place. Everything refused here keeps the sized opaque shells, which is the
 /// `opaque` value's behaviour exactly.
 pub(crate) fn target_is_glibc_x86_64(file: &object::File) -> bool {
-    is_x86_64(file) && dynstr(file).is_some_and(names_glibc)
+    is_x86_64(file) && links_glibc(file)
+}
+
+/// Whether the image's dynamic string table names glibc, on any architecture.
+pub(crate) fn links_glibc(file: &object::File) -> bool {
+    dynstr(file).is_some_and(names_glibc)
 }
 
 /// Is this image one the WIDTHS in [`super::NAMED_AGGREGATES`] are true of?

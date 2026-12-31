@@ -190,6 +190,8 @@ pub struct Ledger {
     /// ([`used_storage`]), or computes with once a function returning it hands
     /// it back.
     pub used: BTreeMap<(int4, uintb), Vec<(Address, int4)>>,
+    pub used_in_machine_code: BTreeSet<(int4, uintb)>,
+    pub forced_before_use: BTreeSet<(int4, uintb)>,
     /// Per function, the callees whose result it returns as it is ([`hands_on`]).
     pub handed: BTreeMap<(int4, uintb), BTreeSet<(int4, uintb)>>,
     /// Per function whose last decompile returned a zero-extended word trimmed
@@ -205,7 +207,8 @@ pub struct Ledger {
     pub wide_due: BTreeSet<(int4, uintb)>,
     /// The called functions [`due`] has to look at again: those whose claims,
     /// recovered return, return storage, forced storage or withdrawal changed
-    /// since it last looked, and those it last forced or withdrew.
+    /// since it last looked, those it last forced or withdrew, and those it
+    /// forced before any use that have one since.
     pub unsettled: BTreeSet<(int4, uintb)>,
 }
 
@@ -655,7 +658,12 @@ fn float_call_result(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
     if !data.obank().get(d).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)) {
         return false;
     }
-    let Some(fc) = data.get_call_specs_index(d).map(|i| data.get_call_specs(i)) else { return false };
+    data.get_call_specs_index(d).is_some_and(|i| returns_float(data, data.get_call_specs(i)))
+}
+
+/// Does the callee of `fc` return a float: a locked float output, or a float return it was last
+/// recovered with?
+pub(super) fn returns_float(data: &Funcdata, fc: &crate::p4_calls::fspec::FuncCallSpecs) -> bool {
     let proto = fc.proto();
     if proto.is_output_locked() {
         return proto.get_output_type().is_some_and(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT);
@@ -817,6 +825,9 @@ fn file_use(arch: &mut Architecture, callee: (int4, uintb), storage: (Address, i
         let uses = ledger.used.entry(k).or_default();
         if uses.contains(&storage) {
             continue;
+        }
+        if ledger.forced_before_use.contains(&k) {
+            ledger.unsettled.insert(k);
         }
         uses.push(storage.clone());
         if ledger.words.get(&k).is_some_and(|w| widens(&storage, w)) {
@@ -1014,7 +1025,8 @@ pub(crate) fn read_storage(out: &crate::varnode::Varnode) -> Option<(Address, in
 ///
 /// Only the callees in `unsettled` are looked at. A callee's verdict reads
 /// nothing but its own claims, recovered return, return storage, forced storage
-/// and withdrawal, and one that forces or withdraws it changes them so that it
+/// and withdrawal (and its uses, if it was forced before any), and one that
+/// forces or withdraws it changes them so that it
 /// comes out empty the next time, so every other callee would come out as it
 /// did when it was last looked at: with nothing to do.
 pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
@@ -1042,6 +1054,13 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
             }
             Some(_) if ledger.withdrawn.contains(callee) => {}
             Some(_) if !agree => withdraw.push(*callee),
+            Some(_)
+                if ledger.forced_before_use.contains(callee)
+                    && ledger.used.contains_key(callee)
+                    && ledger.returns.get(callee) == Some(&Returns::Void) =>
+            {
+                force.push((*callee, widest))
+            }
             Some((addr, _))
                 if low.is_some() && ledger.returns.get(callee) == Some(&Returns::Void) && *addr != widest.0 =>
             {
@@ -1055,6 +1074,11 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<(int4, uintb)> {
     ledger.displacing.extend(displace);
     let mut out = BTreeSet::new();
     for (callee, storage) in force {
+        if ledger.used.contains_key(&callee) {
+            ledger.forced_before_use.remove(&callee);
+        } else {
+            ledger.forced_before_use.insert(callee);
+        }
         ledger.forced.insert(callee, storage);
         out.insert(callee);
     }
@@ -1485,6 +1509,10 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_wide_return(own.and_then(|k| arch.kuna_voidret.wide.get(&k).cloned()));
     let withdrawn = own.is_some_and(|k| arch.kuna_voidret.withdrawn.contains(&k));
     data.kuna_set_float_return_withdrawn(withdrawn);
+    data.kuna_set_return_computed_with(own.is_some_and(|k| {
+        arch.kuna_voidret.used.contains_key(&k)
+            || arch.kuna_voidret.used_in_machine_code.contains(&k)
+    }));
     let Some((addr, size)) =
         own.filter(|_| !withdrawn).and_then(|k| handed_back(arch, k).or_else(|| arch.kuna_voidret.forced.get(&k).cloned()))
     else {
@@ -1546,16 +1574,17 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
         && !crate::kuna_armfloatreturn::forwarded_vfp_return(data, &addr, size)
     {
         claim_tail_callees(data, &addr, size);
-        return;
+        // A RETURN no call reaches hands back the forwarded argument itself, which `passthrough` leaves alone.
+        if !data.kuna_return_computed_with()
+            || live_returns(data).iter().all(|&r| crate::p4_calls::kuna_passthrough::producing_call(data, r).is_some())
+        {
+            return;
+        }
     }
     if touched_beyond(data, &addr, size) {
         return;
     }
-    let rets: Vec<crate::context::OpId> = data
-        .obank()
-        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
-        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
-        .collect();
+    let rets = live_returns(data);
     let nins: Vec<int4> = rets.iter().filter_map(|&r| data.obank().get(r).map(|o| o.num_input())).collect();
     if rets.is_empty() || nins.len() != rets.len() || nins.iter().any(|&n| n != nins[0]) {
         return;
@@ -1575,6 +1604,14 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
     data.kuna_note_forced_return_planted(addr, size);
 }
 
+/// The RETURNs that hand control back to the caller.
+fn live_returns(data: &Funcdata) -> Vec<crate::context::OpId> {
+    data.obank()
+        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
+        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
+        .collect()
+}
+
 /// File a read of `[addr, addr+size)` from each tail callee still recovered
 /// `void` whose call a live RETURN hands back, when `passthrough` claimed that
 /// register for the function's own arguments and no return trial is planted:
@@ -1583,12 +1620,7 @@ pub(crate) fn plant_piece(data: &mut Funcdata, addr: Address, size: int4) {
 /// `boot_run`'s result. Forced in turn, the callee returns what it computes,
 /// and `passthrough` hands that result on once the callee states it.
 fn claim_tail_callees(data: &mut Funcdata, addr: &Address, size: int4) {
-    let rets: Vec<crate::context::OpId> = data
-        .obank()
-        .iter_code(kuna_num::opcodes::OpCode::CPUI_RETURN)
-        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
-        .collect();
-    for r in rets {
+    for r in live_returns(data) {
         let Some(fc) = crate::p4_calls::kuna_passthrough::producing_call(data, r)
             .and_then(|c| data.get_call_specs_index(c))
             .map(|i| data.get_call_specs(i))
@@ -1703,7 +1735,7 @@ pub fn whole_or_none(data: &Funcdata, active: &mut crate::fspec::ParamActive) {
                 data.obank()
                     .get(r)
                     .and_then(|o| o.get_in(slot))
-                    .is_some_and(|vn| defined_width(data, vn, &mut BTreeSet::new()) > 0)
+                    .is_some_and(|vn| defined_width(data, vn, 0, &mut BTreeSet::new()) > 0)
             })
     };
     let left = trials.iter().any(|&i| !active.get_trial(i).is_used() && set(active.get_trial(i).get_slot()));
@@ -1763,7 +1795,7 @@ fn score_trial(
             .obank()
             .get(r)
             .and_then(|o| o.get_in(slot))
-            .map_or(0, |vn| defined_width(data, vn, &mut BTreeSet::new()));
+            .map_or(0, |vn| defined_width(data, vn, 0, &mut BTreeSet::new()));
         width = width.min(set);
     }
     if width <= 0 {
@@ -1781,7 +1813,14 @@ fn score_trial(
     {
         return false;
     }
+    let left = live.iter().filter(|&&r| leaves_argument(data, r, slot)).count();
+    if left == live.len() || (left > 0 && !data.kuna_return_computed_with()) {
+        return false;
+    }
     let every = live.iter().all(|&r| {
+        if leaves_argument(data, r, slot) {
+            return true;
+        }
         let Some(vn) = data.obank().get(r).and_then(|o| o.get_in(slot)) else { return false };
         let (killed, cond) = (active.get_trial(i).is_killed_by_call(), active.get_trial(i).has_cond_exe_effect());
         let mut ancestor = crate::funcdata_varnode::AncestorRealistic::new();
@@ -1799,6 +1838,52 @@ fn score_trial(
     }
     active.get_trial_mut(i).mark_active();
     true
+}
+
+/// Does the RETURN `r` hand back an argument just as it arrived? Where the first
+/// argument and the result share a register (AArch64 `x0`, ARM `r0`), `if (!p)
+/// return 0; return key(p);` compiles to `cbz x0,1f; b key; 1: ret`, and the
+/// path that sets nothing returns `p`. [`AncestorRealistic`] takes a register no
+/// op moves a value into for no parameter; a caller's read settles that here,
+/// but only beside a RETURN that sets the register: with none, a caller compiled
+/// with gcc's `-fipa-ra` may be reading its own value past the call. The caller has
+/// to compute with the value ([`used_storage`]) as well: `if (p) free(p);` compiles to the
+/// same code, and what `free` leaves in the register is often still there where a
+/// caller returns or passes it on. Decompiled alone, a read in the callers' machine
+/// code counts as computing with it.
+/// [`defined_width`] has already refused an entry value that is no argument.
+///
+/// [`AncestorRealistic`]: crate::funcdata_varnode::AncestorRealistic
+fn leaves_argument(data: &Funcdata, r: crate::context::OpId, slot: int4) -> bool {
+    data.obank()
+        .get(r)
+        .and_then(|o| o.get_in(slot))
+        .is_some_and(|vn| left_in_place(data, vn, &mut BTreeSet::new()))
+}
+
+fn left_in_place(
+    data: &Funcdata,
+    vn: crate::context::VarnodeId,
+    seen: &mut BTreeSet<crate::context::VarnodeId>,
+) -> bool {
+    use kuna_num::opcodes::OpCode;
+    if !seen.insert(vn) {
+        return true;
+    }
+    let Some(node) = data.vbank().get(vn) else {
+        return false;
+    };
+    let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else {
+        return node.is_input();
+    };
+    matches!(def.code(), OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL)
+        && (0..def.num_input())
+            .filter_map(|k| def.get_in(k))
+            .all(|from| {
+                data.vbank().get(from).is_some_and(|v| {
+                    v.get_addr() == node.get_addr() && v.get_size() == node.get_size()
+                }) && left_in_place(data, from, seen)
+            })
 }
 
 /// Does a live RETURN read the trial as pieces that each merge on their own?
@@ -2018,23 +2103,32 @@ fn read_width(data: &Funcdata, addr: &Address, size: int4) -> Option<int4> {
     callers_storage(data, addr, size).map(|(_, fs)| fs.min(size))
 }
 
-/// How many of `vn`'s least significant bytes hold a value on every path into
-/// it.  None of a register a call kills (an INDIRECT creation on an
+/// How many consecutive bytes starting at `offset` from the low end of `vn`
+/// hold a value on every incoming path. A SUBPIECE can start in the high
+/// piece even if the low piece is unset. None of a register a call kills
+/// (an INDIRECT creation on an
 /// indirect-zero) and none of the function's entry value of a register no
 /// parameter arrives in; a `PIECE` holds its low piece, and its high one too
 /// when the low piece is whole.  A value met again around a loop is taken as
 /// set, the answer the first path decides.
-fn defined_width(data: &Funcdata, vn: crate::context::VarnodeId, seen: &mut BTreeSet<crate::context::VarnodeId>) -> int4 {
+fn defined_width(
+    data: &Funcdata,
+    vn: crate::context::VarnodeId,
+    offset: int4,
+    seen: &mut BTreeSet<(crate::context::VarnodeId, int4)>,
+) -> int4 {
     use kuna_num::opcodes::OpCode;
     let Some(node) = data.vbank().get(vn) else { return 0 };
-    let size = node.get_size();
-    if node.is_constant() || !seen.insert(vn) || seen.len() > 256 {
+    let size = node.get_size() - offset;
+    if node.is_constant() || !seen.insert((vn, offset)) || seen.len() > 256 {
         return size;
     }
     let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else {
         return if node.is_input() && !parameter_register(data, node) { 0 } else { size };
     };
-    let from = |k: int4, seen: &mut BTreeSet<_>| def.get_in(k).map_or(0, |v| defined_width(data, v, seen));
+    let from = |k: int4, start: int4, seen: &mut BTreeSet<_>| {
+        def.get_in(k).map_or(0, |v| defined_width(data, v, start, seen))
+    };
     let piece_size = |k: int4| def.get_in(k).and_then(|v| data.vbank().get(v)).map_or(0, |v| v.get_size());
     let set = match def.code() {
         OpCode::CPUI_INDIRECT if def.is_indirect_creation() => {
@@ -2043,23 +2137,34 @@ fn defined_width(data: &Funcdata, vn: crate::context::VarnodeId, seen: &mut BTre
             {
                 0
             } else {
-                returned_by_the_call(data, def, node)
+                returned_by_the_call(data, def, node) - offset
             }
         }
-        OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => from(0, seen),
-        OpCode::CPUI_MULTIEQUAL => (0..def.num_input()).map(|k| from(k, seen)).min().unwrap_or(0),
+        OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => from(0, offset, seen),
+        OpCode::CPUI_MULTIEQUAL => (0..def.num_input()).map(|k| from(k, offset, seen)).min().unwrap_or(0),
         OpCode::CPUI_PIECE => {
-            let low = from(1, seen);
-            if low < piece_size(1) { low } else { low + from(0, seen) }
+            let split = piece_size(1);
+            if offset >= split {
+                from(0, offset - split, seen)
+            } else {
+                let low = from(1, offset, seen);
+                if low < split - offset { low } else { low + from(0, 0, seen) }
+            }
         }
         OpCode::CPUI_SUBPIECE => {
             let skip = def.get_in(1).and_then(|v| data.vbank().get(v)).map_or(0, |v| v.get_offset() as int4);
-            from(0, seen) - skip
+            from(0, offset + skip, seen)
         }
         OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => {
             let whole = piece_size(0);
-            let set = from(0, seen);
-            if set >= whole { size } else { set }
+            // Within the operand the slice is unchanged. Above it a zero
+            // extension is known, and a sign extension needs the sign byte.
+            if offset >= whole && def.code() == OpCode::CPUI_INT_ZEXT {
+                return size;
+            }
+            let start = offset.min(whole - 1);
+            let set = from(0, start, seen);
+            if set == whole - start { size } else { set }
         }
         _ => size,
     };
@@ -2117,6 +2222,8 @@ fn returned_by_the_call(data: &Funcdata, ind: &crate::op::PcodeOp, node: &crate:
         let Some(k) = entry.get_space().map(|s| (s.get_index(), entry.get_offset())) else { return size };
         match data.kuna_callret_stated(k) {
             Some(stated) => (stated.addr.clone(), stated.size),
+            // A function that calls itself returns there what its other paths return.
+            None if key(data.get_address()) == Some(k) => return size,
             None if data.kuna_callee_returns(k) == Some(Returns::Void) => return 0,
             None => return size,
         }
@@ -2166,7 +2273,7 @@ fn void_results(data: &Funcdata, vn: crate::context::VarnodeId) -> Vec<((int4, u
 }
 
 /// The call an INDIRECT creation guards.
-fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Option<&'a crate::p4_calls::fspec::FuncCallSpecs> {
+pub(super) fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Option<&'a crate::p4_calls::fspec::FuncCallSpecs> {
     let call = ind
         .get_in(1)
         .and_then(|i| data.vbank().get(i))
@@ -2178,7 +2285,7 @@ fn call_of<'a>(data: &'a Funcdata, ind: &crate::op::PcodeOp) -> Option<&'a crate
 /// Could a parameter arrive in `node`'s storage?  Its entry value is then an
 /// argument (`mov rax, rdi` returns one); otherwise it is whatever the caller
 /// left there.
-fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
+pub(super) fn parameter_register(data: &Funcdata, node: &crate::varnode::Varnode) -> bool {
     let proto = data.get_func_proto();
     proto.has_model()
         && proto

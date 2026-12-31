@@ -68,6 +68,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, uint4, uint8, uintb, Wrap};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::section_flags;
 
 use crate::block::{block_get_start, BlockKind};
 use crate::funcdata::Funcdata;
@@ -1948,6 +1949,7 @@ impl JumpBasic {
         let stale = || KunaError::lowlevel("findDeterminingVarnodes: stale switch op");
         let mut path: Vec<PcodeOpNode> = Vec::new();
         let mut firstpoint = false; // Have not seen likely switch variable yet
+        let mut walked_paths = 0;
 
         path.push(PcodeOpNode::new(op, slot));
 
@@ -1964,6 +1966,10 @@ impl JumpBasic {
                 .get_in(node.slot)
                 .ok_or_else(stale)?;
             if JumpBasic::isprune(fd, curvn) {
+                walked_paths += 1;
+                if walked_paths > MAX_DETERMINING_PATHS {
+                    return Err(KunaError::lowlevel("findDeterminingVarnodes: too many paths to the switch op"));
+                }
                 // Here is a node of the tree
                 if JumpBasic::ispoint(fd, curvn) {
                     // Is it a possible switch variable
@@ -2168,6 +2174,8 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Opt
     emul.set_readonly_image_required(true);
     Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
 }
+
+const MAX_DETERMINING_PATHS: usize = 1 << 20;
 
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
@@ -4335,7 +4343,7 @@ impl JumpBasicModel {
         let spc = Rc::clone(fd.get_arch().manage().get_default_data_space()?);
         let is_rodata = |c: uintb| -> bool {
             let addr = Address::new(Rc::clone(&spc), c);
-            fd.get_arch().get_load_image_value(&addr, 4).is_ok()
+            fd.get_arch().get_load_image_value(&addr, 1).is_ok()
         };
         // BFS the COPY/CAST/MULTIEQUAL/ADD-const tree, collecting read-only
         // constant candidates; a non-invariant branch is simply not explored
@@ -4403,7 +4411,7 @@ impl JumpBasicModel {
         let c = *candidates.iter().next().unwrap();
         // Re-confirm (cheap; the candidate already passed is_rodata).
         let addr = Address::new(spc, c);
-        if fd.get_arch().get_load_image_value(&addr, 4).is_ok() {
+        if fd.get_arch().get_load_image_value(&addr, 1).is_ok() {
             Some(c)
         } else {
             None
@@ -4736,11 +4744,11 @@ impl JumpBasicModel {
             return;
         }
         let guards = self.unbounded_guards(fd);
-        if guards.is_empty()
-            || !self
-                .row_dispatch(fd, indop, &guards)
-                .is_some_and(|rows| Self::rows_strand(fd, &rows))
-        {
+        if guards.is_empty() {
+            return;
+        }
+        let Some(original) = self.row_dispatch(fd, indop, &guards) else { return };
+        if !Self::rows_strand(fd, &original) {
             return;
         }
         let index = self.varnode_index;
@@ -4772,6 +4780,49 @@ impl JumpBasicModel {
         }
         self.varnode_index = index;
         self.jrange = Some(jrange);
+        if original.iter().any(|(dest, _)| dest.is_none()) {
+            self.exclude_guarded_rows(fd, &guards, &original);
+        }
+    }
+
+    /// A map can send a value outside the image but guard the table load.
+    /// When the map itself is unsafe as a selector, keep the original indices,
+    /// including the ones after the hole. Only omit a row when the guard can
+    /// be proved false without consulting writable memory or the missing row.
+    fn exclude_guarded_rows(
+        &mut self,
+        fd: &Funcdata,
+        guards: &[usize],
+        rows: &[(Option<Address>, bool)],
+    ) {
+        let mut jr = self.jrange().clone_box();
+        let Some(vn) = jr.get_start_varnode() else { return };
+        let mut more = jr.initialize_for_reading();
+        let mut kept = Vec::with_capacity(rows.len());
+        for &(_, dispatched) in rows {
+            if !more {
+                return;
+            }
+            let index = jr.get_value();
+            if dispatched {
+                kept.push(index);
+            } else {
+                let mut proof = EmulateFunction::new(fd);
+                proof.set_readonly_image_required(true);
+                for &(seed, value) in &self.loop_carried_seeds {
+                    proof.seed_varnode_value(seed, value);
+                }
+                proof.seed_varnode_value(vn, index);
+                if self.passes_guards(fd, &mut proof, guards) {
+                    return;
+                }
+            }
+            let Ok(next) = jr.next() else { return };
+            more = next;
+        }
+        if !more && !kept.is_empty() {
+            self.set_exact_domain(kept);
+        }
     }
 
     /// (kuna) Move the normalized variable away from the BRANCHIND, to the
@@ -5250,6 +5301,10 @@ impl JumpModel for JumpBasicModel {
         // hook in `ActionDeterminedBranch::apply` — now wired (coreaction_early.rs),
         // so the `if (1)` collapses on the re-run exactly as upstream.
         let mut change = false;
+        // The base of the table, which stays behind in a register.
+        let bases: Vec<uintb> = (0..self.path_meld.num_ops()).filter_map(|i| self.path_meld.get_op(i)).filter_map(|op| fd.obank().get(op)).flat_map(|op| {
+            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).collect::<Vec<_>>()
+        }).filter(|&base| base > 0xffff).collect();
         let nguards = self.selectguards.len();
         for i in 0..nguards {
             let cbranch = match self.selectguards[i].get_branch() {
@@ -5268,7 +5323,7 @@ impl JumpModel for JumpBasicModel {
                 jump.set_last_as_default();
                 self.selectguards[i].clear();
                 change = true;
-            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump)? {
+            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump, &bases)? {
                 change = true;
             }
         }
@@ -5287,12 +5342,14 @@ impl JumpModel for JumpBasicModel {
         if addresstable.is_empty() {
             return Ok(true);
         }
-        let mut i = Self::reasonable_rows(fd, addresstable);
+        let unguarded = self.unguarded(fd);
+        let rows = if unguarded { Self::code_rows(fd, addresstable) } else { addresstable.as_slice() };
+        let mut i = Self::reasonable_rows(fd, rows);
         if i == 0 {
             return Ok(false);
         }
         self.run_on = false;
-        if self.unguarded(fd) {
+        if unguarded {
             if let Some(kept) = self.own_values(fd, addresstable) {
                 self.keep_values(kept);
                 return Ok(true);
@@ -5365,7 +5422,7 @@ impl JumpModel for JumpBasicModel {
 impl JumpBasicModel {
     /// The number of leading rows of a non-empty `addresstable` the sanity
     /// check keeps: none when the first is zero, else up to the first row that
-    /// is zero, or far from the first with no load-image data behind it.
+    /// is zero, or far from the first with no memory behind it.
     fn reasonable_rows(fd: &Funcdata, addresstable: &[Address]) -> usize {
         let addr0 = addresstable[0].get_offset();
         if addr0 == 0 {
@@ -5378,12 +5435,29 @@ impl JumpBasicModel {
                 break;
             }
             let diff = if addr0 < oi { oi.wsub(addr0) } else { addr0.wsub(oi) };
-            if diff > 0xffff && fd.get_arch().get_load_image_value(&addresstable[i], 4).is_err() {
+            if diff > 0xffff && !fd.get_arch().is_mapped_target(&addresstable[i]) {
                 break;
             }
             i += 1;
         }
         i
+    }
+
+    /// (kuna) The leading rows that may be code. A row is none where the segment
+    /// that holds it is not executable. So a table of labels ends at the dynamic
+    /// section behind it, whose tags and sizes are small numbers. Where the first
+    /// row is no code either, the segments say nothing about this table, and every
+    /// row stays. Only for a table that no guard bounds: a row that the code's own
+    /// check lets through is an entry, and code can lie in a segment that is made
+    /// executable at run time.
+    fn code_rows<'a>(fd: &Funcdata, rows: &'a [Address]) -> &'a [Address] {
+        let loader = fd.get_arch().loader.as_ref().and_then(|loader| loader.try_borrow().ok());
+        let Some(loader) = loader else { return rows };
+        let is_no_code = |row: &Address| {
+            loader.backing_segment_flags(row.get_offset()).is_some_and(|flags| flags & section_flags::CODE == 0)
+        };
+        let end = rows.iter().position(is_no_code).filter(|&end| end > 0);
+        &rows[..end.unwrap_or(rows.len())]
     }
 
     /// (kuna `switchrunon`) Whether no guard bounds the table: the model
@@ -5424,14 +5498,13 @@ impl JumpBasicModel {
         }
         let wrap = values.iter().position(|&value| value < values[0])?;
         let ordered: Vec<Address> = rows[wrap..].iter().chain(&rows[..wrap]).cloned().collect();
-        let reasonable = Self::reasonable_rows(fd, &ordered);
+        let reasonable = Self::reasonable_rows(fd, Self::code_rows(fd, &ordered));
         let own = Self::own_rows(fd, &ordered[..reasonable])?;
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }
 
-    /// (kuna `switchrunonguard`) Replace the range with the `kept` values and
-    /// ask for the table to be built again from them.
-    fn keep_values(&mut self, kept: Vec<uintb>) {
+    /// Retain the selector and its path, but enumerate only these indices.
+    fn set_exact_domain(&mut self, kept: Vec<uintb>) {
         let (vn, op) = (self.jrange().get_start_varnode(), self.jrange().get_start_op());
         let mut exact = JumpValuesRange::new();
         exact.set_values(kept);
@@ -5442,6 +5515,11 @@ impl JumpBasicModel {
             exact.set_start_op(op);
         }
         self.jrange = Some(Box::new(exact));
+    }
+
+    /// (kuna `switchrunonguard`) The cut comes after address recovery.
+    fn keep_values(&mut self, kept: Vec<uintb>) {
+        self.set_exact_domain(kept);
         self.rebuild = true;
     }
 
@@ -5515,6 +5593,34 @@ impl JumpBasicModel {
         fd.get_arch().in_section_of(entry, &rows[cut]).then_some(cut)
     }
 
+    /// (kuna) Does a merge in `target` take one value from `guard` and another from `switchbl`? The folded
+    /// guard has no edge of its own, and the value it brings would be lost.
+    fn merges_apart(fd: &Funcdata, target: BlockId, guard: BlockId, switchbl: BlockId, bases: &[uintb]) -> bool {
+        let source = |mut vn: VarnodeId| {
+            while let Some(copy) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|def| fd.obank().get(def)).filter(|def| def.code() == OpCode::CPUI_COPY) {
+                let Some(from) = copy.get_in(0) else { break };
+                vn = from;
+            }
+            vn
+        };
+        let same = |a: VarnodeId, b: VarnodeId| {
+            let (a, b) = (source(a), source(b));
+            if fd.vbank().get(b).is_some_and(|b| b.is_constant() && bases.contains(&b.get_offset())) {
+                return true;
+            }
+            a == b || matches!((fd.vbank().get(a), fd.vbank().get(b)), (Some(x), Some(y)) if x.is_constant() && y.is_constant() && x.get_offset() == y.get_offset())
+        };
+        let block = fd.bblocks_ref().block(target);
+        let edges = |from: BlockId| (0..block.size_in()).filter(|&i| block.get_in(i) == from).collect::<Vec<_>>();
+        let (guards, switches) = (edges(guard), edges(switchbl));
+        fd.bb_ops(target).into_iter().filter_map(|op| fd.obank().get(op)).filter(|op| op.code() == OpCode::CPUI_MULTIEQUAL).any(|merge| {
+            let read = merge.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|out| out.get_consume() != 0 && !out.has_no_descend());
+            read && guards.iter().any(|&g| switches.iter().any(|&s| {
+                matches!((merge.get_in(g as int4), merge.get_in(s as int4)), (Some(a), Some(b)) if !same(a, b))
+            }))
+        })
+    }
+
     /// Fold a single guard CBRANCH into the switch's default destination (C++
     /// `JumpBasic::foldInOneGuard`, `jumptable.cc`).
     ///
@@ -5531,6 +5637,7 @@ impl JumpBasicModel {
         fd: &mut Funcdata,
         guard: &mut GuardRecord,
         jump: &mut JumpTable,
+        bases: &[uintb],
     ) -> KunaResult<bool> {
         let cbranch = match guard.get_branch() {
             Some(c) => c,
@@ -5580,6 +5687,9 @@ impl JumpBasicModel {
             jump.set_last_as_default();
             fd.push_branch(cbranchblock, 1 - indpath, switchbl)?;
         } else {
+            if Self::merges_apart(fd, guardtarget, cbranchblock, switchbl, bases) {
+                return Ok(false);
+            }
             // The guard's out-of-range target is already a switch destination:
             // make the CBRANCH unconditional toward the switch (set the predicate
             // constant) and record that block as the default.
@@ -6834,8 +6944,10 @@ impl JumpTable {
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let reached = self.loadpoints.clone();
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, Some(&loadcounts))?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &reached, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(reached, &loadcounts, self.addresstable.len(), &cut);
             LoadTable::collapse_table(&mut self.loadpoints);
@@ -6855,10 +6967,83 @@ impl JumpTable {
             r?;
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, None)?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &loads, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(loads, &loadcounts, self.addresstable.len(), &cut);
+        }
+        Ok(())
+    }
+
+    /// (kuna) Fail when the sanity check cut a row the code may dispatch and
+    /// the cut is not the table's end, so the kept rows are only the entries
+    /// kuna could read. `rows`, `loads` and `loadcounts` are the emulated table,
+    /// `cut` is [`Self::cut_rows_dispatched`]'s answer for its cut rows.
+    ///
+    /// Cutting is right for a mask wider than a read-only table: the word past
+    /// the end is no entry. It is not when
+    ///   - a load-time fixup writes that word (`{ keep, free }`, `free` imported);
+    ///   - the table is in memory the program can write, where a store can fill
+    ///     the word, in an image that says which memory that is: one that holds
+    ///     the jump itself in read-only memory (`.data.rel.ro` is constant also
+    ///     where the image does not protect it, as in an object file);
+    ///   - the first row and a later cut one are functions' entries, so a null
+    ///     between them is a hole in a table of functions.
+    ///
+    /// A table of the function's own labels, as a computed `goto` reads, is a
+    /// complete switch wherever it is, unless a cut row is a label too.
+    fn refuse_part_of_a_table(
+        &self,
+        fd: &Funcdata,
+        rows: &[Address],
+        loads: &[LoadTable],
+        loadcounts: &[int4],
+        cut: &[bool],
+    ) -> KunaResult<()> {
+        let Some(first_cut) = cut.iter().position(|&dispatched| dispatched) else { return Ok(()) };
+        let kept = self.addresstable.len();
+        let arch = fd.get_arch();
+        let entry = |row: usize| loads.get(usize::try_from(*loadcounts.get(row)?).ok()?.checked_sub(1)?);
+        let read_only = |at: &Address| {
+            arch.query_global_range_properties(at) & crate::varnode::varnode_flags::readonly != 0
+        };
+        let owner = arch.function_owner(fd.get_address());
+        let label = |row: &Address| {
+            let home = fd.get_address();
+            // A Thumb function's own symbol may be a byte past its entry (the mode bit).
+            owner.as_ref().is_some_and(|owner| owner(row.get_offset()) == owner(home.get_offset() | 1))
+                && row != home
+                && arch.in_section_of(home, row)
+        };
+        let cut_rows = || rows[kept..].iter().zip(cut).filter(|&(_, &dispatched)| dispatched).map(|(row, _)| row);
+        if rows[..kept].iter().any(label) && !cut_rows().any(label) {
+            return Ok(());
+        }
+        let filled = entry(kept + first_cut).is_some_and(|word| {
+            arch.loader.as_ref().and_then(|loader| loader.try_borrow().ok()).is_some_and(|loader| {
+                loader.is_unresolved_fixup(&word.addr, word.size.max(0) as u32)
+            })
+        });
+        let relocated_const = |at: &Address| {
+            let names = arch.loader.as_ref().and_then(|loader| Some(loader.try_borrow().ok()?.kuna_section_names()));
+            names.is_some_and(|names| {
+                names.iter().any(|(vma, size, name)| {
+                    at.get_offset().wrapping_sub(*vma) < *size && name.starts_with(".data.rel.ro")
+                })
+            })
+        };
+        let writable = read_only(&self.opaddress)
+            && entry(0).is_some_and(|word| !read_only(&word.addr) && !relocated_const(&word.addr));
+        let hole = || {
+            owner.as_ref().is_some_and(|owner| {
+                let function = |row: &Address| owner(row.get_offset()) == Some(row.get_offset());
+                function(&rows[0]) && cut_rows().any(function)
+            })
+        };
+        if filled || writable || hole() {
+            return Err(KunaError::lowlevel("Only a part of the jumptable could be read"));
         }
         Ok(())
     }
@@ -7076,6 +7261,10 @@ impl JumpTable {
             return false;
         }
         let Some(indirect) = self.indirect else { return false };
+        // The hint survives the restart under the address alone.
+        if fd.shares_transfer_address(indirect) {
+            return false;
+        }
         let dispatched = model
             .as_any()
             .downcast_ref::<JumpBasicModel>()
@@ -7092,7 +7281,7 @@ impl JumpTable {
             let offset = target.get_offset();
             offset != 0
                 && offset.abs_diff(jump) <= 0xffff
-                && fd.get_arch().get_load_image_value(target, 4).is_ok()
+                && fd.get_arch().is_mapped_target(target)
         }) {
             return false;
         }
@@ -7283,7 +7472,13 @@ impl JumpTable {
         if self.recover_count > 1 {
             return Ok(false);
         }
-        let Some(addr) = self.indirect.and_then(|op| fd.obank().get(op)).map(|op| op.get_addr().clone()) else {
+        // A jump beside this one may have made the request before it was resolved.
+        let Some(addr) = self
+            .indirect
+            .filter(|&op| !fd.shares_transfer_address(op))
+            .and_then(|op| fd.obank().get(op))
+            .map(|op| op.get_addr().clone())
+        else {
             return Ok(false);
         };
         if fd.get_override().query_multistage_jumptable(&addr) {

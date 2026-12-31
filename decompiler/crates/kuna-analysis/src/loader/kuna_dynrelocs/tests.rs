@@ -244,6 +244,7 @@ fn x86_64_relative_and_globdat_apply_import_is_skipped() {
         "the undefined JUMP_SLOT import must not be written"
     );
     assert_eq!(r.const_ranges, vec![(GOT_VMA, GOT_VMA + 7), (GOT_VMA + 8, GOT_VMA + 15)]);
+    assert_eq!(r.unresolved, [GOT_VMA + 16].into(), "the import's address is not known here");
 }
 
 /// AArch64 uses a different `r_type` numbering for the same triple.

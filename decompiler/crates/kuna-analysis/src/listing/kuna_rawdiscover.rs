@@ -199,6 +199,8 @@ pub(super) fn measure_declared_roots(
         refs: Vec::new(),
         funcs: listing.funcs,
         stack_callback_refs: BTreeMap::new(),
+        pushed_code: BTreeMap::new(),
+        past_pushes: BTreeSet::new(),
         mode_runs: Vec::new(),
     };
     let evidence = Listing::build_raw_resuming(
@@ -314,6 +316,10 @@ struct CallTargets<'a> {
 }
 
 impl PcodeEmit for CallTargets<'_> {
+    fn only_direct_calls(&self) -> bool {
+        true
+    }
+
     fn dump(&mut self, _addr: &Address, op: OpCode, _out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
         if op != OpCode::CPUI_CALL {
             return;

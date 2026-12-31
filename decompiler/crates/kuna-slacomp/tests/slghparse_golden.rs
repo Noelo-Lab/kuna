@@ -383,6 +383,7 @@ impl ParserActions for MockDriver {
     fn context_mod(&mut self, _vec: &mut Vec<u32>, _sym: SymId, _pe: u32) -> bool {
         true
     }
+    fn context_fetch(&mut self, _vec: &mut Vec<u32>, _pe: u32, _fields: &[SymId]) {}
     fn context_set(&mut self, _vec: &mut Vec<u32>, _sym: SymId, _cvar: SymId) {}
     fn define_operand(&mut self, _sym: SymId, _patexp: u32) {}
 

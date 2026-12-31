@@ -71,7 +71,10 @@ become gotos — so it is transcribed in exactly the upstream order:
 7. `rule_block_inf_loop` — a single-out block falling into itself.
 8. `rule_block_switch` — a switch-out head whose cases share a determinable
    exit block (a loop-back, multi-in, or multi-out successor, else the common
-   successor of all single-out cases), with no goto touching the exit;
+   successor of all single-out cases), with no goto touching the exit. The top
+   of a loop that holds more than the switch is the exit and never a case, also
+   when gotos took its other entries: inside the switch it would hide the
+   loop's only back edge, and the trace for likely gotos would never end;
    `blockaction.rs (CollapseStructure::check_switch_skips)` first converts a
    non-default case edge that jumps straight to the exit into a goto when a
    default exists elsewhere (the `case N: goto done;` skip shape).
@@ -170,6 +173,12 @@ folded away. Each deferred scan marks the proper ancestors of live loops,
 stopping at the first ancestor already marked. Conditions now in the same
 component share the protection if any one of their loops has a live inner
 loop. The marks expire after the scan because folding changes the components.
+An inner loop whose jumps back have all become gotos never folds into one
+block and stays live, so once `select_goto` has no edge left to cut, the
+protection ends for the whole graph (`blockaction.rs
+(release_loop_conditions)`) and the scan folds the conditions in component
+order. Stopping there would leave a condition with both its exits, and its
+test would print without a jump.
 The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
@@ -822,10 +831,17 @@ whole-DAG trace produced nothing, `blockaction.rs
 (CollapseStructure::clip_extra_roots)` tries the last unblocking move —
 marking as gotos the cross-over edges out of a region reachable only from an
 *extra* root component (a second entry point); if even that finds nothing
-the engine errors ("Could not finish collapsing block structure"), which
-`ActionBlockStructure` degrades to "no change made" rather than aborting the
-decompilation — the printer then falls back to flat block output for the
-function.
+the engine errors ("Could not finish collapsing block structure"). In the
+unfinished tree a two-way branch nothing has folded would print its test
+without a jump, so the last `ActionBlockStructure`, whose tree is printed,
+structures the function again with every edge but a switch's own as a goto
+(`kuna_foldentry.rs (mark_every_jump)`). If that fails too, "no change made" is
+reported and what it left is printed, under a header warning from
+`ActionFinalStructure`. The structurings before it keep the
+unfinished tree, marked `BlockGraph::unfinished`: only the passes in between
+read it, and `ActionReturnSplit` gives each of its jumps to a shared return a
+`return` of its own. When no pass changed the function since, the last
+structuring drops that tree and starts again.
 
 **When this path still runs.** Since DIV-12 the region structurer (§8.2) is
 the default S8 engine, and on the entire reducible corpus the two produce
@@ -1065,7 +1081,10 @@ then iterates until one component remains, each round trying in order:
 4. `match_pending_inf_loop` — completes a switch-bodied loop fold queued by
    the cyclic pass below. A retry borrows the saved address set and can stop
    at a live switch. Pending heads remain in address order and members are
-   still collected in component order, with the head first.
+   still collected in component order, with the head first. They are printed one
+   after the other, so the fold waits until each live edge leads to the next
+   member, or from the last one to the head: a test not folded yet would print
+   without its jump.
 5. `region_structurer.rs (RegionStructurer::match_cyclic_schemas)` — loops,
    innermost first: `try_fold_loop` folds a loop whose body has already
    collapsed to a single block with at most one structural exit into a
@@ -1825,7 +1844,7 @@ only (`tests/stages/kuna-testjoin-entry.xml`).
 (ActionIteRegion)`. *Pattern:* the assignment diamond a source ternary
 compiles to — a 3-component `BlockIf` with no goto, whose condition leaf's
 only printed op is the `CBRANCH` and whose two arms are each a single `COPY`
-to the same storage. *Transform:* **print-only** — set the `kuna_iteregion`
+to the same variable. *Transform:* **print-only** — set the `kuna_iteregion`
 addl-flag on the matched CBRANCH; the S9 printer
 (`decompiler/crates/kuna-decomp/src/p9_emit/printc.rs`, via
 `kuna_iteregion.rs (match_ite_assignment)`) re-derives the match and emits
@@ -1833,10 +1852,11 @@ addl-flag on the matched CBRANCH; the S9 printer
 genuinely new piece (upstream printc has no ternary operator). No p-code is
 touched; the arm COPYs stay live so later uses render unchanged. *Failure:*
 declines any deviation — multi-statement arms, different destinations, a
-side effect riding the condition. The two arms must assign one variable: the
-same storage, or two storages of one high variable, which the printer names as
-one variable (an optimizing compiler often builds the value in `eax` in one arm
-and `ebx` in the other, joined by a register copy). **`iteexpr` (option,
+side effect riding the condition. The two arms must assign one high variable
+(`kuna_iteregion.rs (same_high)`), whatever its storage: an optimizing compiler
+often builds the value in `eax` in one arm and `ebx` in the other, joined by a
+register copy, and `if (c) a = x; else b = y;` can build both values in `eax`
+(`tests/stages/kuna-iteregion-twovariables.xml`). **`iteexpr` (option,
 default on)** broadens
 `single_assign_arm` from a plain `COPY` arm to any single **computed** pure-value
 op (`v = *p`, `v = b + 5` — a `LOAD`/`INT_*`/`PTR*`/`CAST`/`SUBPIECE`, whose
@@ -1865,7 +1885,7 @@ guess with what the binary records (see *iteregion auto* below).
 (ActionIteBoolean)`. *Pattern:* the boolean **materialization** diamond a source
 `x = a && b;` compiles to at `-O0` — a 3-component `BlockIf` with no goto whose
 two arms are each a single `COPY` of the constants `1` and `0` (in either order)
-to the same integral storage, and whose condition component is either a clean
+to one integral variable, and whose condition component is either a clean
 `CBRANCH` leaf or the folded short-circuit `BlockCondition` chain. *Transform:*
 **print-only** — set the `kuna_iteboolean` addl-flag on the condition's terminal
 `CBRANCH`; the S9 printer (via `kuna_iteboolean.rs (match_ite_boolean)`)
@@ -2244,6 +2264,15 @@ label-marked and the dead label disappears (`continue` needs no handling
 here — loop construction already tags back-edge gotos). *Failure:* an edge
 whose target is not exactly the innermost loop successor is left a real
 goto. Flipped on by DIV-10.
+
+A `break;` leaves only the innermost loop or switch. When a switch or loop stands
+at the end of an outer case, a jump from inside it to the code behind the outer
+switch has the same target as a `break;` there, because the outer case exits the
+switch. The printer adds the `break;` of the outer case only if the case is marked as
+an exit, and a case whose every way out was a jump is not. The walk therefore
+returns whether a new `break;` lets control reach the end of a block, and marks a case
+that is not the last one as an exit (`scope_break`). Upstream has no such step, so
+there the outer case runs into the next one. See `tests/stages/kuna-switch-break.xml`.
 
 ### gotonext — jumps to where control goes anyway (Ghidra `gotoPrints`)
 
@@ -3456,6 +3485,30 @@ to the new MULTIEQUAL on the graph as it was before the move. `looptest` then
 sees a guard whose skip path is the loop's exit and drops it when the loop's
 entry test is the guard; the start value prints before the loop:
 `s = 0; while (p) { s += p->v; p = p->next; } if (s) return s; fail(); return 0;`.
+
+The skip edge may already meet the loop's exit and differ from it only in where a
+value comes from. After `head = 0; tail = &head; for (; p; p = p->next) { ...; *tail
+= q; tail = &q->next; } use(head);` gcc loads `head` behind the loop, which wrote it
+through a pointer, and passes the 0 it knows on the skip edge. The copy on the loop's
+exit edge then kept the guard and the bottom test. Before the first move,
+`kuna_skipvalue.rs (find)` looks at each block `T` entered by the guard `G` of one
+loop and otherwise only by that loop, directly or through empty blocks. It takes a
+MULTIEQUAL of `T` whose inputs from the loop are one value in address-tied, not
+volatile memory, and requires that
+
+- `G` is the loop's own guard, as above, and `T` is where the loop's test leaves for;
+- the memory held, before the loop, the value `G` passes (`Skipped::value_before`:
+  the loop head's entry input), and that value is still its last write at the end of
+  `G` (`storage_at`).
+
+The MULTIEQUAL becomes a COPY of the memory's own MULTIEQUAL in `T`, made if there is
+none. Every edge hands over the value it did before and no op moves, so an empty, a
+one-entry and a longer list give what they gave. A skip edge that passes another
+value, memory written ahead of the guard, and any op between the loop and `T` keep the
+guard. So does a value read again after a later write of the memory, such as a call
+that may set a global (`kuna_skipvalue.rs (held_over_write)`): it needs a variable of
+its own, and merged with the memory it would print as a store the program does not
+make. `tests/stages/kuna-skipvalue.xml` pins each of these.
 
 Over the decbench corpus (O0, O2 and O2 without inlining) the default
 makes 3 more functions match their source CFG and none fewer; 49

@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 
@@ -130,8 +130,19 @@ fn low_byte(data: &Funcdata, vn: VarnodeId) -> Option<(int4, uintb)> {
     if space.get_type() != spacetype::IPTR_PROCESSOR {
         return None;
     }
-    let low = if space.is_big_endian() { addr.get_offset() + v.get_size() as u64 - 1 } else { addr.get_offset() };
-    Some((space.get_index(), low))
+    Some((space.get_index(), low_offset(space, addr.get_offset(), v.get_size())))
+}
+
+/// The offset of the low byte of the `size` bytes from `offset` in `space`:
+/// the first, or on a big-endian space the last, taken in the space's own
+/// arithmetic, so a register whose last byte is the top of a 64-bit space
+/// does not pass `u64::MAX`.
+fn low_offset(space: &AddrSpace, offset: uintb, size: int4) -> uintb {
+    if space.is_big_endian() && size > 0 {
+        space.wrap_offset(offset.wrapping_add(size as u64 - 1))
+    } else {
+        offset
+    }
 }
 
 /// Does the language name `low` as a one-byte register of its own (`%al`,
@@ -223,4 +234,23 @@ pub fn keeps_int(data: &Funcdata, traced: &[VarnodeId]) -> bool {
 pub fn holds(data: &Funcdata, mask: uintb, mut traced: impl Iterator<Item = VarnodeId>) -> bool {
     let kept = &data.kuna_flag_tests.kept;
     mask < 0xffff_ffff && !kept.is_empty() && traced.any(|vn| kept.contains(&vn))
+}
+
+#[cfg(test)]
+mod tests {
+    use kuna_base::space::{spacetype, AddrSpace};
+
+    use super::low_offset;
+
+    /// The low byte of a big-endian register is its last, taken in the space's
+    /// arithmetic: at the top of a 64-bit space it is `u64::MAX`, which the
+    /// offset plus the size would pass. A little-endian one's is its first.
+    #[test]
+    fn the_low_byte_at_the_top_of_a_space() {
+        let big = AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", true, 8, 1, 3, 0, 0, 0);
+        assert_eq!(low_offset(&big, 4u64.wrapping_neg(), 4), u64::MAX);
+        assert_eq!(low_offset(&big, 0x100, 4), 0x103);
+        let little = AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 3, 0, 0, 0);
+        assert_eq!(low_offset(&little, 4u64.wrapping_neg(), 4), 4u64.wrapping_neg());
+    }
 }

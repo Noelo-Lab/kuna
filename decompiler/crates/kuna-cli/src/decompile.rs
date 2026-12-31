@@ -512,6 +512,7 @@ fn assertion_outcomes(
     for i in kuna_console::assertions::restated_call_prototypes(directives, |i| applied[i], binds) {
         outcomes[i] = kuna_console::assertions::restated(&directives[i]);
     }
+    kuna_console::assertions::note_replaced_data_names(directives, &mut outcomes);
     outcomes
 }
 
@@ -1017,6 +1018,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     let mut slice: Option<String> = None;
     let mut isa: Option<ArmIsa> = None;
     let mut raw_image = false;
+    let mut has_regions = false;
     let mut base: Option<u64> = None;
     let mut max_fn_memory: Option<u64> = None;
     let mut max_fn_seconds = kuna_console::project::DEFAULT_FN_BUDGET_SECONDS;
@@ -1057,6 +1059,11 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
             }
             "--raw" => raw = true,
             "--raw-image" => raw_image = true,
+            "--raw-region" => {
+                has_regions = true;
+                forwarded.push(a.into());
+                forwarded.push(take_value(argv, &mut i, "--raw-region")?);
+            }
             "--base" => base = Some(parse_cli_address(&take_value(argv, &mut i, "--base")?)?),
             "--regions" => regions = true,
             "--slice" => slice = Some(take_value(argv, &mut i, "--slice")?),
@@ -1199,6 +1206,8 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
             return Err("--slice does not apply to --raw-image input".into());
         }
         addr = true;
+    } else if has_regions {
+        return Err("--raw-region requires --raw-image".into());
     } else if base.is_some() {
         return Err("--base requires --raw-image".into());
     }
@@ -1212,7 +1221,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .find(|(name, _)| name == "calleereginputs")
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
-    if json || apply_rust_signatures.is_some() || custom.is_some() {
+    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
         if let Some(flag) = record_flag.filter(|_| !json) {
             return Err(format!("{flag} selects --json record keys; add --json"));
         }
@@ -1229,6 +1238,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 let request = match custom {
                     _ if apply_rust_signatures.is_some() => "--apply-rust-signatures".to_string(),
                     _ if json => "--json".to_string(),
+                    _ if has_regions => "--raw-region".to_string(),
                     Some(value) => format!("--option calleereginputs {value}"),
                     None => "--json".to_string(),
                 };
@@ -1310,7 +1320,7 @@ fn usage() {
          \x20                     [--types FILE.h|DIR].. [--types-cpp CC] [--svd FILE] \\\n\
          \x20                     [--isa auto|arm|thumb] [--slice ARCH] [--target T] \\\n\
          \x20                     [--sleighpath D] [--decomp-dbg P] [--max-fn-memory MiB]\n\
-         \x20                     [--max-fn-seconds N] [--raw-image --target T --base VMA]\n\
+         \x20                     [--max-fn-seconds N] [--raw-image --target T --base VMA] [--raw-region SPACE:BASE:MODE:FILE]...\n\
          \n\
          Decompile ONE function.  The target is a name, or an address with --addr\n\
          (a `0x`-prefixed target implies it); an address inside another function is\n\
@@ -1359,14 +1369,17 @@ fn usage() {
          exclusive end bounds its flow so it stops swallowing its neighbours.\n\
          \n\
          --assert <directive | @file> (repeatable) states a fact the engine could not\n\
-         derive.  The vocabulary is function, typedef, prototype, data, import, param,\n\
-         return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
+         derive.  The vocabulary is function, typedef, prototype, data, data-name,\n\
+         import, entry-register, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
          readonly, volatile, mmio-mask, bytes -- for instance `prototype login int login(char *user,char *pw)`,\n\
          `type v2 char[16]`,\n\
          `name v2 credbuf`, `readonly 0x404028+8`, `flow 0x1405 return`.\n\
          `format <addr> hex|dec|oct|bin|char [<value>]` sets the form the constant\n\
          read at <addr> is printed in; `isolate <symbol>` keeps a local from being\n\
          merged with another.\n\
+         `data-name <addr> <name>` names the data at <addr> and states no type for it.\n\
+         `entry-register <func> <register> <value>` says what the register holds each\n\
+         time <func> is entered; no other function is told.\n\
          `import <slot> <name>` says the pointer word at <slot> holds the address of\n\
          the external function <name>, so a call through it is a call to <name>.\n\
          `bytes <addr> <hex|@FILE>` overlays recovered plaintext -- what a packer\n\
@@ -2323,6 +2336,34 @@ Execution error: Syntax error
         let report = super::assertion_outcomes(transcript, &directives, Some("report"));
         assert_eq!(report[0].status, "applied");
         assert_eq!(report[1].status, "rejected");
+    }
+
+    /// A `data-name` stays applied when a later directive takes its address, and
+    /// its detail says so, as an in-process run's does. A later one the console
+    /// refused, and one that gives the same name, replace nothing.
+    #[test]
+    fn a_data_name_a_later_directive_replaces_says_so() {
+        let first = "data-name 0x601040 one";
+        let report = |later: &str, echo: &str| {
+            let directives: Vec<_> =
+                [first, later].iter().map(|spec| crate::assertdecl::parse_one(spec).expect("parses")).collect();
+            let transcript = format!("[decomp]> map data-name 0x601040 one\n[decomp]> {echo}\n");
+            let report = super::assertion_outcomes(&transcript, &directives, Some("main"));
+            assert_eq!(report[0].status, "applied", "{later}");
+            assert_eq!(report[1].detail.is_none(), report[1].status == "applied", "{later}");
+            report[0].detail.clone()
+        };
+        let declared = "a later declaration at or over 0x601040 replaces this name";
+        for (later, echo, detail) in [
+            ("data-name 0x601040 two", "map data-name 0x601040 two", Some("a later statement names the data at 0x601040 `two`")),
+            ("data 0x601040 int two", "map address 0x601040 int two", Some(declared)),
+            ("function 0x601000-0x601080", "function bounds 0x601000 0x601080", Some(declared)),
+            ("data 0x601040 int one", "map address 0x601040 int one", None),
+            ("data-name 0x601048 two", "map data-name 0x601048 two", None),
+            ("data-name 0x601040 int", "map data-name 0x601040 int\nExecution error: `int` is not a C identifier", None),
+        ] {
+            assert_eq!(report(later, echo).as_deref(), detail, "{later}");
+        }
     }
 
     /// A script that never reached a directive did not apply it, and saying so is

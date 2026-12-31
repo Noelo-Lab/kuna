@@ -4,12 +4,19 @@
 
 use std::rc::Rc;
 
+use kuna_base::address::Address;
+
 use super::*;
 use crate::dtype::{type_metatype, TypeFactoryImpl};
 
 /// A factory with the core types a real architecture mints.
 fn factory() -> TypeFactoryImpl {
     let f = TypeFactoryImpl::new();
+    set_core_types(&f);
+    f
+}
+
+fn set_core_types(f: &TypeFactoryImpl) {
     f.set_default_alignment_map();
     f.set_max_basetype_size(8);
     for (name, size, meta, chartp) in [
@@ -23,7 +30,6 @@ fn factory() -> TypeFactoryImpl {
         f.set_core_type(name, size, meta, chartp).unwrap();
     }
     f.cache_core_types().unwrap();
-    f
 }
 
 #[derive(Clone, Copy)]
@@ -564,6 +570,53 @@ fn a_discarded_drives_structures_stay_while_a_held_type_names_one() {
     let older = f.get_type_pointer(8, Rc::clone(&held), 1).unwrap();
     assert!(discard_held(&f, &mark, 0, &[&older], None), "a pointer to struct_0, held at the mark, lets struct_1 go");
     assert_eq!(held_names(&f), ["struct_0"]);
+}
+
+struct NoImage;
+impl kuna_sleigh::loadimage::LoadImage for NoImage {
+    fn get_file_name(&self) -> &str {
+        "none"
+    }
+    fn load_fill(&mut self, _ptr: &mut [u8], _addr: &Address) -> kuna_base::error::KunaResult<()> {
+        Err(kuna_base::error::KunaError::data_unavail("none"))
+    }
+    fn get_arch_type(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn adjust_vma(&mut self, _adjust: i64) {}
+}
+
+/// What a variadic callee stated holds its types as another callee's statement
+/// does: a structure it names stays, and one filed since the mark keeps them all.
+#[test]
+fn a_variadic_callees_statement_is_a_statement() {
+    let context = kuna_sleigh::globalcontext::ContextInternal::new();
+    let sleigh = kuna_sleigh::sleigh::Sleigh::new(Box::new(NoImage), Box::new(context));
+    let mut arch = crate::architecture::Architecture::new("test:LE:64", sleigh);
+    set_core_types(arch.types_impl());
+    let named = |ct: &Rc<Datatype>| {
+        let params = vec![(Address::new_invalid(), 8, Rc::clone(ct))];
+        Rc::new(crate::kuna_protoorder::NamedParams { params, named_general: None, named_vector: None, stack_named: false, output: None })
+    };
+    let long = arch.types_impl().find_by_name("int8").unwrap().unwrap();
+    arch.kuna_protoorder_variadic.insert((1, 0x1000), named(&long));
+    let mark = MintMark::take(&arch);
+    let factory = arch.types_rc();
+    let types: &TypeFactoryImpl = &factory;
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let minted = ledger::lookup_or_mint(types, fields(types, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
+    let pointer = types.get_type_pointer(8, Rc::clone(&minted), 1).unwrap();
+
+    arch.kuna_protoorder_variadic.insert((1, 0x1000), named(&pointer));
+    assert!(!discard_since(&arch, &mark), "the statement that replaced the one at the mark names struct_0");
+    arch.kuna_protoorder_variadic.insert((1, 0x1000), named(&long));
+    arch.kuna_protoorder_variadic.insert((1, 0x2000), named(&long));
+    assert!(!discard_since(&arch, &mark), "a statement was made since the mark");
+    assert_eq!(held_names(types), ["struct_0"]);
+
+    arch.kuna_protoorder_variadic.remove(&(1, 0x2000));
+    assert!(discard_since(&arch, &mark), "no statement names struct_0 any more");
+    assert!(held_names(types).is_empty());
 }
 
 /// A `--jobs` worker's record keeps no lookup of a discarded drive, as the

@@ -118,7 +118,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -186,15 +186,16 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     if fd.get_arch().vararg_floats != VarargFloats::VectorCount {
         return false;
     }
-    let plan = match find(fd) {
-        Some(Match::Fold(plan)) => plan,
-        Some(Match::Named(gp, vectors, stack)) => {
+    let Some((found, named)) = find(fd) else { return false };
+    let plan = match found {
+        Match::Fold(plan) => plan,
+        Match::Named(gp, vectors, stack) => {
             fd.kuna_vararg_named = Some((gp, vectors));
             fd.kuna_vararg_layout = Some((gp, vectors));
             note_sysv_named_stack(fd, stack);
+            crate::p4_calls::kuna_varargnamed::hand_on(fd, &named);
             return false;
         }
-        None => return false,
     };
     if fd.remove_branch(plan.guard, plan.edge).is_err()
         || fd.remove_unreachable_blocks(false, true).is_err()
@@ -209,6 +210,7 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     fd.kuna_vararg_save = true;
     fd.kuna_vararg_layout = Some(plan.named);
     note_sysv_named_stack(fd, plan.named_stack);
+    crate::p4_calls::kuna_varargnamed::hand_on(fd, &named);
     true
 }
 
@@ -461,6 +463,28 @@ fn object_type<T: crate::dtype::TypeFactory + ?Sized>(types: &T) -> Option<std::
     types.get_type_array((VA_LIST_SIZE / 8) as int4, word).ok()
 }
 
+/// The `va_list` objects that `copies` hold: the copied words, `(offset,
+/// size)` in offset order, joined into runs of contiguous bytes, each word
+/// starting where the run so far ends. A run a whole number of objects long
+/// holds one at each multiple of `VA_LIST_SIZE` from its start. Offsets are
+/// taken in the space's own arithmetic, so a run that ends at a 64-bit
+/// stack's base (its last word at -8, 0xffff_ffff_ffff_fff8) does not pass
+/// `u64::MAX`.
+fn va_list_words(space: &AddrSpace, copies: &[(u64, u64)]) -> Vec<u64> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(offset, size) in copies {
+        match runs.last_mut() {
+            Some((start, len)) if offset == space.wrap_offset(start.wrapping_add(*len)) => *len += size,
+            _ => runs.push((offset, size)),
+        }
+    }
+    let object = VA_LIST_SIZE as u64;
+    runs.into_iter()
+        .filter(|&(_, len)| len % object == 0)
+        .flat_map(|(start, len)| (0..len / object).map(move |k| space.wrap_offset(start.wrapping_add(k * object))))
+        .collect()
+}
+
 /// Frame objects of a folded function: the `va_list` each `va_start` defines and
 /// every copy of it (or of a copy) the body fills one word at a time, which is
 /// handed on as a whole. Each 32-byte run of copied words is its own object, so a
@@ -508,23 +532,9 @@ pub(crate) fn coalesce(
         }
         copies.sort_unstable();
         copies.dedup();
-        let mut run: Option<(u64, u64)> = None;
-        for &(off, size) in copies.iter().chain(std::iter::once(&(u64::MAX, 0))) {
-            match run {
-                Some((start, end)) if off == end => run = Some((start, end + size)),
-                Some((start, end)) => {
-                    let len = end - start;
-                    if len % VA_LIST_SIZE as u64 == 0 {
-                        for k in 0..len / VA_LIST_SIZE as u64 {
-                            let word = start + k * VA_LIST_SIZE as u64;
-                            if !targets.contains(&word) {
-                                targets.push(word);
-                            }
-                        }
-                    }
-                    run = (off != u64::MAX).then_some((off, off + size));
-                }
-                None => run = Some((off, off + size)),
+        for word in va_list_words(space, &copies) {
+            if !targets.contains(&word) {
+                targets.push(word);
             }
         }
     }
@@ -1148,7 +1158,9 @@ fn overlaps(at: i64, size: i64, slots: &[(i64, i64)]) -> bool {
     slots.iter().any(|&(lo, hi)| at < hi && lo < at + size)
 }
 
-fn find(fd: &Funcdata) -> Option<Match<Plan>> {
+/// The System V prologue of `fd`, and the general registers its `va_list` states as named
+/// ([`sysv_named_general`]).
+fn find(fd: &Funcdata) -> Option<(Match<Plan>, Vec<Address>)> {
     let al = register(fd, "AL")?;
     let xmm: Vec<Reg> = XMM_ARGS
         .iter()
@@ -1218,18 +1230,49 @@ fn find(fd: &Funcdata) -> Option<Match<Plan>> {
     let gp_first = gp_saves.first().map_or(GP_ARGS.len() as u32, |&(k, _)| k);
     let vectors = xmm_saves.first().map_or(XMM_ARGS.len() as u32, |&(j, _)| j);
     let named_stack = sysv_named_stack_bytes(fd, &fr, area);
+    let named_general = sysv_named_general(fd, &fr, area);
     if body_reads_save_area(fd, &fr, sp, area, &saved) {
-        return Some(Match::Named(gp_first, vectors, named_stack));
+        return Some((Match::Named(gp_first, vectors, named_stack), named_general));
     }
     #[cfg(feature = "semcheck-hooks")]
     crate::kuna_semcheck_hooks::varargs_matched(fd, area, gp_saves.iter().map(|s| s.0), &xmm_saves);
-    Some(Match::Fold(Plan {
+    let plan = Plan {
         guard: candidate,
         edge: blocks.block(candidate).get_out_index(save_block),
         gp_stores: gp_saves.into_iter().map(|(_, op)| op).collect(),
         named: (gp_first, vectors),
         named_stack,
-    }))
+    };
+    Some((Match::Fold(plan), named_general))
+}
+
+/// The general registers that hold named parameters, as every `va_list` initialisation on
+/// the save area `area` states them: `gp_offset`, the four bytes [`VA_LIST_HEAD`] bytes
+/// before the field `reg_save_area` that `area` is stored in, is eight for each. None where
+/// two of them differ or no constant is stored there.
+fn sysv_named_general(fd: &Funcdata, fr: &Frame, area: i64) -> Vec<Address> {
+    let offset = |vn: VarnodeId| fr.values.get(&vn).and_then(|a| a.single());
+    let stores: Vec<(i64, VarnodeId)> = fr.uses.iter().filter(|&&(_, _, slot)| slot == 1).filter_map(|&(at, op, _)| {
+        let o = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE)?;
+        Some((offset(at)?, o.get_in(2)?))
+    }).collect();
+    let counts: HashSet<Option<u64>> = stores
+        .iter()
+        .filter(|&&(_, value)| offset(value) == Some(area))
+        .map(|&(field, _)| {
+            let &(_, head) = stores.iter().find(|&&(at, _)| at.checked_add(VA_LIST_HEAD) == Some(field))?;
+            copied_constant(fd, head).map(|c| c & 0xffff_ffff)
+        })
+        .collect();
+    let bytes = match counts.into_iter().collect::<Vec<_>>()[..] {
+        [Some(bytes)] if bytes % 8 == 0 && bytes <= 8 * GP_ARGS.len() as u64 => bytes,
+        _ => return Vec::new(),
+    };
+    let address = |name: &&str| {
+        let r = fd.get_arch().manage().register_lookup()?.probe_register(name)?;
+        Some(Address::new(r.space?, r.offset))
+    };
+    GP_ARGS[..(bytes / 8) as usize].iter().filter_map(address).collect()
 }
 
 /// The bytes of named arguments on the stack that a System V `va_list`

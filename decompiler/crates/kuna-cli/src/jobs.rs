@@ -1701,6 +1701,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         stack_objects: Vec::new(),
         globals: Vec::new(),
         field_calls: Vec::new(),
+        viewed_records: Vec::new(),
         line_mappings: Vec::new(),
         aliases: t.aliases.clone(),
         object_location: t.object_location.clone(),
@@ -2251,6 +2252,7 @@ mod tests {
                     declaration: None,
                 },
             ],
+            viewed_records: vec!["struct_3".into()],
             line_mappings: vec![LineMapping { line_number: 3, addresses: vec![0x401004] }],
             aliases: vec!["_main".into()],
             object_location: Some(ObjectLocation {
@@ -2356,6 +2358,7 @@ mod tests {
             && a.ranges == b.ranges
             && a.flow == b.flow
             && a.field_calls == b.field_calls
+            && a.viewed_records == b.viewed_records
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
             && a.input_locked == b.input_locked
@@ -2413,6 +2416,9 @@ mod tests {
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
                 kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
+            }), Some(kuna_decomp::kuna_pointerargs::Parameter {
+                storage: (("register".into(), 0x30), 8), spelling: "int *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::IntegerPointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
@@ -2432,6 +2438,8 @@ mod tests {
                     ("v4", Site::Value(Kind::BytePointer)),
                     ("&v5", Site::ByteAddressOf),
                     ("&v6", Site::AddressNoCasts),
+                    ("&item.value", Site::UnionAddress),
+                    ("v7", Site::Value(Kind::IntegerPointer)),
                 ]
                 .into_iter()
                 .enumerate()
@@ -2477,6 +2485,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2518,7 +2527,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twenty_one_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_three_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2539,6 +2548,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2553,7 +2563,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES21\x01\x61\0\0\0".as_slice(),
+            b"KUNAJOBRES23\x01\x65\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2565,6 +2575,7 @@ mod tests {
             b"\0\0\0\0", // stack objects
             b"\0\0\0\0", // globals
             b"\0\0\0\0", // field calls
+            b"\0\0\0\0", // viewed records
             b"\0\0\0\0", // callee hints
             b"\0\0\0\0", // ranges
             b"\0", // flow graph
@@ -3133,6 +3144,7 @@ mod tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,

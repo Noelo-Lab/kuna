@@ -1543,6 +1543,9 @@ impl Funcdata {
                 }
             }
             super::kuna_wrappedstackaggregate::map(self, space, offset, index.is_some(), ct.as_ref());
+            // (kuna) An address at the edge of the frame whose pointee sticks out of
+            // it still needs a variable to point at: the storage up to the edge.
+            ct = ct.filter(|c| !state.sticks_out(offset, c.get_size()));
             // If there is an index Varnode, assume at least the 4 values [0,3].
             let mut min_items = if index.is_some() { 3 } else { -1 };
             if index.is_some() {
@@ -1777,6 +1780,13 @@ impl Funcdata {
                 } else {
                     // Overlapping but not containing: drop typelock/namelock.
                     flags &= !(varnode_flags::typelock | varnode_flags::namelock);
+                }
+                // (kuna) The overlap found is the first one: a value over several
+                // locals is unaliased only where all of them are.
+                if (flags & varnode_flags::nolocalalias) != 0
+                    && self.get_scope_local().is_some_and(|lm| !lm.is_unaliased_throughout(&ex_addr, ex_size))
+                {
+                    flags &= !varnode_flags::nolocalalias;
                 }
                 fl = flags;
             } else {

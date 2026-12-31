@@ -55,6 +55,9 @@ use kuna_base::types::int4;
 use kuna_base::xml::{DocumentStorage, Element};
 
 use kuna_decomp::architecture::Architecture;
+use kuna_decomp::database::PrototypeSource;
+use kuna_decomp::fspec::PrototypePieces;
+use kuna_decomp::kuna_bytehonest::exported_type_name;
 use kuna_decomp::options::register_option_elements;
 use kuna_decomp::raw_arch::RawBinaryArchitectureCapability;
 use kuna_decomp::kuna_memoryspecs::{IntoSpecRoot, SpecRoot};
@@ -309,15 +312,6 @@ struct PendingEntryThumb {
     entry: u64,
 }
 
-/// (kuna) One emitted p-code op, whole: the opcode, the output varnode and
-/// every input. [`OneShotPcodeEmit`] keeps only `in0`; the parts it drops are
-/// what a data-reference scan is made of.
-struct WholeOp {
-    opcode: OpCode,
-    out: Option<VarnodeData>,
-    ins: Vec<VarnodeData>,
-}
-
 /// One unmodified operation emitted by SLEIGH for a machine instruction.
 pub struct RawPcodeOp {
     pub opcode: &'static str,
@@ -363,13 +357,11 @@ impl kuna_sleigh::translate::PcodeEmit for RawPcodeEmit {
 }
 
 /// (kuna) Every FIXED address a RANGE of instructions names, in the two flavours
-/// a listing needs to tell code from data — plus the decode buffer the walk
-/// filling it reuses.
+/// a listing needs to tell code from data.
 ///
-/// One value is filled by many [`ConsoleProgram::add_fixed_refs_at`] calls, and
-/// the op capture is rewound rather than dropped between them: allocating per op
-/// costs one heap allocation for every p-code op walked, which on a whole-image
-/// listing is millions of them.
+/// One value is filled by many [`ConsoleProgram::add_fixed_refs_at`] calls. Each
+/// op is read as SLEIGH emits it and never copied: a whole-image listing walks
+/// millions of them and keeps an address from very few.
 pub struct FixedRefs {
     /// `(address, width)` for each read of an address an instruction spelled
     /// out. The width is what was READ, not the size of the address varnode.
@@ -386,10 +378,6 @@ pub struct FixedRefs {
     /// decode leaves this `true` — a caller that learned nothing must not read
     /// that as a dead end.
     pub falls_through: bool,
-    /// The current instruction's ops, over storage retained across instructions.
-    ops: Vec<WholeOp>,
-    /// How many of `ops` the current instruction has filled.
-    filled: usize,
 }
 
 impl Default for FixedRefs {
@@ -398,13 +386,40 @@ impl Default for FixedRefs {
             reads: Vec::new(),
             flow_targets: Vec::new(),
             falls_through: true,
-            ops: Vec::new(),
-            filled: 0,
         }
     }
 }
 
-impl kuna_sleigh::translate::PcodeEmit for FixedRefs {
+/// Where an instruction's last p-code op so far leaves the straight line. A
+/// jump is judged once the instruction's length is known.
+enum LineEnd {
+    Continues,
+    Stops,
+    JumpsTo(u64),
+}
+
+/// Collects one instruction's references into a [`FixedRefs`]. Until
+/// [`Self::finish`] they are provisional, and [`Self::discard`] drops them.
+struct FixedRefSink<'a> {
+    refs: &'a mut FixedRefs,
+    /// The listed space.
+    listed: &'a Rc<AddrSpace>,
+    first_read: usize,
+    first_target: usize,
+    end: LineEnd,
+}
+
+impl kuna_sleigh::translate::PcodeEmit for FixedRefSink<'_> {
+    /// Project one op onto the two reference lists.
+    ///
+    /// A read is harvested in the two shapes SLEIGH spells one in: a `LOAD`
+    /// whose address input is a constant (`ldr r3,[0x8458]`) and a direct memory
+    /// varnode in the listed space (`mov eax,[0x404018]`). The width is
+    /// the width of the ACCESS — a `LOAD`'s address varnode is pointer-sized
+    /// whatever the access is, so `ldrh r0,[0x1003c]` must not read as a
+    /// pointer-sized one. The `in0` slot of `LOAD`/`STORE`/`CALLOTHER` and of
+    /// every flow op is skipped: it carries a space id or a destination, not an
+    /// address that is read.
     fn dump(
         &mut self,
         _addr: &Address,
@@ -412,92 +427,56 @@ impl kuna_sleigh::translate::PcodeEmit for FixedRefs {
         outvar: Option<&VarnodeData>,
         vars: &[VarnodeData],
     ) {
-        if self.filled == self.ops.len() {
-            self.ops.push(WholeOp { opcode: opc, out: outvar.cloned(), ins: vars.to_vec() });
-        } else {
-            let slot = &mut self.ops[self.filled];
-            slot.opcode = opc;
-            slot.out = outvar.cloned();
-            slot.ins.clear();
-            slot.ins.extend_from_slice(vars);
-        }
-        self.filled += 1;
-    }
-}
-
-impl FixedRefs {
-    /// Project the ops the last decode emitted onto the two reference lists.
-    ///
-    /// A read is harvested in the two shapes SLEIGH spells one in: a `LOAD`
-    /// whose address input is a constant (`ldr r3,[0x8458]`) and a direct memory
-    /// varnode in the default data space (`mov eax,[0x404018]`). The width is
-    /// the width of the ACCESS — a `LOAD`'s address varnode is pointer-sized
-    /// whatever the access is, so `ldrh r0,[0x1003c]` must not read as a
-    /// pointer-sized one. The `in0` slot of `LOAD`/`STORE`/`CALLOTHER` and of
-    /// every flow op is skipped: it carries a space id or a destination, not an
-    /// address that is read.
-    ///
-    /// `fall_through` (`vma + len`) is not recorded as a flow target, for the
-    /// same reason [`super::super`]'s reference walk declines it as a value:
-    /// every conditionally-executed ARM instruction lowers to a `CBRANCH` over
-    /// its own body, so its successor is named by a flow op whatever it is.
-    /// Counted, that would mark the word after every predicated instruction as a
-    /// branch label — and a literal pool is a run of them.
-    ///
-    /// The same walk settles [`Self::falls_through`] for this one instruction,
-    /// so a caller stepping a listing learns where the straight line ends
-    /// without decoding it a second time.
-    fn harvest(&mut self, data_space: Option<&Rc<AddrSpace>>, fall_through: u64) {
-        let Self { reads, flow_targets, falls_through, ops, filled } = self;
         let is_constant = |vn: &VarnodeData| {
             vn.space
                 .as_ref()
                 .is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
         };
-        // Space identity is pointer identity throughout the engine, so match on
-        // the `Rc`, never on the space's name or index.
-        let in_data_space = |vn: &VarnodeData| {
-            matches!((&vn.space, data_space), (Some(s), Some(d)) if Rc::ptr_eq(s, d))
-        };
-        for op in &ops[..*filled] {
-            let flow = matches!(
-                op.opcode,
-                OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL
-            );
-            if flow {
-                if let Some(vn) = op.ins.first() {
-                    if !is_constant(vn) && vn.offset != fall_through {
-                        flow_targets.push(vn.offset);
-                    }
-                }
+        let listed = self.listed;
+        let flow = matches!(
+            opc,
+            OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL
+        );
+        let target = vars.first().filter(|vn| flow && !is_constant(vn)).map(|vn| vn.offset);
+        self.refs.flow_targets.extend(target);
+        for (i, vn) in vars.iter().enumerate() {
+            let target_slot = i == 0
+                && (flow
+                    || matches!(
+                        opc,
+                        OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER
+                    ));
+            if target_slot {
+                continue;
             }
-            for (i, vn) in op.ins.iter().enumerate() {
-                let target_slot = i == 0
-                    && (flow
-                        || matches!(
-                            op.opcode,
-                            OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER
-                        ));
-                if target_slot {
+            let offset = if i == 1 && opc == OpCode::CPUI_LOAD && is_constant(vn) {
+                // The space id selects the memory and the pointer counts
+                // its words. Direct storage offsets already count bytes.
+                if vars[0].offset != listed.get_index() as u64 {
                     continue;
                 }
-                let names_an_address = in_data_space(vn)
-                    || (i == 1 && op.opcode == OpCode::CPUI_LOAD && is_constant(vn));
-                if !names_an_address {
+                let Some(byte) = vn.offset.checked_mul(u64::from(listed.get_word_size())) else {
                     continue;
-                }
-                // The width of the ACCESS, which for a `LOAD` is its output and
-                // NOT its address varnode -- SLEIGH gives `ldrh r0,[0x1003c]` a
-                // pointer-sized `ram` address and a 2-byte output, and reading
-                // the address would call a halfword read a word.
-                let width = match op.opcode {
-                    OpCode::CPUI_LOAD if i == 1 => op.out.as_ref().map(|o| o.size),
-                    OpCode::CPUI_STORE => None,
-                    _ => Some(vn.size),
                 };
-                if let Some(width) = width {
-                    reads.push((vn.offset, width));
-                }
+                byte
+            // Space identity is pointer identity throughout the engine, so match
+            // on the `Rc`, never on the space's name or index.
+            } else if vn.space.as_ref().is_some_and(|space| Rc::ptr_eq(space, listed)) {
+                vn.offset
+            } else {
+                continue;
+            };
+            // The width of the ACCESS, which for a `LOAD` is its output and
+            // NOT its address varnode -- SLEIGH gives `ldrh r0,[0x1003c]` a
+            // pointer-sized `ram` address and a 2-byte output, and reading
+            // the address would call a halfword read a word.
+            let width = match opc {
+                OpCode::CPUI_LOAD if i == 1 => outvar.map(|o| o.size),
+                OpCode::CPUI_STORE => None,
+                _ => Some(vn.size),
+            };
+            if let Some(width) = width {
+                self.refs.reads.push((offset, width));
             }
         }
         // Fall-through is the LAST-op test, never the first: an instruction
@@ -510,17 +489,58 @@ impl FixedRefs {
         // get-PC idiom `E8 00000000` its own `goto rel32` constructor
         // (`ia.sinc`, the `simm32=0` CALL), so the straight line does continue
         // at the next address.
-        *falls_through = match ops[..*filled].last() {
-            None => true,
-            Some(last) => match last.opcode {
-                OpCode::CPUI_BRANCH => last
-                    .ins
-                    .first()
-                    .is_some_and(|vn| is_constant(vn) || vn.offset == fall_through),
-                OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => false,
-                _ => true,
+        self.end = match opc {
+            OpCode::CPUI_BRANCH => match (target, vars.first()) {
+                (Some(target), _) => LineEnd::JumpsTo(target),
+                (None, Some(_)) => LineEnd::Continues,
+                (None, None) => LineEnd::Stops,
             },
+            OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => LineEnd::Stops,
+            _ => LineEnd::Continues,
         };
+    }
+}
+
+impl<'a> FixedRefSink<'a> {
+    fn new(refs: &'a mut FixedRefs, listed: &'a Rc<AddrSpace>) -> Self {
+        let (first_read, first_target) = (refs.reads.len(), refs.flow_targets.len());
+        Self { refs, listed, first_read, first_target, end: LineEnd::Continues }
+    }
+
+    /// Settle what depends on the instruction's length.
+    ///
+    /// `fall_through` (`vma + len`) is not kept as a flow target, for the
+    /// same reason the reference walk declines it as a value:
+    /// every conditionally-executed ARM instruction lowers to a `CBRANCH` over
+    /// its own body, so its successor is named by a flow op whatever it is.
+    /// Counted, that would mark the word after every predicated instruction as a
+    /// branch label — and a literal pool is a run of them.
+    ///
+    /// This also settles [`FixedRefs::falls_through`], so a caller stepping a
+    /// listing learns where the straight line ends without decoding it a second
+    /// time.
+    fn finish(self, fall_through: u64) {
+        let targets = &mut self.refs.flow_targets;
+        let mut kept = self.first_target;
+        for i in self.first_target..targets.len() {
+            if targets[i] != fall_through {
+                targets[kept] = targets[i];
+                kept += 1;
+            }
+        }
+        targets.truncate(kept);
+        self.refs.falls_through = match self.end {
+            LineEnd::Continues => true,
+            LineEnd::Stops => false,
+            LineEnd::JumpsTo(target) => target == fall_through,
+        };
+    }
+
+    /// An instruction that did not decode is no evidence and no dead end.
+    fn discard(self) {
+        self.refs.reads.truncate(self.first_read);
+        self.refs.flow_targets.truncate(self.first_target);
+        self.refs.falls_through = true;
     }
 }
 
@@ -691,6 +711,8 @@ pub struct ConsoleProgram {
     /// (`AnalysisOutput::libctypes_bionic_aarch64`): the portable set plus the
     /// measured bionic overlay rows.
     libctypes_bionic_aarch64: bool,
+    /// (kuna) Whose C library a declared name follows, read off the image at load.
+    libc_platform: kuna_analysis::protos::kuna_libcsigs::LibcPlatform,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -830,6 +852,9 @@ pub struct ConsoleProgram {
     /// (kuna) A memory map's bytes; `None` unless the program was loaded from
     /// a memory map.
     memory_map: Option<Arc<MappedBytes>>,
+    /// Explicit raw dumps participate in raw FID discovery, unlike a board
+    /// memory map with vector tables, device ranges and synthetic entries.
+    pub(crate) raw_dumps: bool,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words, read off
     /// `ObjectLoadImage::import_slot_ranges` at bootstrap.
@@ -1031,6 +1056,13 @@ impl ConsoleProgram {
         self.image_metadata.as_ref()
     }
 
+    /// An image with an entry point but no object sections or relocation base.
+    pub(crate) fn record_image_entry(&mut self, entry: u64) {
+        self.image_metadata = Some(ProgramImageMetadata {
+            entry: Some(entry), sections: Vec::new(), image_base: None,
+        });
+    }
+
     /// Whether loading selected an entry from a Mach-O kernel collection.
     pub fn selected_fileset_entry(&self) -> bool {
         self.selected_fileset_entry
@@ -1041,6 +1073,13 @@ impl ConsoleProgram {
     /// the order they were applied. Empty for a well-formed image.
     pub fn load_notes(&self) -> &[String] {
         &self.load_notes
+    }
+
+    /// (kuna) Whether the import whose stub or slot is at `addr` is one the ELF file
+    /// ties to no library that the built-in signatures describe, so that its name
+    /// alone states nothing.
+    pub fn is_unproven_import(&self, addr: u64) -> bool {
+        self.elf_functions.unproven_imports.contains(&addr)
     }
 
     /// What became of each configured `.fid` database (see
@@ -1110,6 +1149,27 @@ impl ConsoleProgram {
         MappedView::new(bytes, object_architecture(&self.arch().archid), !self.arch().translate().is_big_endian())
     }
 
+    /// The target's memories, excluding registers and internal spaces.
+    pub fn memory_spaces(&self) -> impl Iterator<Item = &Rc<AddrSpace>> {
+        let manage = self.arch().manage();
+        (0..manage.num_spaces()).filter_map(|i| manage.get_space(i)).filter(|space| {
+            space.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR
+                && space.get_delay() != 0 && !space.is_other_space() && !space.is_overlay()
+        })
+    }
+
+    /// Resolve a qualified address using the named memory's own address units.
+    pub fn input_memory_address(&self, name: &str, address: u64) -> Result<Address, String> {
+        let space = self.memory_spaces().find(|space| space.get_name() == name).ok_or_else(|| {
+            let known: Vec<_> = self.memory_spaces().map(|s| s.get_name()).collect();
+            format!("unknown memory space {name:?} (this target has: {})", known.join(", "))
+        })?;
+        let unit = if self.memory_map.is_some() { u64::from(space.get_word_size()) } else { 1 };
+        let offset = address.checked_mul(unit).filter(|&offset| offset <= space.get_highest())
+            .ok_or_else(|| format!("address 0x{address:x} is outside space {name}"))?;
+        Ok(Address::new(Rc::clone(space), offset))
+    }
+
     /// Scale a user-facing raw address to the engine's byte offset without
     /// interpreting any low bits as processor state.
     pub fn input_address_offset(&self, value: u64) -> KunaResult<u64> {
@@ -1163,15 +1223,14 @@ impl ConsoleProgram {
         }
     }
 
+    pub(crate) fn output_unit_bytes(&self, space: &AddrSpace) -> u64 {
+        self.raw_address_units.map_or(1, |_| u64::from(space.get_word_size()))
+    }
+
     /// Convert an engine address to its own space's target units for raw input.
     pub fn output_address_offset(&self, address: &Address) -> u64 {
         let value = address.get_offset();
-        if self.raw_address_units.is_none() {
-            return value;
-        }
-        address.get_space().map_or(value, |space| {
-            code_offset_in_target_units(value, u64::from(space.get_word_size()))
-        })
+        address.get_space().map_or(value, |space| value / self.output_unit_bytes(space))
     }
 
     /// Convert an exclusive engine byte end to target address units, rounding
@@ -1718,7 +1777,7 @@ impl ConsoleProgram {
         if !self.anonymous_entries.is_empty() {
             return self.compact_entries_containing(vmas);
         }
-        let entries = self.function_entries_canonical();
+        let entries = self.function_entries_shared();
         vmas.iter()
             .map(|&vma| {
                 let want = self.thumb_normalized(vma);
@@ -2194,7 +2253,7 @@ impl ConsoleProgram {
         self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
-    fn vma_is_mapped(&self, vma: u64) -> bool {
+    pub(crate) fn vma_is_mapped(&self, vma: u64) -> bool {
         let sections = self.sections();
         if sections.is_empty() {
             return self.vma_bytes_mapped(vma);
@@ -2514,7 +2573,7 @@ impl ConsoleProgram {
     /// instruction spells its address out and reads it) and disproved the same
     /// way (a branch names it as a label), so a caller walking a range
     /// accumulates both facts into one [`FixedRefs`] as it goes. What is
-    /// harvested from the p-code is [`FixedRefs::harvest`].
+    /// harvested from the p-code is up to [`FixedRefSink`].
     ///
     /// Adds nothing (never an error, never a panic) for an address that does not
     /// decode or a program with no code space — this is advisory evidence, and a
@@ -2523,21 +2582,18 @@ impl ConsoleProgram {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return;
         };
-        let addr = Address::new(code_space, vma);
-        into.filled = 0;
-        // An advisory probe that learns nothing must report the conservative
-        // answer, so the fall-through bit is armed before the decode can fail.
-        into.falls_through = true;
+        let addr = Address::new(Rc::clone(&code_space), vma);
+        // Only a read from the listed space can identify a literal pool in it.
+        let mut sink = FixedRefSink::new(into, &code_space);
         // Advisory probe: contain a decode `Err` AND any translator panic on
         // exotic bytes to "no evidence", exactly as `lone_jump_target` does.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.arch().translate().one_instruction(into, &addr)
+            self.arch().translate().one_instruction(&mut sink, &addr)
         }));
-        let Ok(Ok(len)) = decoded else {
-            return;
-        };
-        let data_space = self.arch().manage().get_default_data_space().cloned();
-        into.harvest(data_space.as_ref(), vma.wrapping_add(len as u64));
+        match decoded {
+            Ok(Ok(len)) => sink.finish(vma.wrapping_add(len as u64)),
+            _ => sink.discard(),
+        }
     }
 
     /// This allocating convenience API is retained for occasional reads.
@@ -2552,6 +2608,14 @@ impl ConsoleProgram {
     pub fn read_bytes_at(&self, address: &Address, size: usize) -> Option<Vec<u8>> {
         if size > i32::MAX as usize {
             return None;
+        }
+        // Only the flat raw loader answers the same offset in any space.
+        // A memory map checks the exact space handle on every read.
+        if self.raw_address_units.is_some() && self.memory_map.is_none() {
+            let code_space = self.arch().manage().get_default_code_space()?;
+            if !address.get_space().is_some_and(|space| Rc::ptr_eq(space, code_space)) {
+                return None;
+            }
         }
         let mut bytes = vec![0; size];
         let loader_rc = self.arch().translate().loader_rc();
@@ -2583,15 +2647,10 @@ impl ConsoleProgram {
         loaded
     }
 
-    /// (kuna) Every **named global data symbol** mapped into the engine's
-    /// default data space, as `(name, vma, type_size)` — the label set a
-    /// whole-binary exporter cross-references against the `dat_<addr>` tokens
-    /// the C printer generates for unnamed data.
+    /// Named data in the image's address space as `(name, vma, type_size)`.
+    /// A flat VMA in a listing or xref cannot identify a second address
+    /// space. Use [`Self::global_data_symbol_addresses`] for both spaces.
     ///
-    /// Enumerates the global scope (`Database::get_global_scope`) and the
-    /// namespaces below it ([`Self::global_data_symbol_specs`]) via
-    /// `scope_space_symbol_specs` over the default data space (`ram` on every
-    /// vendored processor; Harvard-style splits follow the data space).
     /// FunctionSymbols live in the SAME per-space rangemap (`add_function` maps
     /// them at their entry address) and the specs tuple's `uint4` is the
     /// varnode `flags` word — which does NOT distinguish them (functions carry
@@ -2604,10 +2663,13 @@ impl ConsoleProgram {
     /// string symbols) is kept. `type_size` is the mapped datatype's byte size.
     /// Sorted by VMA.
     pub fn global_data_symbols(&self) -> Vec<(String, u64, i64)> {
-        self.global_data_symbol_addresses()
+        let mut out: Vec<(String, u64, i64)> = self
+            .global_data_symbol_specs()
             .into_iter()
-            .map(|(name, address, size)| (name, address.get_offset(), size))
-            .collect()
+            .map(|(name, ct, address)| (name, address.get_offset(), i64::from(ct.get_size())))
+            .collect();
+        out.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        out
     }
 
     /// (kuna) Every function name the program registered, at every entry, and
@@ -2712,8 +2774,15 @@ impl ConsoleProgram {
     }
 
     /// Resolve an imported data object's original spelling after identifier folding.
+    /// A name the caller stated for an address resolves to it as well.
     pub fn lookup_data_alias(&self, name: &str) -> Option<u64> {
-        self.data_name_aliases.get(name).copied()
+        let stated = || self.arch().stated_data_names.iter().find(|(_, given)| given.name == name).map(|(&vma, _)| vma);
+        self.data_name_aliases.get(name).copied().or_else(stated)
+    }
+
+    /// Whether the image or an analysis gives `name` to data elsewhere than at `vma`.
+    pub(crate) fn names_other_data(&self, name: &str, vma: u64) -> bool {
+        self.data_name_aliases.get(name).is_some_and(|&named| named != vma)
     }
 
     /// The data object `name` labels, for a name that selects no function: a
@@ -2736,7 +2805,6 @@ impl ConsoleProgram {
     /// (`decompile-project`), which can declare only that spelling. Lookups
     /// resolve both spellings either way. Runs once per program.
     pub fn use_linkage_data_names(&mut self) {
-        use kuna_decomp::varnode::varnode_flags::{namelock, typelock};
         let spellings = std::mem::take(&mut self.loader_data_spellings);
         let db = &mut self.arch_mut().symboltab;
         let Some(global) = db.get_global_scope() else { return };
@@ -2746,45 +2814,54 @@ impl ConsoleProgram {
             }
             let (Some(scope), base) = db.resolve_scope_from_symbol_name(&name, "::", None) else { continue };
             let found = db.find_by_name(scope, &base).into_iter().find_map(|sid| {
-                let sym = db.symbol(sid);
-                let [entry] = sym.mapentry.as_slice() else { return None };
-                let addr = db.entry(scope, *entry).addr.clone();
-                (addr.get_offset() == vma).then(|| (sid, addr, sym.dtype.clone(), sym.flags))
+                let [entry] = db.symbol(sid).mapentry.as_slice() else { return None };
+                (db.entry(scope, *entry).addr.get_offset() == vma).then_some(sid)
             });
-            let Some((sid, addr, Some(ty), flags)) = found else { continue };
-            db.remove_symbol(sid);
-            if let Ok((moved, _)) = db.add_symbol_mapped(global, &raw, ty, &addr, &Address::new_invalid()) {
-                db.set_attribute(moved, flags & (namelock | typelock));
+            if let Some(sid) = found {
+                // A symbol that cannot move keeps its namespaced name.
+                let _ = crate::kuna_dataname::respell(db, sid, global, &raw);
             }
         }
     }
 
-    /// Global data symbols with their address-space identity retained.
+    /// Global data symbols in the default data space and, where that is a space
+    /// of its own, in the default code space, which holds the image's data and
+    /// a `data` declaration that names no space. Each keeps its address space.
     pub fn global_data_symbol_addresses(&self) -> Vec<(String, Address, i64)> {
-        let mut out: Vec<(String, Address, i64)> = self
-            .global_data_symbol_specs()
+        let index = |space: &Rc<kuna_base::space::AddrSpace>| space.get_index() as usize;
+        let manage = self.arch().manage();
+        let data = manage.get_default_data_space().map(index);
+        let code = manage.get_default_code_space().map(index).filter(|&code| Some(code) != data);
+        let mut out: Vec<(String, Address, i64)> = data
             .into_iter()
+            .chain(code)
+            .flat_map(|space| self.data_symbol_specs_in(space))
             .map(|(name, ct, addr)| (name, addr, i64::from(ct.get_size())))
             .collect();
         out.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
         out
     }
 
-    /// The non-code symbols mapped in the default data space by the global
-    /// scope and by every namespace below it, as `(name, type, address)`. A
-    /// namespaced name carries its path (`ns::counter`), as printed C and
-    /// lookups spell it.
+    /// Non-code symbols in the space read by [`Self::read_bytes`], including
+    /// namespaces below the global scope. A namespaced name carries its path
+    /// (`ns::counter`), as printed C and lookups spell it.
     pub fn global_data_symbol_specs(&self) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
+        let Some(image) = self.arch().manage().get_default_code_space() else {
+            return Vec::new();
+        };
+        self.data_symbol_specs_in(image.get_index() as usize)
+    }
+
+    /// [`Self::global_data_symbol_specs`] for the space at `space_index`.
+    pub fn data_symbol_specs_in(
+        &self,
+        space_index: usize,
+    ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address)> {
         use kuna_decomp::dtype::type_metatype;
-        let arch = self.arch();
-        let db = &arch.symboltab;
+        let db = &self.arch().symboltab;
         let Some(global) = db.get_global_scope() else {
             return Vec::new();
         };
-        let Some(data_space) = arch.manage().get_default_data_space() else {
-            return Vec::new();
-        };
-        let space_index = data_space.get_index() as usize;
         let mut out = Vec::new();
         let mut scopes = vec![global];
         while let Some(scope) = scopes.pop() {
@@ -3417,6 +3494,8 @@ impl ConsoleProgram {
             Some(n) => n.clone(),
             None => self.arch().name_function(&addr),
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &addr, &name).map_err(KunaError::lowlevel)?;
+        crate::kuna_dataname::forget_under(self, &addr, pending.size.unwrap_or(1), false);
         let type_code = self.arch().types().get_type_code()?;
         let min_size = self.arch().min_funcsymbol_size;
         let num_spaces = self.arch().manage().num_spaces() as int4;
@@ -3481,8 +3560,10 @@ impl ConsoleProgram {
         let Some(space) = slot.get_space().cloned() else {
             return Err(KunaError::lowlevel("import slot has no address space"));
         };
+        crate::kuna_dataname::check_unstated(self.arch(), &slot, name).map_err(KunaError::lowlevel)?;
         let first = slot.get_offset();
         let ptr = self.arch().data_org().0 as u64;
+        crate::kuna_dataname::forget_under(self, &slot, ptr, false);
         let end = first.saturating_add(ptr);
         let flag = kuna_decomp::varnode::varnode_flags::externref;
         self.arch_mut().symboltab.set_property_range(flag, &slot, &Address::new(Rc::clone(&space), end));
@@ -3555,11 +3636,13 @@ impl ConsoleProgram {
     /// whenever two share a spelling (an import thunk and its IAT slot).
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
-    /// named an entry that already carries a locked prototype from a stronger
-    /// source. Returns whether the libc table seeded a signature; the SDK table's
-    /// (`wintypes`) sets its own calling convention and returns `false`.
+    /// named an entry whose prototype something states: the caller, the debug
+    /// information, or the table for the import the loader binds there, which a
+    /// new name does not change. Returns whether the libc table seeded a signature;
+    /// the SDK table's (`wintypes`) sets its own calling convention and returns `false`.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
+        if self.arch().symboltab.stated_prototype(addr).is_some() { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The ABI policy is the load-time pass's decision, not a fresh one:
         // only an image the target gate accepted may be handed the glibc field
@@ -3581,7 +3664,7 @@ impl ConsoleProgram {
         };
         let pieces = {
             let types = self.arch().types();
-            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming)
+            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming, self.libc_platform)
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
@@ -3779,9 +3862,7 @@ impl ConsoleProgram {
     pub fn pending_raw_listing_for_fid(
         &self,
     ) -> KunaResult<(Listing, Vec<kuna_analysis::pass::ContextPaint>)> {
-        if self.container != ProgramContainer::Raw || self.mz_evidence.is_some()
-            || self.memory_map.is_some()
-        {
+        if !self.raw_dumps {
             return Err(KunaError::lowlevel("FID raw discovery requires a headerless image"));
         }
         let code_space = self.analysis_code_space.as_ref()
@@ -3814,8 +3895,7 @@ impl ConsoleProgram {
             return Vec::new();
         };
         let fid_db = if self.arch().analysis_listing && self.arch().analysis_fid
-            && self.mz_evidence.is_none()
-            && self.memory_map.is_none()
+            && self.raw_dumps
         {
             kuna_analysis::fid::configured_database_path()
         } else {
@@ -4389,6 +4469,7 @@ fn suppress_pdb_interior_entries(
         noreturn.binary_search(&target).is_ok()
             || arch.symboltab.function_is_no_return_across_scopes(&at(target))
             || (arch.analysis_noreturn_known
+                && !merged.returning_names.contains(&target)
                 && (names_at(target).any(is_known_noreturn_name)
                     || arch
                         .symboltab
@@ -4784,15 +4865,8 @@ fn minted_function_names(addr: &Address) -> [String; 3] {
     ]
 }
 
-/// The FID label gate: is `name` an engine-generated placeholder a FID match may
-/// overwrite (never a real `.symtab`/DWARF/imported name)?
-///
-/// kuna names an un-symboled function `sub_<addr>` (`kuna_function_name`, the
-/// default angr-style) or `func_<addr>` (`Architecture::name_function`, the upstream
-/// style); a Ghidra-imported binary uses `FUN_<addr>`. Those are the only names FID
-/// renames. The kuna analog of Ghidra's `!alwaysApplyFidLabels &&
-/// hasUserOrImportedSymbols` gate — on a stripped binary every function is a
-/// placeholder ⇒ FID fires; a function with a real name is left alone.
+/// Does the spelling resemble an engine placeholder? Signature renames
+/// separately protect supplied names, even those with these prefixes.
 fn is_generic_placeholder_name(name: &str) -> bool {
     name.starts_with("sub_")
         || name.starts_with("func_")
@@ -4813,13 +4887,13 @@ fn is_generic_placeholder_name(name: &str) -> bool {
 /// A recovered virtual method named by its VTABLE SLOT INDEX is the same kind of
 /// name and is treated the same way ([`is_vtable_slot_name`]).
 fn is_structural_entry_name(name: &str) -> bool {
-    name == "_DT_INIT"
-        || name == "_DT_FINI"
-        || name
-            .strip_prefix("_INIT_")
-            .or_else(|| name.strip_prefix("_FINI_"))
-            .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
-        || is_vtable_slot_name(name)
+    name == "_DT_INIT" || name == "_DT_FINI" || is_array_slot_name(name) || is_vtable_slot_name(name)
+}
+
+fn is_array_slot_name(name: &str) -> bool {
+    name.strip_prefix("_INIT_")
+        .or_else(|| name.strip_prefix("_FINI_"))
+        .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Does the function-symbol fact `name` replace `existing`, the basename the same
@@ -5469,6 +5543,7 @@ fn empty_program(
         libctypes_lp64_portable: false,
         libctypes_lp64_opaque: false,
         libctypes_bionic_aarch64: false,
+        libc_platform: Default::default(),
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -5506,6 +5581,7 @@ fn empty_program(
         pending_prototype_entries: BTreeMap::new(),
         raw_address_units: None,
         memory_map: None,
+        raw_dumps: false,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
         symbol_underscore_prefix: false,
@@ -5677,6 +5753,7 @@ pub(crate) fn bootstrap_raw_image(
     prog.pending_analysis = input_isa_stash(input_context_paints);
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
+    prog.raw_dumps = true;
     Ok(prog)
 }
 
@@ -5688,12 +5765,13 @@ pub(crate) fn bootstrap_raw_image(
 /// paints the executable regions as [`bootstrap_from_raw`] paints the whole
 /// image, and a raw ARM32 map needs it just as a raw image does. `label` is
 /// purely a display name; nothing is read from disk.
-pub(crate) fn bootstrap_memory_map(
+pub(crate) fn bootstrap_memory_map<'a>(
     label: &str,
     target: &str,
-    map: &LoadMap,
+    build: impl FnOnce(&str) -> std::borrow::Cow<'a, LoadMap>,
     languages: &(impl Languages + ?Sized),
     isa: Option<ArmIsa>,
+    view: bool,
 ) -> KunaResult<ConsoleProgram> {
     if target.trim().is_empty() {
         return Err(KunaError::lowlevel(
@@ -5717,6 +5795,7 @@ pub(crate) fn bootstrap_memory_map(
     let word_size = u64::from(code_space.get_word_size());
     let arch_id = raw.sleigh().arch_id().to_string();
     let arm32 = is_arm32_language(&arch_id);
+    let map = build(code_space.get_name());
     let table_isa = (arm32
         && !map.vector_tables.is_empty()
         && map
@@ -5733,7 +5812,8 @@ pub(crate) fn bootstrap_memory_map(
     let data_big_endian =
         db.descriptions()[raw.sleigh().language_index() as usize].is_big_endian();
     let plan = crate::kuna_memorymap::plan(
-        map,
+        &map,
+        view,
         word_size,
         code_space.get_highest(),
         arm32,
@@ -5774,12 +5854,38 @@ pub(crate) fn bootstrap_memory_map(
     }
 
     let manager = raw.sleigh().base().unwrap().manage();
+    let mut volatile = kuna_base::address::RangeList::new();
+    for (name, regions) in &map.data_regions {
+        let space = manager
+            .get_space_by_name(name)
+            .filter(|sp| {
+                sp.get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR
+                    && sp.get_delay() != 0
+                    && !sp.is_other_space()
+                    && !sp.is_overlay()
+                    && !Rc::ptr_eq(sp, &code_space)
+            })
+            .ok_or_else(|| KunaError::lowlevel(format!("memory map: not a separate memory space: {name}")))?;
+        if regions.iter().any(|region| region.execute) {
+            return Err(KunaError::lowlevel(format!("memory map: executable region in data space {name}")));
+        }
+        let error = |e: String| KunaError::lowlevel(format!("memory map ({name}): {e}"));
+        let data = crate::kuna_memorymap::map_regions(
+            regions,
+            u64::from(space.get_word_size()),
+            space.get_highest(),
+        ).map_err(error)?;
+        for (start, size) in data.volatile {
+            volatile.insert_range(Rc::clone(space), start, start + (size - 1));
+        }
+        let bytes = MappedBytes::new(data.regions).map_err(error)?;
+        image.add_space(Rc::clone(space), Arc::new(bytes)).map_err(error)?;
+    }
     let readonly_ranges = loader_readonly_ranges(&image, manager);
     let litpool_const = kuna_decomp::kuna_litpoolconst::code_const_ranges(
         &image.section_snapshot(),
         &image.get_segments(),
     );
-    let mut volatile = kuna_base::address::RangeList::new();
     for &(start, size) in &plan.volatile {
         volatile.insert_range(Rc::clone(&code_space), start, start + (size - 1));
     }
@@ -5848,7 +5954,7 @@ fn subtract_spans(mut ranges: Vec<(u64, u64)>, excluded: &[(u64, u64)]) -> Vec<(
     ranges
 }
 
-/// Bootstrap a real image on disk — a UEFI TE or an object-format binary —
+/// Bootstrap a binary or Intel HEX image on disk,
 /// choosing the loader by the file's own bytes. The one dispatcher the CLI,
 /// the browser front-end, and the console share, so a container one of them
 /// accepts is accepted by all. The XML corpus format is the console's alone
@@ -5884,7 +5990,7 @@ pub(crate) fn bootstrap_image(
         }
         bootstrap_mz_bytes(path, &bytes, target, languages, isa)
     } else {
-        bootstrap_object(ObjectInput::Disk(path, observe_source), target, languages, isa, options, from_env)
+        bootstrap_object(ObjectInput::Image(path, observe_source), target, languages, isa, options, from_env)
     }
 }
 
@@ -6007,8 +6113,7 @@ pub(crate) fn bootstrap_mz_bytes(
     }
     program.arch_mut().fpu_emu_evidence = fpu_emu_evidence;
     kuna_decomp::kuna_fpuemu::apply(program.arch());
-    program.image_metadata =
-        Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new(), image_base: None });
+    program.record_image_entry(entry);
     program.mz_evidence = Some(evidence);
     let mapped = program.sections();
     if let Some(space) = program.analysis_code_space.clone() {
@@ -6265,7 +6370,9 @@ pub fn bootstrap_from_object_with_isa(
 }
 
 pub(crate) enum ObjectInput<'path, 'observe> {
-    Disk(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
+    Disk(&'path str),
+    /// Image dispatch also accepts Intel HEX. Object-only callers do not.
+    Image(&'path str, Option<&'observe mut dyn FnMut(&[u8])>),
     Bytes(&'path str, Vec<u8>),
 }
 
@@ -6284,13 +6391,15 @@ pub(crate) fn bootstrap_object(
     from_env: bool,
 ) -> KunaResult<ConsoleProgram> {
     let _caller = enter_load(options, from_env);
-    let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
-    let registry = build_registry();
+    let image = matches!(input, ObjectInput::Image(..));
     let (path, read, observe_source) = match input {
-        ObjectInput::Disk(path, observe) => (path, None, observe),
+        ObjectInput::Disk(path) => (path, None, None),
+        ObjectInput::Image(path, observe) => (path, None, observe),
         ObjectInput::Bytes(path, bytes) => (path, Some(bytes), None),
     };
 
+    let requested = target;
+    let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
     let mapped = if read.is_none() && observe_source.is_none() {
         kuna_analysis::image_bytes::ImageBytes::map_thin_macho(path)?
     } else {
@@ -6311,6 +6420,14 @@ pub(crate) fn bootstrap_object(
             };
             if let Some(observe) = observe_source {
                 observe(&bytes);
+            }
+            if image && kuna_analysis::loader::ihex::recognizes(&bytes) {
+                if options.macho_slice.is_some() {
+                    return Err(KunaError::lowlevel("--slice does not apply to Intel HEX"));
+                }
+                let boot = Bootstrap::new(languages).target(requested).arm_isa(isa);
+                let boot = if from_env { boot } else { boot.options(options) };
+                return boot.intel_hex(path, &bytes);
             }
             // (kuna `kernelcache`) IMG4 / IM4P / LZFSE / complzss unwrapping and MH_FILESET
             // entry selection, ahead of every other normalization.
@@ -6369,6 +6486,7 @@ pub(crate) fn bootstrap_object(
     // caller's until the load returns.
     // An environment-reading load takes the version from the image alone: a
     // stale `KUNA_GOVERSION` must not outlive a non-Go image.
+    let registry = build_registry();
     let mut options = options.clone();
     let stated = if from_env { None } else { options.go_version };
     options.go_version =
@@ -6761,6 +6879,9 @@ pub(crate) fn bootstrap_object(
         }
     }
     prog.load_notes = load_notes;
+    prog.libc_platform = kuna_analysis::loadimage_object::parse_object(&*bytes)
+        .map(|file| kuna_analysis::protos::kuna_libcsigs::LibcPlatform::of(&file))
+        .unwrap_or_default();
     prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
@@ -6919,6 +7040,48 @@ fn commit_input_hints(
     for (entry, list) in hints {
         prog.arch_mut().loader_input_hints.entry(entry).or_insert_with(|| Rc::new(list));
     }
+}
+
+/// (kuna) Whether two declarations state the same input count, variadic slot and
+/// return type as printed: each is built from its own debug entry, so their types
+/// are never one object.
+fn same_prototype_shape(arch: &Architecture, a: &PrototypePieces, b: &PrototypePieces) -> bool {
+    let returned = |pieces: &PrototypePieces| pieces.outtype.as_ref().map(|ty| exported_type_name(arch, ty));
+    a.intypes.len() == b.intypes.len()
+        && a.first_var_arg_slot == b.first_var_arg_slot
+        && returned(a) == returned(b)
+}
+
+/// (kuna) Park each DWARF prototype on its entry and name the debug information
+/// as its source. Where functions folded onto one entry disagree on its shape,
+/// the last one stays parked and none is stated.
+fn park_dwarf_prototypes(
+    prog: &mut ConsoleProgram,
+    code_space: &Rc<AddrSpace>,
+    prototypes: Vec<(u64, PrototypePieces)>,
+) {
+    let mut disputed = BTreeSet::new();
+    for (addr, pieces) in prototypes {
+        let a = Address::new(Rc::clone(code_space), addr);
+        let arch = prog.arch_mut();
+        if let Some((held, PrototypeSource::DebugInfo)) = arch.symboltab.stated_prototype(&a) {
+            if !same_prototype_shape(arch, held, &pieces) {
+                disputed.insert(addr);
+            }
+        }
+        arch.set_function_prototype_pieces_at(&a, pieces);
+        if !disputed.contains(&addr) {
+            arch.symboltab.state_prototype_source(&a, PrototypeSource::DebugInfo);
+        }
+    }
+}
+
+/// (kuna) Whether `pieces`, bound to an address, are the library function's own
+/// declaration: a built-in table's, not an intrinsic's or a composed helper's.
+/// The table lists the four values glibc's `ptrace` reads, but its declaration
+/// is `(request, ...)`.
+fn declares_import(pieces: &PrototypePieces) -> bool {
+    pieces.kuna_library_table && pieces.name != "ptrace"
 }
 
 fn commit_analysis_output(
@@ -7409,6 +7572,9 @@ fn commit_analysis_output(
     prog.anonymous_symbols.take();
     prog.symbols.revision = next_revision();
 
+    // The listed names that prove nothing, which the flow-time name match skips.
+    prog.arch_mut().returning_names.extend(&out.returning_names);
+
     // 3. No-return functions: resolve each matched function and set the no-return
     //    flag (the batch form of OptionNoReturn::apply). A fact with no matching
     //    function is the faithful no-op — Ghidra only iterates existing symbols.
@@ -7593,13 +7759,9 @@ fn commit_analysis_output(
     //     engine placeholder name of a function that DOES exist. Resolution is by
     //     ADDRESS (`find_function_across_scopes`, the no-return arm's resolver).
     //
-    //     The LABEL GATE (`is_generic_placeholder_name`) is kuna's analog of
-    //     Ghidra's `!alwaysApplyFidLabels && hasUserOrImportedSymbols` gate: FID
-    //     only ever overwrites the engine's OWN `sub_<addr>`/`func_<addr>`/`FUN_*`
-    //     placeholder, NEVER a real `.symtab`/DWARF/imported name. On a stripped
-    //     binary every function is a placeholder ⇒ FID fires; on a named binary it
-    //     defers (the real name wins). A fact with no function at `addr`, or whose
-    //     function already carries a real name, is the faithful no-op.
+    //     A signature can also name a function discovered through an ELF init
+    //     or fini array. Registering the new name leaves the composed slot name
+    //     available as an alias. A supplied name can have the same spelling.
     //
     //     Metadata names (PDB, ObjC, Swift) go first, so a code-signature guess
     //     (FID, FLIRT) never replaces one. Signature names at one address apply
@@ -7630,7 +7792,12 @@ fn commit_analysis_output(
         let addr = Address::new(Rc::clone(code_space), m.addr);
         let sid = prog.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
         if let Some(sid) = sid {
-            if !is_generic_placeholder_name(prog.arch().symboltab.symbol(sid).get_name()) {
+            let current = prog.arch().symboltab.symbol(sid).get_name();
+            let array_slot = m.by_signature && is_array_slot_name(current)
+                && prog.symbols.lookup_at(current, &addr)
+                    .and_then(|s| s.origin.as_ref())
+                    .is_some_and(|origin| origin.source == NameSource::Composed);
+            if !is_generic_placeholder_name(current) && !array_slot {
                 continue;
             }
             if m.by_signature {
@@ -8056,7 +8223,15 @@ fn commit_analysis_output(
             continue;
         }
         let a = Address::new(Rc::clone(code_space), addr);
+        // A stub bound to a function the image defines reaches no import, and the
+        // name of an import of no known library is not the table's.
+        let stated = declares_import(&pieces)
+            && !prog.is_unproven_import(addr)
+            && kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, addr).is_none();
         prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
+        if stated {
+            prog.arch_mut().symboltab.state_prototype_source(&a, PrototypeSource::LibraryTable);
+        }
     }
     let held: Vec<_> = out
         .arm_float_prototypes
@@ -8136,16 +8311,16 @@ fn commit_analysis_output(
     //     uses, and the only one that survives C++ (a demangled template name is
     //     normalized to `maxof`; a qualified name lives in a nested scope the
     //     global by-name query never reaches). Empty when the gate is off.
-    for (addr, pieces) in dwarf_prototypes {
-        let a = Address::new(Rc::clone(code_space), addr);
-        prog.arch_mut().set_function_prototype_pieces_at(&a, pieces);
-    }
+    park_dwarf_prototypes(prog, code_space, dwarf_prototypes);
     for fact in go_prototypes {
         let a = Address::new(Rc::clone(code_space), fact.entry);
         if let Some(site) = fact.status_site {
             prog.arch_mut().go_chanrecv_status_sites.insert(fact.entry, site);
         }
         prog.arch_mut().set_go_dwarf_prototype_at(&a, fact.pieces, fact.string_input);
+        if fact.as_declared {
+            prog.arch_mut().symboltab.state_prototype_source(&a, PrototypeSource::DebugInfo);
+        }
         if let Some(receiver) = fact.pointer_receiver {
             prog.arch_mut().symboltab.attach_go_pointer_receiver(&a, receiver);
         }
@@ -8462,7 +8637,7 @@ const RAW_IMAGE_INPUT_HINT: &str =
 
 /// Bootstrap from a file path (the `decomp_dbg` `load file [<target>] <path>`
 /// body). Detects the format by its leading bytes: `VZ` routes to the direct TE
-/// loader, an object-format magic ([`is_object_binary`]) routes to
+/// loader, `:` identifies Intel HEX, an object-format magic ([`is_object_binary`]) routes to
 /// [`ObjectLoadImage`], and a non-object is accepted as XML only when it parses
 /// and contains the corpus's `<binaryimage>` element. Other bytes receive the
 /// raw-image command guidance.
@@ -8486,6 +8661,7 @@ pub fn bootstrap_from_file(
 
 /// What [`bootstrap_from_file`] found at a path, by its leading bytes.
 pub(crate) enum FileInput {
+    IntelHex(Vec<u8>),
     Mz(Vec<u8>),
     Te(Vec<u8>),
     Object,
@@ -8501,6 +8677,9 @@ pub(crate) fn classify_file(path: &str) -> KunaResult<FileInput> {
     }
     let bytes = std::fs::read(path)
         .map_err(|e| KunaError::lowlevel(format!("Unable to recognize imagefile {path}: {e}")))?;
+    if kuna_analysis::loader::ihex::recognizes(&bytes) {
+        return Ok(FileInput::IntelHex(bytes));
+    }
     if is_mz_dos_image(&bytes) {
         return Ok(FileInput::Mz(bytes));
     }
@@ -8686,13 +8865,74 @@ mod tests {
         assert!(prog.local_directives().slots.is_empty());
     }
 
+    /// Folded functions state their entry's prototype only where they agree:
+    /// pointers to two types differ, and a third function does not settle it.
+    #[test]
+    fn folded_functions_that_disagree_leave_their_entry_unstated() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/fauxware").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        prog.commit_pending_analysis().unwrap();
+        let entry = prog.lookup_symbol("main").unwrap();
+        let types = prog.arch().types_rc();
+        let returning = |pointee| PrototypePieces {
+            outtype: Some(types.get_type_pointer(8, pointee, 1).unwrap()),
+            first_var_arg_slot: -1,
+            ..Default::default()
+        };
+        let number = returning(types.get_base(4, type_metatype::TYPE_INT).unwrap());
+        let text = returning(types.get_type_char(1).unwrap());
+        let mut stated = |folded: &[&PrototypePieces]| {
+            let folded = folded.iter().map(|&pieces| (entry.get_offset(), pieces.clone())).collect();
+            super::park_dwarf_prototypes(&mut prog, entry.get_space().unwrap(), folded);
+            prog.arch().symboltab.stated_prototype(&entry).is_some()
+        };
+        assert!(stated(&[&number, &number]));
+        assert!(!stated(&[&number, &text]));
+        assert!(!stated(&[&number, &text, &text]));
+    }
+
+    /// The built-in table declares an import, except `ptrace`, whose declaration
+    /// is variadic where the table's is not; nothing else on the stream does.
+    #[test]
+    fn the_library_table_declares_every_import_but_ptrace() {
+        let pieces = |name: &str, kuna_library_table| PrototypePieces {
+            name: name.to_string(),
+            kuna_library_table,
+            ..Default::default()
+        };
+        assert!(super::declares_import(&pieces("puts", true)));
+        assert!(!super::declares_import(&pieces("ptrace", true)));
+        assert!(!super::declares_import(&pieces("_CIsin", false)));
+    }
+
     use std::rc::Rc;
 
     use kuna_base::space::{spacetype, AddrSpace};
+    use kuna_decomp::dtype::{type_metatype, TypeFactory};
+    use kuna_decomp::fspec::PrototypePieces;
     use kuna_num::opcodes::OpCode;
     use kuna_num::pcoderaw::VarnodeData;
 
-    use super::{entry_name_rank, is_vtable_slot_name, replaces_slot_name, FixedRefs, WholeOp};
+    use kuna_base::address::Address;
+    use kuna_sleigh::translate::PcodeEmit;
+
+    use super::{entry_name_rank, is_vtable_slot_name, replaces_slot_name, FixedRefSink, FixedRefs};
+
+    struct WholeOp {
+        opcode: OpCode,
+        out: Option<VarnodeData>,
+        ins: Vec<VarnodeData>,
+    }
+
+    fn emit(sink: &mut FixedRefSink, vma: u64, ops: Vec<WholeOp>) {
+        let addr = Address::new(Rc::clone(sink.listed), vma);
+        for op in ops {
+            sink.dump(&addr, op.opcode, op.out.as_ref(), &op.ins);
+        }
+    }
 
     /// The analysis commit replaces a slot-index name with a real one, and nothing else.
     #[test]
@@ -8747,10 +8987,39 @@ mod tests {
 
     /// Harvest `ops` as one instruction of length 4 at `vma`.
     fn harvest(ram: &Rc<AddrSpace>, vma: u64, ops: Vec<WholeOp>) -> FixedRefs {
-        let mut refs = FixedRefs { ops, filled: 0, ..FixedRefs::default() };
-        refs.filled = refs.ops.len();
-        refs.harvest(Some(ram), vma + 4);
+        let mut refs = FixedRefs::default();
+        let mut sink = FixedRefSink::new(&mut refs, ram);
+        emit(&mut sink, vma, ops);
+        sink.finish(vma + 4);
         refs
+    }
+
+    /// Ops are read before the length that judges them is known, and a decode
+    /// that then fails must take back its own evidence but no earlier row's.
+    #[test]
+    fn an_instruction_settles_only_its_own_references() {
+        let (ram, _) = spaces();
+        let row = || {
+            vec![
+                op(OpCode::CPUI_COPY, None, vec![vn(&ram, 0x3000, 2)]),
+                op(OpCode::CPUI_CBRANCH, None, vec![vn(&ram, 0x1008, 4)]),
+                op(OpCode::CPUI_BRANCH, None, vec![vn(&ram, 0x2000, 4)]),
+            ]
+        };
+        let mut refs = harvest(&ram, 0x1000, row());
+        let mut second = FixedRefSink::new(&mut refs, &ram);
+        emit(&mut second, 0x1004, row());
+        second.finish(0x1008);
+        assert_eq!(refs.flow_targets, [0x1008, 0x2000, 0x2000]);
+        assert_eq!(refs.reads, [(0x3000, 2); 2]);
+        assert!(!refs.falls_through);
+
+        let mut failed = FixedRefSink::new(&mut refs, &ram);
+        emit(&mut failed, 0x1008, row());
+        failed.discard();
+        assert_eq!(refs.flow_targets, [0x1008, 0x2000, 0x2000]);
+        assert_eq!(refs.reads, [(0x3000, 2); 2]);
+        assert!(refs.falls_through);
     }
 
     fn op(opcode: OpCode, out: Option<VarnodeData>, ins: Vec<VarnodeData>) -> WholeOp {
@@ -8792,7 +9061,7 @@ mod tests {
         let load = op(
             OpCode::CPUI_LOAD,
             Some(vn(&cst, 0x100, 4)),
-            vec![vn(&cst, 0x1b, 8), vn(&cst, 0x8458, 4)],
+            vec![vn(&cst, ram.get_index() as u64, 8), vn(&cst, 0x8458, 4)],
         );
         assert_eq!(harvest(&ram, 0x8440, vec![load]).reads, vec![(0x8458, 4)]);
 
@@ -8809,6 +9078,20 @@ mod tests {
             vec![vn(&cst, 0x1b, 8), vn(&ram, 0x1003c, 4)],
         );
         assert_eq!(harvest(&ram, 0x10034, vec![narrow]).reads, vec![(0x1003c, 2)]);
+    }
+
+    #[test]
+    fn a_pool_read_uses_the_listed_memory_and_its_word_size() {
+        let (_, cst) = spaces();
+        let code = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "code", false, 2, 2, 1, 0, 1, 1));
+        let load = |id, word| op(
+            OpCode::CPUI_LOAD,
+            Some(vn(&cst, 0, 2)),
+            vec![vn(&cst, id, 8), vn(&cst, word, 2)],
+        );
+        let direct = op(OpCode::CPUI_COPY, None, vec![vn(&code, 0x302, 2)]);
+        let refs = harvest(&code, 0x200, vec![load(2, 0x180), load(1, 0x180), direct]);
+        assert_eq!(refs.reads, [(0x300, 2), (0x302, 2)]);
     }
 
     /// The `in0` of a `LOAD`/`STORE`/`CALLOTHER` is a space id, and of a flow op

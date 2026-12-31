@@ -441,12 +441,9 @@ pub struct CallFixupFact {
 /// renames a `FUN_<addr>`/`sub_<addr>` in a **stripped** binary back to its library
 /// name purely by fingerprint.
 ///
-/// Distinct from a [`SymFact`]: the commit SymFact path is an *idempotent add* and
-/// would no-op on the already-installed (placeholder-named) function. FID instead
-/// **renames** the existing function — resolved by ADDRESS — and only when it still
-/// carries an engine `FUN_*`/`sub_*` placeholder (the label gate); a real
-/// `.symtab`/DWARF name is never overwritten. See `engine.rs::commit_analysis_output`
-/// (the FID rename arm) and `docs/history/fid-design.md` §6.2.
+/// Unlike a [`SymFact`], a match can rename an existing function at the
+/// address. Signatures may replace engine placeholders and generated ELF
+/// init/fini array names. Supplied names remain protected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FidMatch {
     /// Virtual address of the re-identified function's entry (the rename target).
@@ -550,6 +547,10 @@ pub struct AnalysisOutput {
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
     pub noreturn: Vec<NoReturnFact>,
+    /// (kuna `noreturn_known`) The addresses at which a listed name does not mean
+    /// "never returns". [`Self::merge`] drops the no-return facts already held
+    /// there. See `listing/kuna_returningname.rs`.
+    pub returning_names: Vec<u64>,
     /// (kuna `noreturn_propagate`, `noreturn_disc`) The functions a no-return rule
     /// refused. See [`NoReturnRefusal`].
     pub noreturn_refusals: Vec<NoReturnRefusal>,
@@ -737,13 +738,8 @@ pub struct AnalysisOutput {
     /// trace lines pass (`dwarf_lines on`, `cvftrace lines`); empty otherwise. See
     /// [`CommentFact`].
     pub comments: Vec<CommentFact>,
-    /// Functions the FID matcher re-identified by full-hash fingerprint, by
-    /// `(addr, name)`. The commit boundary **renames** each (resolved by ADDRESS) only
-    /// when it still carries an engine `FUN_*`/`sub_*` placeholder (the label gate)
-    /// — the stripped-binary re-identification the FID pass exists for. Produced
-    /// by [`crate::fid::FidPass`] when the Listing and FID gates are enabled
-    /// and a database is configured; empty otherwise.
-    /// See [`FidMatch`].
+    /// Metadata and code signature proposals, resolved by address. The
+    /// engine applies metadata first, then agreeing signatures. See [`FidMatch`].
     pub fid_names: Vec<FidMatch>,
     /// Signature names a recogniser holds but does not apply (`fid strict` when
     /// the specific hash disagrees). They take part in the agreement check of
@@ -1089,6 +1085,8 @@ impl AnalysisOutput {
         self.entry_names.extend(other.entry_names);
         self.entry_name_sources.extend(other.entry_name_sources);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
+        self.noreturn.retain(|fact| !other.returning_names.contains(&fact.addr));
+        self.returning_names.extend(other.returning_names);
         self.noreturn.extend(other.noreturn);
         self.noreturn_refusals.extend(other.noreturn_refusals);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);

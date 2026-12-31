@@ -325,7 +325,7 @@ export class Page {
     return {
       session: () => this.session,
       binary: () => (this.program ? { ...this.program } : null),
-      fileMeta: () => (this.program ? { name: this.program.name, size: this.program.bytes.length, hash: this.program.hash.slice(7) } : null),
+      fileMeta: () => (this.program ? { name: this.program.name, size: this.program.bytes.length, hash: this.program.hash.slice(7), ...(this.program.processor ? { processor: this.program.processor } : {}) } : null),
       mode: () => this.mode,
       typing: () => this.burst.size > 0,
       target: () => FN,
@@ -344,9 +344,9 @@ export class Page {
         const own = this.#restore(hash);
         return own.size ? own : null;
       },
-      openShared: ({ session, slot, mode, still = () => true }) => {
+      openShared: ({ session, slot, mode, processor, still = () => true }) => {
         if (!still()) return Promise.resolve(false);
-        this.program = PROGRAM;
+        this.program = processor ? { ...PROGRAM, processor } : PROGRAM;
         this.session = session;
         this.slot = slot;
         if (mode) this.mode = mode;

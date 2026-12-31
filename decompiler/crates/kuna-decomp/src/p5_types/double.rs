@@ -30,9 +30,6 @@
 //! when) the absent subsystem would block it — a conservative no-op, never a
 //! wrong rewrite.  The affected surfaces (each ledgered as a loss):
 //!
-//! * `Varnode::getSpaceFromConst` (W4 — resolve a constant LOAD/STORE pointer's
-//!   space-id annotation into an `AddrSpace`): `testContiguousPointers`,
-//!   `RuleDoubleLoad`/`RuleDoubleStore`, `noWriteConflict`.
 //! * `PcodeOp::getOpFromConst` (W3-varnode — decode an IOP-space annotation back
 //!   to its `PcodeOp`): `IndirectForm`, `buildLoFromWhole`/`buildHiFromWhole`'s
 //!   INDIRECT reinsert, `RuleDoubleStore`/`reassignIndirects`.
@@ -55,8 +52,10 @@
 //! `TypeOp` with the correct opcode value and an empty flag word — correct for
 //! the rule's own dispatch, flags deferred.  // STUB(W6)
 
+use std::rc::Rc;
+
 use kuna_base::address::{calc_mask, Address};
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, uintb, Wrap};
 use kuna_num::opcodes::OpCode;
 
@@ -1058,54 +1057,28 @@ fn adjacent_offsets(data: &Funcdata, vn1: VarnodeId, vn2: VarnodeId, size1: uint
     c1.wrapping_add(size1) == c2
 }
 
-/// `Varnode::getSpaceFromConst` — resolve a constant LOAD/STORE pointer's
-/// space-id annotation into an `AddrSpace` *manager index*.
-///
-/// C++ `Varnode::getSpaceFromConst` (`varnode.hh:427`) does
-/// `getSpace()->getManager()->getSpace((int4)getOffset())` — it reinterprets the
-/// constant's offset as the space-id and indexes the manager.  The kuna port
-/// (LOSS-015) stores the space's manager *index* in that offset (exactly the
-/// representation decoded by the real `RuleLoadVarnode` helper
-/// `space_from_const` in `ruleaction_4.rs`), so here we read that index back.
-///
-/// The callers (`testContiguousPointers`, `noWriteConflict`, the
-/// `RuleDoubleLoad`/`RuleDoubleStore` rules) thread the returned index back
-/// through `Architecture::manage().get_space(idx)` (`space_is_big_endian_by_index`,
-/// `space_index_to_varnode`), which is the same index-keyed lookup, so the index
-/// is the right currency to return.  An out-of-range offset (a hand-built fixture
-/// constant that is not a genuine space-id) is rejected rather than panicking on
-/// the manager's bounds — mirroring `space_from_const`'s guard.
-fn space_from_const_index(data: &Funcdata, vn: VarnodeId) -> Option<i32> {
-    let idx = vn_get_offset(data, vn);
+/// LOAD and STORE encode the space's manager index in input zero.
+fn access_space(data: &Funcdata, op: OpId) -> Option<&Rc<AddrSpace>> {
+    let idx = vn_get_offset(data, op_get_in(data, op, 0));
     let manage = data.get_arch().manage();
     if idx >= manage.num_spaces() as uintb {
         return None;
     }
-    manage.get_space(idx as i32).map(|s| s.get_index())
+    manage.get_space(idx as i32)
 }
 
-/// Verify two LOAD/STORE pointers address contiguous memory (C++
-/// `SplitVarnode::testContiguousPointers`).  Returns `(first, second,
-/// space_index)` on success.
-///
-/// STUB(W4): the space resolution goes through [`space_from_const_index`], which
-/// is deferred, so this always returns `None` today.  The full pointer-adjacency
-/// logic is transcribed for when the space surface lands.
+/// Verify that two LOADs or STOREs occupy consecutive addresses in significance
+/// order. Return the operations in address order and their shared space.
 fn test_contiguous_pointers(
     data: &Funcdata,
     most: OpId,
     least: OpId,
-) -> Option<(OpId, OpId, i32)> {
-    let spc = space_from_const_index(data, op_get_in(data, least, 0))?;
-    if space_from_const_index(data, op_get_in(data, most, 0)) != Some(spc) {
+) -> Option<(OpId, OpId, &Rc<AddrSpace>)> {
+    let space = access_space(data, least)?;
+    if !Rc::ptr_eq(space, access_space(data, most)?) {
         return None;
     }
-
-    // Determine endianness from the resolved space (W4); until the space is
-    // resolvable we cannot reach here.  The structure is preserved for
-    // restoration: big-endian -> (most,least), else (least,most).
-    let spc_big_endian = space_is_big_endian_by_index(data, spc);
-    let (first, second) = if spc_big_endian {
+    let (first, second) = if space.is_big_endian() {
         (most, least)
     } else {
         (least, most)
@@ -1114,36 +1087,21 @@ fn test_contiguous_pointers(
     if vn_is_free(data, firstptr) {
         return None;
     }
-    let sizeres: int4 = if op_code(data, first) == OpCode::CPUI_LOAD {
-        // # of bytes read by lowest address load
-        vn_get_size(data, op_get_out(data, first).expect("tcp: load out"))
+    let value = if op_code(data, first) == OpCode::CPUI_LOAD {
+        op_get_out(data, first)?
     } else {
-        // CPUI_STORE
-        vn_get_size(data, op_get_in(data, first, 2))
+        op_get_in(data, first, 2)
     };
-
-    // Check if the loads are adjacent to each other
-    if adjacent_offsets(
-        data,
-        op_get_in(data, first, 1),
-        op_get_in(data, second, 1),
-        sizeres as uintb,
-    ) {
-        Some((first, second, spc))
-    } else {
-        None
+    // Pointers count addressable units; varnode sizes count bytes. A partial
+    // word leaves a gap even if the second access starts at the next word.
+    let bytes = vn_get_size(data, value) as uintb;
+    let unit = uintb::from(space.get_word_size());
+    if !bytes.is_multiple_of(unit)
+        || !adjacent_offsets(data, firstptr, op_get_in(data, second, 1), bytes / unit)
+    {
+        return None;
     }
-}
-
-/// Resolve a space index's endianness (C++ `spc->isBigEndian()`).  Pairs with
-/// [`space_from_const_index`]; both are W4 stubs (a space index off a constant is
-/// not resolvable today), so this is only reachable once that lands.
-fn space_is_big_endian_by_index(data: &Funcdata, idx: i32) -> bool {
-    data.get_arch()
-        .manage()
-        .get_space(idx)
-        .map(|s| s.is_big_endian())
-        .unwrap_or(false)
+    Some((first, second, space))
 }
 
 /// Return the contiguous starting address if `lo`/`hi` are address-tied pieces
@@ -4816,6 +4774,68 @@ impl RuleDoubleOut {
         vn_set_precis_lo(data, vnlo);
         1
     }
+
+    /// (kuna) Does `op` take the pair `whole` as one value: an arithmetic,
+    /// comparing, floating or processor-specific operation on it, or a call of
+    /// a function whose recovered parameter in that position is as wide? A copy,
+    /// a store or a return moves two separate values as well, and an operation on
+    /// lanes may work on two.
+    fn takes_whole(data: &Funcdata, op: OpId, whole: VarnodeId) -> bool {
+        let Some(o) = data.obank().get(op) else { return false };
+        match o.code() {
+            OpCode::CPUI_CALLOTHER => {
+                let id = o.get_in(0).and_then(|v| data.vbank().get(v)).map(|v| v.get_offset());
+                o.get_slot(whole) > 0 && id.is_some_and(|id| !data.get_arch().lane_userops.contains(&id))
+            }
+            OpCode::CPUI_CALL => {
+                let slot = o.get_slot(whole);
+                let size = vn_get_size(data, whole);
+                slot > 0
+                    && data.get_call_specs_index(op).is_some_and(|i| {
+                        data.kuna_protoorder_types(data.get_call_specs(i).get_entry_address())
+                            .and_then(|stated| stated.inputs.get(slot as usize - 1))
+                            .is_some_and(|(_, width, _)| *width == size)
+                    })
+            }
+            OpCode::CPUI_INT_EQUAL
+            | OpCode::CPUI_INT_NOTEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL
+            | OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL => true,
+            _ => op_is_arith_or_float(data, op),
+        }
+    }
+
+    /// (kuna) Join two argument registers the compiler specification splits
+    /// (`<prefersplit>`) when the pair is itself a parameter, Hexagon R1:R0, and
+    /// an operation takes them as one value ([`Self::takes_whole`]). Readers of
+    /// one half take it from the whole.
+    fn join_argument(&self, data: &mut Funcdata, vnhi: VarnodeId, vnlo: VarnodeId, piece_op: OpId) -> int4 {
+        let (hi, lo) = (vn_get_addr(data, vnhi), vn_get_addr(data, vnlo));
+        let half = vn_get_size(data, vnlo);
+        if half != 4 || vn_get_size(data, vnhi) != half || vn_is_type_lock(data, vnhi) || vn_is_type_lock(data, vnlo) {
+            return 0;
+        }
+        let (first, second) = if lo.is_big_endian() { (hi, lo) } else { (lo, hi) };
+        let split = data.get_arch().split_records.iter().any(|r| {
+            r.storage.size as int4 == 2 * half
+                && r.storage.offset == first.get_offset()
+                && r.storage.space.as_ref().map(|x| x.get_index()) == first.get_space().map(|x| x.get_index())
+        });
+        if !split
+            || &first + half as i64 != second
+            || data.get_func_proto().is_input_locked()
+            || !data.get_func_proto().possible_input_param(&first, 2 * half)
+        {
+            return 0;
+        }
+        let whole = op_get_out(data, piece_op).expect("doubleout: piece out");
+        if !descend_ops(data, whole).into_iter().any(|op| Self::takes_whole(data, op, whole)) {
+            return 0;
+        }
+        combine_input_varnodes_checked(data, vnhi, vnlo) as int4
+    }
 }
 
 impl Rule for RuleDoubleOut {
@@ -4840,7 +4860,7 @@ impl Rule for RuleDoubleOut {
             return 0;
         }
         if !vn_is_persist(data, vnhi) || !vn_is_persist(data, vnlo) {
-            return 0;
+            return self.join_argument(data, vnhi, vnlo, op);
         }
 
         if !vn_is_precis_hi(data, vnhi) || !vn_is_precis_lo(data, vnlo) {
@@ -4864,13 +4884,6 @@ impl Rule for RuleDoubleOut {
 // =============================================================================
 // RuleDoubleLoad (double.cc:347-358 hh, 3357-3505 cc)
 // =============================================================================
-
-/// `Varnode::getSpaceFromConst` index for a LOAD/STORE space operand, paired
-/// with [`space_from_const_index`].
-#[inline]
-fn op_space_from_const_index(data: &Funcdata, op: OpId, slot: int4) -> Option<i32> {
-    space_from_const_index(data, op_get_in(data, op, slot))
-}
 
 /// Collapse contiguous loads (C++ `RuleDoubleLoad`).
 pub struct RuleDoubleLoad {
@@ -4927,7 +4940,7 @@ impl RuleDoubleLoad {
             }
             match op_code(data, curop) {
                 OpCode::CPUI_STORE => {
-                    if op_space_from_const_index(data, curop, 0) == Some(spc) {
+                    if access_space(data, curop).is_some_and(|s| s.get_index() == spc) {
                         return None; // Don't go further trying to resolve alias
                     }
                 }
@@ -5017,10 +5030,16 @@ impl Rule for RuleDoubleLoad {
         if opc != OpCode::CPUI_LOAD {
             return 0;
         }
-        let (loadlo, loadhi, spc) = match test_contiguous_pointers(data, load0, load1) {
-            Some(t) => t,
-            None => return 0,
+        let Some((loadlo, loadhi, space)) = test_contiguous_pointers(data, load0, load1) else {
+            return 0;
         };
+        // A discarded prefix on a big-endian load must also end on an
+        // addressable boundary. A little-endian truncation drops the tail.
+        let skip = if space.is_big_endian() { offset as uintb } else { 0 };
+        let unit = uintb::from(space.get_word_size());
+        if !skip.is_multiple_of(unit) {
+            return 0;
+        }
 
         let size = vn_get_size(data, piece0) + vn_get_size(data, piece1);
         if data.is_stack_byte_copy_op(load0) || data.is_stack_byte_copy_op(load1) {
@@ -5031,21 +5050,22 @@ impl Rule for RuleDoubleLoad {
         if crate::p3_dataflow::kuna_gostringpiece::keeps_loads(data, op) {
             return 0;
         }
-        let latest = match RuleDoubleLoad::no_write_conflict(data, loadlo, loadhi, spc, None) {
+        let latest = match RuleDoubleLoad::no_write_conflict(data, loadlo, loadhi, space.get_index(), None) {
             Some(l) => l,
             None => return 0, // There was a conflict
         };
 
         // Create new load op that combines the two smaller loads
+        let space = Rc::clone(space);
         let latest_addr = op_get_addr(data, latest);
         let newload = data.new_op(2, latest_addr.clone());
         let vnout = data.new_unique_out(size, newload).expect("dload: vnout");
-        let spcvn = space_index_to_varnode(data, spc);
+        let spcvn = data.new_varnode_space(&space);
         set_opcode_typed(data, newload, OpCode::CPUI_LOAD);
         op_set_input(data, newload, spcvn, 0);
         let mut addrvn = op_get_in(data, loadlo, 1);
         let mut latest = latest;
-        if space_is_big_endian_by_index(data, spc) && offset != 0 {
+        if skip != 0 {
             // Most significant part of LOAD discarded: add discard amount to ptr
             let newadd = data.new_op(2, latest_addr.clone());
             let addout = data
@@ -5053,7 +5073,7 @@ impl Rule for RuleDoubleLoad {
                 .expect("dload: addout");
             set_opcode_typed(data, newadd, OpCode::CPUI_INT_ADD);
             op_set_input(data, newadd, addrvn, 0);
-            let c = data.new_constant(vn_get_size(data, addrvn), offset as uintb);
+            let c = data.new_constant(vn_get_size(data, addrvn), skip / unit);
             op_set_input(data, newadd, c, 1);
             data.op_insert_after(newadd, latest);
             addrvn = addout;
@@ -5070,19 +5090,6 @@ impl Rule for RuleDoubleLoad {
 
         1
     }
-}
-
-/// Build a Varnode holding a constant space pointer for a space index (C++
-/// `data.newVarnodeSpace(spc)`).  Pairs with [`space_from_const_index`]; only
-/// reachable once the W4 space resolution lands.
-fn space_index_to_varnode(data: &mut Funcdata, idx: i32) -> VarnodeId {
-    let spc = data
-        .get_arch()
-        .manage()
-        .get_space(idx)
-        .expect("space_index_to_varnode: space")
-        .clone();
-    data.new_varnode_space(&spc)
 }
 
 // =============================================================================
@@ -5172,6 +5179,63 @@ impl RuleDoubleStore {
     }
 }
 
+/// The value a pointer is computed from, `None` for a constant address, and the constant
+/// added to it.
+fn pointer_base(data: &Funcdata, mut ptr: VarnodeId) -> (Option<VarnodeId>, uintb) {
+    let mut offset: uintb = 0;
+    for _ in 0..16 {
+        if vn_is_constant(data, ptr) {
+            return (None, offset.wrapping_add(vn_get_offset(data, ptr)));
+        }
+        let Some(def) = vn_get_def(data, ptr) else { break };
+        match op_code(data, def) {
+            OpCode::CPUI_COPY => {}
+            OpCode::CPUI_INT_ADD if vn_is_constant(data, op_get_in(data, def, 1)) => {
+                offset = offset.wrapping_add(vn_get_offset(data, op_get_in(data, def, 1)));
+            }
+            _ => break,
+        }
+        ptr = op_get_in(data, def, 0);
+    }
+    (Some(ptr), offset)
+}
+
+/// (kuna) May the LOAD `load` read what the STORE `store` in front of it writes?  Not where
+/// both address one base at offsets that do not meet, nor through a pointer the function
+/// was given when the store is to its own frame.
+fn may_read_store(data: &Funcdata, load: OpId, store: OpId, space: &AddrSpace) -> bool {
+    if access_space(data, load).is_none_or(|s| s.get_index() != space.get_index()) {
+        return false;
+    }
+    let (loadptr, storeptr) = (op_get_in(data, load, 1), op_get_in(data, store, 1));
+    let ((loadbase, loadoff), (storebase, storeoff)) = (pointer_base(data, loadptr), pointer_base(data, storeptr));
+    let mask = calc_mask(vn_get_size(data, storeptr));
+    if loadbase == storebase {
+        let loadsize = op_get_out(data, load).map_or(0, |out| vn_get_size(data, out)) as uintb;
+        let storesize = vn_get_size(data, op_get_in(data, store, 2)) as uintb;
+        let after = loadoff.wrapping_sub(storeoff) & mask;
+        let before = storeoff.wrapping_sub(loadoff) & mask;
+        let unit = uintb::from(space.get_word_size());
+        return after < storesize.div_ceil(unit) || before < loadsize.div_ceil(unit);
+    }
+    let input = |base: Option<VarnodeId>| base.and_then(|vn| data.vbank().get(vn)).filter(|vn| vn.is_input());
+    let in_frame = input(storebase).is_some_and(|vn| vn.is_spacebase()) && storeoff & mask > mask >> 1;
+    let given = input(loadbase).is_some_and(|vn| !vn.is_spacebase());
+    !(in_frame && given)
+}
+
+/// (kuna) Is the first of the two stores read back before the second?  `mov [esp],eax;
+/// mov esi,[esp]; mov [esp+4],edx` reads the first half, and with both stored at the
+/// second one it read a slot that nothing had written.  `no_write_conflict` has ruled out
+/// a call and placed both in one block.
+fn read_between(data: &Funcdata, a: OpId, b: OpId, space: &AddrSpace) -> bool {
+    let (first, second) = if op_get_order(data, a) < op_get_order(data, b) { (a, b) } else { (b, a) };
+    let next = |op: OpId| data.obank().get(op).and_then(|op| op.basic_neighbours().1);
+    std::iter::successors(next(first), |&op| next(op))
+        .take_while(|&op| op != second)
+        .any(|op| op_code(data, op) == OpCode::CPUI_LOAD && may_read_store(data, op, first, space))
+}
+
 impl Rule for RuleDoubleStore {
     fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
         if !grouplist.contains(&self.group) {
@@ -5228,7 +5292,7 @@ impl Rule for RuleDoubleStore {
                 if op_get_in(data, store_op2, 2) != vnhi {
                     continue;
                 }
-                if let Some((storelo, storehi, spc)) =
+                if let Some((storelo, storehi, space)) =
                     test_contiguous_pointers(data, store_op2, op)
                 {
                     let mut indirects: Vec<OpId> = Vec::new();
@@ -5236,7 +5300,7 @@ impl Rule for RuleDoubleStore {
                         data,
                         storelo,
                         storehi,
-                        spc,
+                        space.get_index(),
                         Some(&mut indirects),
                     ) {
                         Some(l) => l,
@@ -5245,10 +5309,15 @@ impl Rule for RuleDoubleStore {
                     if !RuleDoubleStore::test_indirect_use(data, storelo, storehi, &indirects) {
                         continue;
                     }
+                    // (kuna) The one store stands where the later of the two did.
+                    if read_between(data, storelo, storehi, space) {
+                        continue;
+                    }
                     // Create new STORE op that combines the two smaller STOREs
+                    let space = Rc::clone(space);
                     let latest_addr = op_get_addr(data, latest);
                     let newstore = data.new_op(3, latest_addr);
-                    let spcvn = space_index_to_varnode(data, spc);
+                    let spcvn = data.new_varnode_space(&space);
                     set_opcode_typed(data, newstore, OpCode::CPUI_STORE);
                     op_set_input(data, newstore, spcvn, 0);
                     let mut addrvn = op_get_in(data, storelo, 1);
@@ -5299,9 +5368,7 @@ mod tests {
     //! (`verifyMultNegOne`, `adjacentOffsets`, `isAddrTiedContiguous`), the
     //! pairing discovery (`wholeList` / `findWholeSplitToPieces` /
     //! `findWholeBuiltFromPieces` / `inHandLo*`), and a `LogicalForm::verify`
-    //! form-matrix entry.  Op-graph mutation that reaches a cross-wave stub
-    //! (`getOpFromConst`, `getSpaceFromConst`, `combineInputVarnodes`, the W6
-    //! arithmetic/float op classification) is exercised only up to the stub.
+    //! form-matrix entry.
 
     use super::*;
     use std::rc::Rc;
@@ -5432,6 +5499,61 @@ mod tests {
         fd.op_set_input(op3, v3, 0).unwrap();
         fd.op_set_input(op3, negone3, 1).unwrap();
         assert!(!verify_mult_neg_one(&fd, op3));
+    }
+
+    #[test]
+    fn big_endian_load_can_skip_a_word_but_not_half_a_word() {
+        for (bytes, discard, fuse) in [(4, 2, true), (4, 1, false), (3, 1, false)] {
+            let mut manager = build_manager();
+            let space = Rc::new(AddrSpace::new(
+                spacetype::IPTR_PROCESSOR, "words", true, 2, 2, 3, addrspace_flags::hasphysical, 1, 1,
+            ));
+            manager.insert_space(Rc::clone(&space)).unwrap();
+            let arch = Rc::new(ArchContext::new(manager));
+            let addr = Address::new(Rc::clone(&space), 0x1000);
+            let mut fd = Funcdata::new("test", "test", arch, addr, 0x1000_0000, 0x40).unwrap();
+            let block = mk_block_with(&mut fd, &[]);
+            let base_op = mk_op(&mut fd, 1, 0x100, OpCode::CPUI_COPY);
+            let input = mk_vn(&mut fd, 0x30, 2);
+            fd.op_set_input(base_op, input, 0).unwrap();
+            let base = fd.new_unique_out(2, base_op).unwrap();
+            fd.op_insert_end(base_op, block);
+            let add = mk_op(&mut fd, 2, 0x100, OpCode::CPUI_INT_ADD);
+            let two = fd.new_constant(2, 2);
+            fd.op_set_input(add, base, 0).unwrap();
+            fd.op_set_input(add, two, 1).unwrap();
+            let next = fd.new_unique_out(2, add).unwrap();
+            fd.op_insert_end(add, block);
+            let mut load = |ptr, size| {
+                let op = mk_op(&mut fd, 2, 0x104, OpCode::CPUI_LOAD);
+                let id = fd.new_varnode_space(&space);
+                fd.op_set_input(op, id, 0).unwrap();
+                fd.op_set_input(op, ptr, 1).unwrap();
+                let value = fd.new_unique_out(size, op).unwrap();
+                fd.op_insert_end(op, block);
+                value
+            };
+            let high = load(base, bytes);
+            let low = load(next, 2);
+            let sub = mk_op(&mut fd, 2, 0x108, OpCode::CPUI_SUBPIECE);
+            let kept = make_subpiece(&mut fd, sub, high, 0, bytes - discard, 0x50, block);
+            let piece = mk_op(&mut fd, 2, 0x108, OpCode::CPUI_PIECE);
+            fd.op_set_input(piece, kept, 0).unwrap();
+            fd.op_set_input(piece, low, 1).unwrap();
+            fd.new_unique_out(bytes - discard + 2, piece).unwrap();
+            fd.op_insert_end(piece, block);
+
+            let mut rule = RuleDoubleLoad::new("doubleload");
+            assert_eq!(rule.apply_op(piece, &mut fd), i32::from(fuse));
+            if fuse {
+                let fused = vn_get_def(&fd, op_get_in(&fd, piece, 0)).unwrap();
+                let start = vn_get_def(&fd, op_get_in(&fd, fused, 1)).unwrap();
+                assert_eq!(op_code(&fd, fused), OpCode::CPUI_LOAD);
+                assert_eq!(op_code(&fd, start), OpCode::CPUI_INT_ADD);
+                assert_eq!(op_get_in(&fd, start, 0), base);
+                assert_eq!(vn_get_offset(&fd, op_get_in(&fd, start, 1)), 1);
+            }
+        }
     }
 
     #[test]
