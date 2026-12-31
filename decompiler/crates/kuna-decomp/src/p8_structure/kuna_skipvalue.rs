@@ -12,9 +12,11 @@
 //! at the end of the guard. The MULTIEQUAL becomes a COPY of the memory's own
 //! MULTIEQUAL. Each edge gives it the value it did before, no op moves past another,
 //! and a guard that passes any other value, or an op between the loop and the
-//! block, is left alone.
+//! block, is left alone. So is a value still read after the memory is written again
+//! ([`held_over_write`]): it needs a variable of its own, and merging that with the
+//! memory's MULTIEQUAL would print a store the program does not make.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kuna_num::opcodes::OpCode;
 
@@ -63,6 +65,63 @@ fn loop_exit(data: &Funcdata, loops: &Loops, from: BlockId, to: BlockId) -> Opti
     None
 }
 
+/// Is `out`, or a copy of it, read after a write of `memory` that `from` reaches?
+fn held_over_write(data: &Funcdata, from: BlockId, out: VarnodeId, memory: VarnodeId) -> bool {
+    let g = data.bblocks_ref();
+    // The blocks reached over an edge out of `start`.
+    let reached = |start: BlockId| {
+        let mut seen: HashSet<BlockId> = HashSet::new();
+        let mut work = vec![start];
+        while let Some(b) = work.pop() {
+            work.extend((0..g.block(b).size_out()).map(|i| g.block(b).get_out(i)).filter(|&next| seen.insert(next)));
+        }
+        seen
+    };
+    // The place of an op; an INDIRECT writes at the op behind it that has the effect.
+    let place = |op: OpId| {
+        let block = data.obank().get(op)?.get_parent()?;
+        let ops = data.bb_ops(block);
+        let at = ops.iter().position(|&o| o == op)?;
+        Some((block, at + ops[at..].iter().take_while(|&&o| code(data, o) == OpCode::CPUI_INDIRECT).count()))
+    };
+    let mut reads: Vec<(BlockId, usize)> = Vec::new();
+    let mut values = vec![out];
+    let mut next = 0;
+    while let Some(&value) = values.get(next) {
+        next += 1;
+        let Some(value) = data.vbank().get(value) else { continue };
+        for id in value.descend_iter() {
+            let (Some(op), Some((block, at))) = (data.obank().get(id), place(id)) else { continue };
+            if op.code() == OpCode::CPUI_MULTIEQUAL {
+                // Read at the end of the block the value comes from.
+                reads.extend(
+                    (0..op.num_input())
+                        .filter(|&i| op.get_in(i).is_some_and(|v| values.contains(&v)))
+                        .map(|i| (g.block(block).get_in(i), usize::MAX)),
+                );
+                continue;
+            }
+            reads.push((block, at));
+            if let Some(copy) = op.get_out().filter(|c| op.code() == OpCode::CPUI_COPY && !values.contains(c)) {
+                values.push(copy);
+            }
+        }
+    }
+    let Some(memory) = data.vbank().get(memory) else { return true };
+    let after = reached(from);
+    data.vbank().iter_loc_space(memory.get_space()).any(|w| {
+        let Some(write) = data.vbank().get(w).filter(|w| w.intersects(memory)) else { return false };
+        let Some((block, at)) = write.get_def().filter(|&d| code(data, d) != OpCode::CPUI_MULTIEQUAL).and_then(&place) else {
+            return false;
+        };
+        if block != from && !after.contains(&block) {
+            return false;
+        }
+        let later = reached(block);
+        reads.iter().any(|&(b, r)| later.contains(&b) || b == block && r > at)
+    })
+}
+
 fn find(data: &Funcdata, loops: &Loops) -> Option<Join> {
     let g = data.bblocks_ref();
     let root = g.root?;
@@ -96,6 +155,7 @@ fn find(data: &Funcdata, loops: &Loops) -> Option<Join> {
             let Some(after) = other_input(data, phi, slot) else { continue };
             let op = data.obank().get(phi)?;
             let (Some(passed), Some(out)) = (op.get_in(slot), op.get_out()) else { continue };
+            let result = out;
             let (memory, out) = (data.vbank().get(after)?, data.vbank().get(out)?);
             if !memory.is_addr_tied() || memory.is_volatile() || out.is_addr_tied() || out.get_size() != memory.get_size() {
                 continue;
@@ -105,6 +165,7 @@ fn find(data: &Funcdata, loops: &Loops) -> Option<Join> {
                 && data.vbank().get(before).is_some_and(|b| b.get_addr() == memory.get_addr() && b.get_size() == memory.get_size())
                 && storage_at(data, after, skipped.x) == Some(before)
                 && equal(&outside_ex(data, passed), &outside_ex(data, before))
+                && !held_over_write(data, t, result, after)
             {
                 return Some(Join { phi, block: t, slot, before, after });
             }

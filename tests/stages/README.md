@@ -71,7 +71,8 @@ each keeps its guard.
 list through a pointer to its tail: the head, in memory, is passed on after the
 loop, and 0 around it, and the loop prints as a `while` with no guard. A loop
 whose skip edge passes another value, one with a call between the loop and the
-use, and one whose memory was written before the guard keep theirs.
+use, one whose memory was written before the guard, and one whose value is held
+over a later write of the memory keep theirs.
 
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose

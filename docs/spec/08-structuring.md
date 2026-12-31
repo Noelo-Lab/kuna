@@ -3477,7 +3477,10 @@ The MULTIEQUAL becomes a COPY of the memory's own MULTIEQUAL in `T`, made if the
 none. Every edge hands over the value it did before and no op moves, so an empty, a
 one-entry and a longer list give what they gave. A skip edge that passes another
 value, memory written ahead of the guard, and any op between the loop and `T` keep the
-guard. `tests/stages/kuna-skipvalue.xml` pins each of these.
+guard. So does a value read again after a later write of the memory, such as a call
+that may set a global (`kuna_skipvalue.rs (held_over_write)`): it needs a variable of
+its own, and merged with the memory it would print as a store the program does not
+make. `tests/stages/kuna-skipvalue.xml` pins each of these.
 
 Over the decbench corpus (O0, O2 and O2 without inlining) the default
 makes 3 more functions match their source CFG and none fewer; 49
