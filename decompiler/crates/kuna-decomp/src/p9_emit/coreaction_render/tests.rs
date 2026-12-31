@@ -290,6 +290,7 @@ fn reset_zeroes_per_function_counters() {
     let mut rv = ActionRestructureVarnode {
         base: ActionBase::new(0, "restructure_varnode", "g"),
         numpass: 7,
+        layouts: Default::default(),
     };
     rv.reset(&mut fd);
     assert_eq!(rv.numpass, 0);

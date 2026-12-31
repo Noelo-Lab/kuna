@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    An index that points into the middle of a wide constant store. The decompiler never
+    finished this function: with the array laid out from the index base, the address
+    became a pointer into the constant's eight bytes, and with the eight bytes laid out,
+    an array of its own.
+
+    gcc 15.2.0 -Os -fno-stack-protector -fcf-protection=none, .text at 0x100000:
+
+        void tail(volatile int *in, volatile int *out) {
+            int t[4] = {5, 6, 7, 8}, *p = t + 1;
+            for (int i = 0; i < 3; i++) *p++ = *in + i;
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3]; }
+
+    With `arrayextent off` the constant is not laid out as elements. The analysis still
+    ends, on the layout it has after going around a number of times.
+
+    Stage / sub-stage: P6 stack layout.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48b8050000000600000048894424f048b8070000000800000048894424f831c0
+8b1701c2895484f448ffc04883f80375ef8b4424f089068b4424f48946048b44
+24f88946088b4424fc89460cc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="tail"/>
+</binaryimage>
+<script>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option arrayextent off</com>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WIDEINIT #1: the constants are elements of one array" min="1" max="1">^\s*int4 v2 \[4\]; // stack - 0x10$</stringmatch>
+<stringmatch name="WIDEINIT #2: the loop indexes from the second element" min="1" max="1">^\s*v2\[v1 \+ 1\] = \*a0 \+ \(int4\)v1;$</stringmatch>
+<stringmatch name="WIDEINIT #3: the second element is read after the loop" min="1" max="1">^\s*a1\[1\] = v2\[1\];$</stringmatch>
+<stringmatch name="WIDEINIT #4: both analyses end" min="2" max="2">^\s*while \(v1 != 3\) \{$</stringmatch>
+</decompilertest>

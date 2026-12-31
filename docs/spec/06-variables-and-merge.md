@@ -2067,6 +2067,13 @@ past its first byte (the callee fills a record, the body reads only a later
 field) maps nothing: there the reference keeps its storage name, as an open
 range in the local frame keeps its own.
 
+**A layout that keeps coming back.** Each pass derives the layout from the code, and the
+rules that write frame addresses follow the layout. If one form of an address leads to
+the layout that undoes it, every pass reports a change and the main loop never ends.
+`kuna_layoutloop.rs (LayoutLog)` records the offset, size and kind of the symbols of each
+layout. When a layout has come back sixteen times with another one in between, the last
+layout stays, and the addresses settle on it.
+
 **RangeHint gathering.** Each `mainloop` pass,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
 (ActionRestructureVarnode)` rebuilds the frame layout from scratch:
@@ -2597,6 +2604,15 @@ y = x * 5, z = x - 9; int k = i & 7; if (k < 4) return tab[k] * y + z;` the
 masked `k` reaches eight elements and the array takes `y`, `z` and `k`. Each
 such scalar then prints as an element; the values are the same slots, so what
 the C computes does not change.
+
+A constant can fill several elements at once, and the index may start at one in its
+middle (`int t[4] = {5, 6, 7, 8}; p = t + 1;` with two eight-byte stores). The array
+then starts where the constant does: `kuna_wideinit.rs (coalesce)` replaces the hint of
+the constant and the open hint of the index base by one open hint, of elements as wide
+as the access. The width comes from the LOAD or STORE, not from the pointer's data-type,
+which follows the layout. A use of these bytes in another width, a float, a locked type, or
+an address taken right behind the constant (`buf[i - 1]` for a buffer there) keeps the
+hints as they are (`tests/stages/kuna-wideinit.xml`).
 
 At `on` (the default) an indexed base with no such bound also grows along the
 frame, in `kuna_arrayextent.rs (extend_unbounded)`, which runs after the
