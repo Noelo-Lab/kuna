@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_bitscan_x86_64</com>
+  <com>read symbols</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>load function scan_known</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scan_unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="both functions are recovered with nothing left out" min="2" max="2">VM-protected function recovered \([^)]*\)$</stringmatch>
+<stringmatch name="the bit scans of constants are their results" min="1" max="1">^  return a0 \+ 0xb;</stringmatch>
+<stringmatch name="the bit scan of an argument stays a loop" min="1" max="1">^ +for \(.*; !\(\(a0 \| 1\) &gt;&gt; v1\); v1 = v1 - 1\) \{</stringmatch>
+<stringmatch name="the result of the loop decides the branch" min="1" max="1">^  if \(9 &lt;= v1\)</stringmatch>
+<stringmatch name="both arms of the branch stay" min="2" max="2">^ +return 0x(11|22);</stringmatch>
+<stringmatch name="no scan leaves the old register value" min="0" max="0">Stack0</stringmatch>
+</decompilertest>

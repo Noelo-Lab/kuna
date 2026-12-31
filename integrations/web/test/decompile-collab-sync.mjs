@@ -421,6 +421,23 @@ await test('fifth review #3 bytes typed while another person\'s change arrives g
   settled(sim);
 });
 
+await test('a guest with the same file open for another processor gets the inviter\'s', async () => {
+  const sim = new Sim(40);
+  const ana = sim.page(ANA, { own: (s) => s.setFunctionName(FN, 'anas_fn') });
+  const ben = sim.page(BEN, {});
+  ana.program = { ...PROGRAM, processor: 'avr8:LE:16:atmega256' };
+  ben.program = { ...PROGRAM, processor: 'avr8:LE:16:default' };
+  ana.start();
+  await sim.run(50);
+  ben.joinVia(ana);
+  await sim.run(5000);
+  assert.equal(ben.sync.phase, 'shared');
+  assert.equal(ben.program.processor, 'avr8:LE:16:atmega256');
+  assert.ok(shows(ben, 'anas_fn'));
+  await sim.run(60000);
+  settled(sim);
+});
+
 const failed = results.filter(([ok]) => !ok);
 for (const [ok, name, why] of results) console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` — ${why}`}`);
 if (failed.length) {

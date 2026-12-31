@@ -235,6 +235,11 @@ pub struct Override {
     deadcodedelay: Vec<int4>,
     /// Override indirect at \b call-point into direct to \b addr.
     indirectover: BTreeMap<Address, Address>,
+    /// (kuna) The call points of `indirectover` a pass resolved. The others were
+    /// stated by the caller.
+    resolved_calls: BTreeSet<Address>,
+    /// (kuna) The next flow follows jump targets the last pass did not have.
+    flow_widened: bool,
     /// Override prototype at \b call-point (STUB(W4): boxed `FuncProto`).
     protoover: BTreeMap<Address, Box<dyn FuncProtoOverride>>,
     /// Addresses of indirect jumps that need multistage recovery.
@@ -279,6 +284,8 @@ impl Override {
         self.forcegoto.clear();
         self.deadcodedelay.clear();
         self.indirectover.clear();
+        self.resolved_calls.clear();
+        self.flow_widened = false;
         self.protoover.clear();
         self.multistagejump.clear();
         self.multistagetargets.clear();
@@ -346,7 +353,31 @@ impl Override {
     /// Override an indirect call, turning it into a direct call
     /// (C++ `Override::insertIndirectOverride`).
     pub fn insert_indirect_override(&mut self, callpoint: Address, directcall: Address) {
+        self.resolved_calls.remove(&callpoint);
         self.indirectover.insert(callpoint, directcall);
+    }
+
+    /// (kuna) [`Self::insert_indirect_override`] for a target a pass resolved. It
+    /// holds only on the paths that pass had
+    /// ([`Self::drop_outgrown_calls`]), and never replaces a stated one.
+    pub(crate) fn insert_resolved_call(&mut self, callpoint: Address, directcall: Address) {
+        if self.indirectover.contains_key(&callpoint) && !self.resolved_calls.contains(&callpoint) {
+            return;
+        }
+        self.resolved_calls.insert(callpoint.clone());
+        self.indirectover.insert(callpoint, directcall);
+    }
+
+    /// (kuna) Forget the resolved call targets if the next flow has more paths
+    /// than the pass that resolved them: a new path can bring another function to
+    /// the same call. The next pass resolves the calls again with every path. A
+    /// flow that only loses paths keeps them.
+    pub(crate) fn drop_outgrown_calls(&mut self) {
+        if std::mem::take(&mut self.flow_widened) {
+            for callpoint in std::mem::take(&mut self.resolved_calls) {
+                self.indirectover.remove(&callpoint);
+            }
+        }
     }
 
     /// Override the assumed function prototype at a specific call site
@@ -371,6 +402,7 @@ impl Override {
     /// at `addr`.
     pub fn insert_multistage_targets(&mut self, addr: Address, targets: Vec<Address>) {
         self.multistagetargets.insert(addr, targets);
+        self.flow_widened = true;
     }
 
     /// (kuna) The targets recorded for the multistage jump at `addr`.

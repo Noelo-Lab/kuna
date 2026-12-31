@@ -225,8 +225,8 @@ class Collab {
   describe() {
     const bin = this.api.binary();
     if (!bin) return null;
-    if (this.descBytes !== bin.bytes || !this.desc) {
-      this.desc = describeFile(bin.name, bin.bytes.length, String(bin.hash || '').replace(/^sha256:/, ''));
+    if (this.descBytes !== bin.bytes || !this.desc || (this.desc.meta?.processor ?? null) !== (bin.processor ?? null)) {
+      this.desc = describeFile(bin.name, bin.bytes.length, String(bin.hash || '').replace(/^sha256:/, ''), bin.processor);
       this.descBytes = bin.bytes;
     }
     return this.desc;
@@ -1152,7 +1152,8 @@ class Collab {
       this.#follow(e.target.closest('[data-peer]').dataset.peer);
     } else if (act === 'copy') this.#copy(e.target.closest('.cb-copy')?.querySelector('[data-copytext]'));
     else if (act === 'save-aside') {
-      const own = this.sync.aside && this.api.ownSession(this.sync.aside.hash);
+      const { aside } = this.sync;
+      const own = aside && this.api.ownSession(aside.hash, null, aside.name, aside.processor);
       if (own) this.api.exportSession(own);
     } else if (act === 'leave') {
       this.leave();

@@ -122,6 +122,72 @@ the entry. Test `present=1` on the other rows. A condition shared by every
 row also constrains the parent, **before** its context actions run. Use a
 p-code load instead for data read at execution time.
 
+### NDS32 `EX9.IT`
+
+`EX9.IT` executes one 32-bit word of a table whose base is in the ITB register.
+Decoding cannot read a register, so `NDS32:LE:32:default` and
+`NDS32:BE:32:default` print the index and lift an opaque `ex9` operation. If you
+know the base, and the program does not change it, select `NDS32:LE:32:ex9` or
+`NDS32:BE:32:ex9` and state it in a private copy of the module. Under
+`<processor_spec>` in the copy's `nds32.pspec`, for a table at `0x540000`:
+
+```xml
+<context_data>
+  <context_set space="ram">
+    <set name="ex9_known" val="1"/>
+    <set name="ex9_base" val="0x540000"/>
+  </context_set>
+</context_data>
+```
+
+```sh
+mkdir -p my-specs/Ghidra/Processors
+cp -r specs/Ghidra/Processors/NDS32 my-specs/Ghidra/Processors/
+# Edit my-specs/Ghidra/Processors/NDS32/data/languages/nds32.pspec, then:
+kuna specs my-specs/Ghidra/Processors/NDS32/data/languages/nds32le_ex9.slaspec
+KUNA_SPECS=my-specs kuna decompile fw.bin 0x500000 --raw-image \
+    --target NDS32:LE:32:ex9 --base 0x500000
+```
+
+Add `first` and `last` to `context_set` when parts of the image use different
+tables. In a console session, `set context ex9_known 1` and
+`set context ex9_base 0x540000` do the same.
+
+The loaded image must hold the table. Entries are big-endian in both languages,
+and the two low bits of the base are ignored. An entry decodes at the address of
+its `EX9.IT`, so an indexed `JAL` links to that address plus 2. An indexed `J` or
+`JAL` holds target bits 24 to 1 and takes bits 31 to 25 from that address. `EX9.IT`
+stays opaque when the base is not stated, the image lacks any byte of the entry,
+or the entry is a 16-bit instruction. An unsupported 32-bit entry stops
+decoding just as it would in the instruction stream.
+
+### Andes EXEC.IT tables
+
+Andes compilers can replace a repeated 32-bit instruction with a two-byte
+`exec.it` that names an entry in a table. The `uitb` register holds the table's
+address, which startup code normally sets once. Kuna does not guess it: by default
+`exec.it` is a jump into the `ExecTable` overlay. To decode the entries, copy
+`specs/Ghidra/Processors/RISCV/data/languages` (with its `.sla` files) and add
+the address, **shifted right by two**, to the `<context_set>` in the copy's
+`RV32.pspec`. For a table at `0x20ead4`:
+
+```xml
+<set name="xtable" val="1"/>
+<set name="uitb" val="0x83ab5"/>
+```
+
+```sh
+kuna decompile firmware.elf main --target RISCV:LE:32:AndeStar_v5:gcc --sleighpath COPY
+```
+
+In an ELF file the table is at `_ITB_BASE_` or `_EXECIT_BASE_` if the symbol was kept.
+Otherwise look for the write to `uitb`. Load a raw image at the address its
+code runs from: a call in the table holds the low 21 bits of its target,
+not an offset. An entry the image lacks prints as
+`exec.it ?`, and one Kuna has no table row for prints as `exec.it .word VALUE`.
+Both are unimplemented. Examples without a row include branches, `jalr`,
+atomics, and floating-point, DSP and vector instructions.
+
 ## Adding a module Ghidra does not have
 
 Cortus APS3 is the reference: four files and a README (`d3617d648`), and one stage

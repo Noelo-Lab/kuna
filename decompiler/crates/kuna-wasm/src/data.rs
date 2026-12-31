@@ -4,14 +4,19 @@
 
 use std::rc::Rc;
 
+use kuna_analysis::kuna_imageview::ImageView;
 use kuna_console::assertions::Outcome;
+use kuna_base::address::Address;
 use kuna_console::disasm::{hex, mapped_run_end, read_upto};
 use kuna_console::engine::ConsoleProgram;
-use kuna_console::inspect::{data_uses, section_rows, SectionRow};
+use kuna_console::inspect::{data_uses_in, secondary_uses_in, section_rows, SectionRow};
 use kuna_decomp::dtype::Datatype;
 
-use crate::inspect::target_json;
+use crate::inspect::{is_code, place_units, read_place, section_json, target_json};
 use crate::json::{arr, assertions_json, Obj};
+use kuna_console::disasm::{mapped_before, read_mapped};
+
+use crate::units::{code_addr, more_around, separate_data_space, unit_addr, unit_bytes, Place};
 
 /// The most bytes one `data` window spans.
 pub const DATA_MAX: u64 = 16 * 1024;
@@ -24,7 +29,7 @@ const TEXT_MAX: usize = 96;
 /// The most fields a struct's layout lists.
 const FIELD_MAX: usize = 256;
 
-/// One global data symbol: its name, address and type.
+/// One global data symbol: its name, byte offset and type.
 struct Item {
     name: String,
     address: u64,
@@ -37,7 +42,7 @@ impl Item {
     }
 }
 
-/// The global scope's whole data symbols in the default data space, with
+/// The global scope's whole data symbols in the code space `data` reads, with
 /// those of the namespaces below it, by address: the labels the program's
 /// symbol table, debug info and the session's `data` directives give.
 fn items(prog: &ConsoleProgram) -> Vec<Item> {
@@ -46,7 +51,22 @@ fn items(prog: &ConsoleProgram) -> Vec<Item> {
         .into_iter()
         .map(|(name, ty, addr)| Item { name, address: addr.get_offset(), ty })
         .collect();
-    out.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| b.ty.get_size().cmp(&a.ty.get_size())));
+    sort(&mut out);
+    out
+}
+
+fn sort(items: &mut [Item]) {
+    items.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| b.ty.get_size().cmp(&a.ty.get_size())));
+}
+
+/// [`items`] in the space of `at`.
+fn items_in(prog: &ConsoleProgram, at: &Address) -> Vec<Item> {
+    let Some(space) = at.get_space() else { return Vec::new() };
+    let mut out: Vec<Item> = prog.data_symbol_specs_in(space.get_index() as usize)
+        .into_iter()
+        .map(|(name, ty, addr)| Item { name, address: addr.get_offset(), ty })
+        .collect();
+    sort(&mut out);
     out
 }
 
@@ -137,13 +157,23 @@ fn section_of(sections: &[SectionRow], addr: u64) -> Option<&SectionRow> {
 /// names a length, else about [`SPAN`] bytes from [`BEFORE`] ahead of the item
 /// holding `addr`, widened to whole items at both ends; never more than
 /// [`DATA_MAX`] bytes, never outside the section (or mapped run) holding `addr`.
-fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], addr: u64, len: Option<u64>) -> (u64, u64) {
-    let (lo, hi) = match section_of(sections, addr) {
-        Some(s) => (s.address, s.address.saturating_add(s.size.max(1))),
-        None => match mapped_run_end(prog, addr) {
-            Some((end, _)) => (addr.saturating_sub(BEFORE), end),
-            None => (addr.saturating_sub(BEFORE), addr.saturating_add(SPAN)),
-        },
+/// An address a memory map leaves out gets the part of its gap nearby.
+/// All are byte offsets, and the start is a whole address unit.
+fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], at: &Address, unit: u64, len: Option<u64>) -> (u64, u64) {
+    let addr = at.get_offset();
+    let (lo, hi) = if !is_code(prog, at) {
+        // No section table describes the other spaces, only what is mapped.
+        match read_mapped(prog, at, DATA_MAX).len() as u64 {
+            0 => gap(prog, at),
+            held => (addr - mapped_before(prog, at, DATA_MAX), addr + held),
+        }
+    } else {
+        match (section_of(sections, addr), mapped_run_end(prog, addr)) {
+            (Some(s), _) => (s.address, s.address.saturating_add(s.size.max(1))),
+            (None, Some((end, _))) => (addr.saturating_sub(BEFORE), end),
+            (None, None) if prog.image_view().is_some() => gap(prog, at),
+            (None, None) => (addr.saturating_sub(BEFORE), addr.saturating_add(SPAN)),
+        }
     };
     if let Some(len) = len {
         let start = addr.max(lo);
@@ -158,6 +188,7 @@ fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], addr: u6
             start = i.address.max(lo);
         }
     }
+    start -= start % unit;
     let mut end = last.max(start.saturating_add(SPAN)).min(start.saturating_add(DATA_MAX)).min(hi);
     if let Some(i) = all.iter().find(|i| i.address < end && end < i.end()) {
         if i.end().saturating_sub(start) <= DATA_MAX {
@@ -165,6 +196,19 @@ fn window(prog: &ConsoleProgram, sections: &[SectionRow], all: &[Item], addr: u6
         }
     }
     (start, end.max(start))
+}
+
+/// The unmapped bytes around the unmapped `at`: from at most [`BEFORE`] ahead
+/// of it to at most [`SPAN`] after it.
+fn gap(prog: &ConsoleProgram, at: &Address) -> (u64, u64) {
+    let addr = at.get_offset();
+    let held = |offset: &u64| {
+        at.get_space().is_some_and(|space| !read_mapped(prog, &Address::new(Rc::clone(space), *offset), 1).is_empty())
+    };
+    let lowest = addr.saturating_sub(BEFORE);
+    let highest = addr.saturating_add(SPAN);
+    let start = (lowest..addr).rev().find(held).map_or(lowest, |last| last + 1);
+    (start, (addr..highest).find(held).unwrap_or(highest))
 }
 
 /// The NUL-terminated printable text at `addr`, when there is some.
@@ -187,19 +231,33 @@ fn c_string(prog: &ConsoleProgram, addr: u64) -> Option<String> {
 /// `items` are the global data symbols overlapping the window. `targets` are
 /// the window's pointer-aligned words that hold an address inside an allocated
 /// section: the data symbol or function there (`name`, `offset` into it) and
-/// the C string starting there (`text`), when there is one.
-pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64>, assertions: &[Outcome]) -> String {
-    let sections = section_rows(prog);
-    let all = items(prog);
-    let (start, end) = window(prog, &sections, &all, addr, len);
-    let mut bytes = Vec::new();
-    let run_end = mapped_run_end(prog, start).map_or(end, |(e, _)| e.min(end));
-    let got = if prog.vma_bytes_mapped(start) {
-        read_upto(prog, start, run_end.saturating_sub(start) as usize, &mut bytes)
+/// the C string starting there (`text`), when there is one. A word-addressed
+/// target's pointer counts words. Where its data has a space of its own the
+/// image does not say which words are pointers, or into which space, and
+/// `targets` is empty. A place that names its space gets the space and its
+/// `unit_bytes` back. The section table is the code space's; a window in
+/// another has `more_before` and `more_after` instead, whether the image holds
+/// the byte on either side of `bytes`.
+pub fn data_json(
+    binary: &str,
+    prog: &ConsoleProgram,
+    place: &Place,
+    len: Option<u64>,
+    assertions: &[Outcome],
+) -> Result<String, String> {
+    let at = place.resolve(prog)?;
+    let space = at.get_space().ok_or("the address has no space")?;
+    let unit = if place.space.is_some() { unit_bytes(prog, space) } else { prog.code_unit_bytes() };
+    let sections = if is_code(prog, &at) { section_rows(prog) } else { Vec::new() };
+    let all = items_in(prog, &at);
+    let (start, end) = window(prog, &sections, &all, &at, unit, len);
+    let first_byte = Address::new(Rc::clone(space), start);
+    let bytes = if is_code(prog, &at) && !prog.vma_bytes_mapped(start) {
+        Vec::new()
     } else {
-        0
+        read_place(prog, &first_byte, end.saturating_sub(start))
     };
-    bytes.truncate(got);
+    let got = bytes.len();
     let pointer_size = prog
         .arch()
         .manage()
@@ -212,9 +270,7 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
     let shown: Vec<&Item> = all.iter().filter(in_window).collect();
     let item_rows = arr(shown.iter().map(|i| {
         let type_name = kuna_decomp::printc::type_to_c_string(prog.arch(), &i.ty);
-        Obj::new()
-            .str("name", &i.name)
-            .addr("address", i.address)
+        unit_addr(Obj::new().str("name", &i.name), "address", i.address, unit)
             .num("size", i.ty.get_size())
             .str("type", &type_name)
             .str("declaration", &declare(&type_name, &i.name))
@@ -224,7 +280,8 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
     let mut targets = Vec::new();
     let held = start.saturating_add(got as u64);
     let first = start.div_ceil(pointer_size.max(1)).checked_mul(pointer_size);
-    if let (true, Some(first)) = ((1..=8).contains(&pointer_size), first) {
+    let readable = (1..=8).contains(&pointer_size) && is_code(prog, &at) && separate_data_space(prog).is_none();
+    if let (true, Some(first)) = (readable, first) {
         let width = pointer_size as usize;
         let mut at = first;
         while at.checked_add(pointer_size).is_some_and(|next| next <= held) {
@@ -235,7 +292,8 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
                 let b = if big { word[i] } else { word[width - 1 - i] };
                 value = (value << 8) | u64::from(b);
             }
-            if value != 0 && section_of(&sections, value).is_some() {
+            let target = value.checked_mul(unit).filter(|&v| v != 0 && section_of(&sections, v).is_some());
+            if let Some(value) = target {
                 let symbol = all.iter().filter(|i| i.address <= value && value < i.end()).max_by_key(|i| i.address);
                 let function = functions.iter().find(|(a, _)| *a == value);
                 let (name, offset) = match (symbol, function) {
@@ -246,9 +304,7 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
                 let code = section_of(&sections, value).is_some_and(|s| s.executable);
                 let text = if code { None } else { c_string(prog, value) };
                 targets.push(
-                    Obj::new()
-                        .addr("at", at)
-                        .addr("to", value)
+                    code_addr(prog, code_addr(prog, Obj::new(), "at", at), "to", value)
                         .opt_str("name", name)
                         .num("offset", offset)
                         .opt_str("text", text.as_deref())
@@ -258,24 +314,10 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
             at += pointer_size;
         }
     }
-    let section = section_of(&sections, addr).map_or_else(
-        || "null".to_string(),
-        |s| {
-            Obj::new()
-                .str("name", &s.name)
-                .addr("address", s.address)
-                .num("size", s.size)
-                .opt_num("file_offset", s.file_offset)
-                .opt_num("file_size", s.file_size)
-                .bool("executable", s.executable)
-                .bool("writable", s.writable)
-                .end()
-        },
-    );
-    Obj::new()
-        .str("binary", binary)
-        .addr("address", addr)
-        .addr("start", start)
+    let section =
+        section_of(&sections, at.get_offset()).map_or_else(|| "null".to_string(), |s| section_json(prog, s));
+    let document = Obj::new().str("binary", binary).addr("address", place.address);
+    let mut document = unit_addr(place_units(prog, document, place, &at), "start", start, unit)
         .num("size", got)
         .num("span", end - start)
         .str("bytes", &hex(&bytes))
@@ -283,36 +325,51 @@ pub fn data_json(binary: &str, prog: &ConsoleProgram, addr: u64, len: Option<u64
         .raw("target", &target_json(prog))
         .raw("section", &section)
         .raw("items", &item_rows)
-        .raw("targets", &arr(targets))
-        .raw("assertions", &assertions_json(assertions))
-        .end()
+        .raw("targets", &arr(targets));
+    if !is_code(prog, &at) {
+        let (before, after) = more_around(prog, &first_byte, got as u64);
+        document = document.bool("more_before", before).bool("more_after", after);
+    }
+    Ok(document.raw("assertions", &assertions_json(assertions)).end())
 }
 
 /// The `uses` document: `{binary, address, size, uses:[{to, name, address,
 /// at, kind, instruction, via}], assertions}`, the instructions that use the
-/// data in `[addr, addr + len)` ([`data_uses`]); a use read through a pointer
+/// data in `[addr, addr + len)` ([`data_uses_in`]); a use read through a pointer
 /// word names that word in `via`. The items a pointer word can point at are
 /// the range's data symbols, its first byte, and every byte the code names
-/// directly.
+/// directly. `place` is in its space's units and `len` in bytes. A place that
+/// names its space gets the space and its `unit_bytes` back, and `to` is in
+/// that space. Outside the code space only instructions that name the memory
+/// are uses ([`secondary_uses_in`]).
 pub fn uses_json(
     binary: &str,
     prog: &ConsoleProgram,
-    file: &object::File,
-    addr: u64,
+    view: &dyn ImageView,
+    place: &Place,
     len: u64,
     assertions: &[Outcome],
-) -> String {
+) -> Result<String, String> {
+    let at = place.resolve(prog)?;
+    let space = at.get_space().ok_or("the address has no space")?;
+    let unit = if place.space.is_some() { unit_bytes(prog, space) } else { prog.code_unit_bytes() };
+    let addr = at.get_offset();
     let end = addr.saturating_add(len);
-    let mut starts: Vec<u64> = items(prog).iter().map(|i| i.address).filter(|&a| a >= addr && a < end).collect();
-    starts.push(addr);
-    let uses = data_uses(prog, file, addr, end, &starts);
+    let uses = if is_code(prog, &at) {
+        let mut starts: Vec<u64> = items(prog).iter().map(|i| i.address).filter(|&a| a >= addr && a < end).collect();
+        starts.push(addr);
+        data_uses_in(prog, view, addr, end, &starts)
+    } else {
+        secondary_uses_in(prog, view, &at, end)
+    };
     let rows = arr(uses.iter().map(|(to, u)| {
         let via = u.via.as_ref().map_or_else(
             || "null".to_string(),
-            |(slot, name)| Obj::new().opt_str("name", name.as_deref()).addr("address", *slot).end(),
+            |(slot, name)| {
+                code_addr(prog, Obj::new().opt_str("name", name.as_deref()), "address", *slot).end()
+            },
         );
-        Obj::new()
-            .addr("to", *to)
+        unit_addr(Obj::new(), "to", *to, unit)
             .opt_str("name", u.row.name.as_deref())
             .addr("address", prog.output_code_offset(u.row.address))
             .addr("at", prog.output_code_offset(u.row.site))
@@ -321,13 +378,9 @@ pub fn uses_json(
             .raw("via", &via)
             .end()
     }));
-    Obj::new()
-        .str("binary", binary)
-        .addr("address", addr)
-        .num("size", len)
-        .raw("uses", &rows)
-        .raw("assertions", &assertions_json(assertions))
-        .end()
+    let document = Obj::new().str("binary", binary).addr("address", place.address);
+    let document = place_units(prog, document, place, &at).num("size", len).raw("uses", &rows);
+    Ok(document.raw("assertions", &assertions_json(assertions)).end())
 }
 
 #[cfg(test)]
