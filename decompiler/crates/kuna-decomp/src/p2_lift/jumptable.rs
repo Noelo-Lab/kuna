@@ -1922,16 +1922,25 @@ impl JumpBasic {
 
     /// (kuna) The highest value of `vn`, `x >> #n` or `x / #n`, given what `x` can hold.
     fn cut_down(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
+        let (x, op, by) = Self::cut_from(fd, vn)?;
+        Self::cut_value(op, coveringmask(fd.vbank().get(x)?.get_nz_mask()), by)
+    }
+
+    /// (kuna) The `x`, the operation and the constant of `vn = x >> #n` or `x / #n`.
+    fn cut_from(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, OpCode, uintb)> {
         let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
         if op.code() == OpCode::CPUI_INT_ZEXT {
-            return Self::cut_down(fd, op.get_in(0)?);
+            return Self::cut_from(fd, op.get_in(0)?);
         }
         if !matches!(op.code(), OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_DIV) {
             return None;
         }
         let by = fd.vbank().get(op.get_in(1)?).filter(|by| by.is_constant())?.get_offset();
-        let most = coveringmask(fd.vbank().get(op.get_in(0)?)?.get_nz_mask());
-        if op.code() == OpCode::CPUI_INT_DIV { most.checked_div(by) } else { Some(most.checked_shr(by as u32).unwrap_or(0)) }
+        Some((op.get_in(0)?, op.code(), by))
+    }
+
+    fn cut_value(op: OpCode, most: uintb, by: uintb) -> Option<uintb> {
+        if op == OpCode::CPUI_INT_DIV { most.checked_div(by) } else { Some(most.checked_shr(by as u32).unwrap_or(0)) }
     }
 
     /// Return \b true if all array elements are the same Varnode
@@ -2350,6 +2359,7 @@ impl JumpBasicModel {
         (*rng, stride) = Self::width_range(fd, vn);
 
         crate::kuna_switchguardrange::intersect(fd, &self.selectguards, vn, rng);
+        self.cut_by_guard(fd, vn, stride, rng);
 
         // It may be assumed the switch value is positive; if the size is too big,
         // try only positive values.
@@ -2361,6 +2371,26 @@ impl JumpBasicModel {
                 *rng = positive;
                 crate::kuna_switchguardrange::intersect(fd, &self.selectguards, vn, rng);
             }
+        }
+    }
+
+    /// (kuna) A check of `x` bounds the table of `x >> #n` as well: behind `x <= 0xb3`,
+    /// `x >> 4` has 12 rows, not 16, and what follows the table is not read as more of them.
+    fn cut_by_guard(&self, fd: &Funcdata, vn: VarnodeId, stride: int4, rng: &mut CircleRange) {
+        if self.selectguards.is_empty() || JumpBasic::cut_down(fd, vn).is_none_or(|top| top >= 0xff) {
+            return;
+        }
+        let Some((x, op, by)) = JumpBasic::cut_from(fd, vn) else { return };
+        let mut checked = Self::width_range(fd, x).0;
+        crate::kuna_switchguardrange::intersect(fd, &self.selectguards, x, &mut checked);
+        if checked.is_empty() || checked.get_min() > checked.get_max() {
+            return;
+        }
+        let Some(top) = JumpBasic::cut_value(op, checked.get_max(), by).filter(|&top| top < 0xff) else { return };
+        let mut rows = CircleRange::new(0, top + 1, fd.vbank().get(vn).unwrap().get_size(), stride);
+        rows.intersect(rng);
+        if !rows.is_empty() {
+            *rng = rows;
         }
     }
 

@@ -2973,7 +2973,8 @@ the case targets.
    by a constant bounds the Varnode as well when it leaves fewer than 256 values
    (`jumptable.rs (JumpBasic::cut_down)`): gcc checks no bound for the eight cases of
    `switch (x >> 29)`, and the table was not recovered
-   (`kuna-cli/tests/shifted_index_cli.rs`). After that existing
+   (`kuna-cli/tests/shifted_index_cli.rs`). A check of the shifted value bounds it further
+   (`jumptable.rs (JumpBasicModel::cut_by_guard)`): behind `x <= 0xb3`, `x >> 4` has 12 rows. After that existing
    domain narrowing, matching guards are intersected again by
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_switchguardrange.rs (intersect)`.
    Two circular guard ranges whose first intersection needed two intervals may
