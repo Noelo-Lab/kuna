@@ -909,6 +909,8 @@ pub struct Heritage {
     /// List of STORE operations taking an indexed stack pointer (C++ `storeGuard`).
     store_guard: Vec<LoadGuard>,
     spill_stores: Vec<crate::context::OpId>,
+    /// (kuna) STOREs through merged frame addresses, and their guards.
+    merged_frame_stores: super::kuna_mergedframestore::MergedFrameStores,
     spill_store_guards: Vec<(crate::context::OpId, crate::context::OpId)>,
     spill_store_bounds: std::collections::HashMap<crate::context::OpId, (u64, int4)>,
     spill_store_budget_ok: bool,
@@ -1030,6 +1032,7 @@ impl Heritage {
             load_guard: Vec::new(),
             store_guard: Vec::new(),
             spill_stores: Vec::new(),
+            merged_frame_stores: Default::default(),
             spill_store_guards: Vec::new(),
             spill_store_bounds: std::collections::HashMap::new(),
             spill_store_budget_ok: true,
@@ -1765,6 +1768,9 @@ impl Heritage {
             };
             if high_ptr_possible && !every_store && guard_stack_indexed && !stack_effects {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
+            }
+            if high_ptr_possible && !every_store {
+                self.guard_merged_frame_stores(fd, addr, size, write, &mut guarded_stores);
             }
             if high_ptr_possible {
                 if !every_store && self.spill_store_budget_ok {
@@ -3382,6 +3388,30 @@ impl Heritage {
             }
         }
         guarded
+    }
+
+    /// (kuna) An `indirect_store` INDIRECT on a stack range at each STORE, not in
+    /// `guarded`, whose still merged pointer may lead to the range
+    /// (`kuna_mergedframestore.rs`).
+    fn guard_merged_frame_stores(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        size: int4,
+        write: &mut Vec<crate::context::VarnodeId>,
+        guarded: &mut Vec<crate::context::OpId>,
+    ) {
+        for (store, evidence) in self.merged_frame_stores.stores_over(fd, addr, size, guarded) {
+            let indop = super::kuna_renamereads::new_indirect(
+                fd, store, addr, size, crate::op::pcodeop_flags::indirect_store, &mut self.rename_reads, &mut self.guard_iops,
+            );
+            fd.obank_mut().get_mut(indop).expect("merged frame store guard").set_no_indirect_collapse();
+            let out = fd.obank().get(indop).and_then(|o| o.get_out()).expect("merged frame store guard output");
+            fd.vbank_mut().get_mut(out).expect("merged frame store guard output").set_active_heritage();
+            write.push(out);
+            guarded.push(store);
+            self.merged_frame_stores.record(indop, store, evidence);
+        }
     }
 
     /// (kuna `stackstoreguard`) An `indirect_store` INDIRECT on a written stack
@@ -6429,6 +6459,7 @@ impl Heritage {
         );
         self.global_call_ranges.clear();
         self.spill_stores.clear();
+        self.merged_frame_stores.clear();
         self.spill_store_guards.clear();
         self.indexed_store_guards.clear();
         self.indexed_store_bounds.clear();
@@ -6456,6 +6487,7 @@ impl Heritage {
             self.splitmanage.split(fd);
         }
 
+        self.merged_frame_stores.begin_pass();
         let mut reprocess_stack_count = 0;
         let mut stack_space: Option<Rc<AddrSpace>> = None;
         let mut free_stores: Vec<crate::context::OpId> = Vec::new();
@@ -6606,6 +6638,7 @@ impl Heritage {
             self.reprocess_free_stores(fd, &spc, &mut free_stores);
         }
         super::kuna_spillstoreguard::prune(fd, &self.spill_store_guards);
+        self.merged_frame_stores.prune(fd);
         // The upstream ValueSet range refinement of new LOAD/STORE guards
         // (heritage.cc:2753-2754).
         self.analyze_new_load_guards(fd);

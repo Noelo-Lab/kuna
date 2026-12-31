@@ -65,6 +65,7 @@ pub(crate) mod kuna_repframecopy;
 pub mod kuna_unoptimized;
 pub(crate) mod kuna_spillstate;
 pub(crate) mod kuna_stackalloc;
+pub(crate) mod kuna_mergedframestore;
 pub(crate) mod kuna_spillstoreguard;
 pub mod kuna_tiedstorekeep;
 pub mod kuna_loopcounterstore;

@@ -14,6 +14,13 @@ table stays an address, and so does the middle of a byte table that reads as a
 message. A loop over a table that ends where a message starts compares with the
 address, for words, halfwords and records.
 
+`kuna-mergedframestore.xml` stores through a pointer that merges a frame address
+with a parameter behind a branch the decompiler proves dead. The load of the slot
+reads the stored value, whole or in part, a partial store keeps the other bytes,
+and stores that miss the slot or go through the parameter leave it alone. A pointer
+to one of two locals, spilled and reloaded, makes both be read again.
+`kuna-mergedframestore-be.xml` repeats the partial store in big-endian order.
+
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive
 and a negative addend, and of a Thumb function with its state bit in the low
