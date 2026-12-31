@@ -71,6 +71,7 @@ pub mod kuna_loopcounterstore;
 pub(crate) mod kuna_haltloopguard;
 pub mod kuna_pairrefine;
 mod kuna_pushedroom;
+pub mod kuna_resizedlocal; // (kuna `--assert`) a stack range is cut at the ends of a local a `type` directive resized
 pub mod kuna_splitstorekeep;
 pub mod kuna_pointeestorekeep;
 pub mod kuna_constspaceload;

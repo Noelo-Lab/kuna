@@ -1562,20 +1562,49 @@ through its number first; a name the batch start printed for one local and an
 earlier directive gave another is still rejected as ambiguous; and the extra
 print runs only for an identifier that did not resolve.
 
-**A stack local's scalar retype keeps its width.** A register local's
+**A scalar retype can change a stack local's width.** A register local's
 retype to another width is rejected before it applies (`Storage is 4 bytes,
-the stated type is 8`), but a stack local's Symbol took any width: a narrower
-scalar shrank the local and its remainder came back as another (`type v24
-unsigned char` on `char v24 [20]` printed `char v62 [19]` and no `v24`), a
-wider one swallowed its neighbours and was then reported refused, and a type
-running past the end of the stack left the Symbol unmapped.
-`kuna_hightarget.rs (check_stack_width)` refuses these before anything
-changes, with the same reason, so the C is the one the caller had. A
+the stated type is 8, and only a stack local with a slot of its own can change
+its width`): the bytes beside a register's are another register's. So is one of
+a value kept in a slot no local's Symbol owns, such as a stacked argument the
+prototype does not declare. A stack local's Symbol takes the frame bytes from
+its first one. `type v1 unsigned long long` over the first of
+two four-byte locals leaves one variable, whose halves the C reads and writes
+as `*(unsigned int *)&v1` and `((unsigned int *)&v1)[1]`; `type v5 unsigned
+char` on an eight-byte slot declares the byte and leaves the other seven to the
+locals the code uses there. Heritage cuts the values that cross the new end
+(chapter [03](03-ssa-and-simplification.md)), so each byte keeps its value: a
+store of the whole slot becomes one to each side, a read of it a `CONCAT`.
+Every variable that holds bytes of the resized local is declared with the
+local's type (`p3_dataflow/kuna_resizedlocal.rs (declared_type)`), not the
+width of the access, and the local keeps its number.
+
+`kuna-console/src/kuna_resizelocal.rs (admit)` refuses, before anything
+changes, the widths the C could not show:
+
+* a narrower type where the function takes the address of any byte of the
+  local, or indexes from it: a pointer would reach bytes its object no longer
+  has (`type v4 unsigned char` on `char v4 [32]` printed `format_pair(&v4,...)`);
+* a narrower type for a local that is part of an index into a frame buffer,
+  whose extent the layout reads from the index's values, or that such an index
+  reaches from an object of one element below it (`(&v2)[v4]` over a byte `v2`,
+  with `v4` from 1) (`kuna_resizedlocal.rs (indexed)`);
+* a wider type that would cover a parameter, a local that a directive, an edit
+  before the last decompile or the debug information states, or part of a local, that would leave the bytes a
+  local may own (a saved register's slot, the return address, a call's stacked
+  arguments), or that runs past the end of the stack.
+
+A later `name`, `type` or `isolate` of a local a wider one now covers is
+refused too (`check_covered`), as two declarations would own the same bytes. A
 structure, union or array states the extent of the object at that address, so
-it still applies at any width that stays on the stack: it grows a buffer the
-analysis saw only the start of (`type v1 char[16]` over `char v1 [8]`) or
-narrows one to its declared extent (`unsigned int[10]` over a 48-byte slot), as
-a type of the same width (`unsigned char[20]`, `int[5]`) retypes it.
+it applies at any width that stays on the stack, address taken or not: it grows
+a buffer the analysis saw only the start of (`type v1 char[16]` over `char v1
+[8]`) or narrows one to its declared extent (`unsigned int[10]` over a 48-byte
+slot), as a type of the same width (`unsigned char[20]`, `int[5]`) retypes it.
+A scalar over an array or a structure of its own width (`unsigned long long`
+over `unsigned int v1 [2]`) is declared as a resized local is, as the code uses
+its parts. The locals a narrower type leaves exist only in the next decompile, so a
+directive of the same batch cannot name one.
 
 **A new name must be one the declaration can print.**
 `kuna-console/src/kuna_hightarget.rs (check_local_name)` rejects a `name`, or

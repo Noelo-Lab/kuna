@@ -4430,7 +4430,9 @@ impl PrintC {
             declared = Some(object);
         }
 
-        if let Some(locked) = locked_scalar_local_type(fd, high) {
+        let locked = crate::kuna_resizedlocal::declared_type(fd, high)
+            .or_else(|| locked_scalar_local_type(fd, high));
+        if let Some(locked) = locked {
             type_name = type_name_for_decl(&locked, rt.clone());
             declared = Some(locked);
         }

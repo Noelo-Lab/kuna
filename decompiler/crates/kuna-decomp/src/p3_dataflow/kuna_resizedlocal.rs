@@ -1,0 +1,235 @@
+//! (kuna `--assert`) The bytes of a stack local a `type` directive resized are a variable
+//! of their own.
+//!
+//! Heritage keeps a stack range whole where one access covers it, so a local narrowed to its
+//! first byte would share one value with the bytes after it: the eight-byte store that sets
+//! them all stays one variable, and the narrowed local's declaration reaches none of it.
+//! [`cuts`] lets `Heritage::refinement` cut a range at each end of a resized local, as it does
+//! where no access covers all of it. A store across the end becomes a store to each side and a
+//! read across it a `PIECE` of both, so every byte keeps its value.
+//!
+//! The bytes past the end become the locals the code uses there: they are cut again where a
+//! narrower access ends that no other access crosses, and what is then left without a machine
+//! width (seven bytes past a one-byte local) at its aligned powers of two.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::types::int4;
+use kuna_num::opcodes::OpCode;
+
+use crate::context::{HighVariableId, VarnodeId};
+use crate::dtype::Datatype;
+use crate::funcdata::Funcdata;
+
+/// The storage and width of each stack local of `fd` whose width a `type` directive changed,
+/// for the next decompile: the ones `fd` was given that it still declares so, and the ones this
+/// batch resized.
+pub fn carried(fd: &Funcdata) -> BTreeSet<(Address, int4)> {
+    let given = &fd.kuna_prior_names().resized;
+    let directives = fd.kuna_directive_symbols();
+    let Some(scope) = fd.get_scope_local().filter(|_| !given.is_empty() || directives.iter().any(|d| d.resized)) else {
+        return BTreeSet::new();
+    };
+    scope
+        .named_symbol_storage()
+        .into_iter()
+        .filter(|(sym, addr, size, _)| {
+            scope.database().symbol(*sym).is_type_locked()
+                && (given.contains(&(addr.clone(), *size)) || directives.iter().any(|d| d.symbol == *sym && d.resized))
+        })
+        .map(|(_, addr, size, _)| (addr, size))
+        .collect()
+}
+
+/// The type `high` is declared with where it holds bytes of a resized local: the local's own.
+/// An access to part of the local is a variable of that part's width, which would otherwise
+/// declare the whole at it.
+pub fn declared_type(fd: &Funcdata, high: HighVariableId) -> Option<Rc<Datatype>> {
+    let resized = &fd.kuna_prior_names().resized;
+    let scope = fd.get_scope_local().filter(|_| !resized.is_empty())?;
+    let h = fd.high_bank().get(high)?;
+    let symbol = h.kuna_link_symbol().or_else(|| {
+        (0..h.num_instances())
+            .filter_map(|at| fd.vbank().get(h.get_instance(at)))
+            .find_map(|v| scope.containing_symbol_for_storage(v.get_addr()))
+            .map(|(symbol, _)| symbol)
+            .filter(|&symbol| h.kuna_name() == Some(scope.database().symbol(symbol).name.as_str()))
+    })?;
+    scope
+        .named_symbol_storage()
+        .iter()
+        .any(|(sym, addr, size, _)| *sym == symbol && resized.contains(&(addr.clone(), *size)))
+        .then(|| scope.database().symbol(symbol).dtype.clone())?
+}
+
+/// The value of each `PTRSUB` that forms the address of a frame byte, with that address.
+fn frame_addresses(fd: &Funcdata) -> impl Iterator<Item = (VarnodeId, Address)> + '_ {
+    fd.obank().iter_alive().filter_map(|op| {
+        let op = fd.obank().get(op).filter(|op| op.code() == OpCode::CPUI_PTRSUB)?;
+        Some((op.get_out()?, fd.resolve_spacebase_ref_addr(op.get_in(1)?)?))
+    })
+}
+
+/// Does `[addr, addr + size)` hold the byte at `at`?
+fn holds(addr: &Address, size: int4, at: &Address) -> bool {
+    at.get_space().map(|space| space.get_index()) == addr.get_space().map(|space| space.get_index())
+        && at.get_offset().wrapping_sub(addr.get_offset()) < size.max(0) as u64 // cast: a non-negative size
+}
+
+/// Does `fd` hand out, or index from, the address of any of the `size` stack bytes at `addr`?
+pub fn address_taken(fd: &Funcdata, addr: &Address, size: int4) -> bool {
+    let within = |offset: u64| offset.wrapping_sub(addr.get_offset()) < size.max(0) as u64; // cast: a non-negative size
+    fd.get_scope_local().is_some_and(|scope| scope.taken_addresses().iter().any(|&offset| within(offset)))
+        || frame_addresses(fd).any(|(_, at)| holds(addr, size, &at))
+}
+
+/// How an indexed frame address keeps a stack local from giving up bytes.
+pub enum Indexed {
+    /// The local is part of the index: the extent of the buffer comes from its values.
+    By,
+    /// The index leaves the one element at the address, for the locals after it.
+    Past(Address),
+}
+
+/// Does `fd` index a frame address by the local at `[addr, addr + size)`, or past an object of
+/// one element below it?
+pub fn indexed(fd: &Funcdata, addr: &Address, size: int4) -> Option<Indexed> {
+    let storage = fd.get_scope_local()?.named_symbol_storage();
+    let extent = |at: &Address| storage.iter().find(|(_, start, width, _)| holds(start, *width, at)).map_or(0, |(_, _, width, _)| *width);
+    let mut found = None;
+    for (address, base) in frame_addresses(fd) {
+        let below = base.get_space().map(|space| space.get_index()) == addr.get_space().map(|space| space.get_index())
+            && base.get_offset() < addr.get_offset();
+        let mut addresses = vec![address];
+        let mut seen: BTreeSet<VarnodeId> = addresses.iter().copied().collect();
+        while let Some(address) = addresses.pop() {
+            let Some(value) = fd.vbank().get(address) else { continue };
+            let pointee = value.get_type().get_ptr_to().map_or(1, |to| to.get_size());
+            for reader in value.descend_iter() {
+                let Some(read) = fd.obank().get(reader) else { continue };
+                let step = match read.code() {
+                    OpCode::CPUI_COPY | OpCode::CPUI_CAST => {
+                        addresses.extend(read.get_out().filter(|&out| seen.insert(out)));
+                        continue;
+                    }
+                    // A pointer that walks the frame.
+                    OpCode::CPUI_MULTIEQUAL => pointee,
+                    OpCode::CPUI_PTRADD => read.get_in(2).and_then(|by| fd.vbank().get(by)).map_or(1, |by| by.get_offset() as int4), // cast: an element size
+                    OpCode::CPUI_INT_ADD => 1,
+                    _ => continue,
+                };
+                if read.code() != OpCode::CPUI_MULTIEQUAL {
+                    let slot = usize::from(read.get_in(0) == Some(address)) as int4; // cast: 0 or 1
+                    let Some(index) = read.get_in(slot).filter(|&by| fd.vbank().get(by).is_some_and(|v| !v.is_constant())) else { continue };
+                    if reads(fd, index, &|at| holds(addr, size, at)) {
+                        return Some(Indexed::By);
+                    }
+                }
+                if below && extent(&base) <= step {
+                    found = Some(Indexed::Past(base.clone()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Is `value` computed, within its own expression, from storage `inside` accepts?
+fn reads(fd: &Funcdata, value: VarnodeId, inside: &dyn Fn(&Address) -> bool) -> bool {
+    let mut left = vec![value];
+    let mut seen: BTreeSet<VarnodeId> = left.iter().copied().collect();
+    while let Some(at) = left.pop() {
+        let Some(v) = fd.vbank().get(at) else { continue };
+        if inside(v.get_addr()) {
+            return true;
+        }
+        let Some(def) = v.get_def().and_then(|def| fd.obank().get(def)) else { continue };
+        if def.is_marker() || def.is_call() || def.code() == OpCode::CPUI_LOAD {
+            continue;
+        }
+        left.extend((0..def.num_input()).filter_map(|slot| def.get_in(slot)).filter(|&input| seen.insert(input)));
+    }
+    false
+}
+
+/// Do `one` and `other` lie on the two sides of a resized local's end, so that joining them
+/// would undo the cut there?
+pub(crate) fn separates(fd: &Funcdata, one: VarnodeId, other: VarnodeId) -> bool {
+    let resized = &fd.kuna_prior_names().resized;
+    if resized.is_empty() {
+        return false;
+    }
+    let Some((one, other)) = fd.vbank().get(one).zip(fd.vbank().get(other)) else { return false };
+    let (one, other) = (one.get_addr(), other.get_addr());
+    one.get_space().map(|space| space.get_index()) == other.get_space().map(|space| space.get_index())
+        && resized.iter().any(|(at, size)| {
+            let upper = if one.get_offset() > other.get_offset() { one } else { other };
+            *upper == *at || *upper == at + i64::from(*size)
+        })
+}
+
+/// Where to cut the stack range `[addr, addr + size)`, as ascending offsets into it. Nowhere
+/// unless a resized local starts or ends inside it. `all` keeps the end of every access, as
+/// upstream's refinement does where nothing covers the range.
+pub(super) fn cuts(
+    fd: &Funcdata, addr: &Address, size: int4, all: bool, accesses: [&[VarnodeId]; 3],
+) -> Vec<int4> {
+    let resized = &fd.kuna_prior_names().resized;
+    let Some(space) = addr.get_space().filter(|_| !resized.is_empty()) else { return Vec::new() };
+    let size = i64::from(size);
+    let relative = |offset: u64| kuna_base::address::sign_extend(
+        space.wrap_offset(offset.wrapping_sub(addr.get_offset())) as i64, // cast: a two's complement distance
+        space.get_addr_size() as int4 * 8 - 1,
+    );
+    let locals: Vec<(i64, i64)> = resized
+        .iter()
+        .filter(|(at, _)| at.get_space().is_some_and(|other| other.get_index() == space.get_index()))
+        .map(|(at, width)| (relative(at.get_offset()), relative(at.get_offset()) + i64::from(*width)))
+        .collect();
+    let mut cuts: Vec<i64> =
+        locals.iter().flat_map(|&(start, end)| [start, end]).filter(|cut| (1..size).contains(cut)).collect();
+    if cuts.is_empty() {
+        return Vec::new();
+    }
+    let ends = cuts.clone();
+    let spans: Vec<(i64, i64)> = accesses
+        .into_iter()
+        .flatten()
+        .filter_map(|&vn| fd.vbank().get(vn))
+        .map(|v| (relative(v.get_addr().get_offset()), relative(v.get_addr().get_offset()) + i64::from(v.get_size())))
+        .filter(|&(start, end)| end - start < size)
+        .collect();
+    let within = |cut: i64| locals.iter().any(|&(start, end)| start < cut && cut < end);
+    // An access that a local's end cuts reaches from that end to its own.
+    let crossed = |cut: i64| {
+        let low = ends.iter().copied().filter(|&at| at <= cut).max().unwrap_or(0);
+        let high = ends.iter().copied().filter(|&at| at >= cut).min().unwrap_or(size);
+        spans.iter().any(|&(start, end)| start.max(low) < cut && cut < end.min(high))
+    };
+    cuts.extend(
+        spans.iter().flat_map(|&(start, end)| [start, end])
+            .filter(|&cut| (1..size).contains(&cut) && (all || !within(cut) && !crossed(cut))),
+    );
+    cuts.sort_unstable();
+    cuts.dedup();
+    let edges: Vec<i64> = std::iter::once(0).chain(cuts.iter().copied()).chain([size]).collect();
+    for pair in edges.windows(2) {
+        let (mut at, end) = (pair[0], pair[1]);
+        if (end - at).count_ones() == 1 || locals.iter().any(|&(start, stop)| start < end && at < stop) {
+            continue;
+        }
+        while at < end {
+            let place = addr.get_offset().wrapping_add(at as u64); // cast: an offset into the range
+            let aligned = 1i64 << place.trailing_zeros().min(3);
+            at += (0..4).rev().map(|power| 1i64 << power).find(|&step| step <= aligned && step <= end - at).unwrap_or(1);
+            if at < end {
+                cuts.push(at);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.into_iter().map(|cut| cut as int4).collect() // cast: below the range's size
+}

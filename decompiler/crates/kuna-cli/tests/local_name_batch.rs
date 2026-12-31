@@ -237,7 +237,7 @@ fn a_later_directive_keeps_the_width_and_reads_the_shown_name() {
     let (_, rejected) = decompile("two_locals", &["name v1 i", "type i char *"]);
     assert_eq!(
         rejected,
-        ["\"type i char *\": \"Storage is 4 bytes, the stated type is 8\""]
+        ["\"type i char *\": \"Storage is 4 bytes, the stated type is 8, and only a stack local with a slot of its own can change its width\""]
     );
     for (third, declared) in [("type x unsigned int", "uint4 x; // ebx"), ("type x_1 unsigned int", "uint4 x_1; // r12d")] {
         let (code, rejected) = decompile("two_locals", &["name v1 x", "name v2 x", third]);

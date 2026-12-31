@@ -1146,6 +1146,11 @@ impl ScopeLocal {
             .mark_unaliased(self.scope, space_index, alias, alias_block_level);
     }
 
+    /// (kuna `--assert`) The offsets [`Self::mark_unaliased`] was last given.
+    pub fn taken_addresses(&self) -> &[uintb] {
+        &self.alias
+    }
+
     /// (kuna) Is no byte of the value `[addr, addr + size)` reached by an alias? Every
     /// local it covers must be `nolocalalias`, and no address handed out may lie in a gap
     /// between them. A value one local covers has that local's flag.
@@ -2018,6 +2023,13 @@ impl ScopeLocal {
     /// are all bytes of the range owned by this scope's range tree?
     pub fn in_scope(&self, addr: &Address, size: int4) -> bool {
         self.db.scope(self.scope).in_scope(addr, size, &Address::new_invalid())
+    }
+
+    /// (kuna `--assert`) Is every byte of `[addr, addr + size)` one a local may own? A
+    /// saved register's slot, the return address and a call's stacked arguments are not.
+    pub fn is_mapped_throughout(&self, addr: &Address, size: int4) -> bool {
+        let size = size.max(0) as u64; // cast: a non-negative size
+        self.db.scope(self.scope).get_range_tree().longest_fit(addr, size) >= size
     }
 
     /// C++ `localmap->clearUnlockedCategory(-1)` (the head of

@@ -5372,7 +5372,7 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            let cuts = if byte_copy || normal {
+            let mut cuts = if byte_copy || normal {
                 Vec::new()
             } else if pair_split {
                 vec![memrange.size / 2]
@@ -5385,6 +5385,16 @@ impl Heritage {
             } else {
                 Vec::new()
             };
+            if !byte_copy {
+                let resized = super::kuna_resizedlocal::cuts(
+                    fd, &memrange.addr, memrange.size, normal, [&readvars, &writevars, &inputvars],
+                );
+                if !resized.is_empty() {
+                    cuts.extend(resized);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                }
+            }
             if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(

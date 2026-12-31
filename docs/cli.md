@@ -885,9 +885,24 @@ without it. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
-that gives a stack local a scalar of another width is `rejected` before it
-applies (`Storage is 32 bytes, the stated type is 8`); a structure, union or
-array may grow or narrow it, within the stack. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
+can change the width of a local kept on the stack. A wider scalar covers the
+locals after it, whose uses become uses of its bytes; a narrower one leaves the
+other bytes to the locals the code uses there:
+
+```bash
+kuna decompile ./app sum --assert 'type v5 unsigned char'
+#   unsigned char v5;  // stack - 0x14        (was: unsigned long v5;)
+#   unsigned char v7;  // stack - 0x13
+#   unsigned short v8; // stack - 0x12
+```
+
+It is `rejected`, with the reason, before it applies where the C could not show
+it: a local in a register; a narrower scalar for a local whose address is
+taken, or that indexes a stack buffer; a wider one that would cover a parameter, a saved register, the return
+address, part of a local or a local another directive names. A structure, union
+or array may grow or narrow a stack local whether or not its address is taken,
+within the stack. The locals a narrower type leaves are named by the next
+decompile, so the same command cannot also `name` one of them. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
 
 ```bash
 kuna decompile ./graphy sub_1005350 --json --assert 'type v6 unsigned long *'

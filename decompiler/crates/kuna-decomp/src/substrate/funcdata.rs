@@ -158,6 +158,9 @@ pub struct DirectiveSymbol {
     /// The type a `type` directive gave the whole printed variable, when it keeps
     /// the variable's width and kind (`kuna_stablenames::retypes_as_unit`).
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
+    /// Did a `type` directive give a stack local a scalar of another width
+    /// (`p3_dataflow/kuna_resizedlocal.rs`).
+    pub resized: bool,
 }
 
 /// (kuna `structheadless`) Per-function state of the headless-record rule.
@@ -1517,6 +1520,14 @@ impl Funcdata {
         if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
             entry.retyped = true;
             entry.unit_type = unit_type;
+        }
+    }
+
+    /// (kuna `--assert`) Record that a `type` directive changed the width of
+    /// the stack local `symbol`.
+    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId) {
+        if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
+            entry.resized = true;
         }
     }
 

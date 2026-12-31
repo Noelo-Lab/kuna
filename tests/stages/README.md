@@ -34,6 +34,12 @@ unbounded 32-bit count as well, `never` drops the 64-bit shifts' guards,
 `always` restores all three 32-bit guards, and with `armconstshift on` a
 guard-free shift of a signed literal keeps its unsigned conversion.
 
+`kuna-resizelocal-x86_64.xml`, `-aarch64.xml`, `-arm.xml` and `-mipsbe.xml` check a `retype`
+that changes a stack local's width in gcc -O0 code: four adjacent bytes a loop updates
+become one word, each update a use of its byte, and a slot written whole becomes a byte
+whose neighbours are the locals the code uses there. The big-endian case checks that byte
+0 is the most significant. The source is `resizelocal_x86_64.c` in the fixtures directory.
+
 `kuna-elfv1-symbolextent.xml` checks that the gap walk (`aif`) names no function
 inside the code of a sized PowerPC64 ELFv1 symbol, 28 or 24 bytes long, in both byte
 orders. It keeps a routine with no symbol, a symbol, a call target and a descriptor's

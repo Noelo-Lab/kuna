@@ -527,6 +527,18 @@ counts as a push, because `push rax; f(&x); x = n;` writes the same. A register 
 argument where the stated prototype has it or the model of an unstated function could: DWARF
 puts the parameters of an i386 `regparm` or `fastcall` function on the stack.
 
+**A stack range cut at a resized local**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_resizedlocal.rs (cuts)`,
+only under a `type` directive that gave a stack local a scalar of another width,
+chapter [06](06-variables-and-merge.md)). An access that covers a stack range
+keeps it one value, so a local narrowed to its first byte would stay part of the
+eight-byte value stored over it. A range that a resized local starts or ends in is
+refined there. Past the end of a narrowed local it is also cut at each end of a
+narrower access that no other access crosses, and what is then left without a
+machine width at its aligned powers of two, so the seven bytes after a one-byte
+local become a byte, two bytes and four. The double-precision rules (`p5_types/double.rs`)
+do not join the two sides of such an end again (`separates`).
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access
