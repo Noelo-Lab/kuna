@@ -1761,6 +1761,9 @@ fn overlaps(addr: &Address, size: int4, other: &Address, osize: int4) -> bool {
         && ooff < off.wrapping_add(size.max(0) as u64)
 }
 
+/// Levels for the walk from a RETURN to the write of a claimed result.
+const PIPELINE_LEVELS: int4 = 32;
+
 /// Mark active each return trial on the storage the function's callers read
 /// whose value is the return value at every live RETURN: realistic, and used
 /// only on its way there (`ancestor_op_use`), where a call's result counts too
@@ -1948,7 +1951,10 @@ fn score_trial(
             return false;
         }
         data.kuna_set_forced_scoring(true);
-        let only = data.ancestor_op_use(maxancestor, vn, r, active.get_trial_mut(i), 0, 0);
+        // Behind a pipeline each instruction after the write adds merges of its own, and a
+        // few pops use up upstream's levels (`kuna_writtenreturn.rs`).
+        let levels = if data.get_arch().private_registers { maxancestor.max(PIPELINE_LEVELS) } else { maxancestor };
+        let only = data.ancestor_op_use(levels, vn, r, active.get_trial_mut(i), 0, 0);
         data.kuna_set_forced_scoring(false);
         only
     });
