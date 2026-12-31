@@ -4571,6 +4571,11 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+The pointer difference counts addressable units of the accessed space, not
+bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
+`INCR` between two post-increments skips a word and prevents fusion. A
+discarded big-endian prefix must end on a word boundary for the combined
+load to start there.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
