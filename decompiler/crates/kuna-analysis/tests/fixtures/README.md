@@ -4535,3 +4535,10 @@ ld.lld --image-base=0x10000 -e use --strip-debug --build-id=none l.o -o leftover
 clang and LLD 23.1.7; 704 bytes, SHA-256
 `ef12811d2022d897e696a14b50c08f7bb2d767a53c991b067c03f457b9dac59b`. Used by
 `kuna-cli/tests/leftover_second_return.rs`.
+### `recursivefloat_i386.o` — a recursive function that returns a double its callee left in ST0
+
+`recursivefloat_i386.o` (672 bytes, ELF32/i386 relocatable, SHA-256
+`d8bdb46087279eae6ecee652e656984d4c968c4ec603ca9aa479ec71212d6651`) is built from
+`recursivefloat_i386.c` (Homebrew clang 22.1, recipe in the file). `last` returns what it
+got from itself or from a function pointer, and copies a double behind the call; `store`
+reads the result. Used by `kuna-cli/tests/x87_empty_return.rs`.
