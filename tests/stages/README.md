@@ -67,6 +67,12 @@ search index before `i > 3`) print as `while` or `for` loops with no guard,
 and the sum and the return share one variable. Under `option threadguard off`
 each keeps its guard.
 
+`kuna-skipvalue.xml` checks the same option on a gcc -O2 function that copies a
+list through a pointer to its tail: the head, in memory, is passed on after the
+loop, and 0 around it, and the loop prints as a `while` with no guard. A loop
+whose skip edge passes another value, one with a call between the loop and the
+use, and one whose memory was written before the guard keep theirs.
+
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose
 arm writes a register keeps its one merged `return status;`, and a guard

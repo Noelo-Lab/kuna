@@ -3458,6 +3458,27 @@ sees a guard whose skip path is the loop's exit and drops it when the loop's
 entry test is the guard; the start value prints before the loop:
 `s = 0; while (p) { s += p->v; p = p->next; } if (s) return s; fail(); return 0;`.
 
+The skip edge may already meet the loop's exit and differ from it only in where a
+value comes from. After `head = 0; tail = &head; for (; p; p = p->next) { ...; *tail
+= q; tail = &q->next; } use(head);` gcc loads `head` behind the loop, which wrote it
+through a pointer, and passes the 0 it knows on the skip edge. The copy on the loop's
+exit edge then kept the guard and the bottom test. Before the first move,
+`kuna_skipvalue.rs (find)` looks at each block `T` entered by the guard `G` of one
+loop and otherwise only by that loop, directly or through empty blocks. It takes a
+MULTIEQUAL of `T` whose inputs from the loop are one value in address-tied, not
+volatile memory, and requires that
+
+- `G` is the loop's own guard, as above, and `T` is where the loop's test leaves for;
+- the memory held, before the loop, the value `G` passes (`Skipped::value_before`:
+  the loop head's entry input), and that value is still its last write at the end of
+  `G` (`storage_at`).
+
+The MULTIEQUAL becomes a COPY of the memory's own MULTIEQUAL in `T`, made if there is
+none. Every edge hands over the value it did before and no op moves, so an empty, a
+one-entry and a longer list give what they gave. A skip edge that passes another
+value, memory written ahead of the guard, and any op between the loop and `T` keep the
+guard. `tests/stages/kuna-skipvalue.xml` pins each of these.
+
 Over the decbench corpus (O0, O2 and O2 without inlining) the default
 makes 3 more functions match their source CFG and none fewer; 49
 functions move closer and 55 further (38 and 29 by source function), with the
