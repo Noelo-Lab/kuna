@@ -1917,7 +1917,12 @@ impl Action for ActionReturnRecovery {
         // checked) rewrite the RETURN ops to carry the recovered return value.
         let mut active = match data.take_active_output() {
             Some(a) => a,
-            None => return 0,
+            None => {
+                if crate::p4_calls::kuna_leftover::drop_unset_return(data) {
+                    self.base.count += 1;
+                }
+                return 0;
+            }
         };
         let maxancestor = data.get_arch().trim_recurse_max;
         let remembering = crate::p4_calls::kuna_condexeret::remembering(&active);

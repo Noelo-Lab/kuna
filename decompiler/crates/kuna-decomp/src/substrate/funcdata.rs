@@ -3046,19 +3046,47 @@ impl Funcdata {
     }
 
     /// Find the jump table associated with a BRANCHIND op, or `None` (C++
-    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`): look up the table whose
-    /// `getOpAddress()` matches the op's address.
+    /// `Funcdata::findJumpTable`, `funcdata_block.cc:462`).
     pub fn find_jump_table(&self, op: OpId) -> Option<&crate::jumptable::JumpTable> {
-        let addr = self.obank().get(op)?.get_addr();
-        self.jumpvec.iter().find(|jt| jt.get_op_address() == addr)
+        self.find_jump_table_index(op).map(|idx| &self.jumpvec[idx])
+    }
+
+    /// Does the instruction of `op` hold another BRANCHIND or CALLIND? What is
+    /// kept under its address alone then names no single transfer. An unresolved
+    /// BRANCHIND becomes a CALLIND. A destroyed operation stays in the bank as a
+    /// dead one, but every operation is dead while flow is followed, so only
+    /// those in the state of `op` count.
+    pub fn shares_transfer_address(&self, op: OpId) -> bool {
+        self.obank().get(op).is_some_and(|o| {
+            self.obank().iter_at(o.get_addr()).any(|(_, other)| {
+                other != op
+                    && self.obank().get(other).is_some_and(|other| {
+                        matches!(other.code(), OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND)
+                            && other.is_dead() == o.is_dead()
+                    })
+            })
+        })
     }
 
     /// Index of the jump table associated with a BRANCHIND op (companion to
     /// [`find_jump_table`](Self::find_jump_table) for the `collectEdges` consult,
     /// which needs the index to read the out-edge address table).
+    ///
+    /// (kuna) The table linked to `op` itself comes first. Upstream takes the
+    /// first one at its address, which is only right for the single BRANCHIND
+    /// of an instruction.
     pub fn find_jump_table_index(&self, op: OpId) -> Option<usize> {
-        let addr = self.obank().get(op)?.get_addr().clone();
-        self.jumpvec.iter().position(|jt| *jt.get_op_address() == addr)
+        let addr = self.obank().get(op)?.get_addr();
+        let mut at_address = None;
+        for (idx, jt) in self.jumpvec.iter().enumerate() {
+            if jt.get_op_address() == addr {
+                if jt.get_indirect_op() == Some(op) {
+                    return Some(idx);
+                }
+                at_address.get_or_insert(idx);
+            }
+        }
+        at_address.filter(|_| !self.shares_transfer_address(op))
     }
 
     /// Perform an entire heritage pass linking Varnode reads to writes (C++
@@ -6332,21 +6360,33 @@ impl Funcdata {
     }
 
     /// C++ `Merge::allocateCopyTrim` (`merge.cc:411`): build a COPY of `in_vn`
-    /// into a fresh unique, returning the new (unattached) COPY op.  The union
-    /// `needsResolution` arm is the conservative default (no union types in the
-    /// merged tree).
+    /// into a fresh unique, returning the new (unattached) COPY op.
     pub(crate) fn build_copy_trim_op(
         &mut self,
         in_vn: VarnodeId,
         addr: Address,
-        _trim_op: OpId,
+        readers: &[OpId],
     ) -> KunaResult<OpId> {
         let copy_op = self.new_op(1, addr);
         self.op_set_opcode(copy_op, crate::typeop::type_op_for(OpCode::CPUI_COPY));
-        let (ct, size) = {
-            let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
-            (Rc::clone(v.get_type()), v.get_size())
-        };
+        let v = self.vbank.get(in_vn).expect("build_copy_trim_op: stale in_vn");
+        let size = v.get_size();
+        // Do not put the storage type back on a join whose inputs resolved
+        // to integers. A shared temporary must suit every redirected read.
+        let integer = crate::p5_types::coreaction_infertypes::union_integer(v.get_type()).filter(|integer| {
+            use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+            !readers.is_empty() && readers.iter().all(|&id| {
+                let Some(op) = self.obank.get(id) else { return false };
+                let Some(out) = op.get_out().and_then(|out| self.vbank.get(out)) else { return false };
+                match op.code() {
+                    OpCode::CPUI_MULTIEQUAL => out.get_size() == size
+                        && matches!(out.get_type().get_metatype(), TYPE_INT | TYPE_UINT),
+                    OpCode::CPUI_COPY => Rc::ptr_eq(out.get_type(), integer),
+                    _ => false,
+                }
+            })
+        });
+        let ct = Rc::clone(integer.unwrap_or_else(|| v.get_type()));
         let out_vn = self.new_unique(size, Some(ct));
         self.op_set_output(copy_op, out_vn)?;
         self.op_set_input(copy_op, in_vn, 0)?;

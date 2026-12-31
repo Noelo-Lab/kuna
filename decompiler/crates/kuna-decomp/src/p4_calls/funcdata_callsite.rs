@@ -533,6 +533,8 @@ pub fn build_input_from_trials(
     // sibling the additive rule above could read really passed one at that
     // storage.  Inert with the option off.  See [`crate::p4_calls::kuna_argclobber`].
     crate::p4_calls::kuna_argclobber::drop_clobber_tail_arg(fc, data);
+    crate::p4_calls::kuna_leftover::drop_leftover_arguments(fc, data);
+    crate::p4_calls::kuna_leftover::drop_unformatted_arguments(fc, data);
 
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();
