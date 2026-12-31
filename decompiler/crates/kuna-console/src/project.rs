@@ -2559,8 +2559,8 @@ pub fn build_c(file_name: &str, results: &[FuncResult]) -> String {
 /// `dat_` + 1+ lowercase-hex chars, and the char after the hex run must not
 /// be an identifier char either (so a user symbol like `dat_foo` or
 /// `dat_12x3` never false-positives — the printer's tokens are exact by
-/// construction). Returns the presentation coordinates exactly as printed;
-/// they are not engine byte offsets on a word-addressed target.
+/// construction). The suffix is an engine byte offset even on a target
+/// whose assembly uses word addresses.
 pub fn collect_dat_addrs(results: &[FuncResult]) -> BTreeSet<u64> {
     fn is_ident(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b == b'_'
@@ -4647,12 +4647,11 @@ struct DataLabel {
     name: String,
     type_size: Option<i64>,
     dat_alias: bool,
-    address: Option<Address>,
     /// Printed when nonzero; a narrowed tail's [`crate::kuna_asmscope::TailScope::rank`].
     kept: u8,
 }
 
-/// `; --- data ---`: address-sorted deduped labels (named globals ∪ `dat_`
+/// `; --- data ---`: labels sorted by byte offset and space (named globals ∪ `dat_`
 /// tokens), each with a raw-byte dump (16/line + printable-ASCII column) or an
 /// `?? (uninitialized/unmapped)` line for image-backed-less ranges (.bss).
 /// `scope`, when given, prints only the named globals it keeps and the ones at
@@ -4673,25 +4672,25 @@ pub(crate) fn emit_data_tail(
     let code_space_index = manage.get_default_code_space().map(|space| space.get_index());
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
     for (name, address, type_size) in prog.global_data_symbol_addresses() {
-        let display_vma = prog.output_address_offset(&address);
-        let space_index = address.get_space().map_or(i32::MAX, |space| space.get_index());
+        let byte_vma = address.get_offset();
+        let Some(space) = address.get_space() else { continue };
+        let space_index = space.get_index();
         let kept = match scope {
-            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&display_vma) => {
-                scope.rank(&name, [display_vma, address.get_offset()], type_size.max(1) as u64)
+            Some(scope) if space_index != data_space_index || !dat_addrs.contains(&byte_vma) => {
+                scope.rank(&name, byte_vma, type_size.max(1) as u64, prog.output_unit_bytes(space))
             }
             _ => 2,
         };
-        // First named symbol at a displayed address wins (global_data_symbols
+        // First named symbol at a byte address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
         let label = DataLabel {
             name,
             type_size: Some(type_size),
             dat_alias: false,
-            address: Some(address),
             kept,
         };
-        match data.entry((display_vma, space_index)) {
+        match data.entry((byte_vma, space_index)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(label);
             }
@@ -4702,17 +4701,16 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    for &display_vma in dat_addrs {
-        data.entry((display_vma, data_space_index))
+    for &byte_vma in dat_addrs {
+        data.entry((byte_vma, data_space_index))
             .and_modify(|l| {
                 l.dat_alias = true;
                 l.kept = 2;
             })
             .or_insert_with(|| DataLabel {
-                name: format!("dat_{display_vma:x}"),
+                name: format!("dat_{byte_vma:x}"),
                 type_size: None,
                 dat_alias: false,
-                address: None,
                 kept: 2,
             });
     }
@@ -4723,8 +4721,9 @@ pub(crate) fn emit_data_tail(
             name: stated.name.clone(),
             type_size: None,
             dat_alias: false,
-            address: None,
-            kept: scope.map_or(2, |scope| scope.rank(&stated.name, [vma, vma], 1)),
+            kept: scope.map_or(2, |scope| {
+                scope.rank(&stated.name, vma, 1, data_space.map_or(1, |space| prog.output_unit_bytes(space)))
+            }),
         });
     }
     if !data.values().any(|label| label.kept > 0) {
@@ -4732,8 +4731,10 @@ pub(crate) fn emit_data_tail(
     }
 
     out.push_str("\n; --- data ---\n");
-    for (&(display_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
-        let byte_vma = label.address.as_ref().map_or(display_vma, Address::get_offset);
+    for (&(byte_vma, space_index), label) in data.iter().filter(|(_, label)| label.kept > 0) {
+        let space = manage.get_space(space_index);
+        let unit = space.map_or(1, |s| prog.output_unit_bytes(s));
+        let display_vma = byte_vma / unit;
         // Size: a typed symbol's datatype size; a bare `dat_` gets
         // min(gap to the next label / containing-section end, 32), floor 1.
         // Only labels of its own space bound it, and sections lie in the code space.
@@ -4742,8 +4743,8 @@ pub(crate) fn emit_data_tail(
             _ => {
                 let next_label = data
                     .range(
-                        (display_vma.saturating_add(1), i32::MIN)
-                            ..=(display_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
+                        (byte_vma.saturating_add(1), i32::MIN)
+                            ..=(byte_vma.saturating_add(DAT_SIZE_CAP), i32::MAX),
                     )
                     .find(|((_, space), _)| *space == space_index)
                     .map(|(&(addr, _), _)| addr);
@@ -4751,22 +4752,12 @@ pub(crate) fn emit_data_tail(
                     .iter()
                     .filter(|_| code_space_index == Some(space_index))
                     .find(|&&(sv, ss, _)| byte_vma >= sv && byte_vma < sv.saturating_add(ss))
-                    .map(|&(sv, ss, _)| sv.saturating_add(ss))
-                    .map(|byte_end| {
-                        label
-                            .address
-                            .as_ref()
-                            .and_then(Address::get_space)
-                            .cloned()
-                            .map_or(byte_end, |space| {
-                                prog.output_address_offset(&Address::new(space, byte_end))
-                            })
-                    });
+                    .map(|&(sv, ss, _)| sv.saturating_add(ss));
                 let bound = [next_label, sec_end]
                     .into_iter()
                     .flatten()
-                    .filter(|&b| b > display_vma)
-                    .map(|b| b - display_vma)
+                    .filter(|&b| b > byte_vma)
+                    .map(|b| b - byte_vma)
                     .min()
                     .unwrap_or(DAT_SIZE_CAP);
                 bound.clamp(1, DAT_SIZE_CAP)
@@ -4775,18 +4766,13 @@ pub(crate) fn emit_data_tail(
         out.push('\n');
         if label.dat_alias {
             out.push_str(&format!(
-                "{}:  ; 0x{display_vma:x} = dat_{display_vma:x}\n",
+                "{}:  ; 0x{display_vma:x} = dat_{byte_vma:x}\n",
                 label.name
             ));
         } else {
             out.push_str(&format!("{}:  ; 0x{display_vma:x}\n", label.name));
         }
-        let bytes = match label.address.as_ref() {
-            Some(address) => prog.read_bytes_at(address, size as usize),
-            None => data_space.and_then(|space| {
-                prog.read_bytes_at(&Address::new(space.clone(), byte_vma), size as usize)
-            }),
-        };
+        let bytes = space.and_then(|s| prog.read_bytes_at(&Address::new(s.clone(), byte_vma), size as usize));
         match bytes {
             Some(bytes) => {
                 for (row, chunk) in bytes.chunks(16).enumerate() {
@@ -4797,17 +4783,7 @@ pub(crate) fn emit_data_tail(
                         .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
                         .collect();
                     let byte_offset = byte_vma + row as u64 * 16;
-                    let display_offset = match label.address.as_ref() {
-                        Some(address) => {
-                            let space = address
-                                .get_space()
-                                .cloned()
-                                .expect("mapped data label has an address space");
-                            let row_address = Address::new(space, byte_offset);
-                            prog.output_address_offset(&row_address)
-                        }
-                        None => display_vma + row as u64 * 16,
-                    };
+                    let display_offset = byte_offset / unit;
                     out.push_str(&format!("  {display_offset:08x}: {hex:<47}  |{ascii}|\n"));
                 }
             }

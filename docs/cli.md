@@ -5188,7 +5188,7 @@ binary and attempt recompilation:
   globals plus every `dat_<hex>` the `.c` references, with raw bytes. Data-tail addresses
   use their source address space's units; a `dat_<hex>` label retains the coordinate
   printed in C, and aliases a named symbol only in the same address space at the same
-  displayed coordinate.
+  byte offset.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
   decompiled from, not every CODE section. For each selected function that is its

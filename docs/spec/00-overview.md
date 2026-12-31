@@ -2545,7 +2545,14 @@ globals a selected tail leaves out still bound a bare `dat_<hex>` label's dump, 
 a label it prints reads as it does in a tail that keeps them all. A streamed
 export gathers the names as each body is written, before it drops the text, and
 the operands as its sweep runs.
-The ranges exist only once the decompile has run, so a selected streamed export
+
+A `dat_<hex>` suffix is a byte offset. The data tail matches names, bounds
+dumps and reads bytes at that offset in the data space. Only the displayed
+address and the comparison with disassembly operands use the listing's
+units. For example, a raw CP1600 store at word 4 names `dat_8` in C, and
+its assembly data label is `dat_8:  ; 0x4`.
+
+The selected code ranges exist only once the decompile has run, so a selected streamed export
 sweeps during finalization instead of alongside the decompile. Its sweep is still
 the non-stream one without the variable comments, and its `.streaming` reads `asm:
 pending` until then. A whole-image export, streamed or not, is unchanged byte for
