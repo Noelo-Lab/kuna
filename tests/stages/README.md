@@ -24,6 +24,9 @@ address, for words, halfwords and records.
 `kuna-wordpointerwalk.xml` fills a local array through a pointer on a processor
 whose addresses name two bytes. The loop ends at the array's own end, `&v[4]`, and
 a walk that steps over every other element is not bound to it.
+`kuna-latestackread.xml` reads a local through two, four and nine pointers that
+are themselves locals in the frame, as unoptimized code does. The value survives,
+and an argument on the stack read the same way stays the argument.
 
 `kuna-relocobj-arm-abs.xml` loads a synthetic A32 ELF object and checks that
 `MOVW`/`MOVT` pairs carry the absolute address of a data word with a positive

@@ -3511,9 +3511,16 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `latereaddelay`) Record the write of the frame that removing `op` loses.
+    pub(crate) fn note_frame_write_removal(&mut self, op: OpId) {
+        let written = crate::p3_dataflow::kuna_latereaddelay::written_frame_bytes(self, op);
+        self.heritage.note_removed_frame_write(written);
+    }
+
     /// (kuna `deadwaves`) Record that dead-op removal is taking out `op`, and
     /// the Varnodes it reads, before it is destroyed.
     pub(crate) fn note_dead_removal(&mut self, op: OpId) {
+        self.note_frame_write_removal(op);
         let Some(log) = self.dead_wave_log.as_mut() else {
             return;
         };

@@ -2317,6 +2317,7 @@ fn dc_never_consumed(data: &mut Funcdata, vn: VarnodeId) -> bool {
         data.op_set_input(op, zero, slot).expect("neverConsumed: opSetInput");
     }
     let op = data.vbank().get(vn).expect("neverConsumed: stale vn").get_def().expect("def");
+    data.note_frame_write_removal(op);
     if data.obank().get(op).expect("neverConsumed: stale op").is_call() && !dc_discardable_call(data, op) {
         data.op_unset_output(op);
     } else {
@@ -2747,6 +2748,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
             if !vacflag {
                 // Not even vacuously consumed -> remove the defining op.
                 let op = data.vbank().get(vn).expect("sweep: stale vn").get_def().expect("def");
+                data.note_frame_write_removal(op);
                 changecount += 1;
                 if data.obank().get(op).expect("sweep: stale op").is_call() && !dc_discardable_call(data, op) {
                     data.op_unset_output(op);

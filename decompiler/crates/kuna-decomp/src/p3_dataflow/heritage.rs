@@ -925,6 +925,12 @@ pub struct Heritage {
     /// List of STORE operations taking an indexed stack pointer (C++ `storeGuard`).
     store_guard: Vec<LoadGuard>,
     spill_stores: Vec<crate::context::OpId>,
+    /// (kuna) The loads of frame addresses that any pass left unresolved, and the
+    /// index of the stack space when the last pass left a new one.
+    frame_loads: std::collections::HashSet<crate::context::OpId>,
+    frame_load_wait: Option<int4>,
+    /// (kuna) The bytes of the frame whose write dead-code removal took in this run.
+    removed_frame_writes: super::kuna_latereaddelay::FrameBytes,
     spill_store_guards: Vec<(crate::context::OpId, crate::context::OpId)>,
     spill_store_bounds: std::collections::HashMap<crate::context::OpId, (u64, int4)>,
     spill_store_budget_ok: bool,
@@ -1046,6 +1052,9 @@ impl Heritage {
             load_guard: Vec::new(),
             store_guard: Vec::new(),
             spill_stores: Vec::new(),
+            frame_loads: std::collections::HashSet::new(),
+            frame_load_wait: None,
+            removed_frame_writes: Default::default(),
             spill_store_guards: Vec::new(),
             spill_store_bounds: std::collections::HashMap::new(),
             spill_store_budget_ok: true,
@@ -1200,7 +1209,7 @@ impl Heritage {
     /// Return true if it is safe to remove dead code in a space (C++
     /// `deadRemovalAllowed`, `heritage.cc:2833`).
     pub fn dead_removal_allowed(&self, spc: &Rc<AddrSpace>) -> bool {
-        self.pass > self.get_info(spc).deadcodedelay
+        self.pass > self.get_info(spc).deadcodedelay && !self.waits_for_frame_loads(spc)
     }
 
     /// (kuna) The first pass at which dead code may be removed in every
@@ -1212,13 +1221,40 @@ impl Heritage {
     /// Check dead-code removal safety and mark removal as happened (C++
     /// `deadRemovalAllowedSeen`, `heritage.cc:2847`).
     pub fn dead_removal_allowed_seen(&mut self, spc: &Rc<AddrSpace>) -> bool {
-        let pass = self.pass;
-        let info = self.get_info_mut(spc);
-        let res = pass > info.deadcodedelay;
+        let res = self.dead_removal_allowed(spc);
         if res {
-            info.deadremoved = 1;
+            self.get_info_mut(spc).deadremoved = 1;
         }
         res
+    }
+
+    /// (kuna) Did the last pass leave a load of a frame address in `spc` to wait for?
+    fn waits_for_frame_loads(&self, spc: &Rc<AddrSpace>) -> bool {
+        self.frame_load_wait == Some(spc.get_index())
+    }
+
+    /// (kuna) Note the write of the frame, if it is one, that removing `op` loses.
+    pub(crate) fn note_removed_frame_write(&mut self, bytes: Option<(u64, int4)>) {
+        if let Some((offset, size)) = bytes {
+            self.removed_frame_writes.add(offset, size);
+        }
+    }
+
+    /// (kuna) In a function that already had a late read of its frame, note after a
+    /// pass whether it left a load of a frame address to wait for
+    /// ([`super::kuna_latereaddelay::pending_frame_loads`]) that no earlier pass of
+    /// this run did. Each load is waited for once, so the waits end.
+    fn note_frame_loads(&mut self, fd: &crate::funcdata::Funcdata) {
+        self.frame_load_wait = None;
+        let Some(stack) = fd.get_arch().manage().get_stack_space() else { return };
+        if self.get_info(stack).deadcodedelay <= stack.get_deadcode_delay() {
+            return;
+        }
+        for load in super::kuna_latereaddelay::pending_frame_loads(fd) {
+            if self.frame_loads.insert(load) {
+                self.frame_load_wait = Some(stack.get_index());
+            }
+        }
     }
 
     /// Initialize the info list (C++ `buildInfoList`, `heritage.cc:2654`).
@@ -6441,6 +6477,9 @@ impl Heritage {
         );
         self.global_call_ranges.clear();
         self.spill_stores.clear();
+        self.frame_loads.clear();
+        self.frame_load_wait = None;
+        self.removed_frame_writes = Default::default();
         self.spill_store_guards.clear();
         self.indexed_store_guards.clear();
         self.indexed_store_bounds.clear();
@@ -6636,6 +6675,7 @@ impl Heritage {
         if self.pass == 0 && !fd.get_arch().split_records.is_empty() {
             self.splitmanage.split_additional(fd);
         }
+        self.note_frame_loads(fd);
         self.pass += 1;
         Ok(())
     }
@@ -6693,7 +6733,8 @@ impl Heritage {
             return false;
         }
         let current = self.get_info(spc).deadcodedelay;
-        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+        let removed = &self.removed_frame_writes;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass, removed) else {
             return false;
         };
         fd.get_override_mut().insert_deadcode_delay(spc, delay);
