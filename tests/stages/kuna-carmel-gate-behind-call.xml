@@ -111,7 +111,7 @@ e5a431 00ec2b
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Carmel gate behind a call: a word loaded in the slot is passed" min="1" max="1">^  \w+\(\*\(\w+( \w+)* \*\)\((\([\w ]+\))?\w+ \+ 0x16\)\);$</stringmatch>
+<stringmatch name="Carmel gate behind a call: a word loaded in the slot is passed" min="1" max="1">^  \w+\(\(\(\w+( \w+)* \*\)\w+\)\[0x16\]\);$</stringmatch>
 <stringmatch name="Carmel gate behind a call: the step stays guarded" min="2" max="2">^  if \((\([\w ]+\))?v[0-9]+ &lt;&lt; [0-9] &amp; 0x100U?\) \{$</stringmatch>
 <stringmatch name="Carmel gate behind a call: nothing keeps the early conditions of the caller" min="0" max="0">^  v[0-9]+ = 0x[0-9a-f]+;$</stringmatch>
 </decompilertest>

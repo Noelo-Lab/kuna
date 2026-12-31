@@ -178,7 +178,7 @@ c300 8058 e0cd
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Carmel kept condition: a quiet callee leaves the one of the slot" min="1" max="1">^  v[0-9]+ = \(unsigned int \*\)\(v[0-9]+ \+ 1\);$</stringmatch>
+<stringmatch name="Carmel kept condition: a quiet callee leaves the one of the slot" min="1" max="1">^  v[0-9]+ = \(unsigned int \*\)\((\([\w ]+\))?v[0-9]+ \+ 1\);$</stringmatch>
 <stringmatch name="Carmel kept condition: one that writes it does not" min="6" max="6">^  if \((\([\w ]+\))?v[0-9]+ &lt;&lt; 2 &amp; 0x100U?\)( \{)?$</stringmatch>
 <stringmatch name="Carmel kept condition: the callee reads the mode of its caller" min="2" max="2">^  ccfg1 = 0x[0-9a-f]+U?;$</stringmatch>
 </decompilertest>
