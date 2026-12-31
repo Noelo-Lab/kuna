@@ -1,0 +1,83 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    calltargettype: an indirect call to a constant address is cast to the type
+    the call states. No variable holds the address, so there is nothing to
+    declare, and the call of a void * does not compile.
+
+    Stage: P5 type recovery, just before casts are decided. P0 assertion:
+    option calltargettype on|off.
+
+        nores:  mov edi,5; mov eax,0x1230; call rax; ret
+        res:    the same, then add eax,1; ret
+        pair:   rbx = rdi; call 0x1230; [rbx] = rax; [rbx+8] = rdx; ret
+        flt:    movss xmm0,[rdi]; call 0x1230; ret
+        known:  mov edi,5; mov eax,0x100020 (res); call rax; ret
+        load:   mov esi,[rdi]; lea edi,[rsi+3]; call 0x1230; ret
+        zero:   mov esi,0; mov [rdi+4],esi; mov edi,5; call 0x1230; ret
+
+    Pass 1 (off) is the bug. In pass 2 (on) nores and res may still hold an
+    argument of their own caller in rsi, which the target could take, so they
+    keep the text too (asserts 1, 2). It leaves pair, whose result fits no
+    scalar C type, and flt, whose float is held as an unsigned int that C would
+    pass in edi, as they were (asserts 5, 6). known is a direct call in both
+    passes (assert 7). Pass 3 declares nores and res without parameters and
+    casts their calls (asserts 3, 4). load stays as it is with its declaration
+    too: esi still holds a value the function loaded, which may be a second
+    argument that recovery dropped (assert 8). zero is the same with a constant
+    (assert 9).
+
+    Assertions span the combined output of the three passes.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4883ec08bf05000000b830120000ffd04883c408c39090909090909090909090
+4883ec08bf05000000b830120000ffd04883c40883c001c39090909090909090
+534889fbb830120000ffd0488903488953085bc3909090909090909090909090
+4883ec08f30f1007b830120000ffd04883c408c3909090909090909090909090
+4883ec08bf05000000b820001000ffd04883c408c39090909090909090909090
+4883ec088b378d7e03b830120000ffd04883c408c39090909090909090909090
+4883ec08be00000000897704bf05000000b830120000ffd04883c408c3909090
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="nores"/>
+<symbol space="ram" offset="0x100020" name="res"/>
+<symbol space="ram" offset="0x100040" name="pair"/>
+<symbol space="ram" offset="0x100060" name="flt"/>
+<symbol space="ram" offset="0x100080" name="known"/>
+<symbol space="ram" offset="0x1000a0" name="load"/>
+<symbol space="ram" offset="0x1000c0" name="zero"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>option calltargettype off</com>
+<com>lo fu nores</com><com>decompile</com><com>print C</com>
+<com>lo fu res</com><com>decompile</com><com>print C</com>
+<com>lo fu pair</com><com>decompile</com><com>print C</com>
+<com>lo fu flt</com><com>decompile</com><com>print C</com>
+<com>lo fu known</com><com>decompile</com><com>print C</com>
+<com>option ctypes on</com>
+<com>option calltargettype on</com>
+<com>lo fu nores</com><com>decompile</com><com>print C</com>
+<com>lo fu res</com><com>decompile</com><com>print C</com>
+<com>lo fu pair</com><com>decompile</com><com>print C</com>
+<com>lo fu flt</com><com>decompile</com><com>print C</com>
+<com>lo fu known</com><com>decompile</com><com>print C</com>
+<com>parse line extern void nores(void);</com>
+<com>parse line extern int4 res(void);</com>
+<com>lo fu nores</com><com>decompile</com><com>print C</com>
+<com>lo fu res</com><com>decompile</com><com>print C</com>
+<com>parse line extern int4 load(int4 *p);</com>
+<com>lo fu load</com><com>decompile</com><com>print C</com>
+<com>parse line extern int4 zero(int4 *p);</com>
+<com>lo fu zero</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="CALLTARGETCONSTANT #1: a call that may forward rsi stays untyped" min="2" max="2">^  \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #2: so does one with a result" min="2" max="2">return \(\*\(void \*\)0x1230\)\(5\) \+ 1;</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #3: a declared caller casts a call without a result" min="1" max="1">^  \(\*\(void \(\*\)\(unsigned long\)\)0x1230\)\(5\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #4: a declared caller casts a call with a result" min="1" max="1">return \(\*\(int \(\*\)\(unsigned long\)\)0x1230\)\(5\) \+ 1;</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #5: a result in two registers has no C type" min="2" max="2">= \(\*\(void \*\)0x1230\)\(\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #6: a float held as an integer keeps the call untyped" min="2" max="2">^  \(\*\(void \*\)0x1230\)\(\*a0\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #7: a known function is called by name" min="2" max="2">^  res\(5\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #8: a register the function loaded may be an argument" min="1" max="1">return \(\*\(void \*\)0x1230\)\(v1 \+ 3\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #9: a register the function set may be an argument" min="1" max="1">return \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
+</decompilertest>

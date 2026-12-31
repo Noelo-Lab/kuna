@@ -1965,6 +1965,22 @@ does not hold. What receives the type then depends on the target:
   (`with_declared_fields`). A field the calls disagree about keeps `void *`, and
   the field of a declared record keeps the type the declaration gives it.
 
+A constant target has no variable to declare, so its call is recorded alone and
+takes the cast below: `(*(int (*)(unsigned long))0x1230)(5)` for `call rax` with
+`rax` = 0x1230. The constant is printed as before, a Thumb mode bit included
+(`0x1231`). Where the image has a function at the address, `ActionDeindirect`
+(chapter 04) has made the call direct and there is nothing to cast.
+The type is withheld where an argument may be missing (`kuna_forwardedargs.rs`):
+for a call with no recovered argument, and for one whose next free argument
+register can still hold a value. That is either what the function's own caller put
+there or what the function computed. `f(a, b)` that returns `((T)0x1230)(a + 1)` leaves
+`b` in `rsi`, and no instruction says whether the target takes it. In `x - x % n` with
+`x = m + n`, recovery drops the `n` it passes to `__umodsi3`, since the sum reads it
+too. A prototype stated at the call settles every case, a declaration of the function
+without a parameter in that register the one of the caller's value.
+Calls through a variable are typed
+without this check.
+
 In C output, a target that keeps a pointer C cannot call -- its calls disagree,
 it meets a different function-pointer type, it is also used as data, or it is
 read from a field whose declaration says `void *` or `code *` -- is cast to its
@@ -2035,7 +2051,8 @@ the fields of a synthesized record declared from their calls, a declared
 `code *` field cast at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
 `kuna-calltargettype-armhf.xml` (a float call typed `float (*)(float)` in `s0`,
 an integer call, and a float held in `s0` as an integer, on AArch64 and ARMv7
-hard-float).
+hard-float), and by `kuna-calltargetconstant.xml` (constant targets, with a
+result in two registers and a float held as an integer left alone).
 
 **Constant pointers.** The other typerecovery action in `mainloop`,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs

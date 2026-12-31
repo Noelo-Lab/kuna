@@ -1233,3 +1233,5 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "constant_call_target.rs"]
+mod constant_call_target;

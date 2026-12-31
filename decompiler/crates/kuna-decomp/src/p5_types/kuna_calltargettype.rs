@@ -33,10 +33,12 @@
 //! overwrites is still read -- a result in `xmm0` that its recovered output
 //! does not hold.
 //!
-//! Four kinds of target are retyped:
+//! Five kinds of target are retyped:
 //!
 //! * a value of another type, which today is cast to `void *` at the call: the
 //!   cast is to the call's own type instead;
+//! * a constant address (`(*(void (*)(int))0x1230)(5)`), cast at the call too: no
+//!   variable holds it that could be declared;
 //! * an expression (`*(void **)p`, `((void **)a0)[9]`): its value and, through
 //!   the loads and pointer arithmetic it is computed by, the pointers it is read
 //!   through, so the cast already printed on the way names the function pointer;
@@ -333,6 +335,13 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
         pieces.innames.truncate(fixed);
         pieces.first_var_arg_slot = stated.first_var_arg_slot;
     }
+    // A call of a constant that gains a type gains a compiler's approval with it.
+    if data.vbank().get(target)?.is_constant()
+        && stated_pieces(data, op).is_none()
+        && crate::p4_calls::kuna_forwardedargs::may_be_missing(data, op)
+    {
+        return None;
+    }
     if clobber_is_read(data, op) {
         return None;
     }
@@ -457,18 +466,20 @@ pub fn retype_call_targets(data: &mut Funcdata) {
         else {
             continue;
         };
-        let Some(high) = data.vbank().get(target).filter(|v| !v.is_constant()).and_then(|v| v.get_high()) else {
+        let Some(v) = data.vbank().get(target) else { continue };
+        // A constant has no variable to declare, so its call casts it.
+        let high = v.get_high().filter(|_| !v.is_constant());
+        if high.is_none() && !v.is_constant() {
             continue;
-        };
+        }
         let current = data.vn_high_type_read_facing(target, op);
         if function_pointer(&current) {
             continue;
         }
         let Some(ty) = call_type(data, tlst, op) else { continue };
-        if uncallable_pointer(&current) {
-            groups.entry(high).or_default().push((op, ty));
-        } else {
-            casts.push((op, ty));
+        match high.filter(|_| uncallable_pointer(&current)) {
+            Some(high) => groups.entry(high).or_default().push((op, ty)),
+            None => casts.push((op, ty)),
         }
     }
     for (op, ty) in casts {

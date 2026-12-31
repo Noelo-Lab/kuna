@@ -898,6 +898,9 @@ pub struct Funcdata {
     kuna_passthrough_variadic: bool,
     /// (kuna `passthrough`) The incoming registers the first heritage saw the body read.
     kuna_entry_reads: Option<crate::kuna_entryreads::EntryReads>,
+    /// (kuna `calltargettype`) What the argument registers of each indirect call may hold
+    /// ([`crate::p4_calls::kuna_forwardedargs`]).
+    kuna_forwardable: Option<Vec<(Address, Vec<(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)>)>>,
     /// (kuna `retinputhalf`) The return registers whose value the function moved
     /// out of its own register and back at some RETURN, noted while return
     /// recovery can still see the moves
@@ -1263,6 +1266,7 @@ impl Funcdata {
             kuna_known_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
+            kuna_forwardable: None,
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
             kuna_goes_on_at_push: false,
@@ -2604,6 +2608,21 @@ impl Funcdata {
     /// (kuna `passthrough`) Record whether this function is itself variadic.
     pub fn kuna_set_passthrough_variadic(&mut self, v: bool) {
         self.kuna_passthrough_variadic = v;
+    }
+
+    /// (kuna `calltargettype`) Record what the argument registers of each indirect call may hold.
+    pub fn kuna_set_forwardable(&mut self, held: Vec<(Address, Vec<(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)>)>) {
+        self.kuna_forwardable.get_or_insert(held);
+    }
+
+    /// (kuna `calltargettype`) What the argument registers of the indirect call at `at` may hold.
+    pub fn kuna_forwardable(&self, at: &Address) -> Option<&[(Address, int4, crate::p4_calls::kuna_forwardedargs::Held)]> {
+        self.kuna_forwardable.iter().flatten().find(|(a, _)| a == at).map(|(_, held)| held.as_slice())
+    }
+
+    /// (kuna `calltargettype`) Have the argument registers been recorded?
+    pub fn kuna_has_forwardable(&self) -> bool {
+        self.kuna_forwardable.is_some()
     }
 
     /// (kuna `passthrough`) Record what the first heritage saw the body read.
