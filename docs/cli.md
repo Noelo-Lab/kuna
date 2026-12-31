@@ -921,8 +921,10 @@ The key is looked up in the decompile the directives are applied to, and binds
 only when exactly one local matches: none, or several, is `rejected`, never the
 nearest match. A key does not name a wider or narrower register (`%rbx` is not
 the local in `ebx`), a part of a stack object, or a value printed inside an
-expression, and it is `rejected` in a function whose code is addressed in words
-rather than bytes. A key after a directive that can split or merge variables (a
+expression. Use the instruction address in the listing, even on a processor
+that addresses code in words. For example, `%R24@0x100` names a write at
+AVR word `0x100`, not at word `0x200`. Stack offsets always count bytes.
+A key after a directive that can split or merge variables (a
 `type` that changes a local's width or kind, or an `isolate` of a printed
 local) is `rejected`: which variable it names is known only in the next
 decompile.
@@ -1543,8 +1545,15 @@ $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(cha
   (**v1)("%s %d %d",a1,(unsigned long)a0,(unsigned long)(a0 + 1),*v1); // jump-as-call
 $ kuna decompile ./vlog.so report --assert 'data 0x2458 void (**logger_slot)(char *fmt, ...)' \
       --assert 'callproto 0x13b0 void f(char *fmt, char *s, int a, int b)'
-  (**v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
+  (*(void (*)(char *,char *,int,int))*v1)("%s %d %d",a1,a0,a0 + 1); // jump-as-call
 ```
+
+In C output, `callproto` can also convert an indirect call's target at
+that one instruction. For example, with a slot declared `void (*hook)(void)`
+and `callproto 0x1009 int invoke(int)`, a call through the slot reads
+`(*(int (*)(int))hook)(0x11)`. The slot declaration and other calls through
+it keep their own types. This requires `calltargettype` and `ctypes`, and
+a signature C can pass in the storage used by the call.
 
 The call is laid out under the default calling convention, so a declaration
 naming any other (`__thiscall` on x86) is **rejected**; a name the compiler

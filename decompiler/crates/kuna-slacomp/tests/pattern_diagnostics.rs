@@ -59,6 +59,54 @@ fn compile(body: &str, includes: &[(&str, &str)], strict: bool) -> (Output, Opti
 }
 
 #[test]
+fn a_globalset_target_survives_parse_arena_growth() {
+    use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
+    use kuna_sleigh::translate::PcodeEmit;
+
+    struct Values(Vec<u64>);
+    impl PcodeEmit for Values {
+        fn dump(&mut self, _: &Address, op: OpCode, _: Option<&VarnodeData>, inputs: &[VarnodeData]) {
+            if op == OpCode::CPUI_COPY {
+                self.0.push(inputs[0].offset);
+            }
+        }
+    }
+
+    let mut source = String::from(
+        "define register offset=4 size=4 ctx;\n\
+         define context ctx marked=(0,0) noflow;\n\
+         define token bytecode(8) op=(0,7);\n\
+         target: dest is op [ dest=inst_start+op; ] { export *[ram]:4 dest; }\n",
+    );
+    // Grow the arena twice after recording the commit, before applying it.
+    for i in 0..12 {
+        source.push_str(&format!("leaf{i}: \"\" is epsilon {{ }}\n"));
+    }
+    let pattern = |name: &str| (0..12).map(|i| format!("{name}{i}")).collect::<Vec<_>>().join(" & ");
+    let leaves = pattern("leaf");
+    for i in 0..12 {
+        source.push_str(&format!("group{i}: \"\" is {leaves} {{ }}\n"));
+    }
+    source.push_str(&format!(
+        ":paint target is op=2 & target & {} [ marked=1; globalset(target,marked); ] {{ r0=3; }}\n\
+         :plain is op=0 & marked=0 {{ r0=1; }}\n\
+         :markedop is op=0 & marked=1 {{ r0=2; }}\n",
+        pattern("group"),
+    ));
+    let (result, image) = compile(&source, &[], false);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let mut engine = Sleigh::new(Box::new(CodeImg(vec![2, 0, 0, 2, 0, 0])), Box::new(ContextInternal::new()));
+    engine.initialize_from_sla(&image.unwrap()).unwrap();
+    let ram = engine.base().manager().get_default_code_space().unwrap();
+    let mut values = Values(Vec::new());
+    // First allocation and reuse must paint only the addressed instruction.
+    for offset in 0..6 {
+        engine.one_instruction(&mut values, &Address::new(Rc::clone(ram), offset)).unwrap();
+    }
+    assert_eq!(values.0, [3, 1, 2, 3, 1, 2]);
+}
+
+#[test]
 fn pattern_build_errors_report_the_undefined_operand() {
     for (body, includes, expected) in [
         (
