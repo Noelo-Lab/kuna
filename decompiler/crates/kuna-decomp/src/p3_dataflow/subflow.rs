@@ -4783,7 +4783,7 @@ impl SplitDatatype {
             data.op_destroy(cop);
         }
         data.op_destroy(load_op);
-        root.free_pointer_chain(data);
+        root.free_pointer_chain(data, None);
         Ok(true)
     }
 
@@ -4931,9 +4931,9 @@ impl SplitDatatype {
 
         if let Some(lop) = load_op {
             data.op_destroy(lop);
-            load_root.free_pointer_chain(data);
+            load_root.free_pointer_chain(data, Some(&mut store_root));
         }
-        store_root.free_pointer_chain(data);
+        store_root.free_pointer_chain(data, None);
         crate::kuna_aggregatefields::discard_unused_truncations(data, in_vn);
         Ok(true)
     }
@@ -5138,7 +5138,11 @@ impl RootPointer {
 
     /// Remove the now-dead pointer chain (C++
     /// `SplitDatatype::RootPointer::freePointerChain`, subflow.cc:2199).
-    fn free_pointer_chain(&mut self, data: &mut Funcdata) {
+    ///
+    /// (kuna) `other` is the root whose own chain is freed next. When both start
+    /// at the same Varnode (`*p = *p`), the walk moves `other` past what it frees;
+    /// upstream leaves it on the freed Varnode.
+    fn free_pointer_chain(&mut self, data: &mut Funcdata, mut other: Option<&mut RootPointer>) {
         let mut first = self.first_pointer.expect("firstPointer");
         while first != self.pointer
             && !data.vbank().get(first).expect("stale first").is_addr_tied()
@@ -5146,6 +5150,11 @@ impl RootPointer {
         {
             let tmp_op = data.vbank().get(first).expect("stale first").get_def().expect("first def");
             first = data.obank().get(tmp_op).expect("stale tmp").get_in(0).expect("tmp in0");
+            if let Some(other) = other.as_deref_mut() {
+                if other.first_pointer == data.obank().get(tmp_op).expect("stale tmp").get_out() {
+                    other.first_pointer = Some(first);
+                }
+            }
             data.op_destroy(tmp_op);
         }
         self.first_pointer = Some(first);
@@ -5194,6 +5203,20 @@ impl Rule for RuleSplitCopy {
             && metain != type_metatype::TYPE_STRUCT
             && metaout != type_metatype::TYPE_STRUCT
         {
+            return 0;
+        }
+        // (kuna) A number of a literal pool whose bytes read as text has the type of a string
+        // there. In a register it is a number, unless the register only carries it to memory.
+        let chars = |ty: &Datatype| ty.get_metatype() == type_metatype::TYPE_ARRAY && ty.get_array_base().is_some_and(|base| base.is_char_print());
+        let text = |ty: &Datatype| chars(ty) || ty.get_metatype() == type_metatype::TYPE_PARTIALSTRUCT && ty.get_partial_base().is_some_and(|whole| chars(&whole));
+        let register = |vn: VarnodeId| data.vbank().get(vn).is_some_and(|vn| vn.get_space().get_type() == kuna_base::space::spacetype::IPTR_PROCESSOR && vn.get_space().get_name() == "register");
+        let to_memory = |op: OpId| data.obank().get(op).is_some_and(|op| match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => op.get_out().is_some_and(|vn| !register(vn)),
+            OpCode::CPUI_STORE => op.get_in(1) != Some(out),
+            _ => false,
+        });
+        let number = register(in0) || data.vbank().get(in0).is_some_and(|vn| vn.is_constant());
+        if number && register(out) && (text(&in_type) || text(&out_type)) && !data.descend_snapshot(out).into_iter().all(to_memory) {
             return 0;
         }
         let mut splitter = SplitDatatype::from_funcdata(data);

@@ -771,7 +771,7 @@ fn dynamic_target(
 }
 
 /// The words C reserves, which no declaration can use as a variable's name.
-const C_KEYWORDS: &[&str] = &[
+pub(crate) const C_KEYWORDS: &[&str] = &[
     "alignas", "alignof", "auto", "bool", "break", "case", "char", "const", "constexpr", "continue",
     "default", "do", "double", "else", "enum", "extern", "false", "float", "for", "goto", "if",
     "inline", "int", "long", "nullptr", "register", "restrict", "return", "short", "signed",

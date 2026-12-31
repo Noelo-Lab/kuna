@@ -286,8 +286,17 @@ impl ParamEntry {
     pub fn get_join_record(&self) -> Option<&Rc<JoinRecord>> {
         self.joinrec.as_ref()
     }
-    /// Get the data-type class associated with this (C++ `getType`).
+    /// The data-type class of the values this holds. (kuna) A register of `class1` holds
+    /// general values: `x86delphi.cspec`, the one spec that uses the class, keeps its
+    /// registers apart from the stack with it.
     pub fn get_type(&self) -> type_class {
+        match self.type_ {
+            type_class::TYPECLASS_CLASS1 => type_class::TYPECLASS_GENERAL,
+            class => class,
+        }
+    }
+    /// Get the storage class that sections and rules name (C++ `getType`).
+    pub fn storage_class(&self) -> type_class {
         self.type_
     }
     /// Return `true` if this holds a single parameter exclusively (C++
@@ -2432,7 +2441,7 @@ impl ParamListStandard {
             if !cur_entry.is_exclusion() {
                 continue;
             }
-            if cur_entry.get_type() != type_ || cur_entry.get_all_groups().len() != 1 {
+            if cur_entry.storage_class() != type_ || cur_entry.get_all_groups().len() != 1 {
                 continue;
             }
             tiles.push(i);
@@ -2850,8 +2859,8 @@ impl ParamListStandard {
             if status[grp as usize] < 0 {
                 continue;
             }
-            if resource != cur_entry.get_type()
-                && (match_exact || cur_entry.get_type() != type_class::TYPECLASS_GENERAL)
+            if resource != cur_entry.storage_class()
+                && (match_exact || cur_entry.storage_class() != type_class::TYPECLASS_GENERAL)
             {
                 continue; // Wrong type
             }
@@ -3951,7 +3960,7 @@ impl ParamListStandard {
                 if back.is_grouped() {
                     type_class::TYPECLASS_GENERAL
                 } else {
-                    back.get_type()
+                    back.storage_class()
                 }
             }
         };
@@ -3959,7 +3968,7 @@ impl ParamListStandard {
         let current_class = if e.is_grouped() {
             type_class::TYPECLASS_GENERAL
         } else {
-            e.get_type()
+            e.storage_class()
         };
         // splitFloat is true by default: open a new resource section whenever
         // the storage class changes (entries must be ordered by storage class).
@@ -6076,6 +6085,10 @@ impl FuncProto {
     pub fn is_dotdotdot(&self) -> bool {
         (self.flags & func_proto_flags::DOTDOTDOT) != 0
     }
+    /// (kuna) Is this the declaration `f()`, which says nothing of the parameters?
+    pub fn states_no_parameters(&self) -> bool {
+        (self.flags & func_proto_flags::RECOVERED_INPUT_TAIL) != 0 && self.num_params() == 0
+    }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
         self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
@@ -7277,6 +7290,9 @@ pub struct FuncCallSpecs {
     /// recorded where the callee pops above its return address. See
     /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
     caller_cleanup: u32,
+    /// (kuna) The addresses of the pops that remove this call's stack arguments in a Delphi
+    /// program. See [`crate::p4_calls::kuna_delphiregister`].
+    argument_pops: std::ops::Range<uintb>,
     /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
@@ -7343,6 +7359,7 @@ impl FuncCallSpecs {
             callee_return_immediate: None,
             declared_return_immediate: None,
             caller_cleanup: 0,
+            argument_pops: 0..0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
             callee_continues: false,
@@ -7391,6 +7408,7 @@ impl FuncCallSpecs {
         res.callee_return_immediate = self.callee_return_immediate;
         res.declared_return_immediate = self.declared_return_immediate;
         res.caller_cleanup = self.caller_cleanup;
+        res.argument_pops = self.argument_pops.clone();
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
         res.callee_continues = self.callee_continues;
@@ -7832,6 +7850,17 @@ impl FuncCallSpecs {
     /// whatever `option retpop` says.
     pub fn set_declared_return_immediate(&mut self, extrapop: Option<int4>) {
         self.declared_return_immediate = extrapop;
+    }
+
+    /// (kuna) Record [`Self::argument_pops`].
+    pub fn set_argument_pops(&mut self, pops: std::ops::Range<uintb>) {
+        self.argument_pops = pops;
+    }
+
+    /// (kuna) The addresses of the pops right after this call that remove its stack
+    /// arguments; empty but in a Delphi program.
+    pub fn argument_pops(&self) -> &std::ops::Range<uintb> {
+        &self.argument_pops
     }
 
     /// Record the stack bytes the caller removes right after the direct call.

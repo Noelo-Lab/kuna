@@ -1071,6 +1071,9 @@ pub struct ScopeLocal {
     stack_grows_negative: bool,
     /// True if `restructure` could not reconcile overlaps (C++ `overlapProblems`).
     overlap_problems: bool,
+    /// (kuna) The addresses handed out of the frame, as [`Self::mark_unaliased`] last
+    /// got them.
+    alias: Vec<uintb>,
     /// Storage-address -> data-type recommendations for input Varnodes (C++
     /// `list<TypeRecommend> typeRecommend`, `varmap.hh:218`).
     type_recommend: Vec<TypeRecommend>,
@@ -1123,6 +1126,7 @@ impl ScopeLocal {
             range_locked: false,
             stack_grows_negative: true,
             overlap_problems: false,
+            alias: Vec::new(),
             type_recommend: Vec::new(),
             name_recommend: Vec::new(),
             dyn_recommend: Vec::new(),
@@ -1137,8 +1141,30 @@ impl ScopeLocal {
     /// index and the architecture's `alias_block_level`.
     pub fn mark_unaliased(&mut self, alias: &[uintb], alias_block_level: int4) {
         let space_index = self.space.get_index() as usize;
+        self.alias = alias.to_vec();
         self.db
             .mark_unaliased(self.scope, space_index, alias, alias_block_level);
+    }
+
+    /// (kuna) Is no byte of the value `[addr, addr + size)` reached by an alias? Every
+    /// local it covers must be `nolocalalias`, and no address handed out may lie in a gap
+    /// between them. A value one local covers has that local's flag.
+    pub fn is_unaliased_throughout(&self, addr: &Address, size: int4) -> bool {
+        let owner = |at: &Address| {
+            let entry = self.db.find_overlap(self.scope, at, 1)?;
+            Some(self.db.entry(self.scope, entry).symbol)
+        };
+        let free = |symbol: &crate::database::Symbol| (symbol.get_flags() & crate::varnode::varnode_flags::nolocalalias) != 0;
+        let first = owner(addr);
+        if first.is_some() && first == owner(&(addr + i64::from(size - 1))) {
+            return first.is_some_and(|symbol| free(self.db.symbol(symbol)));
+        }
+        let gap = |offset: uintb| {
+            offset.wrapping_sub(addr.get_offset()) < size as uintb
+                && owner(&Address::new(Rc::clone(&self.space), offset)).is_none()
+        };
+        self.db.find_overlap_matching(self.scope, addr, size, |symbol| !free(symbol)).is_none()
+            && !self.alias.iter().any(|&offset| gap(offset))
     }
 
     /// C++ `ScopeLocal::isUnaffectedStorage` (`varmap.hh:244`): is `vn` stored in

@@ -4620,6 +4620,17 @@ pub(crate) fn emit_data_tail(
                 kept: 2,
             });
     }
+    // A name a caller stated where no symbol is, which `dat_addrs` cannot show.
+    // One a narrowed tail leaves out still ends the data before it.
+    for (&vma, stated) in &prog.arch().stated_data_names {
+        data.entry((vma, data_space_index)).or_insert_with(|| DataLabel {
+            name: stated.name.clone(),
+            type_size: None,
+            dat_alias: false,
+            address: None,
+            kept: scope.map_or(2, |scope| scope.rank(&stated.name, [vma, vma], 1)),
+        });
+    }
     if !data.values().any(|label| label.kept > 0) {
         return;
     }

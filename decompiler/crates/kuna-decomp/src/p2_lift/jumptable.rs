@@ -5240,6 +5240,10 @@ impl JumpModel for JumpBasicModel {
         // hook in `ActionDeterminedBranch::apply` — now wired (coreaction_early.rs),
         // so the `if (1)` collapses on the re-run exactly as upstream.
         let mut change = false;
+        // The base of the table, which stays behind in a register.
+        let bases: Vec<uintb> = (0..self.path_meld.num_ops()).filter_map(|i| self.path_meld.get_op(i)).filter_map(|op| fd.obank().get(op)).flat_map(|op| {
+            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).collect::<Vec<_>>()
+        }).filter(|&base| base > 0xffff).collect();
         let nguards = self.selectguards.len();
         for i in 0..nguards {
             let cbranch = match self.selectguards[i].get_branch() {
@@ -5258,7 +5262,7 @@ impl JumpModel for JumpBasicModel {
                 jump.set_last_as_default();
                 self.selectguards[i].clear();
                 change = true;
-            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump)? {
+            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump, &bases)? {
                 change = true;
             }
         }
@@ -5505,6 +5509,34 @@ impl JumpBasicModel {
         fd.get_arch().in_section_of(entry, &rows[cut]).then_some(cut)
     }
 
+    /// (kuna) Does a merge in `target` take one value from `guard` and another from `switchbl`? The folded
+    /// guard has no edge of its own, and the value it brings would be lost.
+    fn merges_apart(fd: &Funcdata, target: BlockId, guard: BlockId, switchbl: BlockId, bases: &[uintb]) -> bool {
+        let source = |mut vn: VarnodeId| {
+            while let Some(copy) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|def| fd.obank().get(def)).filter(|def| def.code() == OpCode::CPUI_COPY) {
+                let Some(from) = copy.get_in(0) else { break };
+                vn = from;
+            }
+            vn
+        };
+        let same = |a: VarnodeId, b: VarnodeId| {
+            let (a, b) = (source(a), source(b));
+            if fd.vbank().get(b).is_some_and(|b| b.is_constant() && bases.contains(&b.get_offset())) {
+                return true;
+            }
+            a == b || matches!((fd.vbank().get(a), fd.vbank().get(b)), (Some(x), Some(y)) if x.is_constant() && y.is_constant() && x.get_offset() == y.get_offset())
+        };
+        let block = fd.bblocks_ref().block(target);
+        let edges = |from: BlockId| (0..block.size_in()).filter(|&i| block.get_in(i) == from).collect::<Vec<_>>();
+        let (guards, switches) = (edges(guard), edges(switchbl));
+        fd.bb_ops(target).into_iter().filter_map(|op| fd.obank().get(op)).filter(|op| op.code() == OpCode::CPUI_MULTIEQUAL).any(|merge| {
+            let read = merge.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|out| out.get_consume() != 0 && !out.has_no_descend());
+            read && guards.iter().any(|&g| switches.iter().any(|&s| {
+                matches!((merge.get_in(g as int4), merge.get_in(s as int4)), (Some(a), Some(b)) if !same(a, b))
+            }))
+        })
+    }
+
     /// Fold a single guard CBRANCH into the switch's default destination (C++
     /// `JumpBasic::foldInOneGuard`, `jumptable.cc`).
     ///
@@ -5521,6 +5553,7 @@ impl JumpBasicModel {
         fd: &mut Funcdata,
         guard: &mut GuardRecord,
         jump: &mut JumpTable,
+        bases: &[uintb],
     ) -> KunaResult<bool> {
         let cbranch = match guard.get_branch() {
             Some(c) => c,
@@ -5570,6 +5603,9 @@ impl JumpBasicModel {
             jump.set_last_as_default();
             fd.push_branch(cbranchblock, 1 - indpath, switchbl)?;
         } else {
+            if Self::merges_apart(fd, guardtarget, cbranchblock, switchbl, bases) {
+                return Ok(false);
+            }
             // The guard's out-of-range target is already a switch destination:
             // make the CBRANCH unconditional toward the switch (set the predicate
             // constant) and record that block as the default.
@@ -6824,8 +6860,10 @@ impl JumpTable {
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let reached = self.loadpoints.clone();
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, Some(&loadcounts))?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &reached, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(reached, &loadcounts, self.addresstable.len(), &cut);
             LoadTable::collapse_table(&mut self.loadpoints);
@@ -6845,10 +6883,83 @@ impl JumpTable {
             r?;
             crate::decompile_drive::deadline_passed_in("jump-table address emulation");
             let bounded = self.flow_bounded_values(fd);
+            let rows = self.addresstable.clone();
             self.sanity_check(fd, None)?;
             let cut = self.cut_rows_dispatched(fd, bounded, loadcounts.len());
+            self.refuse_part_of_a_table(fd, &rows, &loads, &loadcounts, &cut)?;
             self.row_loads =
                 Self::kept_row_loads(loads, &loadcounts, self.addresstable.len(), &cut);
+        }
+        Ok(())
+    }
+
+    /// (kuna) Fail when the sanity check cut a row the code may dispatch and
+    /// the cut is not the table's end, so the kept rows are only the entries
+    /// kuna could read. `rows`, `loads` and `loadcounts` are the emulated table,
+    /// `cut` is [`Self::cut_rows_dispatched`]'s answer for its cut rows.
+    ///
+    /// Cutting is right for a mask wider than a read-only table: the word past
+    /// the end is no entry. It is not when
+    ///   - a load-time fixup writes that word (`{ keep, free }`, `free` imported);
+    ///   - the table is in memory the program can write, where a store can fill
+    ///     the word, in an image that says which memory that is: one that holds
+    ///     the jump itself in read-only memory (`.data.rel.ro` is constant also
+    ///     where the image does not protect it, as in an object file);
+    ///   - the first row and a later cut one are functions' entries, so a null
+    ///     between them is a hole in a table of functions.
+    ///
+    /// A table of the function's own labels, as a computed `goto` reads, is a
+    /// complete switch wherever it is, unless a cut row is a label too.
+    fn refuse_part_of_a_table(
+        &self,
+        fd: &Funcdata,
+        rows: &[Address],
+        loads: &[LoadTable],
+        loadcounts: &[int4],
+        cut: &[bool],
+    ) -> KunaResult<()> {
+        let Some(first_cut) = cut.iter().position(|&dispatched| dispatched) else { return Ok(()) };
+        let kept = self.addresstable.len();
+        let arch = fd.get_arch();
+        let entry = |row: usize| loads.get(usize::try_from(*loadcounts.get(row)?).ok()?.checked_sub(1)?);
+        let read_only = |at: &Address| {
+            arch.query_global_range_properties(at) & crate::varnode::varnode_flags::readonly != 0
+        };
+        let owner = arch.function_owner(fd.get_address());
+        let label = |row: &Address| {
+            let home = fd.get_address();
+            // A Thumb function's own symbol may be a byte past its entry (the mode bit).
+            owner.as_ref().is_some_and(|owner| owner(row.get_offset()) == owner(home.get_offset() | 1))
+                && row != home
+                && arch.in_section_of(home, row)
+        };
+        let cut_rows = || rows[kept..].iter().zip(cut).filter(|&(_, &dispatched)| dispatched).map(|(row, _)| row);
+        if rows[..kept].iter().any(label) && !cut_rows().any(label) {
+            return Ok(());
+        }
+        let filled = entry(kept + first_cut).is_some_and(|word| {
+            arch.loader.as_ref().and_then(|loader| loader.try_borrow().ok()).is_some_and(|loader| {
+                loader.is_unresolved_fixup(&word.addr, word.size.max(0) as u32)
+            })
+        });
+        let relocated_const = |at: &Address| {
+            let names = arch.loader.as_ref().and_then(|loader| Some(loader.try_borrow().ok()?.kuna_section_names()));
+            names.is_some_and(|names| {
+                names.iter().any(|(vma, size, name)| {
+                    at.get_offset().wrapping_sub(*vma) < *size && name.starts_with(".data.rel.ro")
+                })
+            })
+        };
+        let writable = read_only(&self.opaddress)
+            && entry(0).is_some_and(|word| !read_only(&word.addr) && !relocated_const(&word.addr));
+        let hole = || {
+            owner.as_ref().is_some_and(|owner| {
+                let function = |row: &Address| owner(row.get_offset()) == Some(row.get_offset());
+                function(&rows[0]) && cut_rows().any(function)
+            })
+        };
+        if filled || writable || hole() {
+            return Err(KunaError::lowlevel("Only a part of the jumptable could be read"));
         }
         Ok(())
     }

@@ -821,6 +821,8 @@ pub struct Funcdata {
     /// (kuna `voidret`) A reader keeps this function's float return as another
     /// type, so the float-register vote on the return is withdrawn.
     kuna_float_return_withdrawn: bool,
+    /// (kuna `voidret`) Whether a caller computes with what this function returns.
+    kuna_return_computed_with: bool,
     /// (kuna `floatbits`) An inference pass typed this function's return a
     /// float because its float-register input reaches it only through bit ops.
     kuna_float_bits_return: bool,
@@ -880,6 +882,9 @@ pub struct Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls, recorded
     /// before heritage whatever `passthrough` decides.
     kuna_readarg_vararg_calls: Vec<crate::context::OpId>,
+    /// (kuna `calleereadarg`) The stack-argument slots stored for each call,
+    /// recorded before heritage.
+    kuna_stack_arg_stores: crate::p4_calls::kuna_stackargstores::StackArgStores,
     /// (kuna `importtestedarg`) Each value a finalized call was offered in a
     /// trial slot, with that call, whether or not the call kept it.
     kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
@@ -903,6 +908,9 @@ pub struct Funcdata {
     /// ([`crate::kuna_bejoin::join_order`]), so its calls' pairs are joined that
     /// way too.
     kuna_pairs_first_low: bool,
+    /// (kuna) This function's flow goes on at an address it pushed
+    /// ([`crate::kuna_pushedjump`]).
+    kuna_goes_on_at_push: bool,
     /// (kuna `calleevote`) The types every caller of this function passes for its
     /// inputs, copied off the `Architecture` after the flow build.
     kuna_calleevote_inputs: Option<std::rc::Rc<crate::kuna_calleevote::CallerTypes>>,
@@ -1230,6 +1238,7 @@ impl Funcdata {
             kuna_forced_return: Vec::new(),
             kuna_forced_return_planted: Vec::new(),
             kuna_float_return_withdrawn: false,
+            kuna_return_computed_with: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
@@ -1249,12 +1258,14 @@ impl Funcdata {
             kuna_passthrough_stub_jump: None,
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
+            kuna_stack_arg_stores: Default::default(),
             kuna_offered_args: Default::default(),
             kuna_known_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
+            kuna_goes_on_at_push: false,
             kuna_calleevote_inputs: None,
             kuna_structflow_unions: None,
             kuna_callerargs: None,
@@ -2133,6 +2144,16 @@ impl Funcdata {
         self.kuna_float_return_withdrawn
     }
 
+    /// (kuna `voidret`) Record whether a caller computes with what this function returns.
+    pub fn kuna_set_return_computed_with(&mut self, computed: bool) {
+        self.kuna_return_computed_with = computed;
+    }
+
+    /// (kuna `voidret`) Does a caller compute with what this function returns?
+    pub fn kuna_return_computed_with(&self) -> bool {
+        self.kuna_return_computed_with
+    }
+
     /// (kuna `floatbits`) Note that an inference pass typed the return a float
     /// for the bits of a float-register input.
     pub fn kuna_note_float_bits_return(&mut self) {
@@ -2543,6 +2564,16 @@ impl Funcdata {
         &self.kuna_readarg_vararg_calls
     }
 
+    /// (kuna `calleereadarg`) Record the stack-argument slots stored for each call.
+    pub(crate) fn kuna_set_stack_arg_stores(&mut self, stores: crate::p4_calls::kuna_stackargstores::StackArgStores) {
+        self.kuna_stack_arg_stores = stores;
+    }
+
+    /// (kuna `calleereadarg`) The stack-argument slots stored for each call.
+    pub(crate) fn kuna_stack_arg_stores(&self) -> &crate::p4_calls::kuna_stackargstores::StackArgStores {
+        &self.kuna_stack_arg_stores
+    }
+
     /// (kuna `importtestedarg`) Record that call `op` was offered `vns` in its
     /// trial slots.
     pub fn kuna_note_offered_args(&mut self, op: OpId, vns: impl IntoIterator<Item = VarnodeId>) {
@@ -2605,6 +2636,16 @@ impl Funcdata {
     /// register low on an ABI that puts the high word first.
     pub fn kuna_set_pairs_first_low(&mut self, v: bool) {
         self.kuna_pairs_first_low = v;
+    }
+
+    /// (kuna) Record that this function's flow goes on at an address it pushed.
+    pub fn kuna_set_goes_on_at_push(&mut self) {
+        self.kuna_goes_on_at_push = true;
+    }
+
+    /// (kuna) Does this function's flow go on at an address it pushed?
+    pub fn kuna_goes_on_at_push(&self) -> bool {
+        self.kuna_goes_on_at_push
     }
 
     /// (kuna) Was this function's return pair joined first register low on an
@@ -5609,6 +5650,7 @@ impl Funcdata {
         self.kuna_passthrough_stub_jump = None;
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
+        self.kuna_stack_arg_stores.clear();
         self.kuna_offered_args.clear();
         self.kuna_known_float_reads.clear();
         self.kuna_passthrough_variadic = false;

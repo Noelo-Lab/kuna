@@ -545,10 +545,24 @@ pub mod symbol_category {
 /// Base of internal symbol ID's (C++ `Symbol::ID_BASE`, `database.cc:46`).
 pub const SYMBOL_ID_BASE: uint8 = 0x4000_0000_0000_0000;
 
+/// (kuna) What states the prototype parked on a function's entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrototypeSource {
+    /// The entry's debug information.
+    DebugInfo,
+    /// The built-in signature of the library function the loader binds the
+    /// entry to.
+    LibraryTable,
+    /// The caller's `prototype` directive.
+    Declared,
+}
+
 /// A declared prototype and any Go DWARF input authority committed with it.
 #[derive(Debug, Clone)]
 pub struct FunctionPrototype {
     pieces: crate::fspec::PrototypePieces,
+    /// (kuna) What states `pieces`. Every park leaves it `None`.
+    source: Option<PrototypeSource>,
     go_string_input: Option<crate::kuna_gostringinput::GoStringInput>,
 }
 
@@ -2952,7 +2966,7 @@ impl Database {
         self.kuna_gen += 1;
         Self::write_function_prototype(
             &mut self.symbols[sid].kind,
-            FunctionPrototype { pieces, go_string_input: None },
+            FunctionPrototype { pieces, source: None, go_string_input: None },
         );
     }
 
@@ -2976,7 +2990,7 @@ impl Database {
         self.kuna_gen += 1;
         Self::write_function_prototype(
             &mut self.symbols[sid].kind,
-            FunctionPrototype { pieces, go_string_input },
+            FunctionPrototype { pieces, source: None, go_string_input },
         );
     }
 
@@ -2985,6 +2999,29 @@ impl Database {
             *proto_pieces = Some(Box::new(prototype));
             *pointer_receiver = None;
         }
+    }
+
+    /// (kuna) Name what states the prototype just parked on the function at
+    /// `addr`; a later park forgets it. No-op where nothing is parked.
+    pub fn state_prototype_source(&mut self, addr: &Address, source: PrototypeSource) {
+        self.kuna_gen += 1;
+        let Some((sid, _)) = self.find_function_across_scopes(addr) else { return };
+        if let SymbolKind::Function { proto_pieces: Some(proto), .. } = &mut self.symbols[sid].kind {
+            proto.source = Some(source);
+        }
+    }
+
+    /// (kuna) The prototype parked on the function at `addr` with what states it,
+    /// or `None` where nothing is parked or its source is not named.
+    pub fn stated_prototype(
+        &self,
+        addr: &Address,
+    ) -> Option<(&crate::fspec::PrototypePieces, PrototypeSource)> {
+        let (sid, _) = self.find_function_across_scopes(addr)?;
+        let SymbolKind::Function { proto_pieces: Some(proto), .. } = &self.symbols[sid].kind else {
+            return None;
+        };
+        Some((&proto.pieces, proto.source?))
     }
 
     /// The single Go string formal attached to the exact declared function entry.
@@ -5930,6 +5967,28 @@ mod tests {
         assert_eq!(*off, 0x2000);
         assert_eq!(snap_pieces.name, "declared_callee");
         assert_eq!(snap_pieces.intypes.len(), 1);
+    }
+
+    /// A prototype reads as stated only while the park its source was named for
+    /// stands: a park alone names no source, and a later one forgets it.
+    #[test]
+    fn a_park_forgets_what_stated_the_prototype_before_it() {
+        let m = build_manager();
+        let (mut db, g) = db_with_global(m.num_spaces());
+        let addr = Address::new(space(&m, 2), 0x2000);
+        let sid = db.add_function(g, &addr, "callee", 1, dt(1)).unwrap();
+        db.state_prototype_source(&addr, PrototypeSource::DebugInfo);
+        assert!(db.stated_prototype(&addr).is_none(), "nothing is parked");
+
+        let pieces = crate::fspec::PrototypePieces { intypes: vec![dt(4)], ..Default::default() };
+        db.set_function_proto_pieces(sid, pieces.clone());
+        assert!(db.stated_prototype(&addr).is_none(), "a park names no source");
+        db.state_prototype_source(&addr, PrototypeSource::DebugInfo);
+        let (stated, source) = db.stated_prototype(&addr).expect("a stated prototype");
+        assert_eq!((stated.intypes.len(), source), (1, PrototypeSource::DebugInfo));
+
+        db.set_function_proto_pieces(sid, pieces);
+        assert!(db.stated_prototype(&addr).is_none(), "a later park has its own source");
     }
 
     /// `Database::kuna_gen` is what `Architecture::build_arch_handle` keys its

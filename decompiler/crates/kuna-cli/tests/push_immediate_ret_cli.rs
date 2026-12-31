@@ -65,6 +65,7 @@ fn the_terminal_transfer_is_recovered() {
         code.contains("flows to r0x00401000"),
         "terminal transfer stayed hidden:\n{code}"
     );
+    assert!(!code.contains("taken to go on"), "the first flow's warning stayed:\n{code}");
 }
 
 #[test]
@@ -102,7 +103,7 @@ fn explicit_return_vetoes_the_automatic_branch() {
         "unpacker call disappeared:\n{code}"
     );
     assert!(
-        !code.contains("401000"),
+        !code.contains("401000") && !code.contains("out of bounds"),
         "explicit return lost precedence:\n{code}"
     );
 }

@@ -51,8 +51,9 @@
 //! `option protoeval <model>` still wins — it is the same `evalfp_current` slot,
 //! set by hand.
 //!
-//! Six vendored specs nominate a model: `x86win` (`__fastcall/__thiscall/
-//! __stdcall`), `x86borland` (`__stdcall/__fastcall`), `x86gcc`
+//! Seven vendored specs nominate a model: `x86win` (`__fastcall/__thiscall/
+//! __stdcall`), `x86borland` (`__stdcall/__fastcall`), `x86delphi`
+//! (`__stdcall/__register`), `x86gcc`
 //! (`__cdecl/__regparm`), `CR16` (`__ptrcall/__ptrcall2/__stdcall`) and
 //! `HCS12`/`HCS12X` (`__asmA_longcall/__asmA`). Every other language has no such
 //! element and is untouched.

@@ -2478,12 +2478,16 @@ impl Heritage {
             return false;
         }
         let start = addr.get_offset();
-        let (estart, eend) = (entry.get_offset(), entry.get_offset() + 8);
-        if start <= estart && eend <= start + size as u64 {
+        // In the space's own arithmetic: a range at the top of a 64-bit space
+        // does not pass `u64::MAX`.
+        let contains = addr
+            .get_space()
+            .is_some_and(|s| s.range_contains(start, size.max(0) as u64, entry.get_offset(), 8));
+        if contains {
             Self::truncated_input_trial(fd, fc, addr, size, &entry, 8);
             return true;
         }
-        if start != estart {
+        if start != entry.get_offset() {
             return false;
         }
         self.tiled_input_trial(fd, fc, addr, size, &entry, 8)
@@ -2539,40 +2543,30 @@ impl Heritage {
         width: int4,
     ) -> bool {
         use kuna_num::opcodes::OpCode;
-        let start = addr.get_offset();
-        let eend = start + width as u64;
+        let Some(space) = addr.get_space().cloned() else {
+            return false;
+        };
         let Some(pos) = (0..self.disjoint.len())
             .find(|&i| self.disjoint.get(i).addr == *addr && self.disjoint.get(i).size == size)
         else {
             return false;
         };
-        let mut tiles = vec![(addr.clone(), size)];
-        let mut cur = start + size as u64;
-        for i in pos + 1..self.disjoint.len() {
-            if cur >= eend {
-                break;
-            }
+        let following = (pos + 1..self.disjoint.len()).map(|i| {
             let r = self.disjoint.get(i);
-            if r.addr.get_space().map(|s| s.get_index()) != addr.get_space().map(|s| s.get_index())
-                || r.addr.get_offset() != cur
-                || !r.new_addresses()
-            {
-                return false;
-            }
-            tiles.push((r.addr.clone(), r.size));
-            cur += r.size as u64;
-        }
-        if cur < eend {
+            (r.addr.get_space().map(|s| s.get_index()) == Some(space.get_index()) && r.new_addresses())
+                .then(|| (r.addr.get_offset(), r.size))
+        });
+        let Some(tiles) = tile_range(&space, addr.get_offset(), size, width, following) else {
             return false;
-        }
+        };
         let op = fc.get_op();
         let call_addr = fd.obank().get(op).expect("tiledInputTrial: stale call").get_addr().clone();
         let big = addr.is_big_endian();
         let mut parts = Vec::with_capacity(tiles.len());
-        for (taddr, tsize) in tiles {
+        for (toffset, tsize, keep) in tiles {
+            let taddr = Address::new(Rc::clone(&space), toffset);
             let read = fd.new_varnode(tsize, &taddr, None);
             fd.vbank_mut().get_mut(read).expect("tiledInputTrial: read").set_active_heritage();
-            let keep = tsize.min((eend - taddr.get_offset()) as int4);
             if keep == tsize {
                 parts.push(read);
                 continue;
@@ -5179,7 +5173,7 @@ impl Heritage {
         inputvars: &[crate::context::VarnodeId],
         removevars: &[crate::context::VarnodeId],
         byte_copy: bool,
-        halves: bool,
+        cuts: &[int4],
     ) -> Option<usize> {
         let size = self.disjoint.get(idx).size;
         if size > 1024 {
@@ -5194,9 +5188,11 @@ impl Heritage {
         if byte_copy {
             refine.fill(1);
         }
-        if halves {
+        if !cuts.is_empty() {
             refine.fill(0);
-            refine[(size / 2) as usize] = 1;
+            for &cut in cuts {
+                refine[cut as usize] = 1;
+            }
         }
         refine.pop(); // remove the fencepost
         // Convert boundary points to partition sizes.
@@ -5211,7 +5207,7 @@ impl Heritage {
             return None; // No non-trivial refinements
         }
         refine[lastpos] = size - lastpos as int4;
-        if !byte_copy && !halves {
+        if !byte_copy && cuts.is_empty() {
             let space = addr.get_space().expect("refinement: space");
             crate::p3_dataflow::kuna_inputrefinement::coalesce(
                 &mut refine,
@@ -5262,7 +5258,8 @@ impl Heritage {
             }
         }
         let straddles = |vn: crate::context::VarnodeId| {
-            !halves || crate::p3_dataflow::kuna_pairrefine::straddles_middle(fd, vn, &addr, size)
+            let crosses = |&cut| crate::p3_dataflow::kuna_pairrefine::straddles_middle(fd, vn, &addr, 2 * cut);
+            cuts.is_empty() || cuts.iter().any(crosses)
         };
         let readvars: Vec<_> = readvars.iter().copied().chain(retired).filter(|&vn| straddles(vn)).collect();
         let writevars: Vec<_> = writevars.iter().copied().filter(|&vn| straddles(vn)).collect();
@@ -5369,7 +5366,20 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            if byte_copy || pair_split || normal {
+            let cuts = if byte_copy || normal {
+                Vec::new()
+            } else if pair_split {
+                vec![memrange.size / 2]
+            } else if removevars.is_empty() && inputvars.is_empty() {
+                let cuts = super::kuna_pushedroom::cuts(fd, &memrange.addr, memrange.size, &readvars, &writevars);
+                if !cuts.is_empty() {
+                    super::kuna_pushedroom::forget(fd, &memrange.addr, memrange.size, &readvars, &mut writevars);
+                }
+                cuts
+            } else {
+                Vec::new()
+            };
+            if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(
                         fd,
@@ -5379,7 +5389,7 @@ impl Heritage {
                         &inputvars,
                         &removevars,
                         byte_copy,
-                        pair_split && !normal,
+                        &cuts,
                     )
                 {
                     idx = refiter;
@@ -6749,9 +6759,48 @@ impl Default for Heritage {
     }
 }
 
+/// (kuna) The tiles of the `width` bytes from `start` in `space`: the first
+/// tile is the `size` bytes from `start`, then each of `following` in turn
+/// while the tiles hold fewer than `width` bytes, each starting where the last
+/// one ends. With each tile, how many of its bytes lie in the `width` bytes.
+/// Offsets are taken in the space's own arithmetic, so a range that ends at a
+/// 64-bit stack's base (its last slot is at -8, 0xffff_ffff_ffff_fff8) does
+/// not pass `u64::MAX`. `None` when a range of `following` is `None` (not
+/// one the tiling may take), leaves a gap, or they run out short of `width`.
+fn tile_range(
+    space: &AddrSpace,
+    start: u64,
+    size: int4,
+    width: int4,
+    following: impl IntoIterator<Item = Option<(u64, int4)>>,
+) -> Option<Vec<(u64, int4, int4)>> {
+    let width = u64::try_from(width).ok()?;
+    let mut tiles = vec![(start, size)];
+    let mut held = u64::try_from(size).ok()?;
+    let mut rest = following.into_iter();
+    while held < width {
+        let (offset, size) = rest.next()??;
+        if offset != space.wrap_offset(start.wrapping_add(held)) {
+            return None;
+        }
+        tiles.push((offset, size));
+        held += u64::try_from(size).ok()?;
+    }
+    Some(
+        tiles
+            .into_iter()
+            .map(|(offset, size)| {
+                let inside = width - space.byte_distance(start, offset);
+                (offset, size, size.min(inside as int4))
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::funcdata::Funcdata;
     use crate::context::ArchContext;
     use kuna_base::space::{
@@ -6818,6 +6867,27 @@ mod tests {
         }
         g.calc_forward_dominator(root, &[blocks[0]]);
         blocks
+    }
+
+    /// (kuna) A tiling of a 64-bit stack slot that ends at the stack's base:
+    /// the slot at -8 (0xffff_ffff_ffff_fff8) is tiled by its halves, and the
+    /// second ends at 0 without passing `u64::MAX`, which the tiles' absolute
+    /// ends did in a debug build.
+    #[test]
+    fn a_stack_slot_ending_at_the_base_is_tiled() {
+        let stack = AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 5, 0, 0, 0);
+        let (slot, half) = (8u64.wrapping_neg(), 4u64.wrapping_neg());
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 4))]),
+            Some(vec![(slot, 4, 4), (half, 4, 4)])
+        );
+        assert_eq!(
+            tile_range(&stack, slot, 4, 8, [Some((half, 8))]),
+            Some(vec![(slot, 4, 4), (half, 8, 4)])
+        );
+        assert_eq!(tile_range(&stack, slot, 4, 8, [Some((0, 4))]), None, "a gap");
+        assert_eq!(tile_range(&stack, slot, 4, 8, [None]), None, "a range it may not take");
+        assert_eq!(tile_range(&stack, slot, 4, 8, std::iter::empty()), None, "short of the slot");
     }
 
     #[test]

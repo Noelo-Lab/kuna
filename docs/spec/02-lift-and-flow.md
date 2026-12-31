@@ -5,6 +5,16 @@ Anchors:
   - decompiler/crates/kuna-decomp/src/p2_lift
 ```
 
+A SLEIGH `crossbuild` can use a named section of another instruction.
+For example, the last word of a Hexagon packet runs the earlier words'
+conditional operations and register commits in the order given by the spec.
+`decompiler/crates/kuna-sleigh/src/sleigh.rs (append_cross_build)` resolves
+each referenced instruction once using the context at its address.
+It does not run that instruction a second time, replay context
+changes or include its bytes in the length of the current instruction.
+Named sections cannot themselves issue `crossbuild`. Starting a fresh decode
+in the middle of a packet does not reconstruct context from preceding bytes.
+
 For Go images, `kuna_atomicxadd.rs` records a bounded single-instruction
 LOCK/load/add/exchange/store/UNLOCK candidate before SSA. The record retains
 original op identities and the old-value load; it changes no p-code. All memory
@@ -241,19 +251,22 @@ zero. Chapter 05 types the four user ops as floats. `FRINT32Z` and
 `FRINT64X` the same of `FLOAT_RINT(x)`: exact while the rounded value fits
 the integer, except that a result of zero is +0.0 even for a negative input;
 like the other scalar and 64-bit vector writes they now zero the bits of the
-vector register above the result. Unsigned conversions keep the signed
-`TRUNC` of the destination width, exact when the rounded value is at least
-zero and below 2^31 (2^63 for a 64-bit destination); a negative one, which
-the instruction saturates to zero, converts as a signed value. The only
-unsigned spelling p-code has, a wider `TRUNC` narrowed to the destination,
-prints `(long)x & 0xffffffff` and widens every variable that holds the
-result. The SVE forms stay user ops. Subtables beside the mnemonic tables
+vector register above the result. An unsigned conversion of a single or a
+double to 32 bits is the low half of a 64-bit `TRUNC`, exact when the rounded
+value is at least zero and below 2^32: p-code has no unsigned conversion, and
+the signed `TRUNC` to 32 bits was wrong from 2^31 up. It prints
+`(unsigned int)(long)x`, or `(long)x & 0xffffffff` where the whole register is
+used. Outside that range the instruction saturates, to 0 for a negative value
+and NaN and to 2^32 - 1 above, and the lifted value is the low 32 bits of the
+64-bit one instead. The other unsigned conversions, those to 64 bits, of a
+half, over lanes, and to a fixed-point number within a vector register, keep
+the signed `TRUNC` of the destination width, exact below half of the unsigned
+range. The SVE forms stay user ops. Subtables beside the mnemonic tables
 decode the mode (`fcvt_srnd`, `fcvt_vrnd`, `fcvt_vlanes`, `frint_s` and
 `frint_vlanes` in
 `specs/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc`); every
-encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
-to the same p-code. This is a SLEIGH correctness repair, without an inference
-option.
+encoding decodes and disassembles as before, and `FCVTZS` lifts to the same
+p-code. This is a SLEIGH correctness repair, without an inference option.
 
 AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
 vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
@@ -441,6 +454,39 @@ opcode fields, condition handling, and instruction spelling are preserved.
 This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
+
+TriCore `DVSTEP.U E[c], E[d], D[b]` reads the partial dividend from `E[d]`
+and writes the updated quotient and remainder to the low and high halves of
+`E[c]`. Each of its eight steps compares the shifted remainder with the
+divisor as unsigned values. The sign bit of a wrapped 32-bit difference
+does not tell whether the subtraction would borrow.
+`DVADJ` corrects a signed sequence as the manual writes it: it adds one to the
+quotient when the operand signs differ and the remainder is not `-divisor`, or
+when a negative remainder equals the divisor, and clears a negative remainder of
+the divisor's size. Any other remainder is kept, whatever its size.
+
+`DIV` and `DIV.U` set `PSW.V` for a zero divisor and, signed, for the most
+negative word divided by -1. They collect `V` in `SV`, clear `AV` and leave `C`
+and `SAV`. The quotient and remainder of such operands stay those of the p-code
+division, which the hardware does not follow: it limits the quotient and returns
+a zero remainder.
+
+TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit index in
+32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
+old word in the register that held the new one.
+
+TriCore additions, subtractions and absolute values set PSW.V and saturate from the
+exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CADDN`,
+`CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
+`SUBC` set C when there is no borrow.
+
+The TriCore core special function registers are volatile, so `MTCR`, `DISABLE`, `ENABLE`
+and `RESTORE` stay in the output and each `MFCR` reads again. PSW and the context
+pointers (PCXI, FCX, LCX) are not: arithmetic and every call touch them. The TC172x and
+TC176x targets are unchanged.
+
+On the TC29x target the peripheral register blocks its processor spec lists are volatile
+too. Data RAM, program RAM and flash are not.
 
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
@@ -634,7 +680,14 @@ are treated as fall-through ops; a BRANCHIND is parked on `tablelist` for
 jump-table recovery (§2.3). A branch whose target is a *constant* is a branch
 internal to the instruction's own p-code (`flow.rs (FlowInfo::find_rel_target)`);
 ops beyond the deepest internal branch time are dead and deleted
-(`delete_remaining_ops`). The op-creation and classification order here is
+(`delete_remaining_ops`). When the target is just past the last op, the
+branch goes to the next instruction. `flow.rs (FlowInfo::xref_relative)`
+binds that edge to the next address before a comparison or a no-return
+halt can take the same sequence number. A halt planted after a call is
+newer than the ops behind it. It can discard them only if no branch
+skips the call to reach one of them, as in a nullified PA-RISC call with
+a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
+The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
@@ -1354,7 +1407,8 @@ conditional form of the same direct tail. Both `on` and `direct` recover it
 when the branch is the instruction's last p-code op. The taken path receives a
 CALL with normal callee prototype and flow-effect setup, followed by RETURN
 (or the callee's no-return halt); the false path skips that block and continues
-at the next instruction. Each path keeps its own register state, so argument
+at the next instruction, named by its address rather than by a relative
+label past the call. Each path keeps its own register state, so argument
 swaps on the false path cannot change the taken call's inputs. The local taken
 block has a stable, effect-free COPY before the call so its relative branch
 target survives explicit callee inlining or call-fixup injection; ordinary
@@ -2060,6 +2114,66 @@ explicit flow fact at the RET owns the site, including an explicit RETURN veto.
 The flow override changes only the current function's graph: it never registers
 or decodes the constant target as a function, because an unpacker destination
 can still be encrypted in the static image.
+
+**(kuna) Jumps to an address the function pushed — always on
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_pushedjump.rs`).** 32-bit
+Delphi leaves a `finally` block by pushing the address of the code after it,
+running the cleanup and jumping there, by `pop eax; jmp eax` or by `ret`. On
+x86-32 under a model that leaves the callee's pop unknown (the Windows models),
+the first computed jump or RETURN of a function, and the first after each round
+of recovered jump tables, walks it from its entry
+(`kuna_pushedjump.rs (of_function)`), through the tables known so far, and keeps
+for each instruction the constants every stack slot up to 0x100 above the stack
+pointer and every register popped from one can hold, up to 16 for each. Paths
+that meet keep a slot only when all of them know it, with the constants of all.
+A call moves the stack pointer by what `kuna_calleepurge` proves; one it proves
+nothing for, an indirect one included, forgets every slot. A register that holds
+a stack address keeps its distance from the slots, so a store off the frame
+register replaces the slot it goes to. Once such a call has lost that distance, a
+store below the frame register may have gone to any slot held, and what a jump then
+takes is not proven. A jump to another function's entry is a tail call and ends the
+path.
+Copying a stack address to another register or to memory forgets the slots from
+that address up. A site is proven when it takes such constants, each of them
+the address of code, on every path, and the walk read every path of the function:
+no other computed jump, a known switch included, no `ret` below, no code that does
+not decode, no path that runs into another function, and no end of the walk's
+budget. The walks of one function also share a budget (`FLOW_BUDGET`): once it is
+spent, the last walk's answer stands and the sites found later go by the handler
+after them, as the next paragraph says. The function then has a header warning that
+code after such a jump may be missing. `flow.rs (take_pushed_jump)` then makes a site with
+one address a BRANCH inside the function and gives a site with several a jump
+table of exactly those addresses.
+
+A site the walk does not prove is followed too, with a warning, where every path
+read brings it an address, or where it leaves a `finally` block, whose exception
+handler starts right after the site: a jump out, a jump back to the cleanup, and
+then the address that the instruction before the cleanup, or any other the walk
+read, pushes. It becomes a computed jump, a RETURN too, whose jump table holds
+the addresses the paths bring and the one after the handler. Any other site that
+some path brings no address, or whose addresses are all other functions'
+entries, is left as it was: a RETURN is the function's, and a jump is recovered
+or left unresolved as any computed jump is. A cleanup that is the function's own
+entry returns to its caller, so its RETURN stays one. When the flow followed
+since brings such a site another address, `flow.rs (requeue_pushed_jumps)` adds
+it. In a batch of jump tables these come after the others, which are read off a
+copy of the flow that has no code at an address the batch adds. A site whose
+table holds one address at the end of the flow becomes a BRANCH to it with a
+warning that the target was assumed, and one with several gets a warning that
+these are the ones found (`settle_pushed_jumps`). A known function's entry is no
+target. A flow override stated at the site wins: the flow is then run again, and
+the first run's warnings about the site go (`clear_stale_warnings`).
+
+What the walk does not settle: a RETURN whose address it lost, with no such
+handler after it, reads as the function's normal return. So does one read before
+a round of jump tables shows the case that pushes its address. So does a jump or
+RETURN that one path brings an address and another something unknown: the address
+may be a message's still on the stack (`push offset message; call fatal`, where
+nothing says that `fatal` does not return). An `except` body, which only the runtime
+enters, may push another address and jump to an outer cleanup: the walk does not
+see it, so the cleanup's jump is given only the addresses of the normal paths.
+A site with a flow override or stated targets is left to them. The listing uses
+the same walk ([01](01-program-prep.md)).
 
 The RET-transfer walks, including the chain extension of an `override flow`
 call, and the bounded out-of-band raw decoder shared by `calltrampoline`,
@@ -3160,6 +3274,38 @@ the case targets.
    `jumptable.rs (JumpTable::recover_multistage)` (re-recover, restoring the
    saved model and addresses on failure).
 
+   **A table read in part (always on).** (kuna) The code's own bound can admit
+   more rows than the sanity pass keeps. That is normal where a mask is wider than
+   the table (`switch (x & 7)` over six cases): the words after a read-only table
+   are no entries, and the cut is the table's end. A table of functions is
+   different: in `static rel_t rel[2] = { keep, free }` the word of the imported
+   `free` is empty in the file, and the one row left made `rel[w & 1](p)` a call of
+   `keep`. `jumptable.rs (JumpTable::refuse_part_of_a_table)` therefore fails the
+   recovery, so that the jump stays an unresolved indirect call, when a cut row is
+   one the bound and the guards let through
+   (`jumptable.rs (JumpTable::cut_rows_dispatched)`) and one of these holds:
+
+   - a load-time fixup writes the word of the first such row and the image does not
+     hold its value (`kuna-sleigh`'s `LoadImage::is_unresolved_fixup`: an import, or
+     a relocation kind kuna does not apply, in the ELF and chained-fixup Mach-O
+     images `kuna_dynrelocs.rs (resolve)` reads);
+   - the table's first word is not in read-only memory while the jump itself is,
+     so a store can fill the cut word at run time. An image that marks no code
+     read-only says nothing about its data either, and keeps the cut. A table in
+     `.data.rel.ro` is constant also where the image leaves the section writable,
+     as an object file does;
+   - the first row and a cut row are both entries of known functions, so the word
+     between them is a hole and not the end.
+
+   A table with one of the function's own labels in a kept row (`goto *t[x & 7]`)
+   is complete wherever it lies, as no store puts anything but a label there; it is
+   refused by the same tests only when a cut row is a label too, a hole in the table.
+
+   Null entries at the end of a read-only table of functions are cut as before. The
+   check needs a bound: a table with one row for every value of its index's width
+   (a byte index with no guard) is cut as before, and so is one whose rows run on
+   into other functions, described next.
+
    **Run-on rows (`kuna_switchrunon.rs`, always on).** A table whose model
    found no guard at all (`selectguards` empty) has as many rows as its
    selector's bits allow: 256 for a byte. That is how a compiler that knows
@@ -3544,6 +3690,11 @@ default row labelled with the sentinel and invalid commands looping or
 returning no value. A default that shares an ordinary case body uses that
 same out-edge; the most-targeted-edge heuristic is not required to recognize
 a distinct default destination.
+
+(kuna) A range check is not folded into the switch where its way out brings a value of its own to
+a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
+it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
+register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.
@@ -4302,6 +4453,10 @@ sources, checked in order:
    `decompiler/crates/kuna-decomp/src/p2_lift/kuna_noreturnextern.rs
    (matches_noreturn_extern_name)`: an exact-match check against a closed,
    hard-coded ELF no-return name set with the same namespace guard.
+
+Neither match applies at an address in `Architecture::returning_names`, where the
+analysis saw the listed function return ([01](01-program-prep.md) §1.7, *A name
+against its body*).
 
 Both name matchers exist for the case the address-keyed analysis pass
 structurally cannot reach: in an ET_REL `.o`, `__stack_chk_fail` is an

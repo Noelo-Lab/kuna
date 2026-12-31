@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:default">
+<!--
+    The high four bytes of a pointer field on a big-endian target, where they are the
+    first bytes of the field (clang 14 -O2, mips64):
+
+      six   struct datum v = get(s); return s - (int)((unsigned long)v.data >> 32);
+
+    Stage: P9 emission (p9_emit/kuna_fieldextract.rs, always on). It printed
+    `s - get(s).data`, the whole pointer.
+-->
+<bytechunk space="ram" offset="0x1000">
+67bdfff0ffbf0008ffb000000c000800008080250002083e0001080002011023dfb00000dfbf000803e0000867bd0010
+</bytechunk>
+<bytechunk space="ram" offset="0x2000">03e0000800000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="six"/>
+<symbol space="ram" offset="0x2000" name="get"/>
+</binaryimage>
+<script>
+  <com>parse line struct datum { uint1 *data; uint8 size; };</com>
+  <com>parse line extern struct datum get(int4 a);</com>
+  <com>parse line extern int4 six(int4 s);</com>
+  <com>lo fu six</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the high bytes of a big-endian pointer field are shifted as an integer" min="1" max="1">^  return s - \(int4\)\(\(uint8\)get\(s\)\.data &gt;&gt; 0x20\);</stringmatch>
+</decompilertest>

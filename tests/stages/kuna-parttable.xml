@@ -1,0 +1,54 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A jump through a table of functions that kuna can read only in part.
+
+    The code bounds the index (`w & 1`, `w < 2`, `w & 3`), and one entry inside
+    the bound has no word in the file: a relocation of the import `free` fills
+    it, or a caller of `set_writable`, or it is a null between two functions.
+    The table recovered from the other entries has one row, `keep`.
+
+    Fixed: such a jump stays unresolved, as a call through the table.
+    Before: a call of the one entry that was read, or a switch with that case only.
+
+    Controls, recovered as before: every index has a function (by_full), only
+    nulls of a read-only table follow the functions (by_tail), and a switch on
+    3 bits whose table of offsets has six rows, with other words behind it (labels).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/partial_table_x86_64.so</com>
+  <com>read symbols</com>
+  <com>load function by_import</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function by_import_guard</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function by_writable</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function by_hole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>echo @@controls@@</com>
+  <com>load function by_full</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function by_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function labels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="PARTTABLE #1: the four jumps stay calls through their tables" min="4" max="4">jump-as-call</stringmatch>
+<stringmatch name="PARTTABLE #2: no jump is a call of the entry that was read" min="0" max="0">^ {2,4}keep\(</stringmatch>
+<stringmatch name="PARTTABLE #3: each of the three controls is a switch" min="3" max="3">switch\(</stringmatch>
+<stringmatch name="PARTTABLE #4: the switch keeps its last row and no row past it" min="1" max="1">case 5:</stringmatch>
+<stringmatch name="PARTTABLE #5: no row past the end of a table is a case" min="0" max="0">case [67]:</stringmatch>
+</decompilertest>

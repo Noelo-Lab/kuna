@@ -920,7 +920,14 @@ fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
         }
         if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
             let same = w.get_space().get_index() == v.get_space().get_index();
-            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+            if same
+                && w.get_space().range_contains(
+                    w.get_offset(),
+                    w.get_size().max(0) as u64,
+                    addr.get_offset(),
+                    size.max(0) as u64,
+                )
+            {
                 return true;
             }
         }
@@ -1257,7 +1264,7 @@ pub(crate) fn is_injected_noop(data: &Funcdata, op: OpId) -> bool {
 /// A register no op of the function touches reaches such a call as the
 /// function's own input; at any other call it may be a clobber, or the return
 /// value, of the call before it.
-fn first_calls(data: &Funcdata) -> Vec<OpId> {
+pub(crate) fn first_calls(data: &Funcdata) -> Vec<OpId> {
     let n = data.bblocks_get_size();
     let is_call = |op: OpId| {
         data.obank().get(op).map(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)).unwrap_or(false)

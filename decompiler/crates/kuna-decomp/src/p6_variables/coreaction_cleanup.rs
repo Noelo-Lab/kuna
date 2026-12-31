@@ -2155,7 +2155,23 @@ fn bind_proto_partial_piece(
     // entry-usepoint parameter Symbol, so it keeps the whole-value `vN` path.  Gating
     // on addr-tied reproduces that usepoint discrimination without the usepoint query.
     let root_addr_tied = data.vbank().get(root_rep).map(|v| v.is_addr_tied()).unwrap_or(false);
-    let container = if root_addr_tied {
+    // A root represented by a function input is a parameter whose storage the pieces
+    // write: `if (c) v = *p;` splits the copy into fields of `v`.  C++ `linkSymbol` finds
+    // the parameter Symbol at the input's usepoint.  A fresh `vN` would be read on the
+    // other path without ever being set.
+    let root_input = data.vbank().get(root_rep).filter(|v| v.is_input()).map(|v| v.get_size());
+    let parameter = root_input.and_then(|size| {
+        let usepoint = data.vn_use_point(root_rep);
+        let scope = data.get_scope_local_mut()?;
+        let info = scope.query_container_for_link(&root_addr, &usepoint)?;
+        if info.category != crate::database::symbol_category::FUNCTION_PARAMETER
+            || info.sym_off + size > info.entry_size
+        {
+            return None;
+        }
+        Some((info.symbol, scope.resolve_default_name_for_link(&info, size, base, None)?))
+    });
+    let container = if root_addr_tied && parameter.is_none() {
         // The root is addr-tied, so `SymbolEntry::inUse` is usepoint-independent —
         // an invalid usepoint resolves the same container as the root's real one.
         let usepoint = kuna_base::address::Address::new_invalid();
@@ -2175,7 +2191,12 @@ fn bind_proto_partial_piece(
     } else {
         None
     };
+    let parameter_symbol = parameter.as_ref().map(|(symbol, _)| *symbol);
     let (root_name, root_sym_off, root_type) = match container {
+        _ if parameter.is_some() => {
+            let (_, (name, sym_off, sym_type)) = parameter.expect("checked above");
+            (existing_name.unwrap_or(name), sym_off, sym_type)
+        }
         Some(info) => {
             // Member of a mapped composite.  Resolve the name on demand: reuse the
             // root's existing name; else rename the undefined Symbol to `vN` once
@@ -2227,6 +2248,9 @@ fn bind_proto_partial_piece(
         h.set_symbol_offset(root_sym_off);
         if let Some(t) = root_type.clone() {
             h.set_symbol_type(t);
+        }
+        if let Some(symbol) = parameter_symbol {
+            h.set_kuna_link_symbol(symbol);
         }
     }
     // rootHigh->establishGroupSymbolOffset();  — write the group's symbol offset so

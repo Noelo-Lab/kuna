@@ -4245,6 +4245,11 @@ pub trait TypeFactory {
             self.get_type_struct(n)
         }
     }
+    /// (kuna) The offset of the program data a caller named `name`, a name no
+    /// type and no enumerator can have beside it.
+    fn kuna_data_named(&self, _name: &str) -> Option<u64> {
+        None
+    }
     /// Create a partial union (C++ `getTypePartialUnion`).
     fn get_type_partial_union(
         &self,
@@ -5333,6 +5338,8 @@ pub struct TypeFactoryImpl {
     libc_layouts: RefCell<BTreeSet<String>>,
     /// (kuna `wintypes`) See [`TypeFactory::kuna_mark_filled_parameter`].
     filled_parameters: RefCell<BTreeSet<(String, usize)>>,
+    /// (kuna) [`TypeFactory::kuna_data_named`]'s names and offsets.
+    data_names: RefCell<BTreeMap<String, u64>>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
@@ -5386,11 +5393,23 @@ impl TypeFactoryImpl {
             tag_spelled: RefCell::new(Rc::new(BTreeSet::new())),
             libc_layouts: RefCell::new(BTreeSet::new()),
             filled_parameters: RefCell::new(BTreeSet::new()),
+            data_names: RefCell::new(BTreeMap::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
             enumerators: RefCell::new(Default::default()),
             mint_log: RefCell::new(Vec::new()),
         }
+    }
+
+    /// (kuna) A caller named the program data at `vma` `name`
+    /// ([`TypeFactory::kuna_data_named`]).
+    pub fn kuna_take_data_name(&self, name: &str, vma: u64) {
+        self.data_names.borrow_mut().insert(name.to_string(), vma);
+    }
+
+    /// (kuna) No program data has the name `name` a caller stated any more.
+    pub fn kuna_free_data_name(&self, name: &str) {
+        self.data_names.borrow_mut().remove(name);
     }
 
     /// (kuna `pltlocal`) Has any enumeration ever interned here named a value
@@ -6650,6 +6669,18 @@ impl TypeFactoryImpl {
         Ok(b)
     }
 
+    /// (kuna) Whether an enumeration names one of its values `name`. The project
+    /// header declares an enumerator beside the functions and the globals, and
+    /// neither `find_by_name` nor the symbol table sees it.
+    pub fn has_enumerator(&self, name: &str) -> bool {
+        // Reading every type held is only for a name some enumeration has had.
+        self.kuna_ever_enumerator(name)
+            && self.store.borrow().tree.iter().any(|key| match &key.0.kind {
+                DatatypeKind::Enum { namemap } => namemap.values().any(|value| value == name),
+                _ => false,
+            })
+    }
+
     // -- Dependency ordering (type.cc:3745-3773) ------------------------------
 
     /// Place all interned data-types in dependency order (C++
@@ -7885,6 +7916,9 @@ impl TypeFactory for TypeFactoryImpl {
         } else {
             self.get_type_struct_impl(n, true)
         }
+    }
+    fn kuna_data_named(&self, name: &str) -> Option<u64> {
+        self.data_names.borrow().get(name).copied()
     }
     fn get_type_partial_union(
         &self,

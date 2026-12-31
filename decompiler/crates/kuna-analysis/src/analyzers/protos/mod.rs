@@ -38,7 +38,7 @@ use kuna_base::types::uint4;
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeFactory};
 use kuna_decomp::fspec::PrototypePieces;
 
-use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
+use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ModelFact, Phase};
 
 pub mod abi;
 mod kuna_crtcdecl;
@@ -482,11 +482,15 @@ fn seed_named_prototypes<N: Into<LibcNaming>>(
 /// restriction exists because a *coincidental* spelling must not retype a function
 /// the image defines itself — a judgement about evidence, and the evidence is
 /// different when a human or an agent has named the entry outright.
+///
+/// `platform` picks the measured extension's rows, as it does for an import
+/// ([`kuna_libcsigs::LibcPlatform`]). It is the caller's for the reason `naming` is.
 pub fn declared_libc_prototype<N: Into<LibcNaming>>(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
     naming: N,
+    platform: kuna_libcsigs::LibcPlatform,
 ) -> Option<PrototypePieces> {
     let naming = naming.into();
     // (kuna `libctypes`) The named-aggregate form of the same signature when that
@@ -513,13 +517,9 @@ pub fn declared_libc_prototype<N: Into<LibcNaming>>(
             return Some(pieces);
         }
     }
-    let sig = LIBC
-        .iter()
-        .chain(kuna_libcsigs::LIBC_EXT.iter())
-        .chain(kuna_crtsigs::CRT.iter())
-        .find(|(n, _)| *n == name)
-        .map(|(_, sig)| sig)?;
-    build_pieces(name, sig, types, word_size, naming).ok()
+    let (_, sig) =
+        LIBC.iter().copied().chain(platform.rows()).chain(kuna_crtsigs::CRT.iter().copied()).find(|(n, _)| *n == name)?;
+    build_pieces(name, &sig, types, word_size, naming).ok()
 }
 
 /// Collect the set of FUNC symbol names present in the object — the names the
@@ -734,8 +734,37 @@ impl AnalysisPass for LibProtoPass {
                 .filter(|name| present.contains(*name) || imports.iter().any(|(n, _)| n == name))
                 .map(String::from),
         );
+        if ctx.arch.archid.ends_with(":borlanddelphi") {
+            let delayed = crate::loader::pe_iat::delayed_import_stubs(ctx.file, ctx.bytes);
+            out.models = delphi_import_models(&imports, &delayed, &out.c_runtime_imports);
+        }
         out
     }
+}
+
+/// The convention of each import of a Delphi program, whose compiler spec's default passes
+/// arguments in registers: a DLL's function takes them on the stack, `__cdecl` in the C
+/// runtime and `__stdcall` elsewhere. A function of a Delphi package keeps the default;
+/// Delphi's linker starts such a name with `@`.
+/// `delayed` is the stubs of the delay-loaded imports, each with whether its DLL is a C
+/// runtime.
+fn delphi_import_models(
+    imports: &[(String, u64)],
+    delayed: &[(u64, bool)],
+    c_runtime: &[String],
+) -> Vec<ModelFact> {
+    let c_runtime: HashSet<&str> = c_runtime.iter().map(String::as_str).collect();
+    let loaded = imports.iter().filter(|(name, _)| !name.starts_with('@'));
+    loaded
+        .map(|(name, addr)| (*addr, c_runtime.contains(name.as_str())))
+        .chain(delayed.iter().copied())
+        .map(|(func_addr, is_c)| ModelFact {
+            func_addr,
+            model: if is_c { "__cdecl" } else { "__stdcall" },
+            leaf_stack_inputs: None,
+            maybe_self: false,
+        })
+        .collect()
 }
 
 /// Whether a table name is an Itanium `operator new`/`new[]`/`delete`/`delete[]`.
@@ -747,6 +776,14 @@ fn is_cxx_allocation_operator(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delphi_imports_take_their_arguments_on_the_stack() {
+        let imports = [("Sleep", 1), ("@System@Halt$qqrv", 2), ("memset", 3)].map(|(n, a)| (n.to_string(), a));
+        let models = delphi_import_models(&imports, &[(4, false), (5, true)], &["memset".to_string()]);
+        let models: Vec<_> = models.iter().map(|fact| (fact.func_addr, fact.model)).collect();
+        assert_eq!(models, [(1, "__stdcall"), (3, "__cdecl"), (4, "__stdcall"), (5, "__cdecl")]);
+    }
 
     #[test]
     fn a_got_slot_is_an_import_address_beside_its_plt_got_stub() {
@@ -1098,18 +1135,18 @@ mod tests {
         // table, so it must reach BOTH tables: the imports-only restriction on the
         // measured extension is about a coincidental spelling, and an operator who
         // named the entry outright is not a coincidence.
-        let types = kuna_decomp::dtype::TypeFactoryImpl::new();
-        types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
-        types.setup_sizes(Some(4), 4, 4);
-        let _ = types.cache_core_types();
-        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("base table name");
+        let types = fmt_factory();
+        let base = declared_libc_prototype("ptrace", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("base table name");
         assert_eq!(base.name, "ptrace");
         assert_eq!(base.intypes.len(), 4);
-        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).expect("extension table name");
+        let ext = declared_libc_prototype("read", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).expect("extension table name");
         assert_eq!(ext.intypes.len(), 3, "ssize_t read(int, void *, size_t)");
+        for (platform, count) in [(kuna_libcsigs::LibcPlatform::MacOs, 3), (kuna_libcsigs::LibcPlatform::Glibc, 2)] {
+            let own = declared_libc_prototype("removexattr", &types, 1, kuna_libctypes::Layout::Opaque, platform).expect("removexattr");
+            assert_eq!(own.intypes.len(), count, "{platform:?}");
+        }
         assert!(
-            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque).is_none(),
+            declared_libc_prototype("sub_8049027", &types, 1, kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque, kuna_libcsigs::LibcPlatform::Glibc).is_none(),
             "a name neither table knows is left alone"
         );
     }

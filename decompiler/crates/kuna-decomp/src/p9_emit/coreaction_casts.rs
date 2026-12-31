@@ -1520,6 +1520,16 @@ impl Funcdata {
             if strat.cast_standard(&reqtype, &res_dt, true, true).is_some() {
                 return 0; // cast still needed; don't resolve
             }
+            // Copying a literal pointer does not select a member. A PTRSUB
+            // would duplicate its constant without the type and, even with
+            // the type, would spell a null address as a member of NULL.
+            if self.vbank().get(vn).is_some_and(|v| v.is_constant())
+                && self.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_COPY)
+                && dt.get_ptr_to().is_some_and(|t| t.get_metatype() == type_metatype::TYPE_UNION)
+            {
+                self.set_union_field(&dt, op, slot, ResolvedUnion::new(Rc::clone(&dt)));
+                return 0;
+            }
             // Insert a PTRSUB placeholder indicating which field is accessed.
             let ptrsub = self.cast_insert_ptrsub_zero(op, slot, reqtype);
             // Attach the resolution to the PTRSUB.

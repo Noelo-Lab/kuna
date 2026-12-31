@@ -122,6 +122,8 @@ fn a_stream_prototype_points_its_slots_at_the_record() {
     let freopen = stream_prototype("freopen", &file, &types, 1).expect("freopen");
     assert_eq!(freopen.outtype.as_ref().and_then(pointee).as_deref(), Some("FILE"));
     assert_eq!(pointee(&freopen.intypes[2]).as_deref(), Some("FILE"));
+    let ftell = stream_prototype("ftell", &file, &types, 1).expect("ftell");
+    assert_eq!(ftell.outtype.map(|ty| ty.get_size()), Some(4), "a Windows long has 4 bytes");
     assert!(stream_prototype("strlen", &file, &types, 1).is_none(), "not a stream function");
     std::env::remove_var(LIBCTYPES_ENV);
 }
