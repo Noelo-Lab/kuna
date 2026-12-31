@@ -361,8 +361,7 @@ fn member_type(types: &dyn TypeFactory, width: int4, ct: Option<&Rc<Datatype>>, 
 /// width each offset allows, a longer gap with one `undefined1[N]` member.
 fn fill(types: &dyn TypeFactory, fields: &mut Vec<TypeField>, from: int4, to: int4) -> Option<()> {
     if to - from > 8 {
-        let byte = types.get_base(1, type_metatype::TYPE_UNKNOWN).ok()?;
-        let ct = types.get_type_array(to - from, byte).ok()?;
+        let ct = crate::kuna_structsynth::filler(types, to - from)?;
         fields.push(TypeField::new(fields.len() as int4, from, format!("field_0x{from:x}"), ct));
         return Some(());
     }

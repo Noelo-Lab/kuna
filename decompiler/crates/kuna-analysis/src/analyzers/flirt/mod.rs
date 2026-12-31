@@ -22,8 +22,8 @@
 //! Modules that disagree on the name are arbitrated by their reference sites,
 //! and a module wholly inside the trie prefix must not contradict its sites
 //! (see [`match_all`]). A name goes to one address only (IDA's collision
-//! rule without `AF_SIGMLT`). The names go out as [`FidMatch`] renames, so they
-//! only replace `sub_` placeholders.
+//! rule without `AF_SIGMLT`). As [`FidMatch`] proposals these can replace
+//! placeholders and generated ELF init/fini array names.
 //!
 //! The signature files are named by `KUNA_FLIRT_SIGS` (`:`-separated files or
 //! directories).

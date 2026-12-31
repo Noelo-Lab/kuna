@@ -18,9 +18,11 @@ pub mod kuna_calleefloatreads; // (kuna) pass a float argument register an unsta
 pub mod kuna_laneglue; // (kuna) a trial read out of a wider register is followed through heritage's lane joins
 pub mod kuna_quotientreturn; // (kuna) a division's quotient is no return value when the float return is computed from its remainder
 pub mod kuna_floatlane; // (kuna) an x86-64 float return is the low lane of xmm0, not the register half around it
+pub mod kuna_pairleftover; // (kuna) the upper word a wide result leaves behind is no half of the return value
 pub mod kuna_zerofillreturn; // (kuna) the zero a narrow write leaves in a returned q register's upper half is no part of the value
 pub mod kuna_zerocallregs; // (kuna) a register a -fzero-call-used-regs epilogue clears is no part of the return value
 pub mod kuna_calleepreserves; // (kuna) the decoded callee's writes narrow the cspec killedbycall set
+pub mod kuna_restoredreturn; // (kuna) a register a context restore reloads is no result of the function
 pub mod kuna_callretpair; // (kuna) complete the two-register CALL output arm on any image, not just a Rust one
 pub mod kuna_x87intrinsic; // (kuna) the MSVC x87 one-operand intrinsics' ST0 model
 pub mod kuna_calleereginputs; // (kuna) an x86-32 callee's register inputs choose its model
@@ -66,6 +68,7 @@ pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes t
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
+mod kuna_leftover;
 pub mod kuna_passthrough; // (kuna) a register forwarded untouched to a callee that reads it is a parameter
 pub mod kuna_pltlocal; // (kuna) a call through a PLT stub bound to the image's own definition calls that definition
 pub mod kuna_mixedtailret; // (kuna) a value returned beside a claimed tail-call result is returned too
@@ -121,6 +124,7 @@ pub mod kuna_varargtransfer;
 pub mod kuna_varargforward; // (kuna) a declared parameter forwarded unchanged to a variadic call
 pub mod kuna_stackpadarg; // (kuna) a stack argument slot whose upper bytes only pad an int
 pub mod kuna_varargsharedfloat; // (kuna) a counted variadic double that also feeds an earlier argument
+pub(crate) mod kuna_returnscratch;
 pub mod kuna_voidret; // (kuna) a function whose result a caller reads returns it
 pub mod kuna_callerreads; // (kuna) a function decompiled alone returns what its callers read
 pub mod kuna_callwide;
