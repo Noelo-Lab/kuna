@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- P1. The console cannot print reference rows. Pin the switch guard
+     in C while the CLI test checks the readers of all six imports. -->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/toc_switch_ppc64_medium.so</com>
+  <com>read symbols</com>
+  <com>load function choose</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option switchextent off</com>
+  <com>load function choose</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PPC64-TOC-SWITCH #1: choose guards its six cases" min="2" max="2">^  if \(\(a0 &amp; 0xffffffff\) &lt;= 5\) \{$</stringmatch>
+</decompilertest>

@@ -1,4 +1,5 @@
-//! What `XrefIndex::has_indirect_calls` means, pinned on a real image.
+//! What `XrefIndex::has_indirect_calls` and `XrefIndex::indirect_call_sites`
+//! mean, pinned on a real image.
 //!
 //! The field answers one question a reference index otherwise cannot: a
 //! computed call files no Call edge, so "this function calls nothing" and "this
@@ -33,8 +34,8 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
-/// The index `kuna xrefs` answers out of.
-fn index() -> XrefIndex {
+/// The index `kuna xrefs` answers out of, alongside its canonical seed entries.
+fn seeds_and_index() -> (Vec<u64>, XrefIndex) {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/fauxware");
     let specs = repo_root().join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
@@ -45,7 +46,13 @@ fn index() -> XrefIndex {
     let file = object::File::parse(&*bytes).expect("fixture parses");
     let seeds: Vec<u64> =
         prog.function_entries_canonical().iter().map(|e| e.addr.get_offset()).collect();
-    xrefs::build(&file, prog.arch(), prog.arch().translate(), &seeds)
+    let idx = xrefs::build(&file, prog.arch(), prog.arch().translate(), &seeds);
+    (seeds, idx)
+}
+
+/// The index `kuna xrefs` answers out of.
+fn index() -> XrefIndex {
+    seeds_and_index().1
 }
 
 #[test]
@@ -90,4 +97,40 @@ fn an_indirect_branch_is_not_a_computed_call() {
     );
     // The veneer's destination is not unknown, it is the slot it reads.
     assert_eq!(idx.veneer_slot(FORWARDING_VENEER), Some(0x601000));
+}
+
+/// Every `CALLIND` in `fauxware`'s code (`objdump -d`): `deregister_tm_clones`'s
+/// `CALL RAX`, `__do_global_dtors_aux`'s `CALL [0x600e38 + RAX*8]`,
+/// `__libc_csu_init`'s `CALL [R12 + RBX*8]` and `__do_global_ctors_aux`'s
+/// `CALL RAX`.
+const INDIRECT_CALL_SITES: [u64; 4] = [0x4005bc, 0x400613, 0x400839, 0x4008a4];
+
+#[test]
+fn each_computed_call_site_is_listed_once_in_address_order() {
+    let idx = index();
+    assert_eq!(idx.indirect_call_sites().collect::<Vec<_>>(), INDIRECT_CALL_SITES);
+}
+
+#[test]
+fn a_listed_site_belongs_to_a_function_reported_as_making_computed_calls() {
+    let (seeds, idx) = seeds_and_index();
+    let mut site_owners = std::collections::BTreeSet::new();
+    for site in idx.indirect_call_sites() {
+        assert!(idx.is_decoded(site), "{site:#x} is not decoded");
+        let owner = idx.function_containing(site).expect("a listed site is decoded code");
+        assert!(idx.has_indirect_calls(owner), "{site:#x}'s owner {owner:#x} is not reported");
+        site_owners.insert(owner);
+    }
+    for &entry in &seeds {
+        assert_eq!(
+            idx.has_indirect_calls(entry),
+            site_owners.contains(&entry),
+            "entry {entry:#x} disagreed between has_indirect_calls and indirect_call_sites"
+        );
+    }
+    assert_eq!(idx.function_containing(0x4008a4), Some(COMPUTED_CALL));
+    assert!(
+        idx.indirect_call_sites().all(|site| idx.function_containing(site) != Some(DIRECT_CALLS_ONLY)),
+        "a site was listed in main, whose calls are all direct"
+    );
 }

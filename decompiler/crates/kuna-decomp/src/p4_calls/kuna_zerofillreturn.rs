@@ -24,9 +24,14 @@
 //!
 //! Before the output fill-in, [`drop_zero_fill`] retires an active trial in the
 //! upper doubleword of such an entry when its value at every RETURN is a
-//! marked COPY, directly or through MULTIEQUALs. The low lane is then the
-//! return value: `double scale(int)`, and a complex double or an AAPCS64
-//! aggregate of two doubles whose `d1` the function computes joins `d0` and
+//! marked COPY, directly or through MULTIEQUALs. Beside at least one such path,
+//! another may hand on the result of a call, `if (!a) return 0; return exp(a);`:
+//! nothing says what the call left above `d0`, so one path must make a `double`
+//! ([`makes_double`]): a load or a move that clears the upper half also starts a
+//! 16-byte vector. A callee known to return more than 8 bytes refuses.
+//!
+//! The low lane is then the return value: `double scale(int)`, and a complex double or an
+//! AAPCS64 aggregate of two doubles whose `d1` the function computes joins `d0` and
 //! `d1` instead of returning `q0` with a zero upper half. A `float` in `s0`,
 //! which the trim already narrows, is left alone. A 128-bit vector whose upper
 //! half a 64-bit write zeroes (`fmov d0,d0`, `fmov d0,x0`, `ldr d0`) has the
@@ -41,7 +46,9 @@ use crate::context::{OpId, VarnodeId};
 use crate::dtype::type_class;
 use crate::fspec::{ParamActive, ParamEntry};
 use crate::funcdata::Funcdata;
+use crate::kuna_ptrfromuse::is_float_op;
 use crate::op::pcodeop_addlflags::kuna_zerofill;
+use crate::op::PcodeOp;
 
 /// The low bytes a narrow write keeps; above them a lane is zero fill.
 const LOW_LANE: i32 = 8;
@@ -201,19 +208,22 @@ pub fn drop_zero_fill(data: &Funcdata, active: &mut ParamActive, returns: &[OpId
         if !trial.is_active() {
             continue;
         }
-        if !wide.iter().any(|e| e.justified_contain(trial.get_address(), trial.get_size()) >= LOW_LANE) {
-            continue;
-        }
+        let upper = |e: &&ParamEntry| e.justified_contain(trial.get_address(), trial.get_size()) >= LOW_LANE;
+        let Some(entry) = wide.iter().find(upper) else { continue };
         let slot = trial.get_slot();
-        let filled = live.iter().all(|&id| {
-            let mut steps = MAX_STEPS;
-            let mut seen = Vec::new();
-            data.obank()
-                .get(id)
-                .and_then(|o| o.get_in(slot))
-                .is_some_and(|vn| zero_fill(data, vn, &mut seen, &mut steps))
-        });
-        if filled {
+        let low = (0..active.get_num_trials())
+            .map(|k| active.get_trial(k))
+            .find(|t| t.is_active() && entry.justified_contain(t.get_address(), t.get_size()) == 0)
+            .map(|t| t.get_slot());
+        let paths: Option<Vec<Paths>> = live
+            .iter()
+            .map(|&id| {
+                let op = data.obank().get(id)?;
+                let (mut seen, mut steps) = (Vec::new(), MAX_STEPS);
+                zero_fill(data, low.and_then(|k| op.get_in(k)), op.get_in(slot)?, &mut seen, &mut steps)
+            })
+            .collect();
+        if paths.is_some_and(|paths| paths.into_iter().fold(Paths::default(), Paths::or).eight_bytes()) {
             fills.push(i);
         }
     }
@@ -386,34 +396,100 @@ fn constant(data: &Funcdata, mut vn: VarnodeId) -> Option<i64> {
     None
 }
 
-/// Is `vn` a marked zero fill on every path into it?
-fn zero_fill(data: &Funcdata, vn: VarnodeId, seen: &mut Vec<OpId>, steps: &mut usize) -> bool {
-    if *steps == 0 {
-        return false;
+/// What the paths into the upper doubleword of a returned register hold, besides zero fills.
+#[derive(Clone, Copy, Default)]
+struct Paths {
+    /// What a call left there.
+    call: bool,
+    /// A fill whose instruction makes a `double` ([`makes_double`]).
+    double: bool,
+}
+
+impl Paths {
+    fn or(self, other: Paths) -> Paths {
+        Paths { call: self.call || other.call, double: self.double || other.double }
     }
-    *steps -= 1;
-    let Some(def) = data.vbank().get(vn).and_then(|v| v.get_def()) else { return false };
-    if seen.contains(&def) {
-        return true;
+
+    /// Is the low doubleword the whole value? Beside a call only where a path makes a `double`.
+    fn eight_bytes(self) -> bool {
+        self.double || !self.call
     }
-    seen.push(def);
-    let Some(op) = data.obank().get(def) else { return false };
+}
+
+/// Is `low`, below the zero `fill`, a constant or the result of a floating-point operation of
+/// the same instruction? A load or a move with a fill (`ldr d0`, `fmov d0,x0`) also starts a
+/// 16-byte vector whose upper half is zero. For such a vector the compilers load a constant as
+/// `q0`, and put `fmov d0,d0` behind the operation.
+fn makes_double(data: &Funcdata, low: Option<VarnodeId>, fill: &PcodeOp) -> bool {
+    let Some(low) = low else { return false };
+    let made = data.vbank().get(low).and_then(|v| data.obank().get(v.get_def()?));
+    constant(data, low).is_some()
+        || made.is_some_and(|op| {
+            op.get_addr() == fill.get_addr() && is_float_op(op.code()) && op.code() != OpCode::CPUI_FLOAT_TRUNC
+        })
+}
+
+/// Is `high`, the upper doubleword of a returned register whose low one is `low`, nothing but
+/// a marked zero fill or what a call left above its own result, on every path into it? A callee
+/// that returns 16 bytes cannot be told from one that returns a `double`, so [`Paths`] says
+/// what else the paths hold.
+fn zero_fill(
+    data: &Funcdata,
+    low: Option<VarnodeId>,
+    high: VarnodeId,
+    seen: &mut Vec<(OpId, Option<VarnodeId>)>,
+    steps: &mut usize,
+) -> Option<Paths> {
+    *steps = steps.checked_sub(1)?;
+    let def = data.vbank().get(high)?.get_def()?;
+    let op = data.obank().get(def)?;
     match op.code() {
         OpCode::CPUI_COPY => {
-            op.get_addlflags() & kuna_zerofill != 0
-                && op
-                    .get_in(0)
-                    .and_then(|c| data.vbank().get(c))
-                    .is_some_and(|c| c.is_constant() && c.get_offset() == 0)
+            let zero = data.vbank().get(op.get_in(0)?).is_some_and(|c| c.is_constant() && c.get_offset() == 0);
+            (zero && op.get_addlflags() & kuna_zerofill != 0)
+                .then(|| Paths { call: false, double: makes_double(data, low, op) })
+        }
+        OpCode::CPUI_INDIRECT => {
+            let call = creating_call(data, def)?;
+            let made = data.vbank().get(low?)?.get_def()?;
+            ((made == call || creating_call(data, made) == Some(call)) && !returns_wide(data, call))
+                .then_some(Paths { call: true, double: false })
         }
         OpCode::CPUI_MULTIEQUAL if op.num_input() > 0 => {
-            let inputs: Vec<Option<VarnodeId>> = (0..op.num_input()).map(|k| op.get_in(k)).collect();
-            inputs
-                .into_iter()
-                .all(|v| v.is_some_and(|v| zero_fill(data, v, seen, steps)))
+            if seen.contains(&(def, low)) {
+                return Some(Paths::default());
+            }
+            seen.push((def, low));
+            let lows = low
+                .and_then(|v| data.vbank().get(v)?.get_def())
+                .and_then(|d| data.obank().get(d))
+                .filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL && o.get_parent() == op.get_parent());
+            let mut paths = Paths::default();
+            for k in 0..op.num_input() {
+                let below = lows.map_or(low, |o| o.get_in(k));
+                paths = paths.or(zero_fill(data, below, op.get_in(k)?, seen, steps)?);
+            }
+            Some(paths)
         }
-        _ => false,
+        _ => None,
     }
+}
+
+/// The call that the INDIRECT `id` creates a value for: one that the call leaves in a register.
+fn creating_call(data: &Funcdata, id: OpId) -> Option<OpId> {
+    let op = data.obank().get(id).filter(|o| o.code() == OpCode::CPUI_INDIRECT && o.is_indirect_creation())?;
+    Some(crate::funcdata_varnode::op_iop_decode(data.vbank().get(op.get_in(1)?)?.get_offset()))
+}
+
+/// Does the callee of `call` state, or its own decompile show, a result wider than [`LOW_LANE`]?
+fn returns_wide(data: &Funcdata, call: OpId) -> bool {
+    let Some(index) = data.get_call_specs_index(call) else { return true };
+    let spec = data.get_call_specs(index);
+    let entry = spec.get_entry_address();
+    let stated = Some(spec.proto()).filter(|p| p.has_store()).and_then(|p| p.get_output_type()).map(|ty| ty.get_size());
+    let output = data.kuna_stated_output(entry).map(|output| output.1);
+    let result = data.kuna_protoorder_types(entry).and_then(|r| r.result.as_ref()).map(|result| result.1);
+    stated.max(output).max(result).is_some_and(|size| size > LOW_LANE)
 }
 
 #[cfg(test)]

@@ -66,6 +66,17 @@ impl<K: Ord + Clone, V: Clone> PartMap<K, V> {
         }
     }
 
+    /// Update the value at a split, reporting whether the boundary is new.
+    /// An exact hit needs only one tree search.
+    pub fn update_split(&mut self, pnt: &K, update: impl FnOnce(&mut V, bool)) {
+        let value = match self.database.range_mut((Unbounded, Included(pnt))).next_back() {
+            Some((k, v)) if k == pnt => return update(v, false),
+            Some((_, v)) => v.clone(),
+            None => self.defaultvalue.clone(),
+        };
+        update(self.database.entry(pnt.clone()).or_insert(value), true);
+    }
+
     /// Add (if not already present) a point to the linear partition.
     /// Returns the (possibly) new value object for the range starting at the
     /// point.  (C++ `split`.)

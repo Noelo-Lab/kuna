@@ -501,7 +501,11 @@ pub mod emulate_memory {
         Ok(cond != 0)
     }
 
-    /// C++ `EmulateMemory::executeBranchind`
+    /// C++ `EmulateMemory::executeBranchind`, also used for RETURN.
+    ///
+    /// (kuna) The operand counts addressable units, as a LOAD or STORE pointer
+    /// does. The C++ takes it as a byte offset, which is wrong for a
+    /// word-addressed code space. Ghidra's Java emulator scales it.
     pub fn execute_branchind<T: EmulateMemory + ?Sized>(emu: &mut T) -> KunaResult<()> {
         let op = current_op(emu);
         let memstate = Rc::clone(emu.get_memory_state());
@@ -511,6 +515,7 @@ pub mod emulate_memory {
                 .get_space()
                 .expect("executeBranchind: instruction address with null space (C++ UB)"),
         );
+        let off = AddrSpace::address_to_byte(off, spc.get_word_size());
         emu.set_execute_address(&Address::new(spc, off))
     }
 
@@ -520,7 +525,8 @@ pub mod emulate_memory {
         emu.set_execute_address(&op.get_input(0).get_addr())
     }
 
-    /// C++ `EmulateMemory::executeCallind`
+    /// C++ `EmulateMemory::executeCallind`, with the operand scaled as in
+    /// [`execute_branchind`].
     pub fn execute_callind<T: EmulateMemory + ?Sized>(emu: &mut T) -> KunaResult<()> {
         let op = current_op(emu);
         let memstate = Rc::clone(emu.get_memory_state());
@@ -530,6 +536,7 @@ pub mod emulate_memory {
                 .get_space()
                 .expect("executeCallind: instruction address with null space (C++ UB)"),
         );
+        let off = AddrSpace::address_to_byte(off, spc.get_word_size());
         emu.set_execute_address(&Address::new(spc, off))
     }
 
