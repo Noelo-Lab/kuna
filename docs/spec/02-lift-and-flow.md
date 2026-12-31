@@ -442,6 +442,10 @@ This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
 
+The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
+which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
+instructions are named operations.
+
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
 since the CPU zeroes the high half of EIP (GH-7418). Code whose default operand

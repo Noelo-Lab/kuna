@@ -227,6 +227,10 @@ macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
+The TriCore entry includes LHA, SHUFFLE, POPCNT.W, CRC32.B and CRC32L.W. `slacomp`
+reproduced the previous digest on the unmodified sources and generated the
+replacement.
+
 `xml_ops.xml` is the same pinned C++ compiler's `-y` output for
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
 single-file and recursive modes, including the `BUILD` and `INT_ADD` opcode
