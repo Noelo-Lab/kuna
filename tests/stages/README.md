@@ -2458,3 +2458,5 @@ word after a masked index can overwrite it.
 bytes is stepped by 8 bytes in C too, not by one record.
 `kuna-pointer-compare-reversal.xml` checks that a test which structuring reverses keeps
 the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
+`kuna-choicestore.xml` checks that a value is read behind a store that may change it,
+where two choices in a row move the store's pointer.

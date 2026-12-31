@@ -1393,8 +1393,16 @@ lowest offset and the union of the traversal flags
 spill records taken back, while a slot was walked with less than its join. A
 slot written in one state is walked once, as before. Of 999 Tigress
 `Virtualize` samples this accounts for 63 of the 83 whose printed C computed
-something else, 57 of them with `--VirtualizeDispatch=direct`. A guard
-is born covering the **entire space**
+something else, 57 of them with `--VirtualizeDispatch=direct`.
+
+A phi joins its paths in the same way (`Meeting::Phi`). The walk goes through a phi
+once, so after `if (a) p++; if (b) p++; p[i & 7] = c;` the STORE had the base of the
+path taken first, which may be `buf + 1`. Its window then began behind `buf[0]`, and a
+later `buf[0]` printed the value from before the STORE. A path that comes back to the
+phi through the phi itself is the step of a loop and is left out. The walk is repeated
+at most eight times, which is enough for seven such choices in a row.
+
+A guard is born covering the **entire space**
 (`LoadGuard::set`: minimum 0, maximum the space's highest offset). A STORE
 whose pointer is still a free varnode cannot be classified yet: it is
 conservatively marked and queued (`heritage.rs (Heritage::protect_free_stores)`),
