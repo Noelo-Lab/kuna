@@ -1705,6 +1705,13 @@ round-trips, and is inert on the XML path — PR1 of the Listing/xref tier).
 twice: option off reproduces the missing direct callee, and option on discovers
 and decompiles its body.
 
+`kuna-initarray-relative.xml` uses
+`<decompilertest fid_db="tests/fixtures/fid/initarray.fid">` to supply a FID
+database for all `load file` commands in that test file. Like the image
+path, it is relative to the working directory. With FID off the constructor and
+destructor have their array names. With strict FID both names still work and
+the signature names select the same bodies.
+
 A script command may use `<com expecterror="true">...</com>` when failure is
 the regression witness (for example, the option-off pass). Its actual console
 error is included in the matchable output, and the next command runs. The
