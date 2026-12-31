@@ -17101,9 +17101,9 @@ JmpRel9: "; jump" RelDest9x	is RelDest9x {
 # (v4,1) jump  --  "Rd16 = #U6 ; jump #r9:2x"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
-#    0  0  0  1  -  1  1  0  -  -  i  i  d  d  d  d  P  P  I  I  I  I  I  I  i  i  i  i  i  i  i  -  
+#    0  0  0  1  0  1  1  0  -  -  i  i  d  d  d  d  P  P  I  I  I  I  I  I  i  i  i  i  i  i  i  -  
 
-:assign Rd1619,Uimm8_0813 JmpRel9 EndPacket		is iclass=1 & op2426=6 & Uimm8_0813 & Rd1619 & JmpRel9 & $(END_PACKET)  {
+:assign Rd1619,Uimm8_0813 JmpRel9 EndPacket		is iclass=1 & op2427=6 & Uimm8_0813 & Rd1619 & JmpRel9 & $(END_PACKET)  {
 	Rd1619 = zext(Uimm8_0813);
 	build EndPacket;
 }
@@ -17111,9 +17111,9 @@ JmpRel9: "; jump" RelDest9x	is RelDest9x {
 # (v4,1) jump  --  "Rd16 = Rs16 ; jump #r9:2x"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
-#    0  0  0  1  -  1  1  1  -  -  i  i  s  s  s  s  P  P  -  -  d  d  d  d  i  i  i  i  i  i  i  -  
+#    0  0  0  1  0  1  1  1  -  -  i  i  s  s  s  s  P  P  -  -  d  d  d  d  i  i  i  i  i  i  i  -  
 
-:assign Rd0811,rs4p JmpRel9 EndPacket		is iclass=1 & op2426=7 & rs4p & Rd0811 & JmpRel9 & $(END_PACKET)  {
+:assign Rd0811,rs4p JmpRel9 EndPacket		is iclass=1 & op2427=7 & rs4p & Rd0811 & JmpRel9 & $(END_PACKET)  {
 	Rd0811 = rs4p;
 	build JmpRel9;
 	build EndPacket;

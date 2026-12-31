@@ -5,6 +5,16 @@ Anchors:
   - decompiler/crates/kuna-decomp/src/p2_lift
 ```
 
+A SLEIGH `crossbuild` can use a named section of another instruction.
+For example, the last word of a Hexagon packet runs the earlier words'
+conditional operations and register commits in the order given by the spec.
+`decompiler/crates/kuna-sleigh/src/sleigh.rs (append_cross_build)` resolves
+each referenced instruction once using the context at its address.
+It does not run that instruction a second time, replay context
+changes or include its bytes in the length of the current instruction.
+Named sections cannot themselves issue `crossbuild`. Starting a fresh decode
+in the middle of a packet does not reconstruct context from preceding bytes.
+
 For Go images, `kuna_atomicxadd.rs` records a bounded single-instruction
 LOCK/load/add/exchange/store/UNLOCK candidate before SSA. The record retains
 original op identities and the old-value load; it changes no p-code. All memory
@@ -241,19 +251,22 @@ zero. Chapter 05 types the four user ops as floats. `FRINT32Z` and
 `FRINT64X` the same of `FLOAT_RINT(x)`: exact while the rounded value fits
 the integer, except that a result of zero is +0.0 even for a negative input;
 like the other scalar and 64-bit vector writes they now zero the bits of the
-vector register above the result. Unsigned conversions keep the signed
-`TRUNC` of the destination width, exact when the rounded value is at least
-zero and below 2^31 (2^63 for a 64-bit destination); a negative one, which
-the instruction saturates to zero, converts as a signed value. The only
-unsigned spelling p-code has, a wider `TRUNC` narrowed to the destination,
-prints `(long)x & 0xffffffff` and widens every variable that holds the
-result. The SVE forms stay user ops. Subtables beside the mnemonic tables
+vector register above the result. An unsigned conversion of a single or a
+double to 32 bits is the low half of a 64-bit `TRUNC`, exact when the rounded
+value is at least zero and below 2^32: p-code has no unsigned conversion, and
+the signed `TRUNC` to 32 bits was wrong from 2^31 up. It prints
+`(unsigned int)(long)x`, or `(long)x & 0xffffffff` where the whole register is
+used. Outside that range the instruction saturates, to 0 for a negative value
+and NaN and to 2^32 - 1 above, and the lifted value is the low 32 bits of the
+64-bit one instead. The other unsigned conversions, those to 64 bits, of a
+half, over lanes, and to a fixed-point number within a vector register, keep
+the signed `TRUNC` of the destination width, exact below half of the unsigned
+range. The SVE forms stay user ops. Subtables beside the mnemonic tables
 decode the mode (`fcvt_srnd`, `fcvt_vrnd`, `fcvt_vlanes`, `frint_s` and
 `frint_vlanes` in
 `specs/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc`); every
-encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
-to the same p-code. This is a SLEIGH correctness repair, without an inference
-option.
+encoding decodes and disassembles as before, and `FCVTZS` lifts to the same
+p-code. This is a SLEIGH correctness repair, without an inference option.
 
 AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
 vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
@@ -441,6 +454,39 @@ opcode fields, condition handling, and instruction spelling are preserved.
 This repairs selector identity without an option and does not emulate CP15,
 interpret processor-specific registers, or change named CP15 intrinsics,
 coprocessor data processing, or double-register transfers.
+
+TriCore `DVSTEP.U E[c], E[d], D[b]` reads the partial dividend from `E[d]`
+and writes the updated quotient and remainder to the low and high halves of
+`E[c]`. Each of its eight steps compares the shifted remainder with the
+divisor as unsigned values. The sign bit of a wrapped 32-bit difference
+does not tell whether the subtraction would borrow.
+`DVADJ` corrects a signed sequence as the manual writes it: it adds one to the
+quotient when the operand signs differ and the remainder is not `-divisor`, or
+when a negative remainder equals the divisor, and clears a negative remainder of
+the divisor's size. Any other remainder is kept, whatever its size.
+
+`DIV` and `DIV.U` set `PSW.V` for a zero divisor and, signed, for the most
+negative word divided by -1. They collect `V` in `SV`, clear `AV` and leave `C`
+and `SAV`. The quotient and remainder of such operands stay those of the p-code
+division, which the hardware does not follow: it limits the quotient and returns
+a zero remainder.
+
+TriCore circular addressing adds a signed ten-bit offset to the unsigned 16-bit index in
+32 bits, so buffers of more than 32 KiB also wrap at the right end. `SWAPMSK.W` returns the
+old word in the register that held the new one.
+
+TriCore additions, subtractions and absolute values set PSW.V and saturate from the
+exact result, not from the sum after it was cut to 32, 16 or 8 bits. `CADD`, `CADDN`,
+`CSUB` and `CSUBN` leave the flags alone when their condition does not hold. `SUBX` and
+`SUBC` set C when there is no borrow.
+
+The TriCore core special function registers are volatile, so `MTCR`, `DISABLE`, `ENABLE`
+and `RESTORE` stay in the output and each `MFCR` reads again. PSW and the context
+pointers (PCXI, FCX, LCX) are not: arithmetic and every call touch them. The TC172x and
+TC176x targets are unchanged.
+
+On the TC29x target the peripheral register blocks its processor spec lists are volatile
+too. Data RAM, program RAM and flash are not.
 
 An x86 near branch with a 16-bit displacement (`CALL`/`JMP`/`Jcc rel16`) in
 32-bit code takes a 0x66 prefix, and its target is masked to the low 16 bits,
@@ -634,7 +680,14 @@ are treated as fall-through ops; a BRANCHIND is parked on `tablelist` for
 jump-table recovery (§2.3). A branch whose target is a *constant* is a branch
 internal to the instruction's own p-code (`flow.rs (FlowInfo::find_rel_target)`);
 ops beyond the deepest internal branch time are dead and deleted
-(`delete_remaining_ops`). The op-creation and classification order here is
+(`delete_remaining_ops`). When the target is just past the last op, the
+branch goes to the next instruction. `flow.rs (FlowInfo::xref_relative)`
+binds that edge to the next address before a comparison or a no-return
+halt can take the same sequence number. A halt planted after a call is
+newer than the ops behind it. It can discard them only if no branch
+skips the call to reach one of them, as in a nullified PA-RISC call with
+a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
+The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
@@ -1354,7 +1407,8 @@ conditional form of the same direct tail. Both `on` and `direct` recover it
 when the branch is the instruction's last p-code op. The taken path receives a
 CALL with normal callee prototype and flow-effect setup, followed by RETURN
 (or the callee's no-return halt); the false path skips that block and continues
-at the next instruction. Each path keeps its own register state, so argument
+at the next instruction, named by its address rather than by a relative
+label past the call. Each path keeps its own register state, so argument
 swaps on the false path cannot change the taken call's inputs. The local taken
 block has a stable, effect-free COPY before the call so its relative branch
 target survives explicit callee inlining or call-fixup injection; ordinary
@@ -3213,7 +3267,14 @@ the case targets.
    recorded as `jumptable.rs (LoadTable)` entries. A sanity pass
    (`jumptable.rs (JumpTable::sanity_check)`) truncates the table at the first
    null target or far target (> 0xffff from the first) with no loaded data
-   behind it, rejects it outright if the *first* entry is bad, and classifies a
+   behind it, or (kuna) at the first one whose segment is not executable
+   (`jumptable.rs (JumpBasicModel::code_rows)`). Such a row is what follows the
+   table, as the small numbers of a dynamic section do behind an interpreter's
+   labels. Only a table that no guard bounds ends there (`unguarded`): a row that
+   the code's own check lets through is an entry, and its code can lie in a segment
+   that is made executable at run time. Where the code segment also maps the file's
+   headers, a small number still passes for code. The pass rejects the table outright if the *first*
+   entry is bad, and classifies a
    1-entry table whose target is null or > 0xffff from the branch as a thunk
    (`"Likely thunk"`). A BRANCHIND sitting behind an already-collapsed constant
    guard is marked *partial* — recovered as far as flow allows, revisited by
@@ -3636,6 +3697,11 @@ default row labelled with the sentinel and invalid commands looping or
 returning no value. A default that shares an ordinary case body uses that
 same out-edge; the most-targeted-edge heuristic is not required to recognize
 a distinct default destination.
+
+(kuna) A range check is not folded into the switch where its way out brings a value of its own to
+a block that a row leads to as well (`merges_apart`). Folding drops that edge and the value with
+it: `v = 0; if (x <= 5) { v = y; switch (x) ...` read `v = y` throughout. A table base left in a
+register is no such value. `kuna-cli/tests/default_value_cli.rs` pins it.
 
 Flow-time `jumptable.rs (JumpTable::switch_over)` initially chooses the
 most-targeted out-edge as default only when at least two rows share it.

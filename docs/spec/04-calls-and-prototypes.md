@@ -650,7 +650,13 @@ parameter, `ParamListStandard::assign_address` tries each decoded `ModelRule`
 in order — first non-fail response wins — and only when every rule fails falls
 back to the classic algorithm: map the type's metatype to a storage class and
 take the first unconsumed entry of that class (or a general one) that fits
-(`assign_address_fallback`). A too-big return value degrades to the
+(`assign_address_fallback`). When a declared value uses only part of a
+joined entry, its storage names just those bytes after justification
+(`ParamEntry::get_addr_by_slot_justify`). A six-byte result in two four-byte
+registers uses the low register and the low two bytes of the high register:
+at offset zero on little-endian machines, two on big-endian machines.
+An implied floating-point extension still uses the entire physical register.
+A too-big return value degrades to the
 **hidden-return** protocol: the output is rewritten as return-by-pointer
 (`INDIRECTSTORAGE`) and a synthetic pointer parameter is prepended to the input
 list, drawn from the dedicated hidden-return class or the normal pointer slots
@@ -12150,7 +12156,16 @@ zero at the same instruction.
 In `ActionReturnRecovery`, once the trials are fully checked and before the
 output fill-in, `drop_zero_fill` marks inactive each active trial in the upper
 doubleword of such an entry whose value at every normal RETURN is a marked COPY
-of zero, directly or through MULTIEQUALs. The low lane is then the return
+of zero, directly or through MULTIEQUALs. Beside at least one such path, another
+may hand on what a call returned, as in `if (!a) return 0; return exp(a);`: both
+halves of the register are then what that one call left, and nothing says what is
+above its `d0`. One path must then make a `double` in the instruction that has the fill
+(`makes_double`): a constant (`movi d0,#0`, `fmov d0,#1.0`) or the result of a floating-point
+operation. A load (`ldr d0,[x0]`) or a move (`fmov d0,x0`) also starts a 16-byte vector whose
+upper half is zero, and `return load_slow(p, n);` beside it would lose that half. For such a
+vector gcc and clang load a constant as `q0`, and gcc puts `fmov d0,d0` behind an operation. A callee
+that states or is seen to return more than 8 bytes refuses (`returns_wide`), and so does a path
+that computes on the call's result with no fill of its own. The low lane is then the return
 value: `double scale(int a0)`, `return 0.0`, and a caller in a `decompile-all`
 reads a `double` without a cast. A complex double or an aggregate of two doubles
 whose second member the function computes in `d1` now matches the
@@ -12188,19 +12203,24 @@ incoming `d1`, cannot be told apart from that, nor can `z * z`, whose NaN path
 returns what `__muldc3` left. Retiring only `q0`'s fill would print the first
 member of what may be a pair as the whole return, so every fill stays. A
 declared or DWARF output is never touched, and a trial whose value is anything
-but a marked fill on some path keeps its score.
+but a marked fill, or what a call left beside one that makes a `double`, on some path
+keeps its score.
 
 The binary cannot tell everything apart. A 128-bit vector whose upper half a
 64-bit write zeroed has the same p-code as a returned `double` and now returns
 8 bytes: gcc -O2 builds `(float64x2_t){x, 0}` with `fmov d0,d0`,
 `(uint64x2_t){x, 0}` with `fmov d0,x0`, and `vcombine_u32(vld1_u32(p),
-vdup_n_u32(0))` with `ldr d0,[x0]`. In the other direction, a `d1` the function
+vdup_n_u32(0))` with `ldr d0,[x0]`. Beside a call's result the first two forms and the
+load keep 16 bytes (above); one computed as a 64-bit vector of a `double`
+(`vcombine_f64(vadd_f64(a, b), vdup_n_f64(0))`, clang's `fadd d0,d0,d1`) does not.
+In the other direction, a `d1` the function
 computes and only hands to the RETURN is joined even where the source returns a
 single `double` and leaves that value unused (an asm-forced evaluation, as in
 `k(x, y) { math_force_eval(y * y); return x * 3; }`). No other compiler spec has
 a floating output entry that a narrow write fills, so the rule changes nothing
 elsewhere. The stage test
-`tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code.
+`tests/stages/gh873-zerofillreturn-a64.xml` runs clang and gcc AArch64 code, and
+`tests/stages/kuna-zerofillbesidecall.xml` what stands beside a call's result.
 
 ### (kuna) A constant word returned in the 64-bit return register (`kuna_wordreturn.rs`)
 
@@ -12960,7 +12980,10 @@ finds it, and now returns its `int`.
 `ActionReturnRecovery` then marks a
 trial on that storage active (`kuna_voidret.rs (score_forced)`) only when the
 value is the return value at EVERY live RETURN: `AncestorRealistic` accepts it,
-and `ancestor_op_use` finds it used only on its way to the RETURN, with two
+and `ancestor_op_use` finds it used only on its way to the RETURN. In this
+caller-driven walk, up to 32 merges cost no recursion level:
+five nested branches can otherwise exhaust the search before it sees even
+one of the writes. The use check itself has two
 changes. A call's result (or its INDIRECT creation) that nothing else uses
 counts, where upstream refuses it outright
 (`Funcdata::kuna_forced_scoring`). And the value may have any of the uses a
@@ -13014,6 +13037,10 @@ function's entry value of a register no parameter arrives in, and the part of a
 call's possible result outside the callee's declared or stated return storage
 (`kuna_voidret.rs (returned_by_the_call)`: the rest of `xmm0` beside a `float`)
 set nothing, and the least significant bytes every path sets bound the width.
+For a `SUBPIECE`, count from the byte it selects, carrying that offset through
+copies, merges and extensions. On x86-64 a function can set `bh`, copy `rbx`
+to `rax`, then return `ah` in `al`. The untouched `bl` does not contribute to
+that result. A slice whose first byte is unset still has no defined width.
 A narrower width returns a `SUBPIECE` of the value in the narrower register
 (`kuna_voidret.rs (narrow)`), which the subvariable rules pull back through the
 joins to the calls, so the wrapper returns `int` and the value its calls

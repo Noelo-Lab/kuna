@@ -68,6 +68,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, uint4, uint8, uintb, Wrap};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::section_flags;
 
 use crate::block::{block_get_start, BlockKind};
 use crate::funcdata::Funcdata;
@@ -5240,6 +5241,10 @@ impl JumpModel for JumpBasicModel {
         // hook in `ActionDeterminedBranch::apply` — now wired (coreaction_early.rs),
         // so the `if (1)` collapses on the re-run exactly as upstream.
         let mut change = false;
+        // The base of the table, which stays behind in a register.
+        let bases: Vec<uintb> = (0..self.path_meld.num_ops()).filter_map(|i| self.path_meld.get_op(i)).filter_map(|op| fd.obank().get(op)).flat_map(|op| {
+            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).collect::<Vec<_>>()
+        }).filter(|&base| base > 0xffff).collect();
         let nguards = self.selectguards.len();
         for i in 0..nguards {
             let cbranch = match self.selectguards[i].get_branch() {
@@ -5258,7 +5263,7 @@ impl JumpModel for JumpBasicModel {
                 jump.set_last_as_default();
                 self.selectguards[i].clear();
                 change = true;
-            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump)? {
+            } else if Self::fold_in_one_guard(fd, &mut self.selectguards[i], jump, &bases)? {
                 change = true;
             }
         }
@@ -5277,12 +5282,14 @@ impl JumpModel for JumpBasicModel {
         if addresstable.is_empty() {
             return Ok(true);
         }
-        let mut i = Self::reasonable_rows(fd, addresstable);
+        let unguarded = self.unguarded(fd);
+        let rows = if unguarded { Self::code_rows(fd, addresstable) } else { addresstable.as_slice() };
+        let mut i = Self::reasonable_rows(fd, rows);
         if i == 0 {
             return Ok(false);
         }
         self.run_on = false;
-        if self.unguarded(fd) {
+        if unguarded {
             if let Some(kept) = self.own_values(fd, addresstable) {
                 self.keep_values(kept);
                 return Ok(true);
@@ -5376,6 +5383,23 @@ impl JumpBasicModel {
         i
     }
 
+    /// (kuna) The leading rows that may be code. A row is none where the segment
+    /// that holds it is not executable. So a table of labels ends at the dynamic
+    /// section behind it, whose tags and sizes are small numbers. Where the first
+    /// row is no code either, the segments say nothing about this table, and every
+    /// row stays. Only for a table that no guard bounds: a row that the code's own
+    /// check lets through is an entry, and code can lie in a segment that is made
+    /// executable at run time.
+    fn code_rows<'a>(fd: &Funcdata, rows: &'a [Address]) -> &'a [Address] {
+        let loader = fd.get_arch().loader.as_ref().and_then(|loader| loader.try_borrow().ok());
+        let Some(loader) = loader else { return rows };
+        let is_no_code = |row: &Address| {
+            loader.backing_segment_flags(row.get_offset()).is_some_and(|flags| flags & section_flags::CODE == 0)
+        };
+        let end = rows.iter().position(is_no_code).filter(|&end| end > 0);
+        &rows[..end.unwrap_or(rows.len())]
+    }
+
     /// (kuna `switchrunon`) Whether no guard bounds the table: the model
     /// recorded none, or (`switchrunonguard`) the variable the table was
     /// sized from can still take the largest value its width allows, so the
@@ -5414,7 +5438,7 @@ impl JumpBasicModel {
         }
         let wrap = values.iter().position(|&value| value < values[0])?;
         let ordered: Vec<Address> = rows[wrap..].iter().chain(&rows[..wrap]).cloned().collect();
-        let reasonable = Self::reasonable_rows(fd, &ordered);
+        let reasonable = Self::reasonable_rows(fd, Self::code_rows(fd, &ordered));
         let own = Self::own_rows(fd, &ordered[..reasonable])?;
         Some(values[wrap..].iter().chain(&values[..wrap]).take(own).copied().collect())
     }
@@ -5505,6 +5529,34 @@ impl JumpBasicModel {
         fd.get_arch().in_section_of(entry, &rows[cut]).then_some(cut)
     }
 
+    /// (kuna) Does a merge in `target` take one value from `guard` and another from `switchbl`? The folded
+    /// guard has no edge of its own, and the value it brings would be lost.
+    fn merges_apart(fd: &Funcdata, target: BlockId, guard: BlockId, switchbl: BlockId, bases: &[uintb]) -> bool {
+        let source = |mut vn: VarnodeId| {
+            while let Some(copy) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|def| fd.obank().get(def)).filter(|def| def.code() == OpCode::CPUI_COPY) {
+                let Some(from) = copy.get_in(0) else { break };
+                vn = from;
+            }
+            vn
+        };
+        let same = |a: VarnodeId, b: VarnodeId| {
+            let (a, b) = (source(a), source(b));
+            if fd.vbank().get(b).is_some_and(|b| b.is_constant() && bases.contains(&b.get_offset())) {
+                return true;
+            }
+            a == b || matches!((fd.vbank().get(a), fd.vbank().get(b)), (Some(x), Some(y)) if x.is_constant() && y.is_constant() && x.get_offset() == y.get_offset())
+        };
+        let block = fd.bblocks_ref().block(target);
+        let edges = |from: BlockId| (0..block.size_in()).filter(|&i| block.get_in(i) == from).collect::<Vec<_>>();
+        let (guards, switches) = (edges(guard), edges(switchbl));
+        fd.bb_ops(target).into_iter().filter_map(|op| fd.obank().get(op)).filter(|op| op.code() == OpCode::CPUI_MULTIEQUAL).any(|merge| {
+            let read = merge.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|out| out.get_consume() != 0 && !out.has_no_descend());
+            read && guards.iter().any(|&g| switches.iter().any(|&s| {
+                matches!((merge.get_in(g as int4), merge.get_in(s as int4)), (Some(a), Some(b)) if !same(a, b))
+            }))
+        })
+    }
+
     /// Fold a single guard CBRANCH into the switch's default destination (C++
     /// `JumpBasic::foldInOneGuard`, `jumptable.cc`).
     ///
@@ -5521,6 +5573,7 @@ impl JumpBasicModel {
         fd: &mut Funcdata,
         guard: &mut GuardRecord,
         jump: &mut JumpTable,
+        bases: &[uintb],
     ) -> KunaResult<bool> {
         let cbranch = match guard.get_branch() {
             Some(c) => c,
@@ -5570,6 +5623,9 @@ impl JumpBasicModel {
             jump.set_last_as_default();
             fd.push_branch(cbranchblock, 1 - indpath, switchbl)?;
         } else {
+            if Self::merges_apart(fd, guardtarget, cbranchblock, switchbl, bases) {
+                return Ok(false);
+            }
             // The guard's out-of-range target is already a switch destination:
             // make the CBRANCH unconditional toward the switch (set the predicate
             // constant) and record that block as the default.

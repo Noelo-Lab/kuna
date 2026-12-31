@@ -76,6 +76,7 @@ use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, int8, uint4, uintb};
 
 use crate::dtype::{type_metatype, Datatype};
+use crate::kuna_wideliteral::negation_needs_long_suffix;
 use crate::options::{BraceStyle, NamespaceStrategy};
 use crate::prettyprint::{
     BraceStyle as EmitBraceStyle, Emit, EmitBase, EmitMarkup, EmitNoMarkup, EmitPrettyPrint,
@@ -14394,6 +14395,19 @@ impl PrintC {
         } else {
             (false, false)
         };
+        let force_sized = force_sized
+            || self.lang().caps.integer_suffixes
+                && fd.vbank().get(vn).is_some_and(|v| {
+                    let (negated, magnitude, format) = resolve_integer_format(
+                        v.get_offset(),
+                        v.get_size(),
+                        sign,
+                        display_fmt,
+                        self.context.is_set(modifiers::FORCE_HEX),
+                        self.context.is_set(modifiers::FORCE_DEC),
+                    );
+                    v.get_size() > 4 && negation_needs_long_suffix(negated, magnitude, format)
+                });
         // C++ `sizeSuffix` (printc.cc:2412-2415): "LL" when long and int are
         // the same width, otherwise "L".
         let size_suffix = if force_sized {
@@ -15385,8 +15399,25 @@ pub(crate) fn compose_type_body(
         DatatypeKind::Struct { field, bitfield } => {
             out.push_str(&format!("struct {name} {{\n"));
             let have_bits = !bitfield.is_empty();
+            // Both lists are in memory order. A container can start before
+            // an ordinary field even though the bits it holds come after it.
+            let mut bits = bitfield.iter().enumerate().peekable();
+            let mut emit_before = |out: &mut String, limit: i64| {
+                while let Some((i, bf)) = bits.next_if(|(_, bf)| bf.bits().memory_range().start < limit) {
+                    if i == 0 {
+                        out.push_str("    /* bitfields (byte layout approximate; padding omitted) */\n");
+                    }
+                    let name = sanitize_type_name(&bf.name);
+                    out.push_str(&format!(
+                        "    {} : {};\n",
+                        field_decl_text(&bf.field_type, &name, rt.clone()),
+                        bf.num_bits
+                    ));
+                }
+            };
             let mut cur: int4 = 0;
             for f in field {
+                emit_before(&mut out, i64::from(f.offset) * 8);
                 if !have_bits && f.offset > cur {
                     out.push_str(&format!(
                         "    undefined1 _pad{:x}[{}];\n",
@@ -15401,19 +15432,8 @@ pub(crate) fn compose_type_body(
                 ));
                 cur = cur.max(f.offset + f.field_type.get_size());
             }
-            if have_bits {
-                out.push_str(
-                    "    /* bitfields (byte layout approximate; padding omitted) */\n",
-                );
-                for bf in bitfield {
-                    let bname = sanitize_type_name(&bf.name);
-                    out.push_str(&format!(
-                        "    {} : {};\n",
-                        field_decl_text(&bf.field_type, &bname, rt.clone()),
-                        bf.num_bits
-                    ));
-                }
-            } else if ct.get_size() > cur {
+            emit_before(&mut out, i64::MAX);
+            if !have_bits && ct.get_size() > cur {
                 out.push_str(&format!(
                     "    undefined1 _pad{:x}[{}];\n",
                     cur,

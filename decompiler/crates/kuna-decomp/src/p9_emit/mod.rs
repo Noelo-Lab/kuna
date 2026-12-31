@@ -36,6 +36,7 @@ pub(crate) mod kuna_rustarraydecay;
 pub(crate) mod kuna_rustarrayzero;
 pub mod kuna_unsignedread; // (kuna) an unsigned read of an expression C evaluates as signed casts it
 pub mod kuna_narrowselector; // (kuna) a switch on a narrow expression casts it to its own width
+pub(crate) mod kuna_wideliteral;
 pub mod stringmanage;
 pub mod kuna_naming;
 pub mod kuna_varhomes; // (kuna) the one storage location a declaration's comment names
