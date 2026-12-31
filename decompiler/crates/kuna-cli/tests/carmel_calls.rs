@@ -2374,6 +2374,30 @@ fn a_store_on_its_way_can_only_hit_what_a_callee_pushed() {
     }
 }
 
+/// The second helper calls through a pointer, so only a directive says that it keeps `a1`. The
+/// first one pushes and pops it, which is looked up only for a register that is read later.
+#[test]
+fn a_stated_register_is_asked_of_the_calls_before_it() {
+    let mut code = vec![0x31aa20, N]; // a1l = a0l
+    code.extend(call(0x1e)); // from 0x42 to 0x60
+    code.extend(call(0x2c)); // from 0x44 to 0x70
+    code.extend([0x910060, 0xc360e2]); // *0x60 = a1l
+    code.extend(RETURN);
+    code.resize(0x20, N);
+    code.extend([0x303782, N, 0x20e820, 0x20e870, N, N, 0x303382, N]); // push(a1); a1l = abs(a0h); pop(a1)
+    code.extend(RETURN);
+    code.resize(0x30, N);
+    code.extend([0x2bcb10, N]); // callabs(a1)
+    code.extend(RETURN);
+    code.extend([N; 8]);
+    let file = write("stated-kept", &raw(&code));
+    for (stated, kept) in [(&["--assert", "keeps 0x70 a1"][..], true), (&[], false)] {
+        let (c, _, _) = export(&file, &[&RAW[..], stated].concat());
+        assert_eq!(!function(&c, "sub_40").contains("// a1l"), kept, "{c}");
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
 /// The helper reads `*r0`, and its caller stores through the same `r0` afterwards. That
 /// store does not take the argument from the call, whether the helper is exported or not.
 #[test]

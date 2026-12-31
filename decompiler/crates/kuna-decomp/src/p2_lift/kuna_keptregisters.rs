@@ -934,6 +934,12 @@ pub(super) fn find(
         });
         (fc.get_op(), read.fold(0, |all, one| all | one))
     }).collect();
+    // What a `keeps` directive says lets a register through here too.
+    let stated: BTreeMap<OpId, Bytes> = data.call_specs().iter().filter_map(|fc| {
+        let kept = data.get_arch().stated_kept_registers.get(fc.get_entry_address())?;
+        let bytes = kept.iter().filter_map(|(at, size)| Some(bits(Loc(at.get_space()?.get_index(), at.get_offset(), *size), sp.0)));
+        Some((fc.get_op(), bytes.fold(0, |all, one| all | one)))
+    }).collect();
     let mut found: BTreeMap<OpId, Held> = BTreeMap::new();
     // A pointer that is only handed to the next call is read there.
     let pointers = Bytes::MAX << R0;
@@ -949,7 +955,8 @@ pub(super) fn find(
     loop {
         let (_, read) = demand(data, &captured, sp.0, |id| {
             let read = passed.get(&id).copied().unwrap_or(0) | taken.get(&id).copied().unwrap_or(0);
-            Held { kept: found.get(&id).map_or(0, |held| held.kept), read, ..Held::default() }
+            let kept = found.get(&id).map_or(0, |held| held.kept) | stated.get(&id).copied().unwrap_or(0);
+            Held { kept, read, ..Held::default() }
         });
         let mut more = false;
         for fc in &direct {
