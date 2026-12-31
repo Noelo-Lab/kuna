@@ -42,6 +42,9 @@
 //! Without a carried record the pass numbers in sequence, exactly as before.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::dtype::Datatype;
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype::{IPTR_FSPEC, IPTR_INTERNAL, IPTR_IOP, IPTR_JOIN};
@@ -99,6 +102,8 @@ pub struct PriorNames {
     /// storage and width: the analysis rebuilds the Symbol, and the naming
     /// pass gives it this name instead of a number.
     pub symbol_renames: BTreeMap<(Address, int4), String>,
+    /// Stack arrays that a retyped pointer may still address by element.
+    pub arrays: Vec<(Address, Rc<Datatype>)>,
     /// Each retype that keeps a printed local's width and kind
     /// ([`retypes_as_unit`]): the name it was printed under and its new type,
     /// applied to the whole variable after the merge ([`retype_targets`]).
@@ -680,6 +685,123 @@ pub fn is_retyped_definition(fd: &Funcdata, vn: VarnodeId) -> bool {
         .is_some_and(|retype| retype.infer && std::rc::Rc::ptr_eq(&retype.ct, v.get_type()))
 }
 
+/// Compare displacements so an end address wrapping past zero cannot
+/// make a later record appear to lie inside the array.
+fn contains(start: &Address, extent: int4, addr: &Address, size: int4) -> bool {
+    size <= extent
+        && start.get_space().zip(addr.get_space()).is_some_and(|(a, b)| std::rc::Rc::ptr_eq(a, b))
+        && addr.get_offset().checked_sub(start.get_offset()).is_some_and(|d| d <= (extent - size) as u64)
+}
+
+/// Typedefs can also occur inside pointer and array declarations. Keep
+/// qualifiers at their own layer and require identity for the leaf type.
+fn same_element(a: &Rc<Datatype>, b: &Rc<Datatype>) -> bool {
+    use crate::dtype::DatatypeKind::{Array, Pointer};
+    fn layer(mut ty: &Datatype) -> (&Datatype, u8) {
+        let mut qualifiers = 0;
+        loop {
+            qualifiers |= ty.c_qualifiers();
+            match ty.qualified_base().or_else(|| ty.get_typedef()) {
+                Some(base) => ty = base,
+                None => return (ty, qualifiers),
+            }
+        }
+    }
+    let (mut left, mut right) = (a.clone(), b.clone());
+    loop {
+        let (x, qx) = layer(&left);
+        let (y, qy) = layer(&right);
+        if qx != qy || x.get_size() != y.get_size() {
+            return false;
+        }
+        if std::ptr::eq(x, y) {
+            return true;
+        }
+        let next = match (&x.kind, &y.kind) {
+            (Pointer { spaceid: ls, .. }, Pointer { spaceid: rs, .. })
+                if x.get_word_size() == y.get_word_size()
+                    && ls.as_ref().map(Rc::as_ptr) == rs.as_ref().map(Rc::as_ptr) =>
+            {
+                x.get_ptr_to().zip(y.get_ptr_to())
+            }
+            (Array { .. }, Array { .. }) if x.num_elements() == y.num_elements() => {
+                x.get_array_base().zip(y.get_array_base())
+            }
+            _ => None,
+        };
+        let Some(pair) = next else { return false };
+        (left, right) = pair;
+    }
+}
+
+/// Only bitfields declared on the wrapper change its layout. The element
+/// itself may be a record containing bitfields.
+fn wrapped_field(record: &Datatype) -> Option<&Rc<Datatype>> {
+    let crate::dtype::DatatypeKind::Struct { field, bitfield } = &record.kind else { return None };
+    let [one] = field.as_slice() else { return None };
+    (bitfield.is_empty() && one.offset == 0 && one.field_type.get_size() == record.get_size())
+        .then_some(&one.field_type)
+}
+
+/// A subscript on the saved pointer contributes another open range at
+/// its base. Follow copies and whole-element indexing to the same lock.
+fn from_retyped_element(fd: &Funcdata, mut vn: VarnodeId, addr: &Address, record: &Datatype) -> bool {
+    loop {
+        let Some(v) = fd.vbank().get(vn) else { return false };
+        if !v.get_type().get_ptr_to().is_some_and(|t| std::ptr::eq(t.as_ref(), record)) {
+            return false;
+        }
+        if is_retyped_definition(fd, vn) {
+            return super::kuna_endptrbound::fixed_stack_address(fd, vn, addr);
+        }
+        let Some(op) = v.get_def().and_then(|d| fd.obank().get(d)) else { return false };
+        match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => {}
+            OpCode::CPUI_PTRADD => {
+                let Some(scale) = op.get_in(2).and_then(|id| fd.vbank().get(id)) else { return false };
+                let unit = v.get_type().get_word_size().unwrap_or(1) as u64;
+                if !scale.is_constant() || scale.get_offset().checked_mul(unit) != Some(record.get_size() as u64) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let Some(base) = op.get_in(0) else { return false };
+        vn = base;
+    }
+}
+
+/// A pointer retyped to a record wrapping one array element still
+/// points into the array. Keep the original element as the frame hint
+/// and let the cast at the address expression state the pointer's view.
+pub(super) fn array_element(
+    fd: &Funcdata,
+    vn: VarnodeId,
+    addr: &Address,
+    record: &Datatype,
+) -> Option<Rc<Datatype>> {
+    let arrays = &fd.kuna_prior_names().arrays;
+    let size = record.get_size();
+    if arrays.is_empty() || size <= 0 {
+        return None;
+    }
+    let field = wrapped_field(record)?;
+    let mut candidates = arrays.iter().filter(|(start, array)| contains(start, array.get_size(), addr, size));
+    let (start, array) = candidates.next()?;
+    let offset = addr.get_offset() - start.get_offset();
+    let element = array.get_array_base()?;
+    if candidates.next().is_some()
+        || offset == 0
+        || !offset.is_multiple_of(size as u64)
+        || element.get_align_size() != size
+        || !same_element(&element, field)
+        || !from_retyped_element(fd, vn, addr, record)
+    {
+        return None;
+    }
+    Some(element)
+}
+
 /// The pointee the frame layout reads off `vn` when it carries the lock of a
 /// replayed retype to a pointer to a type with no size: the pointee the
 /// variable was printed with before, which laid out the frame the first time.
@@ -862,6 +984,7 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
         end: prior.end.max(fd.kuna_default_name_end()),
         renames: BTreeMap::new(),
         symbol_renames: prior.symbol_renames.clone(),
+        arrays: Vec::new(),
         retypes: prior
             .retypes
             .iter()
@@ -880,8 +1003,12 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
     let Some(lm) = fd.get_scope_local() else { return next };
     let directives = fd.kuna_directive_symbols();
     for (sym, addr, size, name) in lm.named_symbol_storage() {
+        let symbol = lm.database().symbol(sym);
+        if let Some(array) = symbol.dtype.as_ref().filter(|t| t.get_size() == size && t.num_elements().is_some_and(|n| n > 1)) {
+            next.arrays.push((addr.clone(), array.clone()));
+        }
         let name = match directives.iter().find(|d| d.symbol == sym) {
-            Some(d) if !lm.database().symbol(sym).is_name_locked() => &d.printed,
+            Some(d) if !symbol.is_name_locked() => &d.printed,
             Some(_) => continue,
             None => &name,
         };
@@ -940,6 +1067,61 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_must_fit_even_at_the_end_of_the_stack_space() {
+        let space = std::rc::Rc::new(kuna_base::space::ConstantSpace::new());
+        let at = |off: i64| Address::new(space.clone(), off as u64);
+        assert!(contains(&at(-40), 24, &at(-28), 12));
+        assert!(!contains(&at(-40), 24, &at(-4), 12));
+    }
+
+    #[test]
+    fn a_wrapper_can_name_the_same_element_through_nested_typedefs() {
+        use crate::dtype::{type_metatype::TYPE_INT, TypeFactory, TypeFactoryImpl};
+        let types = TypeFactoryImpl::new();
+        types.set_default_alignment_map();
+        types.set_max_basetype_size(8);
+        let int = types.get_base(4, TYPE_INT).unwrap();
+        let alias = types.get_typedef(&int, "Elem", 0, 0).unwrap();
+        let pointers = |t| types.get_type_array(2, types.get_type_pointer(8, t, 1).unwrap()).unwrap();
+        let original = pointers(int);
+        assert!(same_element(&original, &pointers(alias.clone())));
+        let qualified = types.get_qualified_type(alias.clone(), 1).unwrap();
+        assert!(!same_element(&original, &pointers(qualified)));
+        let other = types.get_type_array(4, types.get_type_pointer(4, alias, 1).unwrap()).unwrap();
+        assert!(!same_element(&original, &other));
+    }
+
+    #[test]
+    fn a_bitfield_inside_the_element_is_not_a_bitfield_of_the_wrapper() {
+        use crate::dtype::{flags, type_metatype::*, Datatype, TypeBitField, TypeField};
+        use std::rc::Rc;
+        let bit = TypeBitField::new(0, 1, false, "b", Rc::new(Datatype::new(4, TYPE_UINT)));
+        let mut flags = Datatype::new_with_align(4, 4, TYPE_STRUCT);
+        flags.set_struct_fields(vec![], vec![bit], 4, 4);
+        flags.flags |= flags::has_bitfields;
+        assert!(wrapped_field(&flags).is_none());
+        let mut wrapper = Datatype::new_with_align(4, 4, TYPE_STRUCT);
+        wrapper.set_struct_fields(vec![TypeField::new(0, 0, "field", Rc::new(flags))], vec![], 4, 4);
+        wrapper.flags |= flags::has_bitfields;
+        assert!(wrapped_field(&wrapper).unwrap().has_bitfields());
+    }
+
+    #[test]
+    fn a_pointer_element_can_precede_the_definition_of_its_record() {
+        use crate::dtype::{type_metatype::TYPE_INT, TypeFactory, TypeFactoryImpl, TypeField};
+        let types = TypeFactoryImpl::new();
+        types.set_default_alignment_map();
+        types.set_max_basetype_size(8);
+        let stub = types.kuna_declare_record("S", false).unwrap();
+        let early = types.get_type_pointer(8, stub.clone(), 1).unwrap();
+        let field = TypeField::new(0, 0, "value", types.get_base(4, TYPE_INT).unwrap());
+        let full = types.set_fields_struct_raw(&stub, vec![field], vec![], 4, 4, 0).unwrap();
+        let alias = types.get_typedef(&full, "Alias", 0, 0).unwrap();
+        let late = types.get_type_pointer(8, alias, 1).unwrap();
+        assert!(same_element(&early, &late));
+    }
 
     #[test]
     fn only_default_shapes_have_an_index() {

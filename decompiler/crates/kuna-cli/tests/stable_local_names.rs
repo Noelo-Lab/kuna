@@ -410,6 +410,49 @@ fn a_structure_pointer_retype_into_the_frame_keeps_the_local() {
     }
 }
 
+/// A record the width of one element can describe the pointer's view
+/// without breaking up the array that a second directive names.
+#[test]
+fn a_pointer_to_one_element_keeps_the_stack_array() {
+    let sized = "typedef struct Sized { int field; } Sized;";
+    for (fixture, pointer, array) in [("retypestackptr_arm_le32", "v1", "v2"), ("retypestackptr_ppc32", "v2", "v1")] {
+        let plain = decompile_in(fixture, "probe", &["--assert-strict"], &[]);
+        let retype = format!("type {pointer} struct Sized *");
+        let rename = format!("name {array} frame");
+        for directives in [[sized, &retype, &rename], [sized, &rename, &retype]] {
+            let code = decompile_in(fixture, "probe", &["--assert-strict"], &directives);
+            assert!(code.contains(&format!("  Sized *{pointer};")), "{fixture}:\n{code}");
+            assert!(code.contains(&format!("  {pointer} = (Sized *)&frame[1];")), "{fixture}:\n{code}");
+            let uncast = code.replace("(Sized *)", "").replace("Sized *", "int *");
+            assert_eq!(lines_renamed(&uncast, &[("frame", array)]), lines_renamed(&plain, &[]), "{fixture}:\n{code}");
+        }
+    }
+}
+
+/// Even at the same width, two fields describe a new layout. No
+/// fragment of the old array can take the name of the whole array.
+#[test]
+fn a_record_with_two_fields_can_still_split_the_array() {
+    let pair = "typedef struct Pair { short a; short b; } Pair;";
+    for (fixture, pointer, array) in [("retypestackptr_arm_le32", "v1", "v2"), ("retypestackptr_ppc32", "v2", "v1")] {
+        let retype = format!("type {pointer} struct Pair *");
+        let rename = format!("name {array} frame");
+        let binary = common::fixture(fixture);
+        let mut args = vec!["decompile", &binary, "probe", "--assert", pair, "--assert", &retype, "--assert", &rename];
+        let (_, stderr, status) = common::run_kuna(&args);
+        assert_eq!(status, 1, "{fixture}: {stderr}");
+        assert!(stderr.contains("nothing is declared as `frame`"), "{fixture}: {stderr}");
+        args.push("--json");
+        let (doc, _, status) = common::run_kuna(&args);
+        assert_eq!(status, 1, "{fixture}: {doc}");
+        let parsed: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(parsed["assertions"][1]["status"], "applied");
+        assert_eq!(parsed["assertions"][2]["status"], "rejected");
+        let code = parsed["functions"][0]["code"].as_str().unwrap();
+        assert!(code.contains(".a = 0;") && code.contains(".b = 0;") && !code.contains("frame"), "{fixture}:\n{code}");
+    }
+}
+
 /// A pointer to a structure declared without a body states no extent, so the
 /// frame is laid out by the pointee the local was printed with: the default
 /// one-byte range it added split `probe`'s stack array on ARM32 and PowerPC32,
