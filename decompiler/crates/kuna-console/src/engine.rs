@@ -6895,6 +6895,9 @@ pub(crate) fn bootstrap_object(
     // syscallregs auto` acts only when it is.
     sleigh.base_mut().unwrap().image_os_userland =
         kuna_analysis::loader::format::elf_userland::is_os_userland_image(&bytes);
+    if kuna_analysis::loader::nso::is_view(&bytes) {
+        sleigh.base_mut().unwrap().horizon_svc = Some(kuna_analysis::loader::nso::svc_lookup());
+    }
     // (kuna `linuxsyscall`) And whether it is an ELF built for Linux: `option
     // linuxsyscall auto` names an x86 `int 0x80` only when it is.
     sleigh.base_mut().unwrap().image_linux_elf =

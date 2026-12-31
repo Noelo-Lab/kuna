@@ -1900,6 +1900,11 @@ modules. For a known Switch 2 module, use
 NSO0 does not identify the console generation, so the default covers only
 the shared ABI. Unknown services keep their original names.
 
+Inside a recognized wrapper, `CallSupervisor` takes the service number
+and kernel inputs. `svc_result(status, 1)` denotes the value returned in
+`x1` by that call, not a second system call. Use `--option syscallregs off`
+to inspect the original instruction model.
+
 ### UEFI TE images
 
 UEFI TE images are recognized directly on `decompile`,

@@ -24,12 +24,14 @@ macro_rules! svc {
             Shape::$shape,
             stringify!($name),
             concat!($ret, " ", stringify!($name), "(", $args, ")"),
+            $args,
+            $ret != "void",
         )
     };
 }
 
 #[rustfmt::skip]
-fn service(id: u16, switch2: bool) -> Option<(Shape, &'static str, &'static str)> {
+fn service(id: u16, switch2: bool) -> Option<(Shape, &'static str, &'static str, &'static str, bool)> {
     Some(match id {
         0x01 => svc!(Out64, svcSetHeapSize, "void **out, unsigned long long size"),
         0x02 => svc!(Direct, svcSetMemoryPermission, "void *addr, unsigned long long size, unsigned int perm"),
@@ -147,6 +149,41 @@ fn service(id: u16, switch2: bool) -> Option<(Shape, &'static str, &'static str)
         0x91 => svc!(Direct, svcUnmapInsecurePhysicalMemory, "void *addr, unsigned long long size"),
         _ => return None,
     })
+}
+
+/// Output pointers saved by the wrapper are not kernel arguments. Other
+/// arguments stay in their original register slots, including after a hole.
+pub(super) fn registers(id: u16, switch2: bool) -> Option<kuna_decomp::kuna_syscallregs::HorizonSvc> {
+    use kuna_decomp::kuna_syscallregs::HorizonSvc;
+    let (shape, _, _, args, result) = service(id, switch2)?;
+    let mut inputs = [0; 8];
+    if args != "void" {
+        for (slot, arg) in args.split(", ").enumerate() {
+            inputs[slot] = if arg.contains('*') || arg.contains("long long") { 8 } else { 4 };
+        }
+    }
+    let extra = match shape {
+        Shape::Direct => 0,
+        Shape::Out32 | Shape::Out64 => {
+            inputs[0] = 0;
+            1
+        }
+        Shape::PageInfo => {
+            inputs[1] = 0;
+            1
+        }
+        Shape::TwoHandles => {
+            inputs[..2].fill(0);
+            2
+        }
+    };
+    // The public wrapper takes a wider argument than the kernel for these slots.
+    match id {
+        0x4c => inputs[4] = 4,
+        0x79 => inputs[3] = 4,
+        _ => {}
+    }
+    Some(HorizonSvc { inputs, result, extra, noreturn: matches!(id, 0x07 | 0x0a | 0x28) })
 }
 
 fn entry(text: &[u8], at: usize, shape: Shape) -> Option<usize> {
@@ -301,6 +338,13 @@ mod tests {
         let native = wrappers(&image, true);
         assert_eq!(native[0].1, "svcSetGpuMemoryAttribute");
         assert_eq!(&native[1..], common);
+    }
+
+    #[test]
+    fn kernel_widths_are_independent_of_public_parameter_widths() {
+        assert_eq!(registers(0x4c, false).unwrap().inputs[4], 4);
+        assert_eq!(registers(0x79, false).unwrap().inputs[3], 4);
+        assert!(!registers(0x3d, false).unwrap().result);
     }
 
     #[test]

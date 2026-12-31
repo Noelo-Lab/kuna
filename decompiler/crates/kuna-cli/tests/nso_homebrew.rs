@@ -99,3 +99,31 @@ fn horizon_wrappers_have_names_and_prototypes() {
     }
 }
 
+#[test]
+fn service_wrappers_keep_register_holes_and_secondary_results() {
+    let heap = code("services", address("services", "heap"));
+    assert!(
+        heap.contains("svcSetHeapSize(")
+            && heap.contains("CallSupervisor(1,size)")
+            && heap.contains("*out ="),
+        "{heap}"
+    );
+    let query = code("services", address("services", "query"));
+    assert!(
+        query.contains("CallSupervisor(6,info,addr)") && query.contains("*page ="),
+        "{query}"
+    );
+    let event = code("services", address("services", "event"));
+    assert_eq!(event.matches("CallSupervisor(").count(), 1, "{event}");
+    for (pointer, index) in [("server", 1), ("client", 2)] {
+        assert!(
+            event
+                .lines()
+                .any(|line| line.contains(&format!("*{pointer} ="))
+                    && line.contains("svc_result(")
+                    && line.contains(&format!(",{index})"))),
+            "{event}"
+        );
+    }
+}
+
