@@ -6432,6 +6432,8 @@
     "data:explicit site authority overrides the words of both source strings",
     "data:exponent trait recovers with its static specification",
     "data:exported return tokens and callee outputs retain their continuations",
+    "data:field pointer #1: the sum goes through the int pointer of the field",
+    "data:field pointer #2: and through no member of the other record",
     "data:fieldtype #10: the end pointers take the walking pointers' type, so the loop test needs no cast in either pass",
     "data:fieldtype #11: a union member read as a double and as a pointer stays raw bytes in both passes",
     "data:fieldtype #12: an index read at a table and handed to write stays a number in both passes, so write gets it through a cast",

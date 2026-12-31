@@ -363,6 +363,10 @@ pass with inference live.
    join has one input per dispatch site, about 190 in CPython 3.11's
    `_PyEval_EvalFrameDefault`. Each walk into one of its inputs used to try
    every other input.
+   *(kuna)* A pointer to a number that is loaded from a field of a record with a
+   stated type refuses a pointer to a record from the join or copy that reads it
+   (`decompiler/crates/kuna-decomp/src/p5_types/kuna_fieldpointer.rs`). The merge
+   of chapter 06 gives the join its own copy, so each side keeps its type.
 3. **Returns** (`propagate_across_returns`): unless the output prototype is
    locked, the most specific temporary among all `RETURN` value inputs is
    re-seeded onto the other returns, so one well-typed exit types them all.

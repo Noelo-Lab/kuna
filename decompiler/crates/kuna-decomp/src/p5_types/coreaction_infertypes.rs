@@ -830,6 +830,9 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     if crate::kuna_inputhints::took_hint_type(data, outvn, &cur) {
         return false;
     }
+    if outslot >= 0 && crate::kuna_fieldpointer::keeps(data, op, outvn, &newtype) {
+        return false;
+    }
     if newtype.kuna_preferred_to(&cur, false) {
         // (kuna `libctypes`) A libc aggregate pointer is not carried onto a Varnode
         // the function reads past that aggregate's end. See `kuna_libcfit`.
