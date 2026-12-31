@@ -736,6 +736,11 @@ impl LoadGuard {
         AddrSpace::address_to_byte(units, self.spc.get_word_size())
     }
 
+    // The last byte of the last unit a guard covers.
+    fn last_byte(&self, unit: uintb) -> uintb {
+        self.bytes(unit).wrapping_add(uintb::from(self.spc.get_word_size()) - 1)
+    }
+
     fn byte_step(&self, units: int4) -> int4 {
         units.checked_mul(self.spc.get_word_size() as int4).unwrap_or(0)
     }
@@ -812,7 +817,7 @@ impl LoadGuard {
             }
             self.minimum_offset = self.bytes(range.get_min());
             // NOTE: don't subtract a whole step.
-            self.maximum_offset = self.bytes(range.get_end().wrapping_sub(1) & range.get_mask());
+            self.maximum_offset = self.last_byte(range.get_end().wrapping_sub(1) & range.get_mask());
             if self.maximum_offset < self.minimum_offset {
                 // Values extend into what is usually stack parameters.
                 self.maximum_offset = self.spc.get_highest();
@@ -7381,6 +7386,20 @@ mod tests {
         assert!(g.is_guarded(&raddr(&fd, 0x80)));
         assert!(!g.is_guarded(&raddr(&fd, 0x3f)));
         assert!(!g.is_guarded(&raddr(&fd, 0x81)));
+    }
+
+    #[test]
+    fn a_guard_covers_every_byte_of_its_last_unit() {
+        let mut fd = build_fd();
+        let pc = raddr(&fd, 0x1000);
+        let op = fd.new_op(2, pc);
+        // Two adjacent units end at byte 1 or, in words of two bytes, at byte 3.
+        for (word, last, top) in [(1, 1, 0xffff), (2, 3, 0x1_ffff)] {
+            let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 2, word, 2, 0, 1, 1));
+            let g = LoadGuard::set(op, &stack, 0);
+            assert_eq!((g.last_byte(1), g.last_byte(0xffff)), (last, top));
+            assert_eq!(g.last_byte(0xffff), stack.get_highest());
+        }
     }
 
     // ---- Heritage construction + accessors --------------------------------
