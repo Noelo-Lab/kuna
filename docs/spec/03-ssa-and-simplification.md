@@ -538,7 +538,12 @@ eight-byte value stored over it. A range that a resized local starts or ends in 
 refined there. Past the end of a narrowed local it is also cut at each end of a
 narrower access that no other access crosses, and what is then left without a
 machine width at its aligned powers of two, so the seven bytes after a one-byte
-local become a byte, two bytes and four. The double-precision rules (`p5_types/double.rs`)
+local become a byte, two bytes and four. An access that crosses the end from inside the
+local (two bytes at offset 1 of a two-byte local) is cut at that end alone: a cut at its
+start would leave the local in pieces, so its piece runs from there to the end
+(`heritage.rs (split_by_refinement)` measures it to the next cut, where upstream reads
+the width recorded at a cut) and `guard` widens it to the whole local with the bytes the
+access leaves alone (`tests/stages/kuna-resizelocal-crossing-*.xml`). The double-precision rules (`p5_types/double.rs`)
 do not join the two sides of such an end again (`separates`).
 
 **Register pairs refined at their midpoint**

@@ -384,11 +384,16 @@ fn check_stack_width(
     let composite = matches!(ct.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION);
     if !composite && ct.get_size() != size {
         crate::kuna_resizelocal::admit(fd, sym, addr, size, ct.get_size())?;
+        crate::kuna_resizelocal::check_walk(fd, addr, ct.get_size())?;
         return Ok(true);
     }
     if !composite {
         let declared = fd.get_scope_local().and_then(|lm| lm.database().symbol(sym).dtype.clone());
-        return Ok(declared.is_some_and(|dtype| matches!(dtype.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION)));
+        let resized = declared.is_some_and(|dtype| matches!(dtype.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION));
+        if resized {
+            crate::kuna_resizelocal::check_walk(fd, addr, size)?;
+        }
+        return Ok(resized);
     }
     let end = (ct.get_size() as u64).checked_sub(1).and_then(|last| addr.get_offset().checked_add(last));
     if ct.get_size() > size && addr.get_space().is_some_and(|space| end.is_none_or(|end| end > space.get_highest())) {
@@ -517,9 +522,12 @@ pub fn apply_local(
         .find(|d| d.symbol == sym)
         .and_then(|d| d.bound.as_ref().map(|(_, size, _)| *size));
     let has_instances = bound_size.is_some() || symbol_storage_has_varnodes(fd, sym);
+    // A local another directive resized keeps its slot only as a Symbol, whatever type it is
+    // given next.
+    let mut resized = retype.is_some() && kuna_decomp::kuna_resizedlocal::is_resized(fd, sym);
     let unit_type = fd
         .get_scope_local()
-        .filter(|lm| has_instances && lm.symbol_category(sym) != symbol_category::FUNCTION_PARAMETER)
+        .filter(|lm| !resized && has_instances && lm.symbol_category(sym) != symbol_category::FUNCTION_PARAMETER)
         .and_then(|lm| lm.database().symbol(sym).dtype.clone())
         .zip(retype.as_ref())
         .and_then(|(from, to)| kuna_decomp::kuna_stablenames::unit_retype(&from, to));
@@ -527,10 +535,9 @@ pub fn apply_local(
         check_width(size, ct)?;
     }
     crate::kuna_resizelocal::check_covered(fd, sym)?;
-    let mut resized = false;
     if let (None, Some(ct)) = (bound_size, retype.as_ref()) {
         if let Some((addr, size)) = stack_storage(fd, sym) {
-            resized = check_stack_width(fd, sym, &addr, size, ct)?;
+            resized |= check_stack_width(fd, sym, &addr, size, ct)?;
             check_stack_retype_overlap(fd, sym, &addr, ct.get_size())?;
         }
     }

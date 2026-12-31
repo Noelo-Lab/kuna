@@ -79,6 +79,18 @@ pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, st
     Ok(())
 }
 
+/// Refuse `stated` bytes of a scalar at `addr` where they end with an array the function walks to
+/// its end: only an array names the address past it.
+pub(crate) fn check_walk(fd: &Funcdata, addr: &Address, stated: int4) -> Result<(), String> {
+    match kuna_decomp::kuna_resizedlocal::array_walked_to(fd, &(addr + i64::from(stated))) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "A pointer walks `{name}` to its end, an address only an array there can name; state the \
+             element type and count instead"
+        )),
+    }
+}
+
 /// A frame address as the declarations' storage comments write it.
 fn place(at: &Address) -> String {
     let bits = at.get_space().map_or(8, |space| space.get_addr_size()) * 8;

@@ -20,6 +20,7 @@ use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{HighVariableId, VarnodeId};
+use crate::database::SymbolId;
 use crate::dtype::Datatype;
 use crate::funcdata::Funcdata;
 
@@ -41,6 +42,18 @@ pub fn carried(fd: &Funcdata) -> BTreeSet<(Address, int4)> {
         })
         .map(|(_, addr, size, _)| (addr, size))
         .collect()
+}
+
+/// Did a `type` directive, of this batch or of an earlier one, change the width of the stack
+/// local `sym`?
+pub fn is_resized(fd: &Funcdata, sym: SymbolId) -> bool {
+    let given = &fd.kuna_prior_names().resized;
+    fd.kuna_directive_symbols().iter().any(|d| d.symbol == sym && d.resized)
+        || !given.is_empty()
+            && fd.get_scope_local().is_some_and(|scope| {
+                scope.database().symbol(sym).is_type_locked()
+                    && scope.named_symbol_storage().into_iter().any(|(at, addr, size, _)| at == sym && given.contains(&(addr, size)))
+            })
 }
 
 /// The type `high` is declared with where it holds bytes of a resized local: the local's own.
@@ -83,6 +96,19 @@ pub fn address_taken(fd: &Funcdata, addr: &Address, size: int4) -> bool {
     let within = |offset: u64| offset.wrapping_sub(addr.get_offset()) < size.max(0) as u64; // cast: a non-negative size
     fd.get_scope_local().is_some_and(|scope| scope.taken_addresses().iter().any(|&offset| within(offset)))
         || frame_addresses(fd).any(|(_, at)| holds(addr, size, &at))
+}
+
+/// The array of `fd` whose end is `end`, where the function also forms the address of that end,
+/// as a pointer walk's limit does.
+pub fn array_walked_to(fd: &Funcdata, end: &Address) -> Option<String> {
+    use crate::dtype::type_metatype::TYPE_ARRAY;
+    let scope = fd.get_scope_local()?;
+    let (_, _, _, name) = scope.named_symbol_storage().into_iter().find(|(sym, start, width, _)| {
+        start + i64::from(*width) == *end
+            && scope.database().symbol(*sym).dtype.as_ref().is_some_and(|dtype| dtype.get_metatype() == TYPE_ARRAY)
+    })?;
+    let formed = scope.taken_addresses().contains(&end.get_offset()) || frame_addresses(fd).any(|(_, at)| at == *end);
+    formed.then_some(name)
 }
 
 /// How an indexed frame address keeps a stack local from giving up bytes.

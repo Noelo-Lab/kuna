@@ -758,6 +758,48 @@ fn console_resizes_a_stack_local_between_decompiles() {
     }
 }
 
+/// A second type for a resized local, the way to correct a sign, has the last word: in one batch
+/// and after a decompile, whether it repeats the width or gives another.
+#[test]
+fn a_resized_local_takes_another_type() {
+    for (function, first, second) in [
+        ("four", "v2 unsigned int", "v2 int"),
+        ("four", "v2 unsigned int", "v2 unsigned int"),
+        ("four", "v2 unsigned short", "v2 short"),
+        ("four", "v2 unsigned int", "v2 float"),
+        ("four", "v2 unsigned int", "v2 unsigned short"),
+        ("split", "v5 unsigned char", "v5 signed char"),
+        ("split", "v5 unsigned char", "v5 unsigned int"),
+    ] {
+        let directives = [format!("type {first}"), format!("type {second}")];
+        let alone = outcomes("resizelocal_x86_64", function, &[&directives[1]]);
+        let (code, rows) = outcomes("resizelocal_x86_64", function, &[&directives[0], &directives[1]]);
+        assert!(rows.iter().all(|(status, _)| status == "applied"), "{directives:?}: {rows:?}");
+        assert_eq!(code, alone.0, "{directives:?}");
+        let print = |edits: &str| {
+            let out = console_in("resizelocal_x86_64", &format!("load function {function}\ndecompile\n{edits}decompile\nprint C"));
+            // Bytes a narrower second type gives back are new locals, with new numbers, which also
+            // order the declarations.
+            let local = first.split(' ').next().unwrap();
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let mut lines: Vec<String> = out.rsplit("print C").next().unwrap().lines().map(|line| line
+                .split_inclusive(|c| !word(c))
+                .map(|token| match token.trim_end_matches(|c| !word(c)) {
+                    name if name != local && name.starts_with('v') && name[1..].parse::<u32>().is_ok() => token.replacen(name, "v", 1),
+                    _ => token.to_string(),
+                })
+                .collect()).collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(
+            print(&format!("retype {first}\ndecompile\nretype {second}\n")),
+            print(&format!("retype {second}\n")),
+            "{directives:?} across decompiles"
+        );
+    }
+}
+
 /// A resize that would take bytes another variable owns, or give up bytes a
 /// pointer or an index reaches, is refused with the reason and changes nothing.
 #[test]
@@ -779,6 +821,22 @@ fn a_resize_the_c_could_not_show_is_refused() {
         let before = outcomes("resizelocal_x86_64", function, &directives[..directives.len() - 1]).0;
         assert_eq!(code.trim_end(), before.trim_end(), "{directives:?}");
     }
+}
+
+/// The end a pointer walk stops at is named by the array it walks: a scalar over the array left
+/// `&Stackfffffffc`, which nothing declares. An array of another element type names it too.
+#[test]
+fn a_scalar_over_an_array_walked_to_its_end_is_refused() {
+    let plain = outcomes("resizewalk_i386", "bytesloop", &[]).0;
+    assert!(plain.contains("&v4[2]"), "{plain}");
+    let (code, rows) = outcomes("resizewalk_i386", "bytesloop", &["type v4 unsigned long long"]);
+    let (status, detail) = &rows[0];
+    assert_eq!(status, "rejected", "{rows:?}");
+    assert!(detail.as_deref().is_some_and(|detail| detail.contains("walks `v4` to its end")), "{rows:?}");
+    assert_eq!(code.trim_end(), plain.trim_end());
+    let (code, rows) = outcomes("resizewalk_i386", "bytesloop", &["type v4 unsigned char[8]"]);
+    assert_eq!(rows[0].0, "applied", "{rows:?}");
+    assert!(code.contains("unsigned char v4 [8]; // stack - 0xc") && code.contains("&v4[8]"), "{code}");
 }
 
 /// A local cannot take a C keyword or a type's name: `name v6 int` used to

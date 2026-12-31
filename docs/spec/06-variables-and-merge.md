@@ -1597,7 +1597,10 @@ changes, the widths the C could not show:
 * a wider type that would cover a parameter, a local that a directive, an edit
   before the last decompile or the debug information states, or part of a local, that would leave the bytes a
   local may own (a saved register's slot, the return address, a call's stacked
-  arguments), or that runs past the end of the stack.
+  arguments), or that runs past the end of the stack;
+* a scalar that ends where an array does, where a pointer walks the array to its end
+  (`v2 != &v4[2]`): without the array nothing declares that address, and it printed as an
+  undeclared `&Stack00000000` or as the variable after it (`check_walk`).
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is
 refused too (`check_covered`), as two declarations would own the same bytes. A
@@ -1608,7 +1611,10 @@ a buffer the analysis saw only the start of (`type v1 char[16]` over `char v1
 slot), as a type of the same width (`unsigned char[20]`, `int[5]`) retypes it.
 A scalar over an array or a structure of its own width (`unsigned long long`
 over `unsigned int v1 [2]`) is declared as a resized local is, as the code uses
-its parts. The locals a narrower type leaves exist only in the next decompile, so a
+its parts. A second type for a resized local, in the same batch or after another
+decompile, leaves it a resized local with that type (`is_resized`): a retype of the same
+width and kind elsewhere is carried by the printed name (`unit_retype`), which the bytes
+the resize took are not declared under. The locals a narrower type leaves exist only in the next decompile, so a
 directive of the same batch cannot name one.
 
 **A new name must be one the declaration can print.**
@@ -3502,7 +3508,13 @@ than `0xffff` bytes back is ignored while aliases do not propagate through
 unmapped gaps)
 gets the `nolocalalias` flag. That flag is what lets `RuleIndirectCollapse`
 delete the per-call INDIRECT effects heritage placed on the local — without
-it every call kills every local's value. This is exactly where **`option
+it every call kills every local's value. A type-locked Symbol is there from the
+first pass, before a frame that is realigned in several steps (`addi r9,r9,31;
+rlwinm r9,r9,27,5,31; rlwinm r29,r9,5,0,26` on PowerPC) shows which address a
+call takes, so each pass gives it a fresh verdict and `sync_varnodes_with_symbols`
+takes the flag back from its Varnodes: upstream keeps the first one, and a store
+to a retyped local that only the call reads was removed as dead
+(`tests/stages/kuna-lockedalias-ppc.xml`). This is exactly where **`option
 aliasblock`** acts (`alias_block_level` on the architecture, default 2): a
 *type-locked* Symbol *stops alias propagation* by dtype class (aliases do not travel through it; the locked symbol itself keeps an alias that already reached it) — level 0
 never, level 1 locked structs, level 2 (the default) locked structs and
