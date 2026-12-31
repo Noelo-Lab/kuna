@@ -26,5 +26,5 @@
 <com>quit</com>
 </script>
 <stringmatch name="only a distance that depends on the caller's alignment keeps its test" min="2" max="2">^    return 7;</stringmatch>
-<stringmatch name="all three functions print" min="3" max="3">^int4 (realigned|exact)\(int4 a\)</stringmatch>
+<stringmatch name="the realigned function and the exact one both print" min="3" max="3">^int4 (realigned|exact)\(int4 a\)</stringmatch>
 </decompilertest>

@@ -602,6 +602,65 @@ fn in_section_of_reads_the_section_that_holds_the_first_address() {
     assert!(!ctx.in_section_of(&addr(&ram, 0x1010), &addr(&ram, 0x9000)));
     assert!(!ctx.in_section_of(&addr(&ram, 0x9000), &addr(&ram, 0x1010)));
     assert!(ctx.in_section_of(&addr(&ram, 0x4000), &addr(&ram, 0x9000)), "no section holds it");
+    let data = space(3);
+    assert!(!ctx.in_section_of(&addr(&ram, 0x1010), &addr(&data, 0x1010)));
+    assert!(ctx.in_section_of(&addr(&data, 0x1010), &addr(&data, 0x9000)), "no DATA sections");
+}
+
+/// Memory below 0x10, from a loader that reports no coverage.
+struct Uncharted;
+
+impl kuna_sleigh::loadimage::LoadImage for Uncharted {
+    fn get_file_name(&self) -> &str {
+        "uncharted"
+    }
+    fn load_fill(&mut self, _ptr: &mut [u8], addr: &Address) -> kuna_base::error::KunaResult<()> {
+        if addr.get_offset() < 0x10 { Ok(()) } else { Err(kuna_base::error::KunaError::data_unavail("hole")) }
+    }
+    fn get_arch_type(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn adjust_vma(&mut self, _adjust: i64) {}
+}
+
+#[test]
+fn a_jump_target_needs_memory_where_a_value_needs_every_byte() {
+    use kuna_sleigh::kuna_mappedimage::{MappedBytes, MappedLoadImage, MappedRegion};
+    let (code, bank) = (space(2), space(3));
+    let mut ctx = super::ArchContext::new(kuna_base::space::AddrSpaceManager::new());
+    assert!(!ctx.is_mapped_target(&addr(&code, 0)), "no image");
+
+    let map = MappedBytes::new(vec![
+        MappedRegion::bytes(0x1000, [1, 2, 3]),
+        MappedRegion::zero_filled(0x2000, 4).executable(true),
+    ]);
+    let mut image = MappedLoadImage::new("banks", map.unwrap());
+    image.attach_to_space(Rc::clone(&code));
+    let other = MappedBytes::new(vec![MappedRegion::bytes(0x3000, [4])]).unwrap();
+    image.add_space(Rc::clone(&bank), std::sync::Arc::new(other)).unwrap();
+    ctx.loader = Some(Rc::new(std::cell::RefCell::new(Box::new(image))));
+    for (space, offset, mapped) in [
+        (&code, 0x0fff, false),
+        (&code, 0x1000, true),
+        (&code, 0x1002, true), // an instruction can be one byte long
+        (&code, 0x1003, false),
+        (&code, 0x2000, true), // code can be copied here
+        (&code, 0x2003, true),
+        (&code, 0x2004, false),
+        (&code, 0x3000, false), // the other bank's memory
+        (&bank, 0x3000, true),
+        (&bank, 0x1000, false),
+    ] {
+        assert_eq!(ctx.is_mapped_target(&addr(space, offset)), mapped, "{} {offset:#x}", space.get_index());
+    }
+    assert_eq!(ctx.get_load_image_value(&addr(&code, 0x1000), 3).unwrap(), 0x030201);
+    for (offset, size) in [(0x1000, 4), (0x1002, 2), (0x2000, 1), (0x2000, 4), (0x3000, 1)] {
+        assert!(ctx.get_load_image_value(&addr(&code, offset), size).is_err(), "{offset:#x}+{size}");
+    }
+
+    ctx.loader = Some(Rc::new(std::cell::RefCell::new(Box::new(Uncharted))));
+    assert!(ctx.is_mapped_target(&addr(&code, 0xf)));
+    assert!(!ctx.is_mapped_target(&addr(&code, 0x10)));
 }
 
 #[test]

@@ -339,6 +339,9 @@ fn prove_linear(data: &Funcdata, in0: VarnodeId, in1: VarnodeId) -> Option<bool>
 fn constant_result(data: &Funcdata, op: OpId) -> Option<bool> {
     let o = data.obank().get(op)?;
     let (code, in0, in1) = (o.code(), o.get_in(0)?, o.get_in(1)?);
+    if matches!(code, OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL) {
+        return None;
+    }
     if matches!(code, OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL) {
         if let Some(equal) = prove_linear(data, in0, in1).or_else(|| prove_never_equal(data, in0, in1)) {
             return Some(equal == (code == OpCode::CPUI_INT_EQUAL));
@@ -533,6 +536,8 @@ impl Rule for RuleOpaquePredicate {
             OpCode::CPUI_INT_NOTEQUAL,
             OpCode::CPUI_INT_LESS,
             OpCode::CPUI_INT_LESSEQUAL,
+            OpCode::CPUI_INT_SLESS,
+            OpCode::CPUI_INT_SLESSEQUAL,
         ]
     }
 
@@ -544,7 +549,8 @@ impl Rule for RuleOpaquePredicate {
         if data.is_jumptable_recovery_on() || !data.get_arch().opaque_predicate.acts_in(data) {
             return 0;
         }
-        let Some(result) = constant_result(data, op) else { return 0 };
+        let proven = crate::kuna_rangepredicate::proven_result(data, op);
+        let Some(result) = proven.or_else(|| constant_result(data, op)) else { return 0 };
         if data.get_arch().deobfuscate_mba && narrows_an_ordering(data, op, result) {
             return 0;
         }

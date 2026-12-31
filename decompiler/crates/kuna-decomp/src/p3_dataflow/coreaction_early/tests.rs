@@ -278,6 +278,24 @@ fn late_donothing_redundancy_detection() {
     );
 }
 
+/// `if (c) r = p; else r = p;` once merging has emptied both arms: one arm goes and the other stays.
+#[test]
+fn late_donothing_keeps_one_of_two_empty_arms() {
+    let mut fd = build_fd();
+    let root = fd.bblocks_root_pub();
+    let [pred, one, two, out] = [(); 4].map(|()| fd.bblocks_mut().new_block_basic(root));
+    for arm in [one, two] {
+        fd.bblocks_mut().add_edge(pred, arm);
+        fd.bblocks_mut().add_edge(arm, out);
+        fd.bblocks_mut().block_mut(arm).set_delayed_donothing();
+    }
+    let mut act = ActionLateDoNothing::boxed("base");
+    act.apply(&mut fd, &mut ActionContext::new());
+    assert_eq!(act.base().count, 1);
+    let block = fd.bblocks_ref().block(pred);
+    assert_ne!(block.get_out(0), block.get_out(1));
+}
+
 #[test]
 fn late_donothing_apply_skips_non_delayed_blocks() {
     // No block carries the delayed-donothing flag => the apply walk does nothing.

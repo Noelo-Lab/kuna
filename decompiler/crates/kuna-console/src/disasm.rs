@@ -7,6 +7,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use std::rc::Rc;
+
+use kuna_base::address::Address;
 use kuna_sleigh::loadimage::section_flags;
 
 use crate::engine::{ConsoleProgram, FixedRefs};
@@ -713,6 +716,43 @@ fn fold_pool_words(
         folded += 1;
     }
     (out, folded)
+}
+
+/// The bytes the image holds at `at`, at most `len`, up to the first gap or
+/// the end of the space.
+pub fn read_mapped(prog: &ConsoleProgram, at: &Address, len: u64) -> Vec<u8> {
+    let Some(space) = at.get_space() else { return Vec::new() };
+    let Some(room) = space.get_highest().checked_sub(at.get_offset()) else { return Vec::new() };
+    let len = len.min(room.saturating_add(1));
+    if let Some(bytes) = prog.read_bytes_at(at, len as usize) {
+        return bytes;
+    }
+    // Whether the first n bytes are all mapped only turns false once.
+    let held = longest(len, |n| prog.read_bytes_at(at, n as usize).is_some());
+    prog.read_bytes_at(at, held as usize).unwrap_or_default()
+}
+
+/// How many bytes just below `at`, at most `len`, are mapped without a gap.
+pub fn mapped_before(prog: &ConsoleProgram, at: &Address, len: u64) -> u64 {
+    let Some(space) = at.get_space() else { return 0 };
+    longest(len.min(at.get_offset()), |n| {
+        prog.read_bytes_at(&Address::new(Rc::clone(space), at.get_offset() - n), n as usize).is_some()
+    })
+}
+
+/// The largest `n` up to `limit` that `holds`, which is true below some `n` and
+/// false above it; 0 is taken to hold.
+fn longest(limit: u64, holds: impl Fn(u64) -> bool) -> u64 {
+    let (mut lo, mut hi) = (0, limit);
+    while lo < hi {
+        let mid = hi - (hi - lo) / 2;
+        if holds(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 /// Read at most `want` bytes at `vma`, shortening at the first byte the image

@@ -2083,6 +2083,40 @@ fn raw_project_preserves_byte_addressed_data_coordinates() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// AVR code word 0x100 and data byte 0x100 are different storage. The image
+/// holds only the first, so neither label may take the other's name or bytes.
+#[test]
+fn raw_project_separates_code_and_data_at_one_coordinate() {
+    let path = common::scratch_file("raw-avr-coincident", "bin");
+    let mut image = vec![0u8; 0x202];
+    image[..6].copy_from_slice(&[0x80, 0x91, 0x00, 0x01, 0x08, 0x95]); // lds r24,0x100; ret
+    image[0x100] = 0xa5;
+    image[0x200..].copy_from_slice(&[0x34, 0x12]);
+    std::fs::write(&path, image).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = specs();
+    let out_dir = common::scratch_file("raw-avr-coincident-project", "dir");
+    let (stdout, stderr, ok) = run_kuna(&[
+        "decompile-project", &binary, "-o", out_dir.to_str().unwrap(), "--raw-image",
+        "--target", "avr8:LE:16:default", "--base", "0", "--entry", "0",
+        "--assert", "data 0x100 unsigned short foo", "--sleighpath", &sp,
+    ]);
+    assert!(ok, "coincident raw project failed: {stderr}\n{stdout}");
+    let asm_path = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "asm"))
+        .expect("project asm file");
+    let asm = std::fs::read_to_string(asm_path).unwrap();
+    let data_tail = asm.split("; --- data ---").nth(1).expect("project data tail");
+    assert!(data_tail.contains("\nfoo:  ; 0x100\n  00000100: 34 12 "), "{data_tail}");
+    assert!(data_tail.contains("\ndat_100:  ; 0x100\n  00000100: ??"), "{data_tail}");
+    // A named I/O register does not read the code at its number either.
+    assert!(data_tail.contains("\nPINF:  ; 0x20\n  00000020: ??"), "{data_tail}");
+    std::fs::remove_dir_all(out_dir).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn raw_address_directives_use_target_units() {
     let sp = specs();
@@ -3939,6 +3973,46 @@ fn a_pointer_handed_on_past_an_int_call_round_trips() {
     }
 }
 
+/// The caller reads AL. The callee fills BH but not BL, copies the register
+/// and takes AH. The global store also reads AL, so the caller decides whether
+/// this is a result. The undefined low byte must not veto the defined high one.
+#[test]
+fn a_high_byte_result_does_not_depend_on_the_low_byte() {
+    let path = common::scratch_file("return-high-byte", "bin");
+    #[rustfmt::skip]
+    let image: [u8; 29] = [
+        0xe8,7,0,0,0, 0x0f,0xb6,0xc0, 0x83,0xc0,3, 0xc3, // call; movzx eax,al; add eax,3; ret
+        0x53, 0xb7,7, 0x48,0x89,0xd8, 0x88,0xe0, 0x5b,   // push rbx; mov bh,7; mov rax,rbx; mov al,ah; pop rbx
+        0x88,4,0x25,4,0x40,0x40,0, 0xc3,                 // mov [0x404004],al; ret
+    ];
+    let decompile = |code: &[u8]| {
+        std::fs::write(&path, code).unwrap();
+        let (printed, err, ok) = run_kuna(&[
+            "decompile-all", path.to_str().unwrap(), "--sleighpath", &specs(), "--raw-image",
+            "--target", "x86:LE:64:default:gcc", "--base", "0x400000", "--addr", "0x400000",
+            "--addr", "0x40000c", "--option", "protoorder", "cycles",
+        ]);
+        assert!(ok, "{err}");
+        printed
+    };
+    for mov in [[0x48, 0x89, 0xd8], [0x90, 0x89, 0xd8], [0x48, 0x63, 0xc3]] {
+        // Full register copy, zero-extending mov eax,ebx, or movsxd rax,ebx.
+        let mut code = image;
+        code[15..18].copy_from_slice(&mov);
+        let printed = decompile(&code);
+        let src = format!("#include <stdio.h>\nchar dat_404004; char sub_40000c(void);\n{printed}\n\
+            int main(void) {{ int v = sub_400000(); printf(\"%d %d\", v, dat_404004); }}");
+        for (cc, got) in compile_and_run_each("return-high-byte", &src) {
+            assert_eq!(got, "10 7", "{cc}: {printed}");
+        }
+    }
+    let mut low = image;
+    low[19] = 0xc0; // mov al,al reads the untouched BL instead of BH
+    let printed = decompile(&low);
+    assert!(printed.contains("void sub_40000c(void)"), "{printed}");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// `floatret_twopath_gcc_O1`: `wrap` tests `pick`'s `int` and returns one of
 /// two `getname` calls' pointers, both paths ending at one `ret`, and `main`
 /// reads all of `rax`. Heritage refines the planted `rax` at the `eax` the body
@@ -5762,6 +5836,9 @@ fn a_zero_extended_narrow_load_round_trips_through_the_printed_c() {
     }
 }
 
+// The x86-64 cast fixtures use signed plain char. The host compiler may default to unsigned.
+const CAST_FIXTURE_CHAR_FLAG: &str = "-fsigned-char";
+
 /// (kuna `castimplied`) A cast C's own conversion already performs is left out,
 /// and a cast that changes the value stays.  The fixture widens values into libc
 /// arguments, into variables of the wider type, out through `return`, and under
@@ -5856,6 +5933,7 @@ int main(void) {
                 )
                 .unwrap();
                 let out = Command::new(cc)
+                    .arg(CAST_FIXTURE_CHAR_FLAG)
                     .args(["-std=gnu11", "-w", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                     .args(common::CC_GCC15_DEMOTE)
                     .capped_output()
@@ -6315,6 +6393,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(["-std=gnu11", level, "-w", "-Wno-error=int-conversion", "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
                         .args(common::CC_GCC15_DEMOTE)
                         .capped_output()
@@ -6562,6 +6641,7 @@ int main(void) {
                     )
                     .unwrap();
                     let out = Command::new(cc)
+                        .arg(CAST_FIXTURE_CHAR_FLAG)
                         .args(common::CC_GCC15_DEMOTE)
                         .args([
                             "-std=gnu11", level, "-w", "-fno-strict-aliasing", "-fwrapv", "-Wno-error=int-conversion", "-Werror=incompatible-pointer-types",
@@ -8422,6 +8502,8 @@ int main(void) {
                     "s = (a0) ? after_colon(a0) : fallback_name();",
                 ),
                 ("return (int)neg32(a0);", "return neg32(a0);"),
+                // The table is a record once `table_of` returns one, and `lookup` takes a `long *`.
+                ("    a1 = lookup(*a0,a1);", "    a1 = lookup((long *)*a0,a1);"),
             ],
             &[
                 "return (unsigned long)signed_delta(a0,a1) >> 0x3f;",
@@ -8429,7 +8511,6 @@ int main(void) {
                 "  mark(a0);\n",
                 "unsigned long cached(",
                 "        return 0xffffffffffffffff;",
-                "    a1 = lookup(*a0,a1);",
                 "unsigned short use_s16_as_u(",
                 "unsigned int use_neg_as_unsigned(",
                 "unsigned long keep_widened(",

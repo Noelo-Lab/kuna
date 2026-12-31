@@ -41,7 +41,7 @@
 <stringmatch name="the default switches on the shifted row number" min="1" max="1">^  switch\(\(v1 &gt;&gt; 6 \^ v1\) &gt;&gt; 3 &amp; 7\)</stringmatch>
 <stringmatch name="a row number rewritten after its labels keeps them" min="1" max="1">^  switch\(\(x &gt;&gt; 1 \^ x &gt;&gt; 0x1b\) &amp; 7 \^ 1\)</stringmatch>
 <stringmatch name="a range check folded after the labels keeps the switch" min="2" max="2">^  switch\(\(x &gt;&gt; 6 &amp; 0x780\) &gt;&gt; 7\)</stringmatch>
-<stringmatch name="a zero polynomial does not cost the table its bound" min="1" max="1">^  switch\(\(unsigned char\)\(\(\(unsigned char\)x &gt;&gt; 2\) \* '\\x81'\) &gt;&gt; 4 &amp; 3\)</stringmatch>
+<stringmatch name="a zero polynomial does not cost the table its bound" min="1" max="1">^  switch\(x &gt;&gt; 6 &amp; 3\)</stringmatch>
 <stringmatch name="every switch keeps its case bodies" min="7" max="7">^      return 0x2b;</stringmatch>
 <stringmatch name="no switch is printed as a call" min="0" max="0">jump-as-call</stringmatch>
 <stringmatch name="no case is labelled by address" min="0" max="0">does not reproduce the recovered table</stringmatch>

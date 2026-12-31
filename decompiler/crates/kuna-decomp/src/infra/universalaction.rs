@@ -392,6 +392,7 @@ pub fn universal_sched_with(
         rrow!("simdshufflelane", "analysis", crate::kuna_simdlane::RuleSimdShuffleLane::with_group("analysis")),
         rrow!("constspaceload", "analysis", crate::kuna_constspaceload::RuleConstSpaceLoad::with_group("analysis")),
         rrow!("x87truncate", "analysis", crate::kuna_x87truncate::RuleX87Truncate::new("analysis")),
+        rrow!("hexfloat", "analysis", crate::kuna_hexfloat::RuleHexFloat::new("analysis")),
         rrow!("gobool", "analysis", crate::kuna_gobool::RuleGoBoolReturn::with_group(false, "analysis")),
         rrow!("boolsignless", "analysis", crate::kuna_flagcompare::RuleBoolSignLess::with_group("analysis")),
         rrow!("sborrowge", "analysis", crate::kuna_flagcompare::RuleSborrowGe::with_group("analysis")),
@@ -746,6 +747,10 @@ pub fn universal_sched_with(
             // passes above: mainloop has settled the count and the searched byte
             // to constants, and the repeating fullloop folds what it leaves.
             act!(Box::new(crate::kuna_strlenscan::ActionStrlenScan::new(false, "returnsplit"))),
+            // (kuna) divsteps (option `divsteps`): a complete TriCore divide-step
+            // sequence, one loop per instruction, collapsed into the division by
+            // removing the loops' back edges.
+            act!(Box::new(crate::kuna_divsteps::ActionDivSteps::new("returnsplit"))),
             // (kuna) repstring (option `repstring`): the same loop shape for
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
@@ -910,7 +915,7 @@ pub fn universal_sched_with(
             act!(crate::p8_structure::kuna_headsink::ActionHeadSink::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
-            act!(ActionBlockStructure::boxed("blockrecovery")),
+            act!(ActionBlockStructure::boxed_printed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),
             act!(ActionStructureTransform::boxed("blockrecovery", false)),
             // (kuna, option `branchflip`, default-off) angr-SAILR-style negated-
