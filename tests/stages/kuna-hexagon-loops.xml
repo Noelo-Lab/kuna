@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- Both hardware loops end in one packet:
+         { loop1(1f,r1); r3 = #7 }
+     1:  { loop0(2f,r2) }
+     2:  { memb(r0++#1) = r3; nop }:endloop0:endloop1
+         { jumpr r31 }
+     The outer loop repeats once the inner count is used up. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+10402160 e3c00078 08c00260 0080007f 0080007f 08c300ab 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="fill"/>
+</binaryimage>
+<script>
+  <com>load function fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXLOOPS #1: the inner loop starts again with its own count" min="1" max="1">^    v2 = a2;$</stringmatch>
+<stringmatch name="HEXLOOPS #2: two nested loops, with no switch or jump between them" min="2" max="2">while\( true \) \{</stringmatch>
+<stringmatch name="HEXLOOPS #3: the outer count ends the function" min="1" max="1">^    if \(a1 &lt;= 1\) break;$</stringmatch>
+<stringmatch name="HEXLOOPS #4: neither loop start is a case label or a call" min="0" max="0">switch|0x100[8c]|goto</stringmatch>
+</decompilertest>

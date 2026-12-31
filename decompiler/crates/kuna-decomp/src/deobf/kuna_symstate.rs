@@ -4,17 +4,16 @@
 //! `(expression, byte index)` cells, so overlapping x86 sub-registers and
 //! mixed-width stack accesses compose and slice exactly.  Memory is split into
 //! regions by the symbolic base of the address (`None` for concrete
-//! addresses): an access at `base + offset` touches only its own region, which
-//! is the "pointers to distinct symbolic bases never alias" assumption the
-//! paper's stack handling relies on.  Unwritten concrete memory reads the
-//! program image where its bytes cannot have changed (not a writable data
-//! section); unwritten symbolic memory, writable data and registers read a
-//! stable symbolic variable, so the same location is the same symbol on every
-//! path.
+//! addresses): an access at `base + offset` touches only its own region.
+//! Unwritten concrete memory reads the program image where its bytes cannot
+//! have changed (not a writable data section); unwritten symbolic memory,
+//! writable data and registers read a stable symbolic variable, so the same
+//! location is the same symbol on every path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::kuna_devirtalias::RegionEpochs;
 use super::kuna_symexpr::{ExprArena, ExprId, VarId, VarKind, MAX_SIZE};
 
 /// Byte `idx` of value `expr`.
@@ -473,6 +472,7 @@ pub struct State {
     /// written ([`State::clobber_call`]): every region under a symbolic base
     /// other than the frame base, and the frame bytes in these ranges.
     pub call_frame: Option<(VarId, Vec<(i128, i128)>)>,
+    pub region_epochs: RegionEpochs,
 }
 
 /// Most granules [`State::stack_stores`] records between two calls.
@@ -492,6 +492,7 @@ impl State {
             global_epoch: None,
             copies: Vec::new(),
             call_frame: None,
+            region_epochs: RegionEpochs::default(),
         }
     }
 
@@ -563,21 +564,45 @@ impl State {
     ) -> ExprId {
         let be = self.big_endian;
         let epoch = self.global_epoch;
+        let overwritten = self.region_epochs.of(base);
         let State { mem, copies, call_frame, .. } = self;
         let copies: &[CopyRegion] = copies;
         let frame = call_frame.as_ref();
         let region = mem.entry(base).or_default();
-        region.read_with(arena, off, size, be, &mut |a, o, len| fill_mem(a, image, be, base, o, len, epoch, copies, frame))
+        region.read_with(arena, off, size, be, &mut |a, o, len| fill_mem(a, image, be, base, o, len, epoch, overwritten, copies, frame))
+    }
+
+    pub fn overwrite_all_but(&mut self, image: &dyn SymImage, unchanged: &BTreeSet<Option<VarId>>, survives: impl Fn(ExprId) -> bool) {
+        let copied = self.copies.iter().map(|c| c.base);
+        let overwritten: BTreeSet<Option<VarId>> = self.mem.keys().copied().chain(copied).filter(|base| !unchanged.contains(base)).collect();
+        for base in overwritten {
+            let stored = self.mem.get(&base).into_iter().flat_map(|region| region.iter());
+            let surviving: Vec<(i128, ByteVal)> = stored.filter(|(_, byte)| survives(byte.expr)).collect();
+            if base.is_none() {
+                self.forget_mutable(image);
+            } else {
+                self.forget_copies(base, i128::MIN, i128::MAX);
+                self.mem.remove(&base);
+            }
+            for (offset, byte) in surviving {
+                self.mem.entry(base).or_default().insert(offset, byte);
+            }
+        }
+    }
+
+    fn forget_mutable(&mut self, image: &dyn SymImage) {
+        if let Some(region) = self.mem.get_mut(&None) {
+            region.retain(|o| u64::try_from(o).is_ok_and(|a| !image.is_mutable(a)));
+        }
+        self.copies.retain(|c| c.base.is_some() || (0..c.len).step_by(0x1000).chain([c.len - 1]).all(|i| !image.is_mutable((c.off as u64).wrapping_add(i))));
     }
 
     /// An external call may have written any mutable memory: the stored
     /// bytes there are dropped and later reads see the output of the call
     /// numbered `epoch`.
     pub fn clobber_mutable(&mut self, image: &dyn SymImage, epoch: u64) {
-        if let Some(region) = self.mem.get_mut(&None) {
-            region.retain(|o| u64::try_from(o).is_ok_and(|a| !image.is_mutable(a)));
-        }
-        self.copies.retain(|c| c.base.is_some() || (0..c.len).step_by(0x1000).chain([c.len - 1]).all(|i| !image.is_mutable((c.off as u64).wrapping_add(i))));
+        self.forget_mutable(image);
+        self.region_epochs.release(None);
         self.global_epoch = Some(epoch);
     }
 
@@ -601,6 +626,7 @@ impl State {
                 region.remove_where(|o| o >= lo && o < hi);
             }
         }
+        self.region_epochs = RegionEpochs::default();
         self.call_frame = Some((frame, ranges));
     }
 
@@ -621,7 +647,7 @@ impl State {
         for (o, v) in written {
             region.insert(o, v);
         }
-        self.copies.push(CopyRegion { base, off, len, src, epoch: self.global_epoch });
+        self.copies.push(CopyRegion { base, off, len, src, epoch: self.region_epochs.of(None).or(self.global_epoch) });
         true
     }
 
@@ -869,15 +895,16 @@ fn fill_mem(
     o: i128,
     len: u8,
     epoch: Option<u64>,
+    overwritten: Option<u64>,
     copies: &[CopyRegion],
     frame: Option<&(VarId, Vec<(i128, i128)>)>,
 ) -> ExprId {
     if let Some(c) = copies.iter().rev().find(|c| c.base == base && c.off < o + len as i128 && o < c.end()) {
         if c.off <= o && o + len as i128 <= c.end() {
             let src = c.src as i128 + (o - c.off);
-            return fill_mem(a, image, be, None, src, len, c.epoch, &[], None);
+            return fill_mem(a, image, be, None, src, len, c.epoch, None, &[], None);
         }
-        let bytes: Vec<ExprId> = (0..len as i128).map(|i| fill_mem(a, image, be, base, o + i, 1, epoch, copies, frame)).collect();
+        let bytes: Vec<ExprId> = (0..len as i128).map(|i| fill_mem(a, image, be, base, o + i, 1, epoch, overwritten, copies, frame)).collect();
         let mut acc = bytes[0];
         for b in &bytes[1..] {
             acc = if be { a.mk_piece(acc, *b) } else { a.mk_piece(*b, acc) };
@@ -888,7 +915,7 @@ fn fill_mem(
         let addr = o as u64;
         let concrete = (o as u64 as i128) == o;
         if concrete && (image.is_mutable(addr) || image.is_mutable(addr.wrapping_add(len as u64 - 1))) {
-            if let Some(site) = epoch {
+            if let Some(site) = overwritten.or(epoch) {
                 return a.var_of(VarKind::CallOutputAt { epoch: site, base, offset: o }, len, false);
             }
             return a.var_of(VarKind::InitMem { base, offset: o }, len, false);
@@ -907,6 +934,8 @@ fn fill_mem(
             }
             return a.cst(len, v);
         }
+    } else if let Some(epoch) = overwritten {
+        return a.var_of(VarKind::CallOutputAt { epoch, base, offset: o }, len, false);
     }
     if let (Some(b), Some(site), Some((f, ranges))) = (base, epoch, frame) {
         let end = o + len as i128;
@@ -914,7 +943,7 @@ fn fill_mem(
             return a.var_of(VarKind::CallOutputAt { epoch: site, base, offset: o }, len, false);
         }
         if len > 1 && ranges.iter().any(|&(lo, hi)| lo < end && o < hi) {
-            let bytes: Vec<ExprId> = (0..len as i128).map(|i| fill_mem(a, image, be, base, o + i, 1, epoch, copies, frame)).collect();
+            let bytes: Vec<ExprId> = (0..len as i128).map(|i| fill_mem(a, image, be, base, o + i, 1, epoch, overwritten, copies, frame)).collect();
             let mut acc = bytes[0];
             for x in &bytes[1..] {
                 acc = if be { a.mk_piece(acc, *x) } else { a.mk_piece(*x, acc) };

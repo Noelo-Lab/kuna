@@ -7,6 +7,7 @@ let binary = null;
 let fileName = 'binary';
 let mode = 'auto';
 let language = 'auto';
+let processor = null;
 
 function requireKuna() {
   if (!kuna) throw new Error('worker is not initialized');
@@ -28,7 +29,7 @@ function directives(list) {
 }
 
 function session(params) {
-  return { mode, language, assertions: directives(params.assertions) };
+  return { mode, language, processor, assertions: directives(params.assertions) };
 }
 
 async function dispatch(method, params) {
@@ -44,12 +45,15 @@ async function dispatch(method, params) {
       fileName = params.fileName || 'binary';
       mode = params.mode || 'auto';
       language = params.language || 'auto';
+      processor = params.processor || null;
       return {
         result: {
           format: kuna.formatName(binary),
           size: binary.byteLength,
         },
       };
+    case 'targets':
+      return { result: await requireKuna().targets(params.bytes) };
     case 'list':
       return { result: await requireKuna().list(requireBinary(), session(params)) };
     case 'decompile':
@@ -84,6 +88,7 @@ async function dispatch(method, params) {
       const name = safeName(params.displayName || fileName);
       const project = await requireKuna().project(requireBinary(), name, {
         mode,
+        processor,
         assertions: directives(params.assertions),
       });
       const entries = Object.entries(project.files)

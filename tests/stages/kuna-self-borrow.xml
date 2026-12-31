@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- cmp edi,edi ; seto al ; movzx eax,al ; ret. The second comparison
+     reads esi instead: subtracting it from edi can overflow. -->
+<bytechunk space="ram" offset="0x1000">39ff 0f90c0 0fb6c0 c3</bytechunk>
+<bytechunk space="ram" offset="0x1010">39f7 0f90c0 0fb6c0 c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="same"/>
+<symbol space="ram" offset="0x1010" name="different"/>
+</binaryimage>
+<script>
+  <com>parse line extern int same(int x);</com>
+  <com>parse line extern int different(int x, int y);</com>
+  <com>load function same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function different</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Signed borrow: subtracting the same value" min="1" max="1">return 0;</stringmatch>
+<stringmatch name="Signed borrow: distinct operands" min="1" max="1">SBORROW4\(x, *y\)</stringmatch>
+</decompilertest>

@@ -18,6 +18,7 @@ pub mod kuna_body; // (kuna deobf) a recovered body's facts and analysis policy
 pub mod kuna_symexpr; // (kuna deobf) symbolic expression arena
 pub mod kuna_symstate; // (kuna deobf) byte-granular abstract registers and memory
 pub mod kuna_symemu; // (kuna deobf) symbolic p-code emulator
+pub mod kuna_devirtalias;
 pub mod kuna_devirtflow; // (kuna devirtualize) VPC-sensitive flat-CFG exploration
 pub mod kuna_devirtemit; // (kuna devirtualize) flat CFG -> synthetic p-code overlay
 pub mod kuna_devirtualize; // (kuna devirtualize) technique `devirtualize`: VM-protected functions (port of Pushan, NDSS 2027)

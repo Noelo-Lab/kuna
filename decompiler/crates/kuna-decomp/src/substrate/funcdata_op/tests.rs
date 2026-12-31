@@ -754,6 +754,23 @@ fn replace_lessequal_rewrites_x_le_c() {
 }
 
 #[test]
+fn replace_lessequal_keeps_a_pointer_constant() {
+    for meta in [type_metatype::TYPE_PTR, type_metatype::TYPE_UINT] {
+        let mut fd = build_fd();
+        let op = mk_op(&mut fd, 2, 0x100, OpCode::CPUI_INT_LESSEQUAL);
+        let x = mk_vn(&mut fd, 0x10);
+        let c = fd.new_constant(4, 5);
+        fd.vbank_mut().get_mut(c).unwrap().update_type(Rc::new(Datatype::new(4, meta)));
+        fd.op_set_input(op, c, 0).unwrap();
+        fd.op_set_input(op, x, 1).unwrap();
+        assert!(fd.replace_lessequal(op).unwrap());
+        let newc = fd.vbank().get(fd.obank().get(op).unwrap().get_in(0).unwrap()).unwrap();
+        assert_eq!(newc.get_offset(), 4);
+        assert_eq!(newc.get_type().get_metatype() == type_metatype::TYPE_PTR, meta == type_metatype::TYPE_PTR);
+    }
+}
+
+#[test]
 fn replace_lessequal_declines_non_constant() {
     // Neither operand constant => no replacement.
     let mut fd = build_fd();

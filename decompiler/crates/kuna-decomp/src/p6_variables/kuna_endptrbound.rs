@@ -64,6 +64,10 @@
 //!   changes the frame.
 //!
 //! The value compared is unchanged; only the base it is expressed on moves.
+//!
+//! Offsets, steps and spans are in bytes, as the frame counts them. Where an
+//! address names a wider unit, the constants in the code are scaled when they are
+//! read and written.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -171,8 +175,21 @@ fn strip(fd: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
     vn
 }
 
-/// `(base, delta)` when `op` computes `base + delta` for a constant `delta`.
+/// The bytes one step of a frame address moves by: the unit of the memory the
+/// stack is in, whatever the registers' or the code's is. Every offset, step and
+/// span here is a sum of multiples of it, so dividing one by it is exact.
+fn unit(fd: &Funcdata) -> i64 {
+    fd.get_arch().manage().get_stack_space().map_or(1, |stack| stack.get_word_size() as i64)
+}
+
+/// `(base, delta)` when `op` computes `base + delta` for a constant `delta`, in
+/// bytes.
 fn constant_step(fd: &Funcdata, op: OpId) -> Option<(VarnodeId, i64)> {
+    let (base, units) = constant_units(fd, op)?;
+    Some((base, units.checked_mul(unit(fd))?))
+}
+
+fn constant_units(fd: &Funcdata, op: OpId) -> Option<(VarnodeId, i64)> {
     let o = fd.obank().get(op)?;
     let (a, b) = (o.get_in(0)?, o.get_in(1)?);
     match o.code() {
@@ -704,14 +721,14 @@ pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerW
             fd.obank().get(def).map(|o| o.code()),
             Some(OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB)
         ) && input(fd, def, 0).map(|b| strip(fd, b)) == Some(sp)
-            && input(fd, def, 1).and_then(|c| constant(fd, c)) == Some(w.end);
+            && input(fd, def, 1).and_then(|c| constant(fd, c)).and_then(|c| c.checked_mul(unit(fd))) == Some(w.end);
         if !raw || !array_covers(fd, w) {
             continue;
         }
         let size = fd.vbank().get(sp).map(|v| v.get_size()).unwrap_or(0);
         let mask = calc_mask(size);
-        let start_c = fd.new_constant(size, (w.start as uintb) & mask);
-        let span_c = fd.new_constant(size, ((w.end - w.start) as uintb) & mask);
+        let start_c = fd.new_constant(size, ((w.start / unit(fd)) as uintb) & mask);
+        let span_c = fd.new_constant(size, (((w.end - w.start) / unit(fd)) as uintb) & mask);
         if feeds_only(fd, def, w.cmp) {
             let base = fd.new_op_before(def, OpCode::CPUI_PTRSUB, sp, start_c, None);
             let Some(base_out) = fd.obank().get(base).and_then(|o| o.get_out()) else { continue };

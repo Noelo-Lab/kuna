@@ -6,10 +6,12 @@
 // the gaps. Bytes a section's file data does not reach start as zeros.
 // DOM-free: every engine string reaches HTML through escapeHtml.
 import { escapeHtml } from '../assets/js/highlight-c.js';
-import { bare } from './addr.js';
+import { bare, BYTES } from './addr.js';
 import { normalizeType } from './ctype.js';
 
 const hx = (a) => '0x' + a.toString(16);
+/** The place of the byte at offset `a` of the window's memory. */
+const placeIn = (m, a) => (m.units || BYTES).format(m.space ?? null, a);
 const MAX_TEXT = 200;
 const SUMMARY_ITEMS = 8;
 export const MAX_CHILDREN = 256;
@@ -57,7 +59,7 @@ const textByte = (b) => printable(b) || b === 0x1b;
 export function cString(bytes, off, end = bytes.length, min = 1) {
   let k = off;
   while (k < end && k < bytes.length && textByte(bytes[k])) k++;
-  if (k >= end || k >= bytes.length || bytes[k] !== 0 || k - off < min) return null;
+  if (off < 0 || k >= end || k >= bytes.length || bytes[k] !== 0 || k - off < min) return null;
   return { text: String.fromCharCode(...bytes.subarray(off, k)), size: k - off + 1 };
 }
 
@@ -91,9 +93,9 @@ export function declType(declaration, name) {
  * type is not one of C's scalars, a pointer or an array of them. `known` maps
  * other type names to their sizes.
  */
-export function layoutOfDecl(declaration, name, { pointerSize = 8, longSize = 8, known = new Map() } = {}) {
+export function layoutOfDecl(declaration, name, { pointerSize = 8, longSize = 8, intSize = 4, known = new Map() } = {}) {
   const type = declType(declaration, name);
-  return layoutOfType(type, { pointerSize, longSize, known });
+  return layoutOfType(type, { pointerSize, longSize, intSize, known });
 }
 
 function layoutOfType(type, ctx) {
@@ -115,6 +117,7 @@ function layoutOfType(type, ctx) {
   const base = t.replace(/^signed$/, 'int').replace(/^signed (?!char)/, '').replace(/^unsigned$/, 'unsigned int')
     .replace(/\b(short|long) int$/, '$1').trim();
   if (/^(unsigned )?long$/.test(base)) return { kind: 'int', size: ctx.longSize, type: t, signed: !base.startsWith('unsigned') };
+  if (/^(unsigned )?int$/.test(base)) return { kind: 'int', size: ctx.intSize, type: t, signed: !base.startsWith('unsigned') };
   const s = SCALARS.get(base);
   if (s) return { kind: s[0], size: s[1], type: t, ...(s[2] === undefined ? {} : { signed: s[2] }) };
   const undef = /^undefined(\d*)$/.exec(base);
@@ -125,11 +128,21 @@ function layoutOfType(type, ctx) {
   return named ? { kind: 'unknown', size: named, type: t } : null;
 }
 
-/** A section's kind in words. */
-export function sectionWords(section) {
+/** `layout` at the `size` the engine gives: a word-addressed target's `char` can be a whole word. */
+function atSize(layout, size) {
+  if (!(size > 0) || layout.open || layout.size === size) return layout;
+  if (layout.kind !== 'array') return { ...layout, size };
+  return layout.count && size % layout.count === 0 ? { ...layout, size, elem: atSize(layout.elem, size / layout.count) } : layout;
+}
+
+/** What a memory other than the code's is, in words. */
+export const SPACE_WORDS = 'a memory of its own';
+
+/** A section's kind in words. A word-addressed program is a memory image, whose sections name no place in the file. */
+export function sectionWords(section, units = BYTES) {
   if (!section) return 'memory outside any section';
   if (section.executable) return 'code';
-  if (section.file_offset === null || section.file_offset === undefined) return 'data that starts as zeros';
+  if (!units.words && (section.file_offset === null || section.file_offset === undefined)) return 'data that starts as zeros';
   return section.writable ? 'data the program can change' : 'data that never changes';
 }
 
@@ -166,26 +179,29 @@ function hexBytes(bytes, off, n) {
 
 /**
  * The window as a model: `{start, end, little, pointerSize, section, items,
- * rows}`. `doc` is the engine's `data` document; `known` the page's own
- * `{name, address_hex, declaration, size}` globals; `fnAt(hex)` the page's
- * name for a function entry (or null).
+ * rows, units, space}`. `doc` is the engine's `data` document; `known` the
+ * page's own `{name, address_hex, declaration, size}` globals, by place;
+ * `fnAt(hex)` the page's name for a function entry (or null). Every `addr` is
+ * a byte offset in `space` (null: the code space) and every `hex` a place.
+ * Bytes the image does not hold are one row, split at each of `marks`.
  */
-export function dataModel(doc, { known = [], fnAt = () => null, longSize = 8, knownTypes = new Map() } = {}) {
-  const start = BigInt(doc.start_hex ?? doc.start);
+export function dataModel(doc, { known = [], fnAt = () => null, longSize = 8, intSize = 4, knownTypes = new Map(), units = BYTES, marks = [] } = {}) {
+  const at = (row, key = 'address') => units.parse(units.place(row, key, doc.space ?? null)).offset;
+  const { space, offset: start } = units.parse(units.place(doc, 'start'));
   const span = BigInt(doc.span ?? doc.size ?? 0);
   const end = start + span;
   const bytes = parseBytes(doc.bytes);
   const little = (doc.target?.endian || 'little') !== 'big';
   const pointerSize = doc.pointer_size || (doc.target?.bits ? doc.target.bits / 8 : 8);
   const section = doc.section || null;
-  const secStart = section ? BigInt(section.address_hex ?? section.address) : start;
-  const fileEnd = !section ? null
+  const secStart = section ? units.offset(section) : start;
+  const fileEnd = !section || units.words ? null
     : section.file_offset === null || section.file_offset === undefined ? secStart
       : secStart + BigInt(Math.min(section.file_size ?? section.size, section.size));
-  const ctx = { pointerSize, longSize, known: knownTypes };
+  const ctx = { pointerSize, longSize, intSize, known: knownTypes };
   const byAddr = new Map();
   for (const it of doc.items || []) {
-    const addr = BigInt(it.address_hex ?? it.address);
+    const addr = at(it);
     const prev = byAddr.get(addr);
     const item = { addr, name: it.name, size: Number(it.size) || 0, type: it.type, declaration: it.declaration, layout: it.layout, aliases: [], from: 'engine' };
     if (!prev) byAddr.set(addr, item);
@@ -193,10 +209,12 @@ export function dataModel(doc, { known = [], fnAt = () => null, longSize = 8, kn
     else prev.aliases.push(item.name);
   }
   for (const g of known) {
-    const addr = BigInt(g.address_hex ?? g.address);
-    if (addr < start || addr >= end) continue;
-    const layout = layoutOfDecl(g.declaration, g.name, ctx);
-    if (!layout) continue;
+    const place = units.parse(g.address_hex);
+    const addr = place?.offset;
+    if (!place || place.space !== space || addr < start || addr >= end) continue;
+    const declared = layoutOfDecl(g.declaration, g.name, ctx);
+    if (!declared) continue;
+    const layout = units.words ? atSize(declared, g.size) : declared;
     const prev = byAddr.get(addr);
     if (prev && (prev.name === g.name || prev.layout?.kind !== 'unknown')) {
       if (!prev.aliases.includes(g.name) && prev.name !== g.name) prev.aliases.push(g.name);
@@ -216,8 +234,8 @@ export function dataModel(doc, { known = [], fnAt = () => null, longSize = 8, kn
       it.size = it.layout.size;
     }
   });
-  const targets = new Map((doc.targets || []).map((t) => [BigInt(t.at_hex ?? t.at), t]));
-  const model = { start, end, bytes, little, pointerSize, section, fileEnd, items, targets, fnAt, rows: [] };
+  const targets = new Map((doc.targets || []).map((t) => [at(t, 'at'), t]));
+  const model = { start, end, bytes, little, pointerSize, section, fileEnd, items, targets, fnAt, units, space, marks, rows: [] };
   model.rows = topRows(model);
   return model;
 }
@@ -258,7 +276,7 @@ function topRows(m) {
 function itemRow(m, it, overlap = false) {
   const layout = it.layout || { kind: 'unknown', size: it.size, type: it.type };
   const row = {
-    kind: 'item', addr: it.addr, hex: hx(it.addr), size: it.size, name: it.name, aliases: it.aliases,
+    kind: 'item', addr: it.addr, hex: placeIn(m, it.addr), size: it.size, name: it.name, aliases: it.aliases,
     type: typeLabel(layout, it), layout, overlap, item: it,
   };
   Object.assign(row, valueOf(m, it.addr, layout, it.size));
@@ -305,6 +323,21 @@ export function valueOf(m, addr, layout, size = layout.size) {
   return unknownValue(m, addr, size);
 }
 
+/**
+ * Where the pointer value `v` at `addr` points, as `{space, offset}`, or null
+ * when nothing says which memory it is into: a program that keeps its data
+ * apart has it only from the pointer's type (a function's is code).
+ */
+function pointee(m, addr, v, layout) {
+  const units = m.units || BYTES;
+  let space = null;
+  if (units.dataSpace !== null && !m.targets.has(addr)) {
+    if (!layout.to) return null;
+    space = layout.to.kind === 'code' ? null : units.dataSpace;
+  }
+  return { space, offset: v * BigInt(units.bytesOf(space)) };
+}
+
 /** What a pointer word at `addr` points at: a function, an item (with its element or field), a string, NULL. */
 export function pointerValue(m, addr, layout = { size: m.pointerSize }) {
   const off = offOf(m, addr);
@@ -312,12 +345,15 @@ export function pointerValue(m, addr, layout = { size: m.pointerSize }) {
   if (v === null) return { value: '', count: 0 };
   if (v === 0n) return { value: 'NULL', cls: 'dv-num', count: 0 };
   const t = m.targets.get(addr);
-  const to = hx(v);
-  const fn = m.fnAt(to);
+  const at = pointee(m, addr, v, layout);
+  const to = at && (m.units || BYTES).format(at.space, at.offset);
+  const fn = at && at.space === null ? m.fnAt(to) : null;
   if (fn) return { value: `→ ${fn}`, cls: 'dv-ptr', link: { hex: to, kind: 'fn', label: fn }, count: 0 };
-  if (t) {
-    const label = t.text != null ? quote(t.text, 60) : targetLabel(m, v, t);
-    if (label) return { value: `→ ${label}`, cls: t.text != null ? 'dv-str' : 'dv-ptr', link: { hex: to, kind: 'data', label }, count: 0 };
+  if (t || (at && m.units?.dataSpace)) {
+    const here = at.space === (m.space ?? null);
+    const text = t?.text ?? (!t && here && layout.to?.kind === 'char' ? cString(m.bytes, offOf(m, at.offset))?.text : null);
+    const label = text != null ? quote(text, 60) : here ? targetLabel(m, at.offset, t) : null;
+    if (label) return { value: `→ ${label}`, cls: text != null ? 'dv-str' : 'dv-ptr', link: { hex: to, kind: 'data', label }, count: 0 };
     return { value: `→ ${bare(to)}`, cls: 'dv-ptr', link: { hex: to, kind: 'data', label: bare(to) }, count: 0 };
   }
   return { value: intText(v, layout.size || m.pointerSize), cls: 'dv-num', count: 0 };
@@ -327,8 +363,9 @@ export function pointerValue(m, addr, layout = { size: m.pointerSize }) {
 function pointsSomewhere(m, addr) {
   const t = m.targets.get(addr);
   if (!t) return false;
-  const to = BigInt(t.to_hex ?? t.to);
-  return !!(m.fnAt(hx(to)) || t.name || t.text != null || m.items.some((x) => x.addr === to));
+  const units = m.units || BYTES;
+  const to = units.offset(t, 'to');
+  return !!(m.fnAt(units.format(null, to)) || t.name || t.text != null || m.items.some((x) => x.addr === to));
 }
 
 /** `primes[3]`, `origin.label`, `name + 0xc` or `name` for an address inside a known item. */
@@ -420,12 +457,12 @@ export function childRows(m, row) {
     const shown = isUninit(m, addr) ? row.count - first : held;
     for (let i = first; i < first + Math.min(shown, MAX_CHILDREN); i++) {
       const a = addr + BigInt(i * layout.elem.size);
-      out.push({ kind: 'elem', addr: a, hex: hx(a), size: layout.elem.size, name: `[${i}]`, type: layout.elem.type, layout: layout.elem, ...valueOf(m, a, layout.elem) });
+      out.push({ kind: 'elem', addr: a, hex: placeIn(m, a), size: layout.elem.size, name: `[${i}]`, type: layout.elem.type, layout: layout.elem, ...valueOf(m, a, layout.elem) });
     }
   } else if (layout.kind === 'struct' || layout.kind === 'union') {
     for (const f of (layout.fields || []).slice(0, MAX_CHILDREN)) {
       const a = addr + BigInt(f.offset);
-      out.push({ kind: 'field', addr: a, hex: hx(a), size: f.type.size, name: f.name, type: f.type.type, layout: f.type, ...valueOf(m, a, f.type) });
+      out.push({ kind: 'field', addr: a, hex: placeIn(m, a), size: f.type.size, name: f.name, type: f.type.type, layout: f.type, ...valueOf(m, a, f.type) });
     }
   } else {
     const held = Number(m.start + BigInt(m.bytes.length) - addr);
@@ -434,7 +471,7 @@ export function childRows(m, row) {
     for (let i = from; i < Math.min(lines, from + MAX_CHILDREN); i++) {
       const a = addr + BigInt(i * LINE);
       const len = Math.min(LINE, row.size - i * LINE);
-      out.push({ kind: 'line', addr: a, hex: hx(a), size: len, name: '', type: '', layout: { kind: 'unknown', size: len }, value: isUninit(m, a) ? UNINIT : hexBytes(m.bytes, offOf(m, a), len), cls: isUninit(m, a) ? 'dv-uninit' : 'dv-bytes', count: 0 });
+      out.push({ kind: 'line', addr: a, hex: placeIn(m, a), size: len, name: '', type: '', layout: { kind: 'unknown', size: len }, value: isUninit(m, a) ? UNINIT : hexBytes(m.bytes, offOf(m, a), len), cls: isUninit(m, a) ? 'dv-uninit' : 'dv-bytes', count: 0 });
     }
   }
   return out;
@@ -449,7 +486,7 @@ export function gapRows(m, from, to) {
   const rows = [];
   let a = from;
   const limit = m.start + BigInt(m.bytes.length);
-  const push = (kind, at, size, extra) => rows.push({ kind, addr: at, hex: hx(at), size, name: '', count: 0, ...extra });
+  const push = (kind, at, size, extra) => rows.push({ kind, addr: at, hex: placeIn(m, at), size, name: '', count: 0, ...extra });
   let pending = null;
   const flush = () => {
     if (!pending) return;
@@ -464,7 +501,10 @@ export function gapRows(m, from, to) {
     }
     if (a >= limit) {
       flush();
-      push('missing', a, Number(to - a), { type: '', value: 'not in the file', cls: 'dv-muted' });
+      const cuts = [...new Set([a, ...(m.marks || []).filter((x) => x > a && x < to), to])].sort((x, y) => (x < y ? -1 : 1));
+      for (const [i, at] of cuts.slice(0, -1).entries()) {
+        push('missing', at, Number(cuts[i + 1] - at), { type: '', value: 'not in the file', cls: 'dv-muted' });
+      }
       break;
     }
     const off = offOf(m, a);
@@ -541,21 +581,22 @@ export function rowOf(model, key) {
 /**
  * The uses of an item (`[{to_hex, name, address_hex, at_hex, kind, via}]`
  * from the `uses` document) grouped by function in first-use order:
- * `[{fn, name, sites:[at_hex], kinds:Set, via}]`.
+ * `[{fn, name, sites:[at_hex], kinds:Set, via}]`. `space` is the memory the
+ * document's `to` addresses are in, and `addr` a byte offset there.
  */
-export function usesOf(uses, addr, size, nameOf = (hex, name) => name || hex) {
+export function usesOf(uses, addr, size, nameOf = (hex, name) => name || hex, { units = BYTES, space = null } = {}) {
   const lo = typeof addr === 'bigint' ? addr : BigInt(addr);
   const hi = lo + BigInt(Math.max(size, 1));
   const groups = new Map();
   for (const u of uses || []) {
-    const to = BigInt(u.to_hex ?? u.to);
+    const to = units.parse(units.place(u, 'to', space)).offset;
     if (to < lo || to >= hi) continue;
     const fn = (u.address_hex || '').toLowerCase();
     let g = groups.get(fn);
     if (!g) groups.set(fn, (g = { fn, name: nameOf(fn, u.name), sites: [], kinds: new Set(), via: null }));
     if (!g.sites.includes(u.at_hex)) g.sites.push(u.at_hex);
     g.kinds.add(u.kind);
-    if (u.via && !g.via) g.via = u.via.name || bare(u.via.address_hex);
+    if (u.via && !g.via) g.via = u.via.name || bare(units.place(u.via));
   }
   return [...groups.values()];
 }
@@ -594,10 +635,10 @@ export function rowHtml(row, { depth = 0, selected = false, open = false, key = 
  */
 export function renderData(model, { selected = null, open = new Set(), sections = [] } = {}) {
   const s = model.section;
-  const range = s ? ` · ${bare(s.address_hex)}–${bare(hx(BigInt(s.address_hex) + BigInt(s.size)))}` : '';
+  const range = s ? ` · ${bare(s.address_hex)}–${bare(model.units.format(null, model.units.offset(s) + BigInt(s.size)))}` : '';
   const listed = s && sections.length > 1 && sections.some((x) => secAddr(x) === secAddr(s));
-  const title = listed ? sectionPicker(sections, s) : `<b>${escapeHtml(s?.name || 'Memory')}</b>`;
-  let html = `<div class="dv-sec">${title} <span>${escapeHtml(sectionWords(s) + range)}</span></div>`;
+  const title = listed ? sectionPicker(sections, s) : `<b>${escapeHtml(s?.name || model.space || 'Memory')}</b>`;
+  let html = `<div class="dv-sec">${title} <span>${escapeHtml((model.space ? SPACE_WORDS : sectionWords(s, model.units)) + range)}</span></div>`;
   let nameCh = 6;
   let typeCh = 4;
   const measure = (rows, depth) => {
