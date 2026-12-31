@@ -1233,3 +1233,6 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "hexagon_packet_start.rs"]
+mod hexagon_packet_start;
+

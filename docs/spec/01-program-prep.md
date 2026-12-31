@@ -11191,6 +11191,15 @@ and its body is consumed, as for the undecoded exception filters and handlers be
 the blocks of an MSVC function. The block is real code all the same, so the resumed walk
 (above) reads it for the functions it calls and lists those (`CheckedAif::blocks`).
 
+**(kuna) A candidate inside a Hexagon packet starts where its packet does**
+(`decompiler/crates/kuna-analysis/src/analyzers/aif/kuna_packetstart.rs (start)`, always on
+with `aif`). The instructions of a packet run together, so none but the first can be an
+entry. The last instruction of each packet notes in `ReturnAddr` where the packet ends;
+an instruction in front of the candidate that does not is part of its packet. The entry
+goes to the first of them. If one is already part of another function, the candidate is
+refused. A packet has at most four instructions; a longer one is data, and the candidate
+stays.
+
 Compilers also keep data in `.text` in front of a function, and most of it decodes as
 code that runs into the function: switch tables, strings, the floating-point factors
 Delphi reads and COM's interface identifiers. The candidate is then a real entry, so it
