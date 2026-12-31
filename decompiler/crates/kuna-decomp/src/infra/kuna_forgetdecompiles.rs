@@ -110,8 +110,7 @@ impl Architecture {
         self.kuna_callee_write_cache.clear();
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
-        self.kuna_indirect_scan.clear();
-        self.kuna_indirect_program = None;
+        self.kuna_indirect_scan.1.clear();
         self.kuna_indirect_refs = None;
         self.kuna_callee_dead_cache.clear();
         self.kuna_carried_walks.clear();

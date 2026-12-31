@@ -12,11 +12,8 @@ use super::*;
 
 /// How far below an object a base address may lie from which code reaches it.
 const WINDOW: u64 = 4096;
-fn window() -> u64 {
-    std::env::var("KUNA_IND_WINDOW").ok().and_then(|w| w.parse().ok()).unwrap_or(WINDOW)
-}
 /// The most instructions decoded for one slot, past which its writers are not all known.
-const MAX_SLOT_INSNS: usize = 60_000;
+const MAX_SLOT_INSNS: usize = 20_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Isa {
@@ -30,8 +27,8 @@ pub(crate) struct Refs {
     code: Vec<(u64, Vec<u8>)>,
     /// `(address named, or the page of an adrp, place, whether it can be a base register's value)`.
     data: Vec<(u64, u64, bool)>,
-    entries: Vec<u64>,
-    generation: u64,
+    /// [`data_words`], read for the first slot that asks.
+    pub(super) words: std::cell::OnceCell<Option<Vec<u64>>>,
 }
 
 fn i32_at(b: &[u8], i: usize) -> i64 {
@@ -108,14 +105,22 @@ fn build(arch: &Architecture, space: &Rc<AddrSpace>) -> Option<Refs> {
     let isa = isa(arch)?;
     let loader = arch.translate().loader_rc();
     let segs = loader.try_borrow().ok()?.get_segments();
-    use kuna_sleigh::loadimage::section_flags::CODE;
-    let data: Vec<(u64, u64)> = segs.iter().filter(|s| s.2 & CODE == 0).map(|s| (s.0, s.0.saturating_add(s.1))).collect();
-    let (lo, hi) = (data.iter().map(|d| d.0).min()?.saturating_sub(4096), data.iter().map(|d| d.1).max()?);
+    use kuna_sleigh::loadimage::section_flags::{CODE, READONLY};
+    let mut ranges: Vec<(u64, u64)> = segs.iter().filter(|s| s.2 & CODE != 0).map(|s| (s.0, s.1)).collect();
+    // Only memory the program can write holds a slot that a store fills.
+    let written = segs.iter().filter(|s| s.2 & (CODE | READONLY) == 0).map(|s| (s.0, s.0.saturating_add(s.1)));
+    let (mut lo, hi) = written.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((u64::MAX, 0));
+    lo = lo.saturating_sub(WINDOW);
+    let mut hi = hi;
+    if segs.is_empty() {
+        // A test image states its code as its read-only bytes.
+        let mut fixed = kuna_base::address::RangeList::new();
+        loader.try_borrow().ok()?.get_readonly(&mut fixed);
+        ranges = fixed.iter().map(|r| (r.get_first(), r.get_last() - r.get_first() + 1)).collect();
+        (lo, hi) = (0, u64::MAX);
+    }
     let mut code = Vec::new();
-    for &(start, size, flags) in &segs {
-        if flags & CODE == 0 {
-            continue;
-        }
+    for (start, size) in ranges {
         let mut buf = vec![0u8; size as usize];
         loader.try_borrow_mut().ok()?.load_fill(&mut buf, &Address::new(Rc::clone(space), start)).ok()?;
         blank_headers(&mut buf);
@@ -126,7 +131,7 @@ fn build(arch: &Architecture, space: &Rc<AddrSpace>) -> Option<Refs> {
     }
     let exec: Vec<(u64, u64)> = code.iter().map(|(s, b)| (*s, *s + b.len() as u64)).collect();
     // An address inside code is asked for by `Refs::to_code` alone.
-    let keep = |v: u64| v >= lo && v < hi && !exec.iter().any(|&(a, b)| v >= a && v < b);
+    let keep = |v: u64| v >= lo && v < hi && !exec.iter().any(|&(a, b)| v >= a && v.saturating_add(MAX_STORE + 4) < b);
     // An image linked at zero has no absolute address in its code.
     let relative = segs.iter().any(|s| s.0 == 0);
     let mut out = Vec::new();
@@ -141,8 +146,9 @@ fn build(arch: &Architecture, space: &Rc<AddrSpace>) -> Option<Refs> {
                         let base = i >= 2 && buf[i - 2] == 0x8d && buf[i - 1] & 0xc7 == 5;
                         out.push((near, at, base));
                     }
-                    if !relative && keep(d as u64) {
-                        out.push((d as u64, at, true));
+                    if !relative {
+                        let wide = buf.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+                        out.extend([d as u64, d as u32 as u64, wide].into_iter().filter(|&v| keep(v)).map(|v| (v, at, true)));
                     }
                 }
             }
@@ -157,11 +163,7 @@ fn build(arch: &Architecture, space: &Rc<AddrSpace>) -> Option<Refs> {
         }
     }
     out.sort_unstable();
-    let mut entries: Vec<u64> = arch.symboltab.function_entries().iter().map(|a| a.get_offset()).collect();
-    entries.sort_unstable();
-    entries.dedup();
-    entries.retain(|e| exec.iter().any(|&(a, b)| *e >= a && *e < b));
-    Some(Refs { isa, code, data: out, entries, generation: map_generation(arch) })
+    Some(Refs { isa, code, data: out, words: std::cell::OnceCell::new() })
 }
 
 impl Refs {
@@ -169,8 +171,8 @@ impl Refs {
     fn to_data(&self, lo: u64, hi: u64) -> Vec<u64> {
         // An immediate after the displacement moves the next instruction by up to 4 bytes.
         let from = match self.isa {
-            Isa::X64 => lo.saturating_sub(window() + 4),
-            Isa::A64 => lo.saturating_sub(window()) & !0xfff,
+            Isa::X64 => lo.saturating_sub(WINDOW + 4),
+            Isa::A64 => lo.saturating_sub(WINDOW) & !0xfff,
         };
         let at = self.data.partition_point(|r| r.0 < from);
         let near = lo.saturating_sub(MAX_STORE + 4);
@@ -218,10 +220,6 @@ impl Refs {
         }
         out
     }
-
-    fn owner(&self, at: u64) -> Option<u64> {
-        self.entries.partition_point(|&e| e <= at).checked_sub(1).map(|i| self.entries[i])
-    }
 }
 
 /// Is `at` inside an instruction of `lens`?
@@ -229,36 +227,47 @@ fn decoded(lens: &[(u64, u32)], at: u64) -> bool {
     lens.partition_point(|l| l.0 <= at).checked_sub(1).is_some_and(|i| at - lens[i].0 < lens[i].1 as u64)
 }
 
-fn refs(arch: &mut Architecture, space: &Rc<AddrSpace>) -> Option<Rc<Refs>> {
-    let generation = map_generation(arch);
-    if let Some(r) = arch.kuna_indirect_refs.as_ref().filter(|r| r.as_ref().is_none_or(|r| r.generation == generation)) {
-        return r.clone();
-    }
-    let built = build(arch, space).map(Rc::new);
-    arch.kuna_indirect_refs = Some(built.clone());
-    built
+/// The addresses of the functions the symbols name, sorted.
+fn entries(arch: &Architecture) -> Vec<u64> {
+    let mut out: Vec<u64> = arch.symboltab.function_entries().iter().map(|a| a.get_offset()).collect();
+    out.sort_unstable();
+    out
 }
 
-/// [`ProgramFacts`] as far as they concern `slot`: what the functions that can name its object
-/// store, and what the callers of a function that stores its own parameter pass.
-pub(super) fn slot_facts(arch: &mut Architecture, slot: &Slot, words: u64, space: &Rc<AddrSpace>, open: bool) -> Rc<ProgramFacts> {
-    let mut prog = ProgramFacts { blind: true, ..Default::default() };
-    let t0 = std::time::Instant::now();
-    let Some(refs) = refs(arch, space) else { return Rc::new(prog) };
-    let stride = slot.size as u64;
-    let (lo, hi) = (slot.base, slot.base.saturating_add(words * stride));
-    let (olo, ohi) = object_extent(arch, space, lo, hi, stride);
-    // Where another module can write the object, only what is stored in the slot itself is asked.
-    let mut places = if open { refs.to_slot(lo, hi) } else { refs.to_data(olo, ohi) };
-    let t1 = t0.elapsed().as_secs_f64();
-    let n0 = places.len();
+fn refs(arch: &mut Architecture, space: &Rc<AddrSpace>) -> Option<Rc<Refs>> {
+    if arch.kuna_indirect_refs.is_none() {
+        arch.kuna_indirect_refs = Some(build(arch, space).map(Rc::new));
+    }
+    arch.kuna_indirect_refs.clone().flatten()
+}
+
+/// What the functions that can name the words `lo..hi` store there, and what the callers of a
+/// function that stores its own parameter pass it; with `object`, what those that can name the
+/// object around the words do with its address too.
+pub(super) fn slot_facts(
+    arch: &mut Architecture,
+    (lo, hi): (u64, u64),
+    object: Option<(u64, u64)>,
+    space: &Rc<AddrSpace>,
+) -> SlotFacts {
+    let mut prog = SlotFacts { blind: true, ..Default::default() };
+    let Some(refs) = refs(arch, space) else { return prog };
+    // The index holds no address inside code.
+    if refs.code.iter().any(|(start, b)| lo < start + b.len() as u64 && *start < hi) {
+        return prog;
+    }
     prog.blind = false;
+    let mut places = refs.to_slot(lo, hi);
+    if let Some((olo, ohi)) = object {
+        places.extend(refs.to_data(olo, ohi));
+    }
+    let entries = if places.is_empty() { Vec::new() } else { entries(arch) };
     let mut walked: BTreeMap<u64, Option<Rc<FnFacts>>> = BTreeMap::new();
     let mut asked: BTreeSet<u64> = BTreeSet::new();
     while !places.is_empty() {
         let mut found: BTreeSet<u64> = BTreeSet::new();
         for at in std::mem::take(&mut places) {
-            let Some(owner) = refs.owner(at) else {
+            let Some(owner) = entries.partition_point(|&e| e <= at).checked_sub(1).map(|i| entries[i]) else {
                 prog.blind = true;
                 continue;
             };
@@ -281,7 +290,6 @@ pub(super) fn slot_facts(arch: &mut Architecture, slot: &Slot, words: u64, space
                 }
             };
             if !facts.is_some_and(|f| decoded(&f.lens, at)) {
-                if trace() && !prog.blind { tell!("IND undecoded place {at:#x} owner {owner:#x}"); }
                 prog.blind = true;
             }
         }
@@ -307,8 +315,6 @@ pub(super) fn slot_facts(arch: &mut Architecture, slot: &Slot, words: u64, space
             }
         }
     }
-    if trace() {
-        tell!("IND near slot={lo:#x} index={t1:.4}s refs={} places={n0} open={open} walked={} insns={} setters={}", refs.data.len(), walked.len(), prog.insns, asked.len());
-    }
-    Rc::new(prog)
+    prog.refs = Some(refs);
+    prog
 }

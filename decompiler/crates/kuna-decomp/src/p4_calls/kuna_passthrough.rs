@@ -223,7 +223,7 @@ use crate::varnode::Varnode;
 mod import_result;
 mod indirect;
 pub use indirect::{seed as seed_indirect, IndirectCall};
-pub(crate) use indirect::{FnFacts as IndirectFacts, ProgramFacts as IndirectProgram, Refs as IndirectRefs};
+pub(crate) use indirect::{FnFacts as IndirectFacts, Refs as IndirectRefs};
 pub(super) use import_result::recover_declared_result;
 
 /// Marshaling element `<passthrough>` (kuna 4000+ range).

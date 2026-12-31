@@ -1710,11 +1710,10 @@ pub struct Architecture {
     pub kuna_wide: crate::kuna_bejoin::WideCache,
     /// Immutable whole-image caller proof, published before any function renders.
     pub kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot,
-    /// (kuna `passthrough`) Per-image cache of each function's walk for indirect-call slots, keyed by `(space index, entry offset)`.
-    pub(crate) kuna_indirect_scan: std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectFacts>>,
-    /// (kuna `passthrough`) The whole image's constant stores, with the function-map generation they were taken over.
+    /// (kuna `passthrough`) Each function's walk for indirect-call slots, keyed by `(space index, entry offset)`, with the function-map generation they were taken over.
+    pub(crate) kuna_indirect_scan: (u64, std::collections::HashMap<(int4, uintb), std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectFacts>>),
+    /// (kuna `passthrough`) The places in the image's code that can name an address of its data; `Some(None)` where they cannot be listed.
     pub(crate) kuna_indirect_refs: Option<Option<std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectRefs>>>,
-    pub(crate) kuna_indirect_program: Option<(u64, std::rc::Rc<crate::p4_calls::kuna_passthrough::IndirectProgram>)>,
     /// (kuna `outline report`) The image's twin index, built on first use and
     /// rebuilt when the function entries or the thresholds change.
     pub kuna_outline_twins: Option<Rc<crate::p8_structure::kuna_outlinetwin::TwinIndex>>,
@@ -3229,9 +3228,8 @@ impl Architecture {
             kuna_callkeep: Default::default(),
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
-            kuna_indirect_scan: std::collections::HashMap::new(),
+            kuna_indirect_scan: (0, std::collections::HashMap::new()),
             kuna_indirect_refs: None,
-            kuna_indirect_program: None,
             kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_carried_walks: std::collections::HashMap::new(),

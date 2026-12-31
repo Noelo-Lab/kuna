@@ -16,11 +16,10 @@
 //! walks the function's own instructions once ([`scan`]) tracking the registers
 //! that hold a constant, a masked index, or a value loaded from such a slot. A
 //! `CALLIND` whose target is a load from `base`, or from `base + index * scale`
-//! with an index the code masks (`which & 1`), names its slot. The same walk,
-//! taken over every function symbol the image has once per run, and over every
-//! address a walked call targets ([`program_facts`]), lists the constant stores
-//! into memory, the constants a call is handed in an argument register, and the
-//! functions whose address the code takes.
+//! with an index the code masks (`which & 1`), names its slot. The same walk, taken over the
+//! functions whose bytes can name the slot (`near.rs`), lists the constant stores into it, the
+//! constants the callers of a setter hand it, and whether an address of the slot's object or
+//! of a setter escapes. The program is not walked.
 //!
 //! # What is refused
 //!
@@ -46,7 +45,7 @@
 //! * a walk sees a store of a value it cannot name, or of the storing function's own
 //!   parameter (a setter) while a caller is not seen: one passes a non-constant, there is
 //!   none, another module can call the setter, or its address is taken, sits in a data word
-//!   or is named by a cut function's bytes;
+//!   or can be named by a place no walk decoded;
 //! * the data symbol that holds the slot (the slot itself, without one) has an address the
 //!   program hands to a call or tail jump, stores as a value or returns, adds an unbounded
 //!   term to, or loses at a join of two paths, in a select or in an operation the walk does
@@ -58,8 +57,10 @@
 //!   its symbol tables, and either no `PT_INTERP` and no `PT_DYNAMIC` or every `DT_NEEDED`
 //!   entry exactly a known system soname; `LD_PRELOAD`-style interposition is outside the
 //!   analysis). A loader that reports nothing is [`ClosedWorld::Open`];
-//! * a cut function's bytes name the object, a cut function's extent is unknown or above
-//!   [`MAX_CUT_BYTES`], or the walks decode more than [`MAX_PROGRAM_INSNS`].
+//! * a place in the code that can name the slot, or be the base its object is reached from,
+//!   lies outside the instructions the walks decoded, or the walks of one slot decode more
+//!   than `MAX_SLOT_INSNS`;
+//! * the processor is not one whose code is searched for addresses (x86-64, AArch64).
 //!
 //! Then only the functions with a declared prototype count (a library's, debug information's
 //! or the user's), not one a decompile parked (`protoorder lock`, `callbacktype`), so that
@@ -74,18 +75,12 @@
 //! [`Architecture::unplaced_prototypes`] when only data names the import.
 //!
 //! A jump through one fixed word (`jmp *hook(%rip)`) is a tail call where flow makes it
-//! one, and names its slot like a call. The function still counts as cut, as the jump
-//! may also go to a label of its own.
+//! one, and names its slot like a call.
 //!
-//! A function whose walk is cut (an undecodable instruction, an indirect jump,
-//! the instruction budget) may store into any slot and call any function from the
-//! part no walk decoded. The walk itself keeps every register that holds a slot's
-//! address where it is cut as an escape. [`sweep`] reads the constants of an
-//! instruction starting at every byte of the extent (up to the next function the walks
-//! know) that lies outside the instructions the walk decoded, whose constants the walk
-//! recorded. It runs only for a slot with no other unknown writer, over at most
-//! [`MAX_SWEEP_BYTES`] of extents; past that no slot's writers are all known. The image's
-//! data words are read once for the pointers into a slot's object or to a setter.
+//! A walk that is cut (an undecodable instruction, an indirect jump, the instruction budget)
+//! keeps every register that holds a slot's address there as an escape, and what it did not
+//! decode counts only where its bytes can name the slot. The image's data words are read once
+//! for the pointers into a slot's object or to a setter.
 //!
 //! Enabling `lazyfuncs` disables this recovery: its function symbols depend on the
 //! decompiles before. An address assembled from two constants, a function with no
@@ -106,45 +101,14 @@ use crate::architecture::Architecture;
 use crate::fspec::PrototypePieces;
 use crate::funcdata::Funcdata;
 
-macro_rules! tell {
-    ($($a:tt)*) => {{
-        use std::io::Write;
-        let line = format!("{}\n", format_args!($($a)*));
-        let _ = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var("KUNA_IND_TRACE").unwrap()).and_then(|mut f| f.write_all(line.as_bytes()));
-    }};
-}
-
 #[path = "near.rs"]
 mod near;
 pub(crate) use near::Refs;
-
-thread_local!(static LIFT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
-
-fn mode() -> &'static str {
-    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::env::var("KUNA_IND").unwrap_or_else(|_| "full".into()))
-}
-fn trace() -> bool {
-    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var_os("KUNA_IND_TRACE").is_some())
-}
-fn pre() -> bool {
-    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var_os("KUNA_IND_PRE").is_some())
-}
 
 /// The most entries of an indexed slot taken as its extent.
 const MAX_ENTRIES: u64 = 64;
 /// Instructions one function's walk decodes.
 const MAX_INSNS: usize = 8000;
-/// The most bytes of a cut function whose bytes are swept for what they name.
-const MAX_CUT_BYTES: u64 = 1 << 20;
-/// The most instructions the walks of one run decode in all, past which the image's
-/// facts are incomplete and any slot may have another writer.
-const MAX_PROGRAM_INSNS: usize = 4_000_000;
-/// The most bytes of cut functions' extents swept in one run, past which every
-/// slot may have another writer.
-const MAX_SWEEP_BYTES: u64 = 1 << 21;
 /// The most bytes of data segments read for the pointers they hold: a segment's
 /// size is the image's to choose, so past it any slot may be pointed to.
 const MAX_DATA_BYTES: u64 = 1 << 28;
@@ -265,15 +229,10 @@ pub(crate) struct FnFacts {
     /// The code addresses the code takes, so that a call the walk does not see may go there.
     taken: BTreeSet<u64>,
     sites: Vec<(u64, Vec<(u64, u32, u64)>)>,
-    /// The walk was cut (an undecodable instruction, an indirect jump, the
-    /// budget): the `(offset, length)` of each instruction it did decode.
-    cut: Option<Vec<(u64, u32)>>,
     /// The instructions the walk decoded.
     insns: usize,
     /// Every instruction the walk decoded, `(offset, length)`, sorted.
     lens: Vec<(u64, u32)>,
-    /// The calls some argument register still holds its own incoming value at.
-    forwards: BTreeMap<u64, bool>,
 }
 
 /// What the calls of one function pass it.
@@ -285,28 +244,20 @@ struct Passed {
     constants: BTreeMap<(u64, u32), (usize, BTreeSet<u64>)>,
 }
 
-/// What the whole image's walks found.
+/// What the walks found of the functions that can name one slot.
 #[derive(Default)]
-pub(crate) struct ProgramFacts {
+pub(crate) struct SlotFacts {
     stores: BTreeMap<u64, BTreeSet<(u32, Stored, u64)>>,
     escaped: BTreeSet<u64>,
     taken: BTreeSet<u64>,
     sites: BTreeMap<u64, Passed>,
-    /// The cut functions whose bytes [`cut_refs`] sweeps: `(space, entry, end, facts)`.
-    cuts: Vec<(Rc<AddrSpace>, u64, u64, Rc<FnFacts>)>,
-    /// The bytes of those extents.
-    cut_bytes: u64,
-    /// Every constant a cut function's bytes name, decoded or not, read when a
-    /// slot is first a candidate; `None` past [`MAX_SWEEP_BYTES`].
-    swept: std::cell::OnceCell<Option<BTreeSet<u64>>>,
-    /// The facts are incomplete: a cut function's extent is unknown or above
-    /// [`MAX_CUT_BYTES`], or the walks decoded more than [`MAX_PROGRAM_INSNS`]. Any slot
-    /// may be written.
+    /// Another function may be in the slot, whatever the walks saw: the processor's code is not
+    /// searched for addresses, a place that may name the slot is one no walk decoded, or
+    /// the walks decoded too much.
     blind: bool,
     /// The instructions the walks decoded.
     insns: usize,
-    /// The sorted words of the image's data segments that lie inside the image.
-    data: std::cell::OnceCell<Option<Vec<u64>>>,
+    refs: Option<Rc<Refs>>,
 }
 
 fn mask(size: u32) -> u64 {
@@ -521,7 +472,6 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
     let mut facts = FnFacts::default();
     let mut cands: BTreeSet<u64> = BTreeSet::new();
     let mut complete = true;
-    let mut tail_jump = false;
     let mut taken: BTreeSet<u64> = BTreeSet::new();
     let mut visited: HashMap<u64, State> = HashMap::new();
     let entry_state: State = cx
@@ -563,10 +513,7 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
         facts.insns += 1;
         st.retain(|k, _| k.0 == cx.reg_idx);
         let mut emit = Emit::default();
-        let t0 = std::time::Instant::now();
-        let lifted = tr.one_instruction(&mut emit, &at);
-        LIFT.with(|l| l.set(l.get() + t0.elapsed().as_secs_f64()));
-        let len = match lifted {
+        let len = match tr.one_instruction(&mut emit, &at) {
             Ok(n) if n > 0 => n,
             _ => {
                 complete = false;
@@ -623,8 +570,6 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                         own_slot = slot.map(|s| (s.base, s.base.saturating_add(s.extent())));
                         taken.extend(functions_named(cx, entry, next, slot.map(Val::Loaded)));
                         note_call(&mut facts.calls, off, slot);
-                        let fwd = st.iter().any(|(k, v)| matches!(v, Val::Param(o, s) if k.0 == cx.reg_idx && k.1 == *o && k.2 == *s));
-                        facts.forwards.entry(off).and_modify(|f| *f &= fwd).or_insert(fwd);
                     }
                     for (k, v) in st.iter() {
                         if let Some(c) = addr_of(v) {
@@ -656,9 +601,6 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
                     if let Some(s) = slot {
                         taken.extend(functions_named(cx, entry, next, Some(Val::Loaded(s))));
                         note_call(&mut facts.calls, off, slot);
-                        let fwd = st.iter().any(|(k, v)| matches!(v, Val::Param(o, s) if k.0 == cx.reg_idx && k.1 == *o && k.2 == *s));
-                        facts.forwards.entry(off).and_modify(|f| *f &= fwd).or_insert(fwd);
-                        tail_jump = true;
                     } else {
                         complete = false;
                     }
@@ -734,9 +676,6 @@ fn scan<T: kuna_sleigh::translate::Translate + ?Sized>(tr: &T, entry: &Address, 
     if !complete {
         facts.calls.clear();
     }
-    if !complete || tail_jump {
-        facts.cut = Some(lens.clone());
-    }
     lens.sort_unstable();
     lens.dedup();
     facts.lens = lens;
@@ -778,88 +717,6 @@ fn code_segments(arch: &Architecture) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Every constant and code address one decoded instruction names.
-fn note_refs(ops: &[Raw], cx: &Cx, out: &mut BTreeSet<u64>) {
-    let mut st = State::new();
-    for op in ops {
-        for (j, v) in op.ins.iter().enumerate() {
-            let Some(sp) = v.space.as_ref() else { continue };
-            if sp.get_type() == spacetype::IPTR_CONSTANT {
-                if j > 0 || !matches!(op.opc, OpCode::CPUI_LOAD | OpCode::CPUI_STORE) {
-                    out.insert(v.offset & mask(v.size));
-                }
-            } else if sp.get_index() == cx.code_idx {
-                out.insert(v.offset);
-            }
-        }
-        if let Some(o) = op.out.as_ref().filter(|o| o.space.as_ref().is_some_and(|s| s.get_index() == cx.code_idx)) {
-            out.insert(o.offset);
-        }
-        let computed = compute(op, &st, cx.code_idx);
-        match &computed {
-            Some(Val::Loaded(s)) => {
-                out.insert(s.base);
-            }
-            Some(v) => out.extend(addr_of(v)),
-            None => {}
-        }
-        if let Some(k) = op.out.as_ref().and_then(key) {
-            st.retain(|o, _| !overlaps(o, &k));
-            if let Some(v) = computed {
-                st.insert(k, v);
-            }
-        }
-    }
-}
-
-/// What a cut function's remainder can name: the constants of an instruction
-/// starting at every byte of `entry..end` outside the instructions the walk decoded
-/// (it recorded their constants itself), since the walk does not know where its
-/// remainder starts. A byte inside a decoded instruction is not a start.
-fn sweep<T: kuna_sleigh::translate::Translate + ?Sized>(
-    tr: &T,
-    space: &Rc<AddrSpace>,
-    entry: u64,
-    end: u64,
-    decoded: &[(u64, u32)],
-    cx: &Cx,
-    out: &mut BTreeSet<u64>,
-) {
-    let lens: HashMap<u64, u32> = decoded.iter().copied().collect();
-    let mut at = entry;
-    while at < end {
-        if let Some(&l) = lens.get(&at) {
-            at += l.max(1) as u64;
-            continue;
-        }
-        let mut emit = Emit::default();
-        let _ = tr.one_instruction(&mut emit, &Address::new(Rc::clone(space), at));
-        note_refs(&emit.ops, cx, out);
-        at += 1;
-    }
-}
-
-/// The constants swept from the cut functions' remainders ([`sweep`]), on first use;
-/// `None` when their extents total more than [`MAX_SWEEP_BYTES`] or no register
-/// context is known.
-fn cut_refs<'a>(prog: &'a ProgramFacts, arch: &Architecture) -> Option<&'a BTreeSet<u64>> {
-    prog.swept
-        .get_or_init(|| {
-            if prog.cut_bytes > MAX_SWEEP_BYTES {
-                return None;
-            }
-            let mut out = BTreeSet::new();
-            if !prog.cuts.is_empty() {
-                let cx = reg_context(arch)?;
-                for (space, from, end, f) in &prog.cuts {
-                    sweep(arch.translate(), space, *from, *end, f.cut.as_deref().unwrap_or(&[]), &cx, &mut out);
-                }
-            }
-            Some(out)
-        })
-        .as_ref()
-}
-
 /// The generation of the function mappings the walks classify branches with.
 fn map_generation(arch: &Architecture) -> u64 {
     arch.symboltab.function_map_generation()
@@ -868,103 +725,19 @@ fn map_generation(arch: &Architecture) -> u64 {
 fn facts_of(arch: &mut Architecture, entry: &Address) -> Option<Rc<FnFacts>> {
     // A walk classifies a branch with the function mappings; a new function or alias
     // makes the walks and what was taken over them stale.
-    if arch.kuna_indirect_program.as_ref().is_some_and(|(g, _)| *g != map_generation(arch)) {
-        arch.kuna_indirect_scan.clear();
-        arch.kuna_indirect_program = None;
+    let generation = map_generation(arch);
+    if arch.kuna_indirect_scan.0 != generation {
+        arch.kuna_indirect_scan = (generation, HashMap::new());
     }
     let k = crate::kuna_protoorder::stated_key(entry)?;
-    if !arch.kuna_indirect_scan.contains_key(&k) {
+    if !arch.kuna_indirect_scan.1.contains_key(&k) {
         let facts = {
             let cx = reg_context(arch)?;
             scan(arch.translate(), entry, &cx)
         };
-        arch.kuna_indirect_scan.insert(k, Rc::new(facts));
+        arch.kuna_indirect_scan.1.insert(k, Rc::new(facts));
     }
-    arch.kuna_indirect_scan.get(&k).cloned()
-}
-
-fn program_facts(arch: &mut Architecture) -> Rc<ProgramFacts> {
-    let count = map_generation(arch);
-    if let Some((n, p)) = &arch.kuna_indirect_program {
-        if *n == count {
-            return Rc::clone(p);
-        }
-    }
-    arch.kuna_indirect_scan.clear();
-    let entries = arch.symboltab.function_entries();
-    // An import slot (a GOT or IAT word) carries a FunctionSymbol but holds a
-    // pointer, not a body: walk only entries in an executable segment.
-    let code = code_segments(arch);
-    let in_code = |o: u64| code.is_empty() || code.iter().any(|&(start, size)| o.wrapping_sub(start) < size);
-    let mut prog = ProgramFacts::default();
-    let mut seen: BTreeSet<u64> = BTreeSet::new();
-    let mut work: Vec<Address> = Vec::new();
-    for e in &entries {
-        if in_code(e.get_offset()) && seen.insert(e.get_offset()) {
-            work.push(e.clone());
-        }
-    }
-    let mut cut: Vec<(Address, Rc<FnFacts>)> = Vec::new();
-    // Every function the symbols name, and every address a walked call targets,
-    // so a function with no symbol is walked too.
-    while let Some(e) = work.pop() {
-        let Some(f) = facts_of(arch, &e) else { continue };
-        prog.insns += f.insns;
-        if prog.insns > MAX_PROGRAM_INSNS {
-            prog.blind = true;
-            break;
-        }
-        for (a, s, v) in &f.stores {
-            prog.stores.entry(*a).or_default().insert((*s, *v, e.get_offset()));
-        }
-        prog.escaped.extend(f.escapes.iter().copied());
-        prog.taken.extend(f.taken.iter().copied());
-        for (callee, args) in &f.sites {
-            let passed = prog.sites.entry(*callee).or_default();
-            passed.calls += 1;
-            for &(o, s, c) in args {
-                let (calls, constants) = passed.constants.entry((o, s)).or_default();
-                *calls += 1;
-                constants.insert(c);
-            }
-            if in_code(*callee) && seen.insert(*callee) {
-                if let Some(sp) = e.get_space() {
-                    work.push(Address::new(Rc::clone(sp), *callee));
-                }
-            }
-        }
-        if f.cut.is_some() {
-            cut.push((e, f));
-        }
-    }
-    if !cut.is_empty() {
-        let starts: Vec<u64> = seen.iter().copied().collect();
-        match reg_context(arch) {
-            Some(cx) => {
-                for (e, f) in &cut {
-                    let from = e.get_offset();
-                    let end = starts
-                        .get(starts.partition_point(|&s| s <= from))
-                        .copied()
-                        .or_else(|| cx.code.iter().find(|&&(st, sz)| from.wrapping_sub(st) < sz).map(|&(st, sz)| st + sz));
-                    let (Some(end), Some(space)) = (end, e.get_space()) else {
-                        prog.blind = true;
-                        break;
-                    };
-                    if end - from > MAX_CUT_BYTES {
-                        prog.blind = true;
-                        break;
-                    }
-                    prog.cut_bytes += end - from;
-                    prog.cuts.push((Rc::clone(space), from, end, Rc::clone(f)));
-                }
-            }
-            None => prog.blind = true,
-        }
-    }
-    let prog = Rc::new(prog);
-    arch.kuna_indirect_program = Some((count, Rc::clone(&prog)));
-    prog
+    arch.kuna_indirect_scan.1.get(&k).cloned()
 }
 
 /// The words of the image's data segments that lie inside the image, sorted: a
@@ -1034,8 +807,9 @@ fn scan_data_words(
 }
 
 /// Does a word of the image's data hold a value in `lo..hi`?
-fn data_points_into(prog: &ProgramFacts, arch: &Architecture, space: &Rc<AddrSpace>, lo: u64, hi: u64) -> bool {
-    let Some(words) = prog.data.get_or_init(|| data_words(arch, space)) else { return true };
+fn data_points_into(prog: &SlotFacts, arch: &Architecture, space: &Rc<AddrSpace>, lo: u64, hi: u64) -> bool {
+    let Some(refs) = &prog.refs else { return true };
+    let Some(words) = refs.words.get_or_init(|| data_words(arch, space)) else { return true };
     let at = words.partition_point(|&w| w < lo);
     words.get(at).is_some_and(|&w| w < hi)
 }
@@ -1158,8 +932,6 @@ struct Held {
     imports: BTreeSet<ImportWord>,
     /// Every store the walks saw into the words writes a function listed here.
     known: bool,
-    /// The functions that store a parameter of their own into the words.
-    installers: Vec<u64>,
 }
 
 /// The functions the `words` words of `slot` are known to hold. `None` when the image's
@@ -1167,7 +939,7 @@ struct Held {
 /// function.
 fn held(
     arch: &Architecture,
-    prog: &ProgramFacts,
+    prog: &SlotFacts,
     slot: &Slot,
     words: u64,
     closed: bool,
@@ -1179,7 +951,6 @@ fn held(
         targets: BTreeSet::new(),
         imports: BTreeSet::new(),
         known: true,
-        installers: Vec::new(),
     };
     for w in (0..words).map(|i| slot.base + i * stride) {
         let mut image = read_word(arch, &Address::new(Rc::clone(space), w), slot.size);
@@ -1221,7 +992,6 @@ fn held(
                             && (exported_fn || sites.is_some())
                             && !prog.taken.contains(from)
                             && !data_points_into(prog, arch, space, *from, from.saturating_add(1));
-                        held.installers.push(*from);
                         let Some(sites) = sites else { continue };
                         let (calls, constants) =
                             sites.constants.get(&(*o, *s)).map_or((0, None), |(n, c)| (*n, Some(c)));
@@ -1244,6 +1014,17 @@ fn held(
     held.targets.iter().all(function).then_some(held)
 }
 
+/// Does the image itself fill the slot word at `w` with a value that is no function? No store
+/// has to be looked for then: the slot is refused.
+fn names_no_function(arch: &Architecture, space: &Rc<AddrSpace>, w: u64, size: u32, fixups: &BTreeMap<u64, u8>) -> bool {
+    if fixups.range(w.saturating_sub(7)..w.saturating_add(size as u64)).next().is_some() {
+        return false;
+    }
+    let at = |a: u64| Address::new(Rc::clone(space), a);
+    read_word(arch, &at(w), size)
+        .is_none_or(|v| v != 0 && arch.symboltab.find_function_across_scopes(&at(v)).is_none())
+}
+
 /// The registers the functions `slot` is known to hold take, or `None` when nothing says.
 /// Once another writer is possible only declared functions count: what a decompile finds
 /// depends on which functions were decompiled before.
@@ -1264,52 +1045,26 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
     let kuna_sleigh::loadimage::FixupCoverage::Complete(fixups) = coverage else {
         return None;
     };
-    let mode = mode();
-    if mode == "scan" {
-        let plain = |w: u64| fixups.range(w.saturating_sub(7)..w.saturating_add(stride)).next().is_none();
-        let nameless = (0..words).map(|i| lo + i * stride).filter(|&w| plain(w)).any(|w| {
-            let word = read_word(arch, &Address::new(Rc::clone(space), w), slot.size);
-            word.is_none_or(|v| {
-                v != 0 && arch.symboltab.find_function_across_scopes(&Address::new(Rc::clone(space), v)).is_none()
-            })
-        });
-        if nameless {
-            return None;
-        }
+    if (0..words).any(|i| names_no_function(arch, space, lo + i * stride, slot.size, &fixups)) {
+        return None;
     }
-    let (olo, _) = object_extent(arch, space, lo, hi, stride);
+    // A shared library's exported object is written by its loaders, an executable's only
+    // when the loader's closed-world checks do not pass.
+    let (olo, ohi) = object_extent(arch, space, lo, hi, stride);
     let open = [olo, lo].iter().any(|&a| visible(arch, space, a, true) || (!closed && visible(arch, space, a, false)));
-    let t0 = std::time::Instant::now();
-    let prog = match mode {
-        "direct" => Rc::new(ProgramFacts { blind: true, ..Default::default() }),
-        "scan" => {
-            // The slot's own words first; its object only while no writer is unknown.
-            let near = near::slot_facts(arch, slot, words, space, true);
-            let undecided = !open && !near.blind && held(arch, &near, slot, words, closed, space, &fixups)?.known;
-            if undecided { near::slot_facts(arch, slot, words, space, false) } else { near }
-        }
-        _ => program_facts(arch),
-    };
-    if trace() {
-        tell!("IND facts mode={mode} slot={:#x} secs={:.4} insns={} lift_total={:.3} blind={}", slot.base, t0.elapsed().as_secs_f64(), prog.insns, LIFT.with(|l| l.get()), prog.blind);
+    // The slot's own words first, and its object only while no writer is unknown.
+    let mut prog = near::slot_facts(arch, (lo, hi), None, space);
+    let mut held = held(arch, &prog, slot, words, closed, space, &fixups)?;
+    if held.known && !open && !prog.blind {
+        prog = near::slot_facts(arch, (lo, hi), Some((olo, ohi)), space);
+        held = self::held(arch, &prog, slot, words, closed, space, &fixups)?;
     }
     let arch: &Architecture = arch;
-    let held = held(arch, &prog, slot, words, closed, space, &fixups)?;
-    let (olo, ohi) = object_extent(arch, space, lo, hi, stride);
-    // A shared library's exported object is written by its loaders, an executable's only
-    // when the loader's closed-world checks do not pass. The cut functions' bytes are read
-    // last, for a slot nothing else opens.
     let known = held.known
         && !open
         && !prog.blind
         && prog.escaped.range(olo..ohi).next().is_none()
-        && ![olo, lo]
-            .iter()
-            .any(|&a| visible(arch, space, a, true) || (!closed && visible(arch, space, a, false)))
-        && !data_points_into(&prog, arch, space, olo, ohi)
-        && cut_refs(&prog, arch).is_some_and(|swept| {
-            swept.range(olo..ohi).next().is_none() && !held.installers.iter().any(|f| swept.contains(f))
-        });
+        && !data_points_into(&prog, arch, space, olo, ohi);
     let takes = held
         .imports
         .iter()
@@ -1335,7 +1090,7 @@ fn resolve(arch: &mut Architecture, slot: &Slot, space: &Rc<AddrSpace>) -> Optio
 /// register, before the pipeline runs. Inert with `passthrough` off.
 pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     // With `lazyfuncs` the symbols a decompile finds depend on the ones before it.
-    if mode() == "off" || !arch.pass_through || arch.analysis_lazyfuncs || data.get_address().is_invalid() {
+    if !arch.pass_through || arch.analysis_lazyfuncs || data.get_address().is_invalid() {
         return;
     }
     let any = data
@@ -1366,17 +1121,7 @@ pub fn seed(arch: &mut Architecture, data: &mut Funcdata) {
     let mut resolved: BTreeMap<Slot, Option<Rc<IndirectCall>>> = BTreeMap::new();
     for (call, slot) in own.calls.iter() {
         let Some(slot) = slot else { continue };
-        let fwd = own.forwards.get(call).copied().unwrap_or(false);
-        if trace() {
-            tell!("IND call fn={:#x} call={call:#x} slot={:#x} scale={} fwd={fwd}", data.get_address().get_offset(), slot.base, slot.scale);
-        }
-        if pre() && !fwd {
-            continue;
-        }
         let ic = resolved.entry(*slot).or_insert_with(|| resolve(arch, slot, &space).map(Rc::new));
-        if trace() {
-            tell!("IND result fn={:#x} call={call:#x} slot={:#x} takes={:?}", data.get_address().get_offset(), slot.base, ic.as_ref().map(|i| i.takes.iter().map(|t| t.0.get_offset()).collect::<Vec<_>>()));
-        }
         if let Some(ic) = ic {
             out.insert(*call, Rc::clone(ic));
         }
