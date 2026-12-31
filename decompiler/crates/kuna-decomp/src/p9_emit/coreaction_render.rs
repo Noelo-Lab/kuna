@@ -304,7 +304,8 @@ impl Action for ActionLaneDivide {
 
 /// Determine if a putative lane size is plausible for a Varnode by examining the
 /// local ops that read or write it, registering the candidate sizes (C++
-/// `ActionLaneDivide::collectLaneSizes`, coreaction.cc:524).
+/// `ActionLaneDivide::collectLaneSizes`, coreaction.cc:524). (kuna) A piece of a register that
+/// is also read whole is skipped where only an undecided argument reads it ([`is_only_a_trial`]).
 fn lane_divide_collect_lane_sizes(
     data: &Funcdata,
     vn: VarnodeId,
@@ -313,6 +314,7 @@ fn lane_divide_collect_lane_sizes(
 ) {
     // The C++ walks `beginDescend()` (step 0), then the defining op (step 1).
     let descend: Vec<OpId> = data.descend_snapshot(vn);
+    let read_whole = descend.iter().any(|&op| data.obank().get(op).is_some_and(|o| o.code() != OpCode::CPUI_SUBPIECE));
     // step 0: descendants
     for &op in descend.iter() {
         // A big register split into pieces.
@@ -322,6 +324,9 @@ fn lane_divide_collect_lane_sizes(
             continue;
         }
         let out = data.obank().get(op).expect("collect_lane_sizes: stale op").get_out().expect("out");
+        if read_whole && is_only_a_trial(data, out) {
+            continue;
+        }
         let cur_size = data.vbank().get(out).expect("collect_lane_sizes: stale out").get_size();
         if allowed_lanes.allowed_lane(cur_size) {
             check_lanes.add_lane_size(cur_size); // Register this possible size
@@ -347,6 +352,12 @@ fn lane_divide_collect_lane_sizes(
     if allowed_lanes.allowed_lane(cur_size) {
         check_lanes.add_lane_size(cur_size); // Register this possible size
     }
+}
+
+/// (kuna) Is `piece` read by nothing but calls whose arguments are not decided yet? Such a read
+/// says nothing about the lanes of a register: any call may read `xmm0` before it is settled.
+fn is_only_a_trial(data: &Funcdata, piece: VarnodeId) -> bool {
+    data.descend_snapshot(piece).iter().all(|&op| crate::kuna_bejoin::undecided_input(data, op))
 }
 
 /// Search for a likely lane size and try to divide a single Varnode into those
