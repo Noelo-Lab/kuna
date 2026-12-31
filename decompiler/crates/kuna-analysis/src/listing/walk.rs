@@ -236,6 +236,10 @@ pub(super) struct StepCtx<'a> {
     /// `stubtailcall`: loader-proven lazy-binding resolver calls, keyed by site,
     /// with the stub end their delay slot reaches.
     pub tail_transfers: &'a BTreeMap<u64, u64>,
+    /// What tells a read of the PC from a call.
+    pub pc_reads: Option<&'a kuna_decomp::kuna_pcread::Facts>,
+    /// The entries the walk was given.
+    pub seeds: &'a [u64],
     /// The option bits the loop consults.
     pub policy: WalkPolicy,
     /// What the build captures beyond the partition.
@@ -300,6 +304,7 @@ where
     else {
         return false;
     };
+    c.follow_pc_read(ctx.pc_reads, ctx.translate, ctx.code_space, vma, ctx.seeds);
     if ctx.tail_transfers.get(&vma) == Some(&vma.wrapping_add(u64::from(decoded.len))) {
         c.flow = FlowType {
             kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,
@@ -489,8 +494,10 @@ pub(super) fn walk(
     }
 
     let policy = WalkPolicy::from_arch(arch, want_stack_callbacks);
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
     let ctx = StepCtx {
         translate, code_space, exec_ranges, local_entries, tail_transfers, policy, detail, tables,
+        pc_reads: pc_reads.as_ref(), seeds,
         a32_tables, a64_tables, memo,
     };
 
@@ -613,7 +620,7 @@ fn walk_plain(
     arm_walk: Option<&super::kuna_armwalkmode::ArmWalkMode>,
     resumed: Option<WalkState>,
 ) -> WalkState {
-    let StepCtx { translate, code_space, exec_ranges, local_entries, tail_transfers, policy, detail, .. } = *ctx;
+    let StepCtx { translate, code_space, exec_ranges, local_entries, tail_transfers, pc_reads, policy, detail, .. } = *ctx;
     if plan.lanes() > 1 && frames.is_none() && arm_walk.is_none() && resumed.is_none() {
         let inputs = super::kuna_pdecode::ParallelInputs {
             arch,
@@ -625,6 +632,7 @@ fn walk_plain(
             painter,
             local_entries,
             tail_transfers,
+            pc_reads,
             policy,
             detail,
         };

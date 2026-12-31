@@ -17,10 +17,25 @@ struct Accesses {
     writes: Vec<Rc<Datatype>>,
 }
 
+/// The index of an object's space, its byte offset there, and its name.
+type Key = (i32, u64, String);
+
+/// One object [`References::objects`] reports.
+pub struct Object<'a> {
+    /// The index of its space.
+    pub space: i32,
+    pub address: u64,
+    pub name: &'a str,
+    pub ty: &'a Rc<Datatype>,
+    /// The types its whole-width scalar accesses declare it at (empty when the
+    /// function only addresses it or reads part of it).
+    pub accessed: Vec<&'a Rc<Datatype>>,
+}
+
 #[derive(Debug, Default)]
 pub struct References {
-    objects: BTreeMap<(u64, String), Rc<Datatype>>,
-    accesses: BTreeMap<(u64, String), Accesses>,
+    objects: BTreeMap<Key, Rc<Datatype>>,
+    accesses: BTreeMap<Key, Accesses>,
     sites: BTreeMap<u64, (u64, Option<Rc<Datatype>>)>,
     storage: Option<BTreeMap<HighVariableId, Option<Address>>>,
 }
@@ -58,7 +73,7 @@ impl References {
     ) -> Option<Rc<Datatype>> {
         self.record(fd, arch, address, name);
         let vn = fd.vbank().get(value)?;
-        let key = (address.get_offset(), name.to_string());
+        let key = (address.get_space()?.get_index(), address.get_offset(), name.to_string());
         let ty = self.objects.get(&key)?;
         if is_composite(ty) || vn.get_size() != ty.get_size() {
             return None;
@@ -97,7 +112,12 @@ impl References {
     /// own, or that of the instance merged into its variable that is.
     pub(super) fn storage_of(&mut self, fd: &Funcdata, data: Option<i32>, value: VarnodeId) -> Option<Address> {
         let vn = fd.vbank().get(value)?;
-        let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
+        let manage = fd.get_arch().manage();
+        let in_data = |v: &crate::varnode::Varnode| {
+            v.get_addr().get_space().is_some_and(|s| {
+                Some(s.get_index()) == data || crate::kuna_dataspace::is_separate(manage, s)
+            })
+        };
         if in_data(vn) {
             return Some(vn.get_addr().clone());
         }
@@ -152,7 +172,7 @@ impl References {
     /// that keeps its bits accepts any integer of the width, as does a stored
     /// integer or pointer; the other reads name the type, floats bring every
     /// stored type in, and more than one type is a conflict the header reports.
-    fn declared(&self, key: &(u64, String)) -> Vec<&Rc<Datatype>> {
+    fn declared(&self, key: &Key) -> Vec<&Rc<Datatype>> {
         let (Some(a), Some(whole)) = (self.accesses.get(key), self.objects.get(key)) else {
             return Vec::new();
         };
@@ -178,9 +198,12 @@ impl References {
         let Some(data) = arch.manage().get_default_data_space() else {
             return;
         };
-        if address.get_space().map(|s| s.get_index()) != Some(data.get_index()) {
+        let Some(space) = address.get_space().filter(|s| {
+            s.get_index() == data.get_index() || crate::kuna_dataspace::is_separate(arch.manage(), s)
+        }) else {
             return;
-        }
+        };
+        let space = space.get_index();
         let context = fd.get_arch();
         let Some(container) = context.query_container_global(address, 1, &Address::new_invalid())
         else {
@@ -211,7 +234,7 @@ impl References {
         if name != mapped_name || !scopes.is_empty() {
             return;
         }
-        self.objects.entry((base, name.to_string())).or_insert(ty);
+        self.objects.entry((space, base, name.to_string())).or_insert(ty);
     }
 
     /// A pointer into a complete named object stays relative to that object.
@@ -251,7 +274,7 @@ impl References {
             return None;
         }
         self.record(fd, arch, &base_address, &name);
-        if !self.objects.contains_key(&(base, name.clone())) {
+        if !self.objects.contains_key(&(data.get_index(), base, name.clone())) {
             return None;
         }
         let delta = offset.checked_sub(base)?;
@@ -262,10 +285,15 @@ impl References {
         })
     }
 
-    /// Each object with the types its whole-width scalar accesses declare it
-    /// at (empty when the function only addresses it or reads part of it).
-    pub fn objects(&self) -> impl Iterator<Item = (u64, &str, &Rc<Datatype>, Vec<&Rc<Datatype>>)> {
-        self.objects.iter().map(|(key, ty)| (key.0, key.1.as_str(), ty, self.declared(key)))
+    /// Each object the function names, by space and address.
+    pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
+        self.objects.iter().map(|(key, ty)| Object {
+            space: key.0,
+            address: key.1,
+            name: &key.2,
+            ty,
+            accessed: self.declared(key),
+        })
     }
 }
 

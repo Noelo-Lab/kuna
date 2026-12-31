@@ -566,6 +566,16 @@ impl FlowEnvironment for ArchFlowEnv {
             |dest| self.query_call(dest).is_some())
     }
 
+    fn pc_read(&self, site: &Address, dest: &Address) -> crate::kuna_pcread::PcRead {
+        use crate::kuna_pcread::{inspect, may_read_pc, Facts, PcRead};
+        // A known function keeps its call.
+        if !may_read_pc(site, dest) || self.query_call(dest).is_some() {
+            return PcRead::No;
+        }
+        let arch = self.arch();
+        Facts::new(arch).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
+    }
+
     fn prepare_flow_override(&self, fd: &mut Funcdata, site: &Address, kind: u32) -> KunaResult<()> {
         crate::p2_lift::kuna_ppc32lrflow::align_target(fd, self.arch(), site, kind)
     }
@@ -3816,6 +3826,16 @@ pub struct GlobalInfo {
     /// otherwise. Only the batch pass sets it, after a `--jobs` pool has
     /// gathered its workers' results, so the result record does not carry it.
     pub read_as: Vec<String>,
+    /// (kuna) The memory `address` is in, when it is not the one code is in:
+    /// there another object can have the same address.
+    pub space: Option<crate::kuna_dataspace::DataSpace>,
+}
+
+impl GlobalInfo {
+    /// Where the global is. Equal addresses in two memories are two places.
+    pub fn place(&self) -> (Option<&crate::kuna_dataspace::DataSpace>, u64) {
+        (self.space.as_ref(), self.address)
+    }
 }
 
 /// The globals the C `print_c` just rendered for `fd` names
@@ -3828,13 +3848,20 @@ pub fn extract_global_objects(arch: &Architecture) -> Vec<GlobalInfo> {
     let print = arch.print();
     let plan = print.globalref_plan();
     let rt = crate::printc::RealTypeCtx::from_arch(arch, print.out_lang());
-    let info = |address: u64,
+    let manage = arch.manage();
+    let apart = |space: i32| manage.get_space(space).and_then(|s| crate::kuna_dataspace::DataSpace::of(manage, s));
+    let data = manage.get_default_data_space().map_or(-1, |s| s.get_index());
+    let info = |space: i32,
+                address: u64,
                 ty: &std::rc::Rc<crate::dtype::Datatype>,
                 unknown: bool,
                 direct: bool,
                 array: bool,
                 elem: bool| {
-        let name = crate::printc::global_data_name(arch, address);
+        let name = match manage.get_space(space) {
+            Some(space) => crate::printc::data_name_in(arch, space, address),
+            None => crate::printc::global_data_name(arch, address),
+        };
         use crate::dtype::type_metatype::{TYPE_STRUCT, TYPE_UNION};
         // (kuna `elemptr`) An indexed global is declared as an array of unknown
         // length, `T dat_4020[]`, which the header recognises by its suffix.
@@ -3850,17 +3877,21 @@ pub fn extract_global_objects(arch: &Architecture) -> Vec<GlobalInfo> {
             elem,
             integer: !array && crate::kuna_namedglobals::is_integer(ty),
             read_as: Vec::new(),
+            space: apart(space),
         }
     };
     let mut out: Vec<GlobalInfo> =
-        plan.minted.iter().map(|(&address, m)| info(address, &m.decl_type, m.unknown, false, m.array, false)).collect();
-    for (address, ty, elem) in plan.direct_objects() {
-        let g = info(address, ty, false, true, false, elem);
+        plan.minted.iter().map(|(&address, m)| info(data, address, &m.decl_type, m.unknown, false, m.array, false)).collect();
+    let direct = plan.direct_objects().map(|(address, ty, elem)| info(data, address, ty, false, true, false, elem));
+    let separate =
+        plan.separate_objects().iter().map(|o| info(o.space, o.start, &o.ty, o.agnostic, true, false, o.elem));
+    for g in direct.chain(separate) {
         if !out.contains(&g) {
             out.push(g);
         }
     }
-    for (address, name, ty, accessed) in print.named_global_references().objects() {
+    for object in print.named_global_references().objects() {
+        let crate::kuna_namedglobals::Object { space, address, name, ty, accessed } = object;
         use crate::dtype::type_metatype::{TYPE_STRUCT, TYPE_UNION};
         let unknown = accessed.is_empty() && crate::kuna_namedglobals::is_integer(ty);
         for decl_type in if accessed.is_empty() { vec![ty] } else { accessed } {
@@ -3876,6 +3907,7 @@ pub fn extract_global_objects(arch: &Architecture) -> Vec<GlobalInfo> {
                 elem: false,
                 integer: crate::kuna_namedglobals::is_integer(decl_type),
                 read_as: Vec::new(),
+                space: apart(space),
             };
             if !out.contains(&g) { out.push(g); }
         }

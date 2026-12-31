@@ -2238,6 +2238,7 @@ mod tests {
                 elem: true,
                 integer: true,
                 read_as: Vec::new(),
+                space: Some(kuna_decomp::kuna_dataspace::DataSpace { name: "mem".into(), unit: 2 }),
             }],
             viewed_records: vec!["struct_3".into()],
             line_mappings: vec![LineMapping { line_number: 3, addresses: vec![0x401004] }],
@@ -2522,7 +2523,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_twenty_four_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_five_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2557,7 +2558,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES24\x01\x61\0\0\0".as_slice(),
+            b"KUNAJOBRES25\x01\x61\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
