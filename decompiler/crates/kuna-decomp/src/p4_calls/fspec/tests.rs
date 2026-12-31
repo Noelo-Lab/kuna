@@ -1883,6 +1883,71 @@ fn func_call_specs_deindirect_restart_when_incompatible() {
 }
 
 #[test]
+fn func_call_specs_deindirect_keeps_a_shared_address_out_of_the_override() {
+    // (computed transfers at the call's address beside it, redirect recorded)
+    for (beside, recorded) in [(None, true), (Some(OpCode::CPUI_CALLIND), false), (Some(OpCode::CPUI_BRANCHIND), false)] {
+        let mgr = fcs_manager();
+        let mut fd = fcs_fd();
+        let ram = fcs_ram(&fd);
+        let call = fcs_new_op(&mut fd, 1, 0x1010, OpCode::CPUI_CALLIND);
+        let beside = beside.map(|code| fcs_new_op(&mut fd, 1, 0x1010, code));
+        let mut fc = FuncCallSpecs::new(call, Address::default());
+        let mut model = ProtoModel::new(&mgr);
+        model.build_param_list("standard").unwrap();
+        fc.proto_mut().set_model(Some(Rc::new(model)));
+        let mut model = ProtoModel::new(&mgr);
+        model.build_param_list("register").unwrap();
+        let mut newproto = FuncProto::new();
+        newproto.set_model(Some(Rc::new(model)));
+
+        let mut log = RestartLog::new();
+        let entry = Address::new(ram, 0x2000);
+        fc.deindirect(&mut fd, entry, "callee", &newproto, false, false, &mut log).unwrap();
+        // This call is direct either way. A restart would lose an unrecorded redirect.
+        assert_eq!(fd.obank().get(call).unwrap().code(), OpCode::CPUI_CALL);
+        assert_eq!(fd.has_restart_pending(), recorded);
+        let site = fd.obank().get(call).unwrap().get_addr().clone();
+        assert_eq!(fd.get_override().find_indirect_override(&site).is_some(), recorded);
+        assert!(beside.is_none_or(|op| fd.obank().get(op).unwrap().code() != OpCode::CPUI_CALL));
+    }
+}
+
+#[test]
+fn func_call_specs_keep_nothing_by_address_for_two_resolved_calls() {
+    // Both calls of one instruction resolve, one after the other, and then both
+    // get a prototype too late to fit.
+    let mgr = fcs_manager();
+    let mut fd = fcs_fd();
+    let ram = fcs_ram(&fd);
+    for _ in 0..2 {
+        let call = fcs_new_op(&mut fd, 1, 0x1010, OpCode::CPUI_CALLIND);
+        fd.push_call_specs(fcs_with_std_model(&mgr, call));
+    }
+    let site = Address::new(Rc::clone(&ram), 0x1010);
+    let mut other = ProtoModel::new(&mgr);
+    other.build_param_list("register").unwrap();
+    let mut proto = FuncProto::new();
+    proto.set_internal(Rc::new(other), Rc::new(Datatype::new(1, type_metatype::TYPE_VOID)));
+
+    let mut log = RestartLog::new();
+    for i in 0..2 {
+        let mut fc = fd.replace_call_specs(i);
+        let entry = Address::new(Rc::clone(&ram), 0x2000 + 0x100 * i as u64);
+        fc.deindirect(&mut fd, entry, "callee", &proto, false, false, &mut log).unwrap();
+        assert_eq!(fd.obank().get(fc.get_op()).unwrap().code(), OpCode::CPUI_CALL);
+        fd.restore_call_specs_at(i, fc);
+    }
+    for i in 0..2 {
+        let mut fc = fd.replace_call_specs(i);
+        fc.force_set(&mut fd, &proto, &mut log).unwrap();
+        assert!(fc.proto().is_input_locked());
+        fd.restore_call_specs_at(i, fc);
+    }
+    assert_eq!(fd.get_override().find_indirect_override(&site), None);
+    assert!(!fd.has_restart_pending() && log.is_empty_for(&fd));
+}
+
+#[test]
 fn func_call_specs_deindirect_override_short_circuits() {
     let mgr = fcs_manager();
     let mut fd = fcs_fd();
@@ -2532,6 +2597,43 @@ fn return_only_seed_does_not_unlock_other_input_metadata() {
         assert!(prototype.is_output_locked());
         assert_eq!(prototype.is_dotdotdot(), input_metadata == 0);
     }
+}
+
+#[test]
+fn a_short_result_uses_only_the_low_part_of_the_high_register() {
+    use kuna_base::space::JoinSpace;
+    for big in [false, true] {
+        let mut manager = AddrSpaceManager::new();
+        let reg = if big { reg_space_be() } else { reg_space_le() };
+        manager.insert_space(reg.clone()).unwrap();
+        let join = Rc::new(JoinSpace::new(5, big));
+        manager.insert_space(join.clone()).unwrap();
+        let piece = |offset| VarnodeStorage { space: Some(reg.clone()), offset, size: 4 };
+        let full = manager.find_add_join(&[piece(8), piece(0)], 0).unwrap();
+        let low = excl_entry(0, &reg, 0, 4, &[], &manager);
+        let entry = excl_entry(1, &join, full.get_unified().offset, 8, &[low], &manager);
+        let result = |size| entry.get_addr_by_slot(&mut 0, size, 2, &manager).unwrap();
+        let short = manager.find_join(result(6).get_offset()).unwrap();
+        assert_eq!(short.get_unified().size, 6);
+        assert_eq!((short.get_piece(0).offset, short.get_piece(0).size), (if big { 10 } else { 8 }, 2));
+        assert_eq!((short.get_piece(1).offset, short.get_piece(1).size), (0, 4));
+        assert_eq!(result(8).get_offset(), full.get_unified().offset);
+        assert_eq!(result(4), Address::new(reg, 0));
+    }
+}
+
+#[test]
+fn a_float_extension_still_names_the_whole_register() {
+    use kuna_base::space::JoinSpace;
+    let (mut manager, reg) = manager_with_default_data_space();
+    manager.insert_space(Rc::new(JoinSpace::new(3, false))).unwrap();
+    let entry = ParamEntry::seed(0, type_class::TYPECLASS_FLOAT, reg, 8, 8, 4, 0,
+        param_entry_flags::SMALLSIZE_FLOATEXT, true, false, &[], &manager).unwrap();
+    let addr = entry.get_addr_by_slot(&mut 0, 4, 4, &manager).unwrap();
+    let record = manager.find_join(addr.get_offset()).unwrap();
+    assert!(record.is_float_extension());
+    assert_eq!(record.get_unified().size, 4);
+    assert_eq!((record.get_piece(0).offset, record.get_piece(0).size), (8, 8));
 }
 
 #[test]

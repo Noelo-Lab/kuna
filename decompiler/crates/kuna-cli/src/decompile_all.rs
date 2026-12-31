@@ -3037,6 +3037,7 @@ mod provenance_json_tests {
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
+            viewed_records: Vec::new(),
             line_mappings: vec![LineMapping {
                 line_number: 3,
                 addresses: vec![0x401004, 0x401008],

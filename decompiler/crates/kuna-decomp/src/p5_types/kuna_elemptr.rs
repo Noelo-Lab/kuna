@@ -23,7 +23,7 @@
 //! pointer at all".  A bounded breadth-first walk follows the candidate through
 //! copy-like identity and literal offsets and asks of every use whether it is an
 //! ELEMENT ACCESS: a load or store of width `W` through the base plus an index
-//! scaled by `W` (`x * W`, `x << log2 W`, or an unscaled integer for `W == 1`).
+//! scaled by one element in addresses (`W` on byte-addressed targets).
 //! It commits to `T *`, `T` the integer of width `W`, when
 //!
 //! * every access through the base, at any literal offset, is `W` wide and
@@ -183,13 +183,27 @@ impl Evidence {
         }
     }
 
-    /// Record one element access of `w` bytes; a second width refuses.
-    fn access(&mut self, w: int4, variable: bool) {
+    /// Offsets and scales count addresses. Only a whole number of addresses
+    /// can be one element, and the emitted pointer uses the DATA address unit.
+    fn access(&mut self, w: int4, off: intb, scale: Option<intb>, unit: u32) {
+        if !matches!(w, 1 | 2 | 4 | 8) || w as u32 % unit != 0 {
+            self.refuse("width");
+            return;
+        }
+        let step = intb::from(w) / intb::from(unit);
+        if scale.is_some_and(|s| s != step) {
+            self.refuse("scale-mismatch");
+            return;
+        }
+        if off.rem_euclid(step) != 0 {
+            self.refuse("misaligned");
+            return;
+        }
         match self.width {
             Some(have) if have != w => self.refuse("mixed-width"),
             _ => self.width = Some(w),
         }
-        if variable {
+        if scale.is_some() {
             self.variable += 1;
         } else {
             self.constant += 1;
@@ -1000,7 +1014,7 @@ fn is_null(data: &Funcdata, x: VarnodeId) -> bool {
 }
 
 /// The breadth-first walk from a non-constant candidate.  The second component
-/// of a work item is the literal byte offset of that Varnode from the base.
+/// of a work item is the displacement in addresses of that Varnode from the base.
 fn walk(data: &Funcdata, starts: &[VarnodeId], ev: &mut Evidence) {
     let mut seen: FxHashSet<VarnodeId> = FxHashSet::default();
     let mut work: VecDeque<(VarnodeId, intb, usize)> = VecDeque::new();
@@ -1102,14 +1116,14 @@ fn base_use(data: &Funcdata, op: OpId, vn: VarnodeId, off: intb, ev: &mut Eviden
         OpCode::CPUI_LOAD => {
             if slot == 1 {
                 let w = out.and_then(|x| data.vbank().get(x)).map(|x| x.get_size())?;
-                element_access(data, op, w, off, false, ev);
+                element_access(data, op, w, off, None, ev);
             }
             None
         }
         OpCode::CPUI_STORE => {
             if slot == 1 {
                 let w = o.get_in(2).and_then(|x| data.vbank().get(x)).map(|x| x.get_size())?;
-                element_access(data, op, w, off, false, ev);
+                element_access(data, op, w, off, None, ev);
             }
             None
         }
@@ -1290,11 +1304,7 @@ fn indexed(data: &Funcdata, sum: VarnodeId, scale: intb, off: intb, ev: &mut Evi
                         o.get_in(2).and_then(|x| data.vbank().get(x)).map(|x| x.get_size())
                     };
                     let Some(w) = w else { continue };
-                    if intb::from(w) != scale {
-                        ev.refuse("scale-mismatch");
-                    } else {
-                        element_access(data, op, w, off, true, ev);
-                    }
+                    element_access(data, op, w, off, Some(scale), ev);
                 }
                 OpCode::CPUI_COPY | OpCode::CPUI_CAST => next = out.map(|x| (x, off)),
                 OpCode::CPUI_INDIRECT if slot == 0 => next = out.map(|x| (x, off)),
@@ -1381,16 +1391,20 @@ fn indexed(data: &Funcdata, sum: VarnodeId, scale: intb, off: intb, ev: &mut Evi
 /// `LOAD`/`STORE` `op`.  Reads what the element is: how a loaded value is
 /// extended or ordered (its sign), compared (a character), and, for an element
 /// as wide as a pointer, whether it is used as an address or as a number.
-fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, variable: bool, ev: &mut Evidence) {
-    if !matches!(w, 1 | 2 | 4 | 8) {
-        ev.refuse("width");
+fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, scale: Option<intb>, ev: &mut Evidence) {
+    let Some(space) = super::coreaction_infertypes::space_from_const(data, op, 0) else {
+        ev.refuse("unknown-space");
+        return;
+    };
+    let unit = space.get_word_size();
+    if !data.get_arch().manage().get_default_data_space().is_some_and(|s| s.get_word_size() == unit) {
+        ev.refuse("address-unit");
         return;
     }
-    if off.rem_euclid(intb::from(w)) != 0 {
-        ev.refuse("misaligned");
+    ev.access(w, off, scale, unit);
+    if ev.refused.is_some() {
         return;
     }
-    ev.access(w, variable);
     let Some(o) = data.obank().get(op) else { return };
     if o.code() == OpCode::CPUI_STORE {
         ev.stores += 1;

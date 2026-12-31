@@ -1,0 +1,53 @@
+# EX9.IT executes one 32-bit word of the instruction table at ITB. The table base is
+# a register, so these rows apply only where the processor spec states it in
+# ex9_known and ex9_base. Elsewhere EX9.IT stays the opaque operation in nds32.sinc.
+
+:^instruction is indexed=0 & present=0 & stream_size=0 & stream_word & instruction
+    [ present=1; insn=stream_word; ] { build instruction; }
+:^instruction is $(I16) & ex9_known=1 & opc10=0b1011101010 & imm5u & instruction
+    [ indexed=1; fetch((ex9_base & 0xfffffffc) + imm5u * 4, present, insn); ] { build instruction; }
+:^instruction is $(I16) & ex9_known=1 & opc6=0b110101 & (bit5=1 | bit6=1 | bit7=1 | bit8=1) & imm4u & imm5u & instruction
+    [ indexed=1; fetch((ex9_base & 0xfffffffc) + ((imm4u << 5) | imm5u) * 4, present, insn); ] { build instruction; }
+
+# The image lacks the entry, or it holds a 16-bit instruction. Which half the
+# processor executes is not established, so neither is decoded.
+:ex9.it imm5u  is indexed=1 & (present=0 | OpSz=1) & opc10=0b1011101010 & imm5u { ex9(imm5u:4); }
+:ex9.it imm9u_ is indexed=1 & (present=0 | OpSz=1) & opc6=0b110101 & imm9u_ { ex9(imm9u_); }
+
+# An indexed J or JAL holds address bits 24:1. Bits 31:25 come from the EX9.IT address.
+Rel24: addr is indexed=1 & Imm24u [ addr = (inst_start & 0xfe000000) | (Imm24u << 1); ] { export *:4 addr; }
+
+# LMW and SMW recurse once per register. Naming the register without an operand saves
+# the parse level that the first row above adds, so R0 to R27 still fit the engine's limit.
+Dreg: "a0" is present=1 & regNum=0 { export a0; }
+Dreg: "a1" is present=1 & regNum=1 { export a1; }
+Dreg: "a2" is present=1 & regNum=2 { export a2; }
+Dreg: "a3" is present=1 & regNum=3 { export a3; }
+Dreg: "a4" is present=1 & regNum=4 { export a4; }
+Dreg: "a5" is present=1 & regNum=5 { export a5; }
+Dreg: "s0" is present=1 & regNum=6 { export s0; }
+Dreg: "s1" is present=1 & regNum=7 { export s1; }
+Dreg: "s2" is present=1 & regNum=8 { export s2; }
+Dreg: "s3" is present=1 & regNum=9 { export s3; }
+Dreg: "s4" is present=1 & regNum=10 { export s4; }
+Dreg: "s5" is present=1 & regNum=11 { export s5; }
+Dreg: "s6" is present=1 & regNum=12 { export s6; }
+Dreg: "s7" is present=1 & regNum=13 { export s7; }
+Dreg: "s8" is present=1 & regNum=14 { export s8; }
+Dreg: "ta" is present=1 & regNum=15 { export ta; }
+Dreg: "t0" is present=1 & regNum=16 { export t0; }
+Dreg: "t1" is present=1 & regNum=17 { export t1; }
+Dreg: "t2" is present=1 & regNum=18 { export t2; }
+Dreg: "t3" is present=1 & regNum=19 { export t3; }
+Dreg: "t4" is present=1 & regNum=20 { export t4; }
+Dreg: "t5" is present=1 & regNum=21 { export t5; }
+Dreg: "t6" is present=1 & regNum=22 { export t6; }
+Dreg: "t7" is present=1 & regNum=23 { export t7; }
+Dreg: "t8" is present=1 & regNum=24 { export t8; }
+Dreg: "t9" is present=1 & regNum=25 { export t9; }
+Dreg: "p0" is present=1 & regNum=26 { export p0; }
+Dreg: "p1" is present=1 & regNum=27 { export p1; }
+Dreg: "fp" is present=1 & regNum=28 { export fp; }
+Dreg: "gp" is present=1 & regNum=29 { export gp; }
+Dreg: "lp" is present=1 & regNum=30 { export lp; }
+Dreg: "sp" is present=1 & regNum=31 { export sp; }

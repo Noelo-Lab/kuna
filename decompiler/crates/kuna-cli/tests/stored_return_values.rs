@@ -14,6 +14,7 @@ const ASM: &str = include_str!("fixtures/stored_return_values.S");
 /// Each function that returns: its name, its parameter list, and the arguments
 /// the driver calls it with.
 const RETURNING: &[(&str, &str, &str)] = &[
+    ("choose_store", "int", "(a)"),
     ("triple_store", "int", "(a)"),
     ("load_store", "int *", "(&x)"),
     ("load_store_clang", "int *", "(&x)"),
@@ -43,7 +44,7 @@ extern int gi, gj;
 "#,
     );
     for (name, params, _) in cases {
-        out.push_str(&format!("int {name}({params});\nint emitted_{name}({params});\n"));
+        out.push_str(&format!("int {name}({params});\n"));
     }
     out.push_str("int main(void) {\n    for (int a = -20; a < 20; a++) {\n");
     for (name, _, args) in cases {

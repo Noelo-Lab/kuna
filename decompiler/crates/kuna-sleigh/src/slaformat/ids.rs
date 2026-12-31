@@ -155,4 +155,6 @@ define_ids!(ElementId, ELEMENT_IDS;
     ELEM_CONST_FLOWREF_SIZE = ("const_flowref_size", 86),
     ELEM_CONST_FLOWDEST = ("const_flowdest", 87),
     ELEM_CONST_FLOWDEST_SIZE = ("const_flowdest_size", 88),
+    ELEM_CONTEXT_FETCH = ("context_fetch", 4000),
+    ELEM_FETCH_FIELD = ("fetch_field", 4001),
 );
