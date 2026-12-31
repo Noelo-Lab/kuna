@@ -312,7 +312,7 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   200 characters of the setting. It is not reported on registerProgram's answer,
   where any text fails the program open.
 - **Options that cannot act here** are the P1 ones that act while kuna loads a
-  file (all but `noreturn_known` and `sourcelang`); eight later ones that read
+  file (all but `libctypes`, `noreturn_known` and `sourcelang`); eight later ones that read
   only what that load found (`callwide`, `chkstkdarwin`, `cstringconst`,
   `floatglobals`, `globalref`, `importdata`, `libcnames`, `rustfmt`); the four
   that need a whole-program run (`callbacktype`, `calleevote`, `callerptr`,
@@ -668,6 +668,8 @@ pins now hold the Phase-3 level.
       declarator into base-word `<type>` tokens + `<syntax>` separators, so
       Java's `getC()` (`IllegalCharCppTransformer`) no longer mangles
       `unsigned long *` to `unsigned_long__` (ghidra-sim mangled pins → 0).
+      A number in the declarator is a separator too: as a `<type>` token,
+      `(*)[16]` came back as `(*)[_6]` and `(long){0}` as `(long){_}`.
 - [x] The rename/retype PERSISTENCE loop: the function `<localdb>` answer's
       non-parameter locals (what Java sends after
       `HighFunctionDBUtil.updateDBVariable` committed a user edit) seed the

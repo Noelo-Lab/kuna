@@ -20,7 +20,7 @@ pub const OPTIONS_ENV: &str = "KUNA_GHIDRA_OPTIONS";
 const SHOWN: usize = 200;
 
 /// The partition-phase options a decompile reads too, not only the load of a file.
-const ACTS_AFTER_LOAD: &[&str] = &["noreturn_known", "sourcelang"];
+const ACTS_AFTER_LOAD: &[&str] = &["libctypes", "noreturn_known", "sourcelang"];
 
 /// Options of the later phases that act only on what the load of a file found:
 /// its string, data and import sections, its format or its compiler's version.
@@ -166,8 +166,8 @@ mod tests {
             let phase = lookup_settable(name).unwrap_or_else(|| panic!("{name} is not an option")).phase;
             assert_eq!(phase == KunaPhase::P1, ACTS_AFTER_LOAD.contains(name), "{name}");
         }
-        for name in ["dwarf", "strings", "noreturn_disc", "wintypes", "cstringconst", "protoorder", "noreturn_known", "compactc"] {
-            let acts = ["protoorder", "noreturn_known", "compactc"].contains(&name);
+        for name in ["dwarf", "strings", "noreturn_disc", "wintypes", "cstringconst", "protoorder", "noreturn_known", "libctypes", "compactc"] {
+            let acts = ["protoorder", "noreturn_known", "libctypes", "compactc"].contains(&name);
             assert_eq!(no_effect(name, "off").is_none(), acts, "{name}");
         }
         assert!(no_effect("outlang", "rust").is_some() && no_effect("outlang", "c").is_none());

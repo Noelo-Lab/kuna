@@ -2103,6 +2103,9 @@ fn ghidra_sim_options_that_name_new_types_keep_the_answer_readable() {
                 oracle.string_symbols.insert(0x6278, ("BYTES".to_string(), 1, 24));
             });
             assert_structure(&run);
+            for doc in &run.docs {
+                assert_eq!(doc.mangled_tokens, 0, "{options}: getC() rewrites a token: {}", doc.c_text);
+            }
             run.docs.iter().map(|doc| doc.c_text.as_str()).collect::<String>()
         };
         let c = session(options);

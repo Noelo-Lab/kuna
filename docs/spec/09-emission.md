@@ -3149,6 +3149,12 @@ an op reference and has neither a statement nor the prototype around it into a
 statement of its own with the call's op reference. Plain text, the token
 source map and line provenance do not change (kuna).
 
+The client's `getC()` cleans every `<type>` token as an identifier, turning
+each character an identifier cannot hold into `_`. `prettyprint.rs
+(EmitMarkup::tag_type)` therefore splits a declarator: its words stay `<type>`
+tokens, and the punctuation and numbers between them (`(*)[16]`, `(long){0}`)
+are `<syntax>` tokens, which the client leaves alone (kuna).
+
 **Token source map** (kuna). A front-end that links the C to the machine code
 needs every token of the *plain* text with its place in it, and the plain
 emitter keeps no references. `EmitMarkup` therefore optionally records each
