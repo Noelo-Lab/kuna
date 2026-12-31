@@ -7064,6 +7064,20 @@ define pcodeop maskGenerate;
 }
 
 
+# (v66,9) memcpy  --  "memcpy ( Rs32 , Rt32 , Mu2 )"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    1  0  0  1  0  0  1  0  0  0  0  s  s  s  s  s  P  P  u  t  t  t  t  t  0  1  0  0  0  0  0  0
+
+define pcodeop memcpy;
+
+:memcpy rs5,rt5,mu EndPacket	is iclass=9 & op2127=0x10 & op0007=0x40 & rs5 & rt5 & mu & $(END_PACKET) {
+	length:4 = mu + 1; # Mu is one less than the count of bytes
+	build EndPacket;
+ <<COMMIT>>
+	memcpy(rs5, rt5, length);
+}
+
 # (v2,13) max  --  "Rd32 = max ( Rs32 , Rt32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
@@ -15368,8 +15382,17 @@ define pcodeop vmpybsu;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  0  1  1  1  1  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  1  x  x  x  x  x  
 
-:vmpybsu+= Rdd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x3e & op13=0 & op0507=1 & Rdd5 & rdd5 & rt5 & rs5 & $(END_PACKET) 
-unimpl  
+:vmpybsu+= Rdd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x3e & op13=0 & op0507=1 & Rdd5 & rdd5 & rt5 & rs5 & $(END_PACKET)  {
+	prod:2 = sext(rs5[0,8]) * zext(rt5[0,8]);
+	Rdd5[0,16] = rdd5[0,16] + prod;
+	prod = sext(rs5[8,8]) * zext(rt5[8,8]);
+	Rdd5[16,16] = rdd5[16,16] + prod;
+	prod = sext(rs5[16,8]) * zext(rt5[16,8]);
+	Rdd5[32,16] = rdd5[32,16] + prod;
+	prod = sext(rs5[24,8]) * zext(rt5[24,8]);
+	Rdd5[48,16] = rdd5[48,16] + prod;
+	build EndPacket;
+}  
 
 # (v4,14) vmpybu  --  "Rdd32 = vmpybu ( Rs32 , Rt32 )"
 #  _________________________________________________________________________________________________
@@ -15388,8 +15411,17 @@ define pcodeop vmpybu;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  0  1  1  1  1  0  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  1  x  x  x  x  x  
 
-:vmpybu+= Rdd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x3c & op13=0 & op0507=1 & Rdd5 & rdd5 & rt5 & rs5 & $(END_PACKET)
-unimpl  
+:vmpybu+= Rdd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x3c & op13=0 & op0507=1 & Rdd5 & rdd5 & rt5 & rs5 & $(END_PACKET) {
+	prod:2 = zext(rs5[0,8]) * zext(rt5[0,8]);
+	Rdd5[0,16] = rdd5[0,16] + prod;
+	prod = zext(rs5[8,8]) * zext(rt5[8,8]);
+	Rdd5[16,16] = rdd5[16,16] + prod;
+	prod = zext(rs5[16,8]) * zext(rt5[16,8]);
+	Rdd5[32,16] = rdd5[32,16] + prod;
+	prod = zext(rs5[24,8]) * zext(rt5[24,8]);
+	Rdd5[48,16] = rdd5[48,16] + prod;
+	build EndPacket;
+}  
 
 # (v2,14) vmpyeh  --  "Rdd32 = vmpyeh ( Rss32 , Rtt32 ) :<<1 :sat"
 #  _________________________________________________________________________________________________
@@ -16088,16 +16120,26 @@ unimpl
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  0  0  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  1  d  d  d  d  d  
 
-:vraddub Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x42 & op13=0 & op0507=1 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl
+:vraddub Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x42 & op13=0 & op0507=1 & Rdd5 & rtt5 & rss5 & $(END_PACKET) {
+	sum:4 = zext(rss5[0,8]) + zext(rtt5[0,8]) + zext(rss5[8,8]) + zext(rtt5[8,8]) + zext(rss5[16,8]) + zext(rtt5[16,8]) + zext(rss5[24,8]) + zext(rtt5[24,8]);
+	Rdd5[0,32] = sum;
+	sum = zext(rss5[32,8]) + zext(rtt5[32,8]) + zext(rss5[40,8]) + zext(rtt5[40,8]) + zext(rss5[48,8]) + zext(rtt5[48,8]) + zext(rss5[56,8]) + zext(rtt5[56,8]);
+	Rdd5[32,32] = sum;
+	build EndPacket;
+}
 
 # (v2,14) vraddub  --  "Rxx32 += vraddub ( Rss32 , Rtt32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  1  1  0  1  0  1  0  0  1  0  s  s  s  s  s  P  P  +  t  t  t  t  t  0  0  1  x  x  x  x  x  
 
-:vraddub+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x52 & op13=0 & op0507=1 & Rdd5 & rtt5 & rss5 & $(END_PACKET)
-unimpl   
+:vraddub+= Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x52 & op13=0 & op0507=1 & Rdd5 & rtt5 & rss5 & rdd5 & $(END_PACKET) {
+	sum:4 = zext(rss5[0,8]) + zext(rtt5[0,8]) + zext(rss5[8,8]) + zext(rtt5[8,8]) + zext(rss5[16,8]) + zext(rtt5[16,8]) + zext(rss5[24,8]) + zext(rtt5[24,8]);
+	Rdd5[0,32] = rdd5[0,32] + sum;
+	sum = zext(rss5[32,8]) + zext(rtt5[32,8]) + zext(rss5[40,8]) + zext(rtt5[40,8]) + zext(rss5[48,8]) + zext(rtt5[48,8]) + zext(rss5[56,8]) + zext(rtt5[56,8]);
+	Rdd5[32,32] = rdd5[32,32] + sum;
+	build EndPacket;
+}   
 
 # (v4,14) vradduh  --  "Rd32 = vradduh ( Rss32 , Rtt32 )"
 #  _________________________________________________________________________________________________
@@ -16529,24 +16571,39 @@ define pcodeop vsathb;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  0  1  1  0  0  1  0  +  s  s  s  s  s  P  P  +  +  +  +  +  +  0  1  +  d  d  d  d  d  
 
-:vsathub Rd5,rs5 EndPacket	is iclass=8 & op2127=0x64 & op0513=0x02 & Rd5 & rs5 & $(END_PACKET)
-unimpl
+:vsathub Rd5,rs5 EndPacket	is iclass=8 & op2127=0x64 & op0513=0x02 & Rd5 & rs5 & $(END_PACKET) {
+	Rd5 = 0;
+	Rd5[0,8] = usaturate8(rs5[0,16]);
+	Rd5[8,8] = usaturate8(rs5[16,16]);
+	build EndPacket;
+}
 
 # (v2,8) vsathub  --  "Rd32 = vsathub ( Rss32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  0  1  0  0  0  0  0  0  s  s  s  s  s  P  P  +  +  +  +  +  +  0  0  +  d  d  d  d  d  
 
-:vsathub Rd5,rss5 EndPacket	is iclass=8 & op2127=0x40 & op0513=0 & Rd5 & rss5 & $(END_PACKET)
-unimpl
+:vsathub Rd5,rss5 EndPacket	is iclass=8 & op2127=0x40 & op0513=0 & Rd5 & rss5 & $(END_PACKET) {
+	Rd5[0,8] = usaturate8(rss5[0,16]);
+	Rd5[8,8] = usaturate8(rss5[16,16]);
+	Rd5[16,8] = usaturate8(rss5[32,16]);
+	Rd5[24,8] = usaturate8(rss5[48,16]);
+	build EndPacket;
+}
 
 # (v2,8) vsathub  --  "Rdd32 = vsathub ( Rss32 )"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  0  0  0  0  0  0  0  +  s  s  s  s  s  P  P  +  +  +  +  +  +  1  0  0  d  d  d  d  d  
 
-:vsathub Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x00 & op0513=0x04 & Rdd5 & rss5 & $(END_PACKET)
-unimpl
+:vsathub Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x00 & op0513=0x04 & Rdd5 & rss5 & $(END_PACKET) {
+	Rdd5 = 0;
+	Rdd5[0,8] = usaturate8(rss5[0,16]);
+	Rdd5[16,8] = usaturate8(rss5[16,16]);
+	Rdd5[32,8] = usaturate8(rss5[32,16]);
+	Rdd5[48,8] = usaturate8(rss5[48,16]);
+	build EndPacket;
+}
 
 # (v2,8) vsatwh  --  "Rd32 = vsatwh ( Rss32 )"
 #  _________________________________________________________________________________________________

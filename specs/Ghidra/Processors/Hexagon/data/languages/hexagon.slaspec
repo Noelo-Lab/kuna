@@ -173,6 +173,9 @@ define register offset=$(HVX_VECTOR_TMP_BASE) size=$(HVX_VECTOR_SIZE)
 #
 define register offset=0x4000 size=$(HVX_PREDICATE_SIZE) [	Q0	Q1	Q2	Q3	];
 
+# HVX Z register, the second operand of vrmpyz (V66)
+define register offset=0x4100 size=$(HVX_VECTOR_SIZE) [ Z ];
+
 #
 # Define context bits
 #
@@ -466,6 +469,7 @@ define token instr (32)
   rs5H			= (16,20)  # 16-bit general reg (high halfword)
   rs5L			= (16,20)  # 16-bit general reg (low halfword)
   rss5			= (16,20)  # 64-bit general reg
+  rt3			= (16,18)  # 32-bit general reg, R0 to R7
   rss5h			= (16,20)  # 32-bit high reg for rss5
   
   rxx5			= (16,20)  # 64-bit general reg
@@ -517,6 +521,9 @@ define token instr (32)
   vdd5_			= (0,4)    # HVX vector register pair (shadow)
     
   vss5			= (0,4)    # HVX vector register pair
+
+  vq5lo			= (0,4)    # HVX vector register quad, low pair
+  vq5hi			= (0,4)    # HVX vector register quad, high pair
     
   vuu5			= (8,12)   # HVX vector register pair
 #  vuu5_			= (8,12)   # HVX vector register pair (shadow)
@@ -740,6 +747,17 @@ attach variables [ vdd5 vss5 vuu5 vvv5 ]
 	[	V1V0	_	V3V2	_	V5V4	_	V7V6	_	V9V8	_	V11V10	_	V13V12	_	V15V14	_
 		V17V16	_	V19V18	_	V21V20	_	V23V22	_	V25V24	_	V27V26	_	V29V28	_	V31V30	_ ];
 		
+attach variables [ rt3 ] [ R0 R1 R2 R3 R4 R5 R6 R7 ];
+
+# A quad register number is a multiple of four
+attach variables [ vq5lo ]	
+	[	V1V0	_	_	_	V5V4	_	_	_	V9V8	_	_	_	V13V12	_	_	_
+		V17V16	_	_	_	V21V20	_	_	_	V25V24	_	_	_	V29V28	_	_	_ ];
+
+attach variables [ vq5hi ]	
+	[	V3V2	_	_	_	V7V6	_	_	_	V11V10	_	_	_	V15V14	_	_	_
+		V19V18	_	_	_	V23V22	_	_	_	V27V26	_	_	_	V31V30	_	_	_ ];
+
 attach variables [ vd5 vs5 vu5 vv5 vz5 vnreg ]	
 	[	V0		V1		V2		V3		V4		V5		V6		V7
 		V8		V9		V10		V11		V12		V13		V14		V15

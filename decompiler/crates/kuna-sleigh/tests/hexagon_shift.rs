@@ -244,5 +244,13 @@ fn products_averages_carries_and_predicates_match_qemu() {
         (&[0x6a04c001], 0x81f13c5a11223344, 0x81f13c5a),
         // p3:0 = r2
         (&[0x6222c004], 0x9566778811223344, 0x80f1e2d3),
+        // r1:0 = vraddub(r3:2,r5:4)
+        (&[0xe842c420], 0x0000069600000524, 0x81f13c5a),
+        // r1:0 += vraddub(r3:2,r5:4)
+        (&[0xea42c420], 0x95667e1e11223868, 0x81f13c5a),
+        // r1:0 += vmpybsu(r2,r3)
+        (&[0xe7c2c320], 0x48666c84f71e0914, 0x81f13c5a),
+        // r1:0 += vmpybu(r2,r3)
+        (&[0xe782c320], 0xe2662884d51ef914, 0x81f13c5a),
     ]);
 }

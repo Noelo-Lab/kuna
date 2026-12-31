@@ -195,6 +195,8 @@ RtH_1620: rx5^".h"  	is rx5 { tmp:4 = rx5; export tmp; }
 RtB_1620: rx5^".b"  	is rx5 { tmp:4 = rx5; export tmp; }
 RtUH_1620: rx5^".uh"	is rx5 { tmp:4 = rx5; export tmp; }
 RtUB_1620: rx5^".ub"	is rx5 { tmp:4 = rx5; export tmp; }
+RtUB_1618: rt3^".ub"	is rt3 { tmp:4 = rt3; export tmp; }
+RttUB_1620: rss5^".ub"	is rss5 { tmp:8 = rss5; export tmp; }
 
 #
 # Vector Predicate operands 
@@ -3641,6 +3643,128 @@ define pcodeop vmpyacc_WuwVuhVuh;
    build EndPacket;
 }
 
+# (hvx,1) vmpy  --  "Vdd.w=vmpy(Vu.h,Vv.h)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  1  0  0  0  0  0  v  v  v  v  v  P  P  0  u  u  u  u  u  1  1  1  d  d  d  d  d
+
+define pcodeop vmpy_VhVh;
+
+:vmpy VddW_0004,VuH_0812,VvH_1620 EndPacket  is iclass=0x1 & op2127=0x60 & op13=0x0 & op0507=0x7 & VddW_0004 & VuH_0812 & VvH_1620 & $(END_PACKET) {
+   VddW_0004 = vmpy_VhVh(VuH_0812,VvH_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vmpy  --  "Vxx.w+=vmpy(Vu.h,Vv.h)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  1  0  0  0  0  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  1  1  x  x  x  x  x
+
+define pcodeop vmpyacc_WwVhVh;
+
+:vmpy+= VddW_0004,VuH_0812,VvH_1620 EndPacket  is iclass=0x1 & op2127=0x60 & op13=0x1 & op0507=0x7 & vss5 & VddW_0004 & VuH_0812 & VvH_1620 & $(END_PACKET) {
+   VddW_0004 = vmpyacc_WwVhVh(vss5,VuH_0812,VvH_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vmpy  --  "Vdd.w=vmpy(Vu.h,Vv.uh)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  1  0  0  0  0  1  v  v  v  v  v  P  P  0  u  u  u  u  u  0  1  0  d  d  d  d  d
+
+define pcodeop vmpy_VhVuh;
+
+:vmpy VddW_0004,VuH_0812,VvUH_1620 EndPacket  is iclass=0x1 & op2127=0x61 & op13=0x0 & op0507=0x2 & VddW_0004 & VuH_0812 & VvUH_1620 & $(END_PACKET) {
+   VddW_0004 = vmpy_VhVuh(VuH_0812,VvUH_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vmpy  --  "Vxx.w+=vmpy(Vu.h,Vv.uh)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  1  0  0  0  0  1  v  v  v  v  v  P  P  1  u  u  u  u  u  0  0  1  x  x  x  x  x
+
+define pcodeop vmpyacc_WwVhVuh;
+
+:vmpy+= VddW_0004,VuH_0812,VvUH_1620 EndPacket  is iclass=0x1 & op2127=0x61 & op13=0x1 & op0507=0x1 & vss5 & VddW_0004 & VuH_0812 & VvUH_1620 & $(END_PACKET) {
+   VddW_0004 = vmpyacc_WwVhVuh(vss5,VuH_0812,VvUH_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vmpy  --  "Vd.h=vmpy(Vu.h,Vv.h):<<1:rnd:sat"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  1  0  0  0  0  1  v  v  v  v  v  P  P  0  u  u  u  u  u  0  0  1  d  d  d  d  d
+
+define pcodeop vmpy_VhVh_s1_rnd_sat;
+
+:vmpy^":<<1:rnd:sat" VdH_0004,VuH_0812,VvH_1620 EndPacket  is iclass=0x1 & op2127=0x61 & op13=0x0 & op0507=0x1 & VdH_0004 & VuH_0812 & VvH_1620 & $(END_PACKET) {
+   VdH_0004 = vmpy_VhVh_s1_rnd_sat(VuH_0812,VvH_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vrmpy  --  "Vxx.w+=vrmpy(Vu.b,Rtt.ub)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  0  0  1  1  0  1  t  t  t  t  t  P  P  1  u  u  u  u  u  0  0  0  x  x  x  x  x
+
+define pcodeop vrmpyacc_WwVbRRub;
+
+:vrmpy+= VddW_0004,VuB_0812,RttUB_1620 EndPacket  is iclass=0x1 & op2127=0x4d & op13=0x1 & op0507=0x0 & vss5 & VddW_0004 & VuB_0812 & RttUB_1620 & $(END_PACKET) {
+   VddW_0004 = vrmpyacc_WwVbRRub(vss5,VuB_0812,RttUB_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vrmpy  --  "Vxx.uw+=vrmpy(Vu.ub,Rtt.ub)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  0  0  1  1  0  1  t  t  t  t  t  P  P  1  u  u  u  u  u  1  1  1  x  x  x  x  x
+
+define pcodeop vrmpyacc_WuwVubRRub;
+
+:vrmpy+= VddUW_0004,VuUB_0812,RttUB_1620 EndPacket  is iclass=0x1 & op2127=0x4d & op13=0x1 & op0507=0x7 & vss5 & VddUW_0004 & VuUB_0812 & RttUB_1620 & $(END_PACKET) {
+   VddUW_0004 = vrmpyacc_WuwVubRRub(vss5,VuUB_0812,RttUB_1620);
+   build EndPacket;
+}
+
+# (hvx,1) vrmpyz  --  "Vyyyy.w+=vrmpyz(Vu.b,Rt.ub)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  0  0  1  1  1  0  1  0  t  t  t  P  P  1  u  u  u  u  u  0  0  1  y  y  y  y  y
+#
+# (hvx,1) vrmpyz  --  "Vyyyy.w+=vrmpyz(Vu.b,Rx.ub++)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  0  1  1  0  0  1  1  1  0  1  1  x  x  x  P  P  1  u  u  u  u  u  0  0  1  y  y  y  y  y
+#
+# Each half of the quad is one result. How "++" changes Rx is not modelled.
+
+define pcodeop vrmpyzacc_lo;
+define pcodeop vrmpyzacc_hi;
+define pcodeop vrmpyz_advance;
+
+Vq5W: vq5hi^":"^vq5lo^".w"  is vq5hi & vq5lo { }
+
+:vrmpyz+= Vq5W,VuB_0812,RtUB_1618 EndPacket  is iclass=0x1 & op2127=0x4e & op1920=0x2 & op13=0x1 & op0507=0x1 & Vq5W & vq5lo & vq5hi & VuB_0812 & RtUB_1618 & $(END_PACKET) {
+   lo:$(HVX_VECTOR_PAIR_SIZE) = vrmpyzacc_lo(vq5lo,VuB_0812,RtUB_1618,Z);
+   hi:$(HVX_VECTOR_PAIR_SIZE) = vrmpyzacc_hi(vq5hi,VuB_0812,RtUB_1618,Z);
+   build EndPacket;
+ <<COMMIT>>
+   vq5lo = lo;
+   vq5hi = hi;
+}
+
+:vrmpyz+= Vq5W,VuB_0812,RtUB_1618^"++" EndPacket  is iclass=0x1 & op2127=0x4e & op1920=0x3 & op13=0x1 & op0507=0x1 & Vq5W & vq5lo & vq5hi & VuB_0812 & RtUB_1618 & rt3 & $(END_PACKET) {
+   lo:$(HVX_VECTOR_PAIR_SIZE) = vrmpyzacc_lo(vq5lo,VuB_0812,RtUB_1618,Z);
+   hi:$(HVX_VECTOR_PAIR_SIZE) = vrmpyzacc_hi(vq5hi,VuB_0812,RtUB_1618,Z);
+   next:4 = vrmpyz_advance(rt3);
+   build EndPacket;
+ <<COMMIT>>
+   vq5lo = lo;
+   vq5hi = hi;
+   rt3 = next;
+}
+
 # (hvx,1) vmpy  --  "Vdd.qf32=vmpy(Vu.qf16,Vv.hf)"
 #  _________________________________________________________________________________________________
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
@@ -6078,9 +6202,38 @@ define pcodeop vadd_vclb_VwVw;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  0  0  1  1  0  t  t  t  t  t  P  P  i  v  v  i  i  i  0  0  1  s  s  s  s  s
 
+# (hvx,2) "z=vmem(Rt+#s4)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  1  0  1  1  0  0  0  0  0  t  t  t  t  t  P  P  i  0  0  i  i  i  0  0  0  0  0  0  0  0
+
+:vmem Z,VAlignMemAddrRxS4 EndPacket  is iclass=0x2 & op2127=0x60 & op1112=0x0 & op0007=0x0 & Z & VAlignMemAddrRxS4 & $(END_PACKET) {
+   tmp:$(HVX_VECTOR_SIZE) = VAlignMemAddrRxS4;
+   build EndPacket;
+ <<COMMIT>>
+   Z = tmp;
+}
+
+# (hvx,2) "if (Pv) z=vmem(Rt+#s4)"
+#  _________________________________________________________________________________________________
+#  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
+#    0  0  1  0  1  1  0  0  1  0  0  t  t  t  t  t  P  P  i  v  v  i  i  i  0  0  0  0  0  0  0  0
+
+:vmem^VPuCond1112_S05 Z,VAlignMemAddrRxS4 EndPacket  is iclass=0x2 & op2127=0x64 & op0007=0x0 & VPuCond1112_S05 & Z & VAlignMemAddrRxS4 & $(END_PACKET) {
+   tmp:$(HVX_VECTOR_SIZE) = Z;
+   build VPuCond1112_S05;
+   build EndPacket;
+ <<EXEC_COND>>
+   if (ConditionReg == 0) goto <skip>;
+   tmp = VAlignMemAddrRxS4; # before the stores of the packet
+  <skip>
+ <<COMMIT_COND>>
+   Z = tmp;
+}
+
 define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding predicate bit is set
 
-:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxS4,Vs_0004 EndPacket  is iclass=0x2 & op2127=0x44 & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxS4 & Vs_0004 & $(END_PACKET) {
+:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxS4,Vs_0004 EndPacket  is iclass=0x2 & op21=0 & op2327=0x11 & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxS4 & Vs_0004 & $(END_PACKET) {
    build EndPacket;
  <<COMMIT>>
    vmemStoreIf(Qv_1112_S05, VAlignMemAddrRxS4, Vs_0004);
@@ -6106,7 +6259,7 @@ define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  0  1  1  1  0  x  x  x  x  x  P  P  -  v  v  i  i  i  0  0  1  s  s  s  s  s
 
-:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxAIS3,Vs_0004 EndPacket  is iclass=0x2 & op2127=0x4c & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxAIS3 & Vs_0004 & $(END_PACKET) {
+:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxAIS3,Vs_0004 EndPacket  is iclass=0x2 & op21=0 & op2327=0x13 & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxAIS3 & Vs_0004 & $(END_PACKET) {
    build EndPacket;
  <<COMMIT>>
    vmemStoreIf(Qv_1112_S05, VAlignMemAddrRxAIS3, Vs_0004);
@@ -6132,7 +6285,7 @@ define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  1  1  1  1  0  x  x  x  x  x  P  P  u  v  v  -  -  -  0  0  1  s  s  s  s  s
 
-:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxAIMu,Vs_0004 EndPacket  is iclass=0x2 & op2127=0x5c & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxAIMu & Vs_0004 & $(END_PACKET) {
+:vmem^".if("^Qv_1112_S05^")"^ntHint22 VAlignMemAddrRxAIMu,Vs_0004 EndPacket  is iclass=0x2 & op21=0 & op2327=0x17 & op0607=0x0 & ntHint22 & Qv_1112_S05 & VAlignMemAddrRxAIMu & Vs_0004 & $(END_PACKET) {
    build EndPacket;
  <<COMMIT>>
    vmemStoreIf(Qv_1112_S05, VAlignMemAddrRxAIMu, Vs_0004);
@@ -6148,7 +6301,7 @@ define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  0  0  0  1  1  t  t  t  t  t  P  P  i  -  -  i  i  i  0  0  1  -  -  s  s  s
 
-:vmem^ntHint22 VAlignMemAddrRxS4,VNreg0002 EndPacket  is iclass=0x2 & op2127=0x41 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxS4 & VNreg0002 & $(END_PACKET) {
+:vmem^ntHint22 VAlignMemAddrRxS4,VNreg0002 EndPacket  is iclass=0x2 & op21=1 & op2327=0x10 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxS4 & VNreg0002 & $(END_PACKET) {
    build EndPacket;
  <<COMMIT>>
    VAlignMemAddrRxS4 = VNreg0002;
@@ -6195,7 +6348,7 @@ define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  0  1  0  1  1  x  x  x  x  x  P  P  -  -  -  i  i  i  0  0  1  -  -  s  s  s
 
-:vmem^ntHint22 VAlignMemAddrRxAIS3,VNreg0002 EndPacket  is iclass=0x2 & op2127=0x49 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxAIS3 & VNreg0002 & $(END_PACKET) [ cond=0; ]  {
+:vmem^ntHint22 VAlignMemAddrRxAIS3,VNreg0002 EndPacket  is iclass=0x2 & op21=1 & op2327=0x12 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxAIS3 & VNreg0002 & $(END_PACKET) [ cond=0; ]  {
    build EndPacket;
  <<COMMIT>>
    VAlignMemAddrRxAIS3 = VNreg0002;
@@ -6242,7 +6395,7 @@ define pcodeop vmemStoreIf; # aligned store of vector bytes where corresponding 
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  0  1  0  1  1  0  1  1  x  x  x  x  x  P  P  u  -  -  -  -  -  0  0  1  -  -  s  s  s
 
-:vmem^ntHint22 VAlignMemAddrRxAIMu,VNreg0002 EndPacket  is iclass=0x2 & op2127=0x59 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxAIMu & VNreg0002 & $(END_PACKET) [ cond=0; ] {
+:vmem^ntHint22 VAlignMemAddrRxAIMu,VNreg0002 EndPacket  is iclass=0x2 & op21=1 & op2327=0x16 & op0507=0x1 & op3=0x0 & ntHint22 & VAlignMemAddrRxAIMu & VNreg0002 & $(END_PACKET) [ cond=0; ] {
    build EndPacket;
  <<COMMIT>>
    VAlignMemAddrRxAIMu = VNreg0002;
