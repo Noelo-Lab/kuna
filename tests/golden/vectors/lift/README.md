@@ -79,6 +79,13 @@ slots, so every temporary allocated after it moves up by `0xb00` in
 differs only in a unique-space offset, by exactly that amount, and the old-to-new
 map is one-to-one.
 
+`gh9203-condexe-loopcopy.txt` was refreshed when the same-register forms of `fscsr`,
+`fsflags`, `fsrm` and `c.jalr` gained their own constructors, each with a temporary.
+The temporaries allocated after them move up by `0x1100` or `0x1200`. All 20 changed
+lines differ only in a unique-space offset, and the old-to-new map is one-to-one. The
+refreshed lines are the Rust runtime's output over specs whose digests match the C++
+compiler's.
+
 ## Regeneration
 
 ```bash
