@@ -18,6 +18,7 @@ from typing import Optional, TextIO, Union
 
 from scripts.prepr import batch, callsites, corpus, jvm_calls
 from scripts.prepr.callsites import Call, Prototype
+from scripts.prepr.matching import Diagnostics, location_pairs
 
 
 def calls(code: str) -> list[tuple[str, int]]:
@@ -178,40 +179,19 @@ def _compare_call(report, label, site, old, new, signature, evidence):
         report.returns.append(change(old.used, new.used, verdict))
 
 
-def _anchors(group: list[Call]) -> dict[int, int]:
-    """Prefer a unique call token to imprecise line locations."""
-    tokens, lines = collections.defaultdict(set), collections.defaultdict(set)
-    for index, call in enumerate(group):
-        for address in call.addresses:
-            (tokens if call.exact else lines)[address].add(index)
-    return {address: next(iter(indices)) for address, indices in (lines | tokens).items() if len(indices) == 1}
-
-
 def _pairs(old: list[Call], new: list[Call]):
     """A C line can include several instructions. Require a one-to-one match."""
     if len(old) == len(new) == 1 and (not old[0].addresses or not new[0].addresses):
         yield "#1", 0, 0
         return
-    left, right = _anchors(old), _anchors(new)
-    shared = collections.defaultdict(list)
-    for address, i in left.items():
-        if address in right:
-            shared[i, right[address]].append(address)
-    a = collections.Counter(i for i, _ in shared)
-    b = collections.Counter(j for _, j in shared)
-    for (i, j), addresses in shared.items():
-        # Without call tokens, two different multi-instruction lines
-        # may share only the instruction producing an argument.
-        if a[i] == b[j] == 1 and (len(old[i].addresses) == 1 or len(new[j].addresses) == 1
-                                  or old[i].addresses == new[j].addresses):
-            yield "/".join(map(hex, addresses)), i, j
+    for addresses, i, j in location_pairs(old, new):
+        yield "/".join(map(hex, addresses)), i, j
 
 
 def _unmatched(report, label, name, old, new, pairs, signature, evidence):
     # Without a reliable pairing, compare the number of violations, not their order.
     left = sorted(set(range(len(old))) - {i for _, i, _ in pairs})
     right = sorted(set(range(len(new))) - {j for _, _, j in pairs})
-    report.unmatched.append(f"{label}: {name} matched {len(pairs)} of {len(old)} -> {len(new)}")
     if signature:
         checks = [("arity", lambda c: not signature.accepts(c.count))]
         if signature.void:
@@ -225,6 +205,7 @@ def _unmatched(report, label, name, old, new, pairs, signature, evidence):
     if len(left) == len(right):
         for i, j in zip(left, right):
             _compare_call(report, label, f"#{i + 1}", old[i], new[j], None, "ambiguous order")
+    return left, right
 
 
 def _index(functions):
@@ -250,6 +231,7 @@ def _by_callee(sites):
 def compare(binary: str, before: FunctionIndex, after: FunctionIndex,
             prototypes: Optional[dict[str, Prototype]] = None) -> BinaryReport:
     report = BinaryReport(binary, functions=len(before))
+    diagnostics = Diagnostics()
     base, left_calls = _index(before)
     head, right_calls = _index(after)
     for key in dict.fromkeys([*before, *after]):
@@ -267,6 +249,7 @@ def compare(binary: str, before: FunctionIndex, after: FunctionIndex,
         changed = not new or old.get("code") != new.get("code") or old.get("calls") != new.get("calls")
         label = f"{(old or new).get('name')} @ {address}" if native else address
         left, right = _by_callee(left_calls.get(key, ())), _by_callee(right_calls.get(key, ()))
+        remaining = {}
         for name in dict.fromkeys([*left, *right]):
             a, b = left.get(name, []), right.get(name, [])
             report.calls_before += len(a)
@@ -281,9 +264,18 @@ def compare(binary: str, before: FunctionIndex, after: FunctionIndex,
                     changed = True
                 _compare_call(report, label, site, a[i], b[j], signature, evidence)
             if len(a) != len(pairs) or len(b) != len(pairs):
-                _unmatched(report, label, name, a, b, pairs, signature, evidence)
+                remaining[name] = _unmatched(report, label, name, a, b, pairs, signature, evidence)
+        if remaining:
+            failure = None
+            if not old or not new:
+                failure = "missing_caller"
+            elif old.get("error") or new.get("error"):
+                failure = "caller_failed"
+            head_label = f"{new.get('name')} @ {address}" if native else address
+            diagnostics.caller(label, head_label, native, left, right, remaining, failure)
         if old and changed:
             report.changed += 1
+    report.unmatched = list(diagnostics.groups.values())
     return report
 
 
@@ -355,13 +347,21 @@ def _run(args, binary, prototypes):
     # A missing run must not turn every function on the other side into a deletion.
     if failures:
         report = BinaryReport(binary.name, functions=len(runs.get("base", {})), failures=failures)
+        diagnostics = Diagnostics()
         for side, records in runs.items():
             errors = [f"{_label(addr)}: {f['error']}" for addr, f in records.items() if f.get("error")]
-            count = sum(len(_sites(key, f)) for key, f in records.items())
+            count = 0
+            for key, row in records.items():
+                occurrences = collections.Counter()
+                for call in _sites(key, row):
+                    diagnostics.add(side, "run_failed", _label(key), occurrences[call.name], call)
+                    occurrences[call.name] += 1
+                    count += 1
             if side == "base":
                 report.calls_before, report.base_errors = count, errors
             else:
                 report.calls_after, report.head_errors = count, errors
+        report.unmatched = list(diagnostics.groups.values())
     else:
         report = compare(binary.name, runs["base"], runs["head"], prototypes)
     report.base_target = args.base_target or "auto"
@@ -388,8 +388,13 @@ def _print(r, verbose):
     for item in r.errored:
         print(f"    errored: {item}")
     if verbose:
-        for item in r.unmatched:
-            print(f"    unmatched: {item}")
+        for group in r.unmatched:
+            print(f"    unmatched: {group.reason} {group.callee} {group.before} -> {group.after}")
+            for side, examples in (("base", group.base_examples), ("head", group.head_examples)):
+                for ex in examples:
+                    site = "/".join(ex["addresses"]) or "no address"
+                    hint = f", other target {ex['other_callee']}" if "other_callee" in ex else ""
+                    print(f"        {side} {ex['function']} #{ex['occurrence']} ({site}{hint})")
         for kind, changes in (("lost", r.lost), ("gained", r.gained), ("return use", r.returns)):
             for c in changes:
                 print(f"    {kind} {c.function}: {c.callee} {c.site} {c.before} -> {c.after} "

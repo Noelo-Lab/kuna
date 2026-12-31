@@ -68,6 +68,29 @@ grouped under `(*)`. A binary with no evaluated pairs is `UNTESTED`.
 Check this count before claiming coverage, even when the command exits
 successfully.
 
+### Unmatched calls
+
+Each binary's `unmatched` list groups calls by reason and printed callee.
+The `before` and `after` counts refer to `base_target` and `head_target`.
+Each side sums to that side's call count minus `evaluated`. Use `-v` or
+`--json` to see up to three examples per side in each group. Occurrences
+are numbered within a caller and callee. Each example includes up to
+three instruction addresses.
+
+- `missing_address`, `ambiguous_repeat`, `ambiguous_location` and
+  `no_shared_address` describe missing or inconclusive location evidence.
+- `changed_target`, `indirect_to_named` and `named_to_indirect` describe
+  possible target changes at a unique location in the same caller.
+  The examples include `other_callee` and the shared addresses.
+  These hints never establish a match or excuse an argument loss.
+- `missing_caller` and `missing_callee` mean a method or printed target
+  is absent on the other side. `missing_occurrence` means all calls
+  to that target on the other side were already paired.
+- `caller_failed` and `run_failed` identify calls affected by a
+  function error or a failed comparison.
+
+### JVM methods
+
 JVM inputs use the default renderer. Methods are identified by class,
 method name and descriptor. C declarations and return-use checks apply
 only to native code.
@@ -78,6 +101,8 @@ count each printed call once. A property's getter and setter keep their
 own identities even when they share a declaration. The checker looks
 inside Kotlin string templates and counts a trailing lambda as an argument.
 It compares printed calls and does not infer implicit bytecode calls.
+
+### Interpreting the report
 
 Use `-v` for each change or `--json` for per-binary records. A function
 counts as changed if its text changes or a matched call changes arity
