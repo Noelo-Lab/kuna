@@ -1877,6 +1877,9 @@ pub struct ArchContext {
     /// the `COPY #val -> reg` ops (`coreaction.cc:707`).  Empty for hand-built
     /// fixtures and when no register is tracked.
     pub tracked_sets: kuna_base::partmap::PartMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+    /// (kuna) The values of [`Self::tracked_sets`] a caller stated for the entry of the
+    /// function this handle was built for ([`crate::kuna_entryregister`]).
+    pub entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 }
 
 impl ArchContext {
@@ -2249,6 +2252,7 @@ impl ArchContext {
             nullable_literal_values: Rc::default(),
             // No tracked registers until build_arch_handle snapshots the context DB.
             tracked_sets: kuna_base::partmap::PartMap::default(),
+            entry_registers: Vec::new(),
         }
     }
 

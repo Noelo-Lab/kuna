@@ -2812,6 +2812,7 @@ lowering) and applied by
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
+| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -4722,6 +4723,24 @@ entry's snapshot at this copy rather than written into the track base at load, s
 `set track` issued at any point before the build stays visible, and a register the
 live track base already pins at the entry keeps the user's value while the other
 seeds are added.
+
+(kuna) `entry-register` values (`decompiler/crates/kuna-console/src/kuna_entryregister.rs`)
+are kept apart from both, in `Architecture::stated_entry_registers`, because the analyses
+of other functions read the track base. They join the snapshot of the one entry they name,
+in a drive no other drive contains, so a callee recovered for its caller's sake is recovered
+without them. A run of several functions decompiles the named one without the values first,
+and records for the others what that drive found
+(`decompiler/crates/kuna-console/src/project.rs (record_for_others)`). A stated value replaces the tracked bytes it
+covers and goes first, which is the entry `tracked_value` returns and the one whose COPY
+`ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
+stands for what the storage already holds and is not printed
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+the function that recovers where an indirect jump goes keeps the register it returns through
+as an input (`returned_through`): a return is recognized by that input, not by its value.
+For the same reason `returnbranch` does not read a RETURN whose register still holds, or
+holds again, the value stated for it as a jump to a known address
+(`decompiler/crates/kuna-decomp/src/p2_lift/kuna_returnbranch.rs (forget_entry_values)`).
 
 Two of those snapshots — the global-symbol query and the callee-prototype list —
 are whole-database derivations, so re-deriving them once per function dominates

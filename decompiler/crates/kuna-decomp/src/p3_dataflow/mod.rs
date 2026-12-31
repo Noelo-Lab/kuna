@@ -7,6 +7,7 @@ pub mod heritage;
 pub(crate) mod kuna_memoryguard;
 pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
+pub mod kuna_entryregister; // (kuna) register values stated for one function's entry
 pub(crate) mod kuna_globalcallranges;
 pub(crate) mod kuna_loadguardreads;
 pub(crate) mod kuna_persistcalls;
