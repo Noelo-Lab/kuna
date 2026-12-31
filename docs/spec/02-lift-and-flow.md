@@ -731,6 +731,20 @@ a delay slot (`tests/stages/kuna-parisc-nullify-transfer.xml`).
 The op-creation and classification order here is
 observable — it fixes the SeqNum allocation every later phase keys on.
 
+The operand of a BRANCHIND, CALLIND or RETURN counts addressable units of the
+code space, while an `Address` and the target of a direct BRANCH or CALL hold a
+byte offset. On AVR8, `ijmp` with word `0x1234` in `Z` goes to byte `0x2468`.
+Jump-table recovery (§2.3) scales the operand, and so does the raw p-code
+emulator
+(`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_branchind)`,
+`decompiler/crates/kuna-sleigh/src/emulate.rs (execute_callind)`).
+A saved link needs the same units. In the AVR8, PIC12/16/17, CP1600 and
+word-addressed Toy specs, the `returnWord` operand takes `inst_next` from
+**pattern** arithmetic, which counts words. P-code `inst_next` is a byte
+offset; narrowing it to PC width before dividing loses the top bit. The
+fixed-width Toy delayed call adds one word for its slot, which the pattern
+has not counted yet. Byte-addressed Toy keeps p-code `inst_next`.
+
 (kuna `coverage`) When the main flow is done, the decompile drive keeps the
 `visited` map's byte extents on the function as its decoded ranges
 (`flow.rs (decoded_ranges)`, `Funcdata::flow_ranges`): every instruction the flow

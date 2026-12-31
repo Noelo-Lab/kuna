@@ -22,6 +22,8 @@ mod hexagon_shift;
 
 #[path = "hexagon_vhist.rs"]
 mod hexagon_vhist;
+#[path = "indirect_control_flow.rs"]
+mod indirect_control_flow;
 
 #[path = "instruction_mask.rs"]
 mod instruction_mask;

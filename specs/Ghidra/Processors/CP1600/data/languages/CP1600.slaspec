@@ -103,10 +103,9 @@ impliedval16: reg3_5 is reg3_5 & (target3_5=0 | target3_5=1 | target3_5=2 | targ
 
 checkbranch:  is reg0_2=7 { goto [R7]; }
 checkbranch:  is reg0_2 {}
-regval0_2:    is reg0_2=7 {
-	local tmp:2 = inst_next / 2;
-	export tmp;
-}
+# Pattern expressions give the word PC before it is narrowed to 16 bits.
+returnWord:   next is epsilon [ next = inst_next; ] { export *[const]:2 next; }
+regval0_2:    is reg0_2=7 & returnWord { export returnWord; }
 regval0_2:    is reg0_2 { export reg0_2; }
 
 cc: ""    is branch_external=0 & branch_condition=0  { local tmp:1 = 1; export tmp; }
@@ -290,20 +289,20 @@ define pcodeop SoftwareInterrupt;
 	return [reg0_2];
 }
 
-:JSR reg24_25, jmpdest16 is opcode0_9=0x0004 ; jump_type=0 & reg24_25 & jmpdest16 {
-	reg24_25 = inst_next;
+:JSR reg24_25, jmpdest16 is opcode0_9=0x0004 & returnWord ; jump_type=0 & reg24_25 & jmpdest16 {
+	reg24_25 = returnWord;
 	call jmpdest16;
 }
 
-:JSRD reg24_25, jmpdest16 is opcode0_9=0x0004 ; jump_type=2 & reg24_25 & jmpdest16 {
+:JSRD reg24_25, jmpdest16 is opcode0_9=0x0004 & returnWord ; jump_type=2 & reg24_25 & jmpdest16 {
 	I = 0;
-	reg24_25 = inst_next;
+	reg24_25 = returnWord;
 	call jmpdest16;
 }
 
-:JSRE reg24_25, jmpdest16 is opcode0_9=0x0004 ; jump_type=1 & reg24_25 & jmpdest16 {
+:JSRE reg24_25, jmpdest16 is opcode0_9=0x0004 & returnWord ; jump_type=1 & reg24_25 & jmpdest16 {
 	I = 1;
-	reg24_25 = inst_next;
+	reg24_25 = returnWord;
 	call jmpdest16;
 }
 
