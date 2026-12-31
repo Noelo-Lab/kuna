@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<bytechunk space="CODE" offset="0">
+<!-- *(long*)r0 = *r4 * *r4; both words retire before the return. -->
+00c040 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+<!-- round(rmw1 = *r0 * *r4): the result replaces the word at r0. -->
+083057 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+<!-- ifexe(ce1) a0 += *r0 * a0l -->
+210058 00ec2b 00d82b 00ec2b
+<!-- ifexe(ce1) a0 = *r0++ * ff1 || a1 = *r0++ * ff1; the pair alone. -->
+2d0441 2c0c41 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="long_product"/>
+<symbol space="CODE" offset="0x12" name="rounded_in_place"/>
+<symbol space="CODE" offset="0x24" name="conditional"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>parse line extern void long_product(long *out, int *a);</com>
+  <com>parse line extern long conditional(long sum, int *p);</com>
+  <com>disassemble 0 0x13</com>
+  <com>load function long_product</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function rounded_in_place</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function conditional</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel narrow products: a long result has its own place" min="1" max="1">0x000000: \*\(long\*\)r0 = \*r4 \* \*r4\|\| nop</stringmatch>
+<stringmatch name="Carmel narrow products: the first factor is also the place" min="1" max="1">0x000006: round\(rmw1 = \*r0 \* \*r4\)\|\| nop</stringmatch>
+<stringmatch name="Carmel narrow products: each side has its own condition" min="1" max="1">0x000010: ifexe\(ce1\) a0 = \*r0\+\+ \* ff1\|\| a1 = \*r0\+\+ \* ff1</stringmatch>
+<stringmatch name="Carmel narrow products: the low word goes to the pointer" min="1" max="1">\*\(int2 \*\)out = \(int2\)\(\(int4\)v1 \* \(int4\)v2\);</stringmatch>
+<stringmatch name="Carmel narrow products: the high word follows" min="1" max="1">\(\(unsigned int \*\)out\)\[1\] = \(int2\)\(\(uint4\)\(\(int4\)v1 \* \(int4\)v2\) &gt;&gt; 0x10\);</stringmatch>
+<stringmatch name="Carmel narrow products: rounded in place" min="1" max="1">\*a0 = \(int2\)SUB54\(ADD5\(SEXT45\(\(int4\)\(int2\)\*a1 \* \(int4\)\(int2\)\*a0\),ZEXT45\(0x8000L\)\),2\);</stringmatch>
+<stringmatch name="Carmel narrow products: the sum depends on the condition" min="1" max="1">v2 = SEXT44\(\(uint4\)sum \+ \(int4\)\(int2\)sum \* \(int4\)\*p\);</stringmatch>
+<stringmatch name="Carmel narrow products: or stays" min="1" max="1">return sum;</stringmatch>
+</decompilertest>

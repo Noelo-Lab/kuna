@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- max(a0l,a1l). Then r1 = 0x40; maxm(a0l,*r1) and a1l = minmax, in
+     the next issue and again behind a NOP. -->
+<bytechunk space="CODE" offset="0">
+000091 42b2c2 00d82b 00ec2b
+400080 8442c6 000081 409ac2 74a031 00ec2b 00d82b 00ec2b
+400080 8442c6 000081 409ac2 00ec2b 00ec2b 74a031 00ec2b 00d82b 00ec2b
+0500a3 4884c2 d30096 0d03c8 0500b1 a4c5ca 000001 4c8ac2
+</bytechunk>
+<symbol space="CODE" offset="0" name="larger"/>
+<symbol space="CODE" offset="0xc" name="address_early"/>
+<symbol space="CODE" offset="0x24" name="address_late"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x1d</com>
+  <com>load function larger</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function address_early</com>
+  <com>map return %a1l unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function address_late</com>
+  <com>map return %a1l unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full choice: a separate destination" min="1" max="1">\*\(r0\+=-0x2d\) *= minbtr1\(a2h,ff1\)</stringmatch>
+<stringmatch name="Carmel full choice: a bare address" min="1" max="1">a3 += minm\(a1,\(r1\+=0x5\)\)</stringmatch>
+<stringmatch name="Carmel full choice: a condition" min="1" max="1">ifexe\(ce1\) *minm\(a3l,\*r1\)</stringmatch>
+<stringmatch name="Carmel full choice: the larger word" min="1" max="1">return a0 &amp; ~-\(uint2\)\(\(int2\)a0 &lt; \(int2\)a2\) \| a2 &amp;</stringmatch>
+<stringmatch name="Carmel full choice: save the previous address" min="1" max="1">v[0-9]+ = minmax;</stringmatch>
+<stringmatch name="Carmel full choice: the next issue has the old address" min="1" max="1">return v[0-9]+;</stringmatch>
+<stringmatch name="Carmel full choice: the address after a NOP" min="1" max="1">return minmax;</stringmatch>
+<stringmatch name="Carmel full choice: one read for each choice" min="2" max="2">a0 &lt; \(int2\)dat_80</stringmatch>
+<stringmatch name="Carmel full choice: the selected DATA address" min="2" max="2">minmax = .* &amp; 0x40;</stringmatch>
+</decompilertest>

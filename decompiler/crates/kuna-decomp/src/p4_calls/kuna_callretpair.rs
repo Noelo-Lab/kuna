@@ -329,7 +329,7 @@ fn writes(w: &crate::kuna_rustabi::CalleeReturnWrites, addr: &Address, size: int
 
 /// Does the function itself read any orphan? Search all roots breadth
 /// first so a value's first visit always has the most remaining depth.
-fn read_by_the_function(data: &Funcdata, roots: impl IntoIterator<Item = VarnodeId>) -> bool {
+pub(crate) fn read_by_the_function(data: &Funcdata, roots: impl IntoIterator<Item = VarnodeId>) -> bool {
     let mut seen = crate::kuna_fasthash::FxHashSet::default();
     let mut queue = Vec::new();
     for root in roots {

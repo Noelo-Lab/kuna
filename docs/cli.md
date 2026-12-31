@@ -2220,6 +2220,10 @@ snapshots so the decompiler does not treat their contents as constants.
 `decompile-project` defines the objects whose bytes a data region holds with
 those initial values, for `r` and `rw` alike.
 
+For Carmel, `decompile-project` uses mapped `DATA` words as initializers of
+exported objects even when `--option readonly off` keeps the loads in C.
+A hole in the dump stays unknown, even if CODE covers the same address.
+
 ```sh
 kuna decompile flash.bin 0x100 --addr --raw-image --target avr8:LE:16:default:gcc \
   --base 0x100 --raw-region mem:0x200:rw:sram.bin --raw-region code:0x400:rx:boot.bin
@@ -2564,7 +2568,8 @@ surfaces may disagree about a call's argument types. A run narrowed by
 decompiles in address order and builds no call graph, unless the option is given by
 name; then it orders the selection and says on stderr that a callee outside it states
 nothing. A whole `--raw-image` run is ordered like an object file: its call graph is
-walked over the bytes loaded at `--base`. An explicit `--option protoorder` is refused alongside
+walked over the bytes loaded at `--base`. A located Carmel image's is walked over
+its CODE. An explicit `--option protoorder` is refused alongside
 `--jobs N` (a statement is per-load state that does not cross a worker process);
 a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
@@ -2961,7 +2966,8 @@ for an indirect jump left unresolved or a jump table only partly recovered;
 `out-of-bounds`, `unmapped-flow` and `funcboundflow` for flow that left the
 function's extent or the mapped image; `weak-relocation` for a reference to an
 undefined weak symbol in a relocatable object whose null check could not be
-modeled; `structuring-declined` for a body the printer could not structure;
+modeled; `data-port-fault` for Carmel C whose path behind `dataPortError` is
+incomplete; `entry-guard` for a guard byte the caller must supply; `entry-stack` for Carmel C that needs `entryStackPointer` from its environment; `structuring-declined` for a body the printer could not structure;
 `unset-read` for locals the body reads and never sets, named with their
 registers or stack slots (option `unsetreads`); the slug
 `warnstyle inline` prints for any other warning it abbreviates (`no-return`,

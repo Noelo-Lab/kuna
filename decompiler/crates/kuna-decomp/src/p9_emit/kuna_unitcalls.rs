@@ -56,7 +56,7 @@
 //!   `wait`) gets two declarations that disagree, and so does code that
 //!   includes a header declaring an import kuna has no prototype for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -101,6 +101,20 @@ impl Calls {
         }
     }
 
+    /// Record a call of the helper `name`, which returns `size` bytes.
+    pub(super) fn record_sized(&mut self, name: &str, size: i32) {
+        if let Some(returns) = returns_of(OpCode::CPUI_COPY, Some(size), false) {
+            self.note(name, returns);
+        }
+    }
+
+    /// Record a call of the helper `name`, which returns the float of `size` bytes.
+    pub(super) fn record_float(&mut self, name: &str, size: i32) {
+        if let Some(returns) = returns_of(OpCode::CPUI_CALL, Some(size), true) {
+            self.note(name, returns);
+        }
+    }
+
     /// One `T name(KUNA_ANY_ARGS);` per name recorded.
     pub fn declarations(&self) -> Vec<String> {
         self.0.iter().map(|(name, (_, ty))| format!("{ty} {name}(KUNA_ANY_ARGS);")).collect()
@@ -134,18 +148,50 @@ pub fn is_helper(declaration: &str) -> bool {
 /// imports' block always declares them; the helpers' declares each under
 /// `#ifdef KUNA_DECLARE_HELPERS` and `#ifndef <name>`, and leaves out a name
 /// the imports' block declares. Empty when there is neither.
-pub fn header_block<'d>(declarations: impl IntoIterator<Item = &'d str>, declared: impl Fn(&str) -> bool) -> String {
+///
+/// With `ccarm`, that compiler gets the definition of each helper that has one
+/// ([`crate::kuna_wordhelpers::definition`], [`crate::kuna_wideword::definition`],
+/// [`crate::kuna_porterror::definition`], [`crate::kuna_callerstack::declaration`]) or
+/// the declaration of one the project
+/// ([`crate::kuna_codespace::declaration`]) or its user
+/// ([`crate::kuna_porterror::declaration`]) defines.
+/// Where the program has the name already, the calls would bind to that, so
+/// the header stops the build.
+pub fn header_block<'d>(
+    declarations: impl IntoIterator<Item = &'d str>,
+    declared: impl Fn(&str) -> bool,
+    ccarm: bool,
+) -> String {
+    let define = |name: &str| {
+        if !ccarm {
+            return None;
+        }
+        crate::kuna_wordhelpers::definition(name)
+            .or_else(|| crate::kuna_wideword::definition(name))
+            .or_else(|| crate::kuna_porterror::definition(name))
+            .or_else(|| crate::kuna_callerstack::declaration(name))
+            .or_else(|| crate::p9_emit::kuna_entrysaved::declaration(name))
+            .or_else(|| crate::kuna_porterror::declaration(name))
+            .or_else(|| crate::kuna_codespace::declaration(name))
+    };
+    let entry = crate::kuna_porterror::ENTRY;
+    let mut entry_called = false;
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
     let mut imports: BTreeMap<&str, (i32, &str)> = BTreeMap::new();
     let mut helpers: BTreeMap<&str, (i32, &str)> = BTreeMap::new();
     for declaration in declarations.into_iter().map(str::trim).filter(|d| is_helper(d)) {
-        let (widest, declaration) = match declaration.strip_prefix("extern ") {
-            Some(import) => (&mut imports, import),
-            None => (&mut helpers, declaration),
+        let (widest, declaration, helper) = match declaration.strip_prefix("extern ") {
+            Some(import) => (&mut imports, import, false),
+            None => (&mut helpers, declaration, true),
         };
         let Some((ty, name)) = declaration.trim_end_matches("(KUNA_ANY_ARGS);").rsplit_once(' ') else {
             continue;
         };
+        entry_called |= name == entry;
         if declared(name) {
+            if helper && define(name).is_some() {
+                taken.insert(name);
+            }
             continue;
         }
         let rank = rank_of(ty);
@@ -154,8 +200,38 @@ pub fn header_block<'d>(declarations: impl IntoIterator<Item = &'d str>, declare
             *kept = (rank, ty);
         }
     }
+    taken.extend(helpers.keys().filter(|name| imports.contains_key(*name) && define(name).is_some()));
     helpers.retain(|name, _| !imports.contains_key(name));
+    if ccarm {
+        for name in crate::kuna_extports::names() {
+            helpers.remove(name);
+            if declared(name) || imports.contains_key(name) {
+                taken.insert(name);
+            }
+        }
+        use crate::kuna_codespace::{READ, WRITE, WRITE_PAIR};
+        for (provider, needed) in [
+            ("kuna_code_get_pair", helpers.contains_key(READ) || helpers.contains_key(WRITE)),
+            ("kuna_code_put_pair", helpers.contains_key(WRITE_PAIR) || helpers.contains_key(WRITE)),
+        ] {
+            if needed && (declared(provider) || imports.contains_key(provider)) {
+                taken.insert(provider);
+            }
+        }
+    }
+    // The compiler gives a call of the program's function its own instruction.
+    let entry_conflict = ccarm && (entry_called || helpers.contains_key(crate::kuna_porterror::CHECK) && declared(entry));
     let mut out = String::new();
+    if entry_conflict {
+        let _ = writeln!(out, "\n#ifdef _CCARM\n#error \"{entry} is a function of the compiler and a name of the program: rename the latter\"\n#endif");
+    }
+    if !taken.is_empty() {
+        out.push_str("\n#ifdef _CCARM\n");
+        for name in taken {
+            let _ = writeln!(out, "#error \"{name} is a p-code helper of the code and a name of the program: rename one\"");
+        }
+        out.push_str("#endif\n");
+    }
     if !imports.is_empty() {
         out.push_str("\n/* the imports the code calls with no known prototype */\n");
         for (name, (_, ty)) in imports {
@@ -165,13 +241,29 @@ pub fn header_block<'d>(declarations: impl IntoIterator<Item = &'d str>, declare
     if helpers.is_empty() {
         return out;
     }
+    // A host compiler can still declare the check when ccarm cannot define it.
+    let defined: BTreeMap<&str, String> = helpers
+        .keys()
+        .filter(|&&name| !entry_conflict || name != crate::kuna_porterror::CHECK)
+        .filter_map(|&name| Some((name, define(name)?)))
+        .collect();
+    if !defined.is_empty() {
+        out.push_str("\n/* the p-code helpers the code calls */\n#ifdef _CCARM\n");
+        out.extend(defined.values().map(String::as_str));
+        out.push_str("#endif\n");
+    }
     out.push_str(
         "\n/* the p-code helpers, user-defined operations and halts the code calls:\n   \
          define KUNA_DECLARE_HELPERS to declare each one the including code has not\n   \
          defined as a macro */\n#ifdef KUNA_DECLARE_HELPERS\n",
     );
     for (name, (_, ty)) in helpers {
-        let _ = write!(out, "#ifndef {name}\nextern {ty} {name}(KUNA_ANY_ARGS);\n#endif\n");
+        let guard = if defined.contains_key(name) {
+            format!("#if !defined({name}) && !defined(_CCARM)")
+        } else {
+            format!("#ifndef {name}")
+        };
+        let _ = write!(out, "{guard}\nextern {ty} {name}(KUNA_ANY_ARGS);\n#endif\n");
     }
     out.push_str("#endif\n");
     out
@@ -370,6 +462,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_device_provider_cannot_bind_to_a_function_of_the_image() {
+        for name in ["ext_write", "ext_read_port", "io_write_port", "io_read"] {
+            let calls = ["void ext_write_port(KUNA_ANY_ARGS);"];
+            assert!(header_block(calls, |s| s == name, true).contains(&format!("#error \"{name} is ")));
+            assert!(!header_block(calls, |s| s == name, false).contains("#error"));
+        }
+    }
+
+    #[test]
     fn a_name_called_with_and_without_an_output_is_declared_with_the_widest() {
         let mut calls = Calls::default();
         calls.note("rdtsc", (-1, "void"));
@@ -397,7 +498,7 @@ mod tests {
             "void syscall(KUNA_ANY_ARGS);",
         ];
 
-        let block = header_block(declarations, |name| name == "syscall");
+        let block = header_block(declarations, |name| name == "syscall", false);
 
         assert_eq!(
             block,
@@ -410,7 +511,7 @@ mod tests {
              #endif\n"
         );
         assert!(is_helper(" bool SCARRY4(KUNA_ANY_ARGS); ") && !is_helper("int puts(char *a0);"));
-        assert_eq!(header_block(["int puts(char *a0);"], |_| false), "");
+        assert_eq!(header_block(["int puts(char *a0);"], |_| false, false), "");
     }
 
     #[test]
@@ -429,7 +530,7 @@ mod tests {
             "extern undefined8 syscall(KUNA_ANY_ARGS);",
         ];
 
-        let block = header_block(declarations, |name| name == "strfry");
+        let block = header_block(declarations, |name| name == "strfry", false);
 
         assert_eq!(
             block,
@@ -445,7 +546,34 @@ mod tests {
              #endif\n"
         );
         assert!(is_helper("extern void __libc_start_main(KUNA_ANY_ARGS);"));
-        assert_eq!(header_block(["extern void exit(KUNA_ANY_ARGS);"], |name| name == "exit"), "");
+        assert_eq!(header_block(["extern void exit(KUNA_ANY_ARGS);"], |name| name == "exit", false), "");
+    }
+
+    #[test]
+    fn a_compiler_without_wide_operators_gets_the_definitions_used() {
+        let mut calls = Calls::default();
+        calls.record_sized("NOT5", 5);
+        calls.record_sized("LT5", 1);
+        calls.record_sized("rdtsc", 5);
+        let lines = calls.declarations();
+        let block = |ccarm| header_block(lines.iter().map(String::as_str), |_| false, ccarm);
+        let (own, other) = (block(true), block(false));
+        let (own, rest) = own.split_once("#endif\n").unwrap();
+        assert!(own.contains("#ifdef _CCARM\n") && own.contains("static undefined5 NOT5(undefined5 a)\n{\n"), "{own}");
+        assert!(own.contains("static int LT5(") && !own.contains("LE5(") && !own.contains("rdtsc"), "{own}");
+        assert!(rest.contains("#if !defined(NOT5) && !defined(_CCARM)\nextern undefined5 NOT5(KUNA_ANY_ARGS);\n"), "{rest}");
+        assert!(rest.contains("#ifndef rdtsc\n"), "{rest}");
+        assert!(!other.contains("_CCARM") && !other.contains("static"), "{other}");
+    }
+
+    #[test]
+    fn a_program_symbol_does_not_take_the_place_of_a_wide_helper() {
+        let block = header_block([
+            "undefined5 NOT5(KUNA_ANY_ARGS);", "float BITS_FLOAT(KUNA_ANY_ARGS);",
+            "extern void BITS_FLOAT(KUNA_ANY_ARGS);", "undefined2 ZEXT12(KUNA_ANY_ARGS);",
+        ], |name| name == "NOT5", true);
+        assert!(block.contains("#error \"NOT5 ") && block.contains("#error \"BITS_FLOAT "), "{block}");
+        assert!(block.contains("ZEXT12(unsigned int x)") && !block.contains("static undefined5 NOT5("), "{block}");
     }
 
     /// The definition line may carry a trailing comment, and a mention in a
@@ -504,12 +632,12 @@ mod tests {
         }
         let caller = ["double SUB168(KUNA_ANY_ARGS);", "long double FLOAT_RINT(KUNA_ANY_ARGS);"];
         let other = ["undefined8 SUB168(KUNA_ANY_ARGS);", "undefined16 FLOAT_RINT(KUNA_ANY_ARGS);"];
-        let forward = header_block(caller.into_iter().chain(other), |_| false);
-        let backward = header_block(other.into_iter().chain(caller), |_| false);
+        let forward = header_block(caller.into_iter().chain(other), |_| false, false);
+        let backward = header_block(other.into_iter().chain(caller), |_| false, false);
         assert_eq!(forward, backward);
         assert!(forward.contains("extern undefined8 SUB168(KUNA_ANY_ARGS);"), "{forward}");
         assert!(forward.contains("extern undefined16 FLOAT_RINT(KUNA_ANY_ARGS);"), "{forward}");
-        let wider = header_block(["undefined8 FLOAT_RINT(KUNA_ANY_ARGS);", "long double FLOAT_RINT(KUNA_ANY_ARGS);"], |_| false);
+        let wider = header_block(["undefined8 FLOAT_RINT(KUNA_ANY_ARGS);", "long double FLOAT_RINT(KUNA_ANY_ARGS);"], |_| false, false);
         assert!(wider.contains("extern long double FLOAT_RINT(KUNA_ANY_ARGS);"), "{wider}");
     }
 
@@ -524,7 +652,7 @@ mod tests {
             ["int builtin_memcmp(KUNA_ANY_ARGS);", "int strcmp(KUNA_ANY_ARGS);", "undefined4 strlen(KUNA_ANY_ARGS);"]
         );
         let lines = calls.declarations();
-        let block = header_block(lines.iter().map(String::as_str), |_| false);
+        let block = header_block(lines.iter().map(String::as_str), |_| false, false);
         assert!(block.contains("#ifndef strcmp\nextern int strcmp(KUNA_ANY_ARGS);\n#endif\n"), "{block}");
     }
 

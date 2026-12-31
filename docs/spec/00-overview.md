@@ -2104,7 +2104,9 @@ whose result a caller reads
 (`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs (VoidReads::settle)`), each
 told the storage its callers read, in plan order, together with each reader of
 a function whose recovered return a redo changed, each function whose float
-return a reader keeps as another type, and each redone function left returning
+return a reader keeps as another type, each caller that passed an argument slot
+its callee has since left out of its list (`kuna_cycleargs.rs (due)`), and each
+redone function left returning
 a register a call only clobbers, for up to ten rounds, since a redone
 wrapper reads its own callee's result. The recording hook is the one
 that states `callrettype`'s return

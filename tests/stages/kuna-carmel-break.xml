@@ -1,0 +1,109 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- search: a0 = 0; repeat (5) block; inc(a0); cmp(a2, a0); if (eq1) break
+     behind a0 = 1; return.
+     either: a0 = 0; a1 = 0; repeat (5) block; the same body with a full
+     break and, before the end of the block, a full continue. Both leave to
+     inc(a1); return.
+     The last five issues are only listed. -->
+<bytechunk space="CODE" offset="0x0">
+00c031 00ec2b
+63052a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00bc21 00ec2b
+209d20 00ec2b
+401c29 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+02c031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00c031 00ec2b
+00c231 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+5b052a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00bc21 00ec2b
+209d20 00ec2b
+0c0080 3844ce
+00ec2b 00ec2b
+080080 0084cf
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+12bc21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+1a0229 00ec2b
+00ec2b 114029
+060080 2044ce
+060080 008ccf
+060000 0094cf
+</bytechunk>
+<symbol space="CODE" offset="0" name="search"/>
+<symbol space="CODE" offset="0x84" name="either"/>
+</binaryimage>
+<script>
+  <com>set track pstatus 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>disassemble 0x6a 0x73</com>
+  <com>load function search</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function either</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel break: left" min="1" max="1">if \(nc1\) break +0x70 \{2\} *\|\| *nop</stringmatch>
+<stringmatch name="Carmel break: right" min="1" max="1">nop *\|\| *if \(c2\) break +0x70 \{1\}</stringmatch>
+<stringmatch name="Carmel break: full word" min="1" max="1">if *\(ce1\) break +0x74</stringmatch>
+<stringmatch name="Carmel break: full continue" min="1" max="1">(?:^|[^)]) *continue +0x76 \{1\}</stringmatch>
+<stringmatch name="Carmel break: guarded full continue" min="1" max="1">ifexe\(ce1\) *continue +0x78 \{2\}</stringmatch>
+<stringmatch name="Carmel break: five passes in both" min="2" max="2">^  lc = 5;$</stringmatch>
+<stringmatch name="Carmel break: found inside the loop" min="1" max="1">if \(EQ5\(CONCAT14\(v[0-9]+,a2\),v[0-9]+\)\) \{</stringmatch>
+<stringmatch name="Carmel break: back edge" min="1" max="1">^    lc -= 1;$
+^  \} while \(2 &lt;= v[0-9]+\);$</stringmatch>
+<stringmatch name="Carmel break: either exit of the second loop" min="1" max="1">^  while \(v1 = ADD5\(v1,ZEXT45\(1\)\), !EQ5\(CONCAT14\(v[0-9]+,a2\),v1\)\) \{$
+^    if \(lc &lt;= 1\) \{$
+^      lc = 0;$
+^      break;$</stringmatch>
+<stringmatch name="Carmel break: the start of the block is known" min="0" max="0">switch|halt_|code \*</stringmatch>
+</decompilertest>

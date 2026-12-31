@@ -1078,6 +1078,11 @@ fn test_contiguous_pointers(
     if !Rc::ptr_eq(space, access_space(data, most)?) {
         return None;
     }
+    // (kuna) A modelled pipeline retires one DATA word at a time. The recovery of its
+    // frame and of values in flight follows those words, and C reads CODE by words too.
+    if data.get_arch().private_registers {
+        return None;
+    }
     let (first, second) = if space.is_big_endian() {
         (most, least)
     } else {

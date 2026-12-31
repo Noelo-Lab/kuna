@@ -87,14 +87,35 @@ impl TypeSpeller for CSpeller {
             if !cx.enabled {
                 return None;
             }
+            if cx.ccarm {
+                return crate::kuna_wordc::integer(dt.get_size(), false)
+                    .or(under_pointer.then_some("void")).map(Cow::Borrowed);
+            }
             return self.unknown_base(dt.get_size(), under_pointer, &cx.model);
+        }
+        // An address in the frame has no pointee of its own.
+        if cx.ccarm && under_pointer && dt.get_metatype() == type_metatype::TYPE_SPACEBASE {
+            return Some(Cow::Borrowed("void"));
         }
         // (kuna `ctypes`) Every OTHER core type -- the named `int4`/`uint1`/
         // `float8`/`code` vocabulary -- spells as the target's own C type.
         // Restricted to core types so a user-defined or DWARF-recovered type keeps
         // the name it was declared with; that name is already C.
-        if !cx.ctypes || !dt.is_core_type() {
+        // The compiler spec has no named 24-bit C integer. A loop address
+        // is an anonymous integer, not a user typedef to preserve.
+        let code_word = cx.ccarm && dt.get_size() == 3 && dt.get_name().is_empty();
+        if !cx.ctypes || !(dt.is_core_type() || code_word) {
             return None;
+        }
+        if cx.ccarm {
+            match dt.get_metatype() {
+                type_metatype::TYPE_CODE => return None,
+                type_metatype::TYPE_INT if !dt.is_char_print() => {
+                    return crate::kuna_wordc::integer(dt.get_size(), true).map(Cow::Borrowed);
+                }
+                type_metatype::TYPE_UINT => return crate::kuna_wordc::integer(dt.get_size(), false).map(Cow::Borrowed),
+                _ => {}
+            }
         }
         crate::kuna_ctypes::core_type_spelling(
             &cx.model,

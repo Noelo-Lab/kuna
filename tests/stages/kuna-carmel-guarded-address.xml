@@ -1,0 +1,118 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- step and stay: full(ce1 = 1) or full(ce1 = 0); four nops;
+     ifexe(ce1) takes one off r1; *r1 = a0l; return.
+     move and hold: the same with ifexe(ce1) r1 == r1+0x10.
+     The rest is only listed. -->
+<bytechunk space="CODE" offset="0x0">
+ff0080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+61802c 00ec2b
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+000080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+61802c 00ec2b
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ff0080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+100000 8442c0
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+000080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+100000 8442c0
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+07802c 00ec2b
+5b392c 00ec2b
+00ec2b 0b382c
+073c2c 00ec2b
+00ec2b fb312c
+1d322c 0b2c2c
+053e2c 00ec2b
+260040 8c40c0
+01802c 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="step"/>
+<symbol space="CODE" offset="0x4e" name="stay"/>
+<symbol space="CODE" offset="0x9c" name="move"/>
+<symbol space="CODE" offset="0xea" name="hold"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track est 0</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>disassemble 0x68 0x79</com>
+  <com>load function step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stay</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function hold</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel guarded address: one step of a group" min="1" max="1">ifexe\(ce1\) r5-- *\|\| *nop</stringmatch>
+<stringmatch name="Carmel guarded address: index" min="1" max="1">ifexe\(ce1\) r5 == r5\+rn5</stringmatch>
+<stringmatch name="Carmel guarded address: right side" min="1" max="1">nop *\|\| *ifexe\(ce2\) r0 == r5</stringmatch>
+<stringmatch name="Carmel guarded address: stack pointer from a pointer" min="1" max="1">ifexe\(ce1\) sp == r3</stringmatch>
+<stringmatch name="Carmel guarded address: stack pointer by a literal" min="1" max="1">ifexe\(ce2\) sp == sp\+</stringmatch>
+<stringmatch name="Carmel guarded address: two conditions" min="1" max="1">ifexe\(ce1\) r1 == rn6 *\|\| *ifexe\(ce2\) r6 == r6\+0x5</stringmatch>
+<stringmatch name="Carmel guarded address: from the stack pointer" min="1" max="1">ifexe\(ce1\) r2 == sp</stringmatch>
+<stringmatch name="Carmel guarded address: full word" min="1" max="1">ifexe\(ce2\) *r3 == r0\+0x26</stringmatch>
+<stringmatch name="Carmel guarded address: no step" min="1" max="1">\.word +0x2c8001</stringmatch>
+<stringmatch name="Carmel guarded address: a true condition steps" min="1" max="1">\(\(unsigned int \*\)a2\)\[-1\] = a3;</stringmatch>
+<stringmatch name="Carmel guarded address: a true condition moves" min="1" max="1">\(\(unsigned int \*\)a2\)\[(0x10|16)\] = a3;</stringmatch>
+<stringmatch name="Carmel guarded address: a false one stops both" min="2" max="2">\*a2 = a3;</stringmatch>
+</decompilertest>

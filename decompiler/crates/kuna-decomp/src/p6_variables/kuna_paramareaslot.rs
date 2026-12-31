@@ -48,7 +48,7 @@ fn passed_whole(fd: &Funcdata, out: VarnodeId) -> bool {
 }
 
 /// The stack addresses `PTRSUB(spacebase, #off)` references take in `space`, each
-/// with whether every reference to it is passed whole.
+/// with whether every reference qualifies for its slot's mapping rule.
 fn referenced_slots(fd: &Funcdata, space: usize) -> Vec<(Address, bool)> {
     let mut slots: Vec<(Address, bool)> = Vec::new();
     for id in fd.obank().iter_alive() {
@@ -72,10 +72,16 @@ fn referenced_slots(fd: &Funcdata, space: usize) -> Vec<(Address, bool)> {
         if addr.get_space().is_none_or(|s| s.get_index() as usize != space) {
             continue;
         }
-        let whole = passed_whole(fd, out);
+        let eligible = if fd.get_arch().carmel_entry_word && addr.get_offset() == 0 {
+            fd.vbank().get(base).is_some_and(|v| v.is_input())
+                && fd.vbank().get(offset).is_some_and(|v| v.get_offset() == 0)
+                && crate::kuna_carmelstack::store_address(fd, out)
+        } else {
+            passed_whole(fd, out)
+        };
         match slots.iter_mut().find(|(slot, _)| *slot == addr) {
-            Some((_, all)) => *all &= whole,
-            None => slots.push((addr, whole)),
+            Some((_, all)) => *all &= eligible,
+            None => slots.push((addr, eligible)),
         }
     }
     slots
@@ -164,8 +170,25 @@ pub(crate) fn map(fd: &mut Funcdata) {
         return;
     };
     let invalid = Address::new_invalid();
-    for (addr, whole) in &candidates {
-        if !whole {
+    for (addr, eligible) in &candidates {
+        if !eligible {
+            continue;
+        }
+        // Entry SP on Carmel is a free local, not an incoming argument slot.
+        // Map it before naming so the address and its owner bind the same Symbol.
+        if fd.get_arch().carmel_entry_word && addr.get_offset() == 0 {
+            let Some(high) = crate::kuna_carmelstack::entry_word(fd, addr) else {
+                continue;
+            };
+            let Some(ty) = declared_type(fd, high) else {
+                continue;
+            };
+            use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+            if ty.get_size() == 2 && matches!(ty.get_metatype(), TYPE_INT | TYPE_UINT | TYPE_UNKNOWN) {
+                if let Some(lm) = fd.get_scope_local_mut() {
+                    let _ = lm.add_symbol("", ty, addr, &invalid);
+                }
+            }
             continue;
         }
         let addr = addr.clone();

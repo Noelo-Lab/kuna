@@ -139,7 +139,8 @@ impl Piece {
     /// Plan the access of `size` bytes at `off` inside `container`, the type the
     /// walk took the artificial member out of; `vn` is the accessed Varnode and
     /// `op` the operation printing it; `position` is the address-of-a-position
-    /// case. `None` keeps Ghidra's token.
+    /// case, and `overlapped` that of bytes the function also accesses at another
+    /// width, which needs a pointer to volatile. `None` keeps Ghidra's token.
     #[allow(clippy::too_many_arguments)]
     pub fn plan(
         fd: &Funcdata,
@@ -149,14 +150,17 @@ impl Piece {
         off: int8,
         size: int4,
         position: bool,
+        overlapped: bool,
         container: Option<&Datatype>,
     ) -> Option<Piece> {
+        // Where a `char` is a word, `char *` counts words.
+        let unit = if crate::kuna_wordc::applies(arch) { 2 } else { 1 };
         let types = arch.types();
         let ptr_size = types.get_size_of_pointer();
         let char_t = types.get_type_char(1).ok()?;
         let char_ptr = types.get_type_pointer(ptr_size, char_t, 1).ok()?;
         if position {
-            return Some(Piece::Pointer { form: Form::Index(off), pointee: Pointee::Typed(char_ptr), bytes: None });
+            return Some(Piece::Pointer { form: Form::Index(off / unit), pointee: Pointee::Typed(char_ptr), bytes: None });
         }
         let own = fd
             .vbank()
@@ -164,7 +168,7 @@ impl Piece {
             .map(|v| Rc::clone(v.get_type()))
             .filter(|t| readable(t, size))
             .filter(|t| t.get_metatype() != type_metatype::TYPE_UNKNOWN || !carries_float(fd, vn, op));
-        let volatile = fd.vbank().get(vn).is_some_and(|v| v.is_annotation() && v.is_volatile());
+        let volatile = overlapped || fd.vbank().get(vn).is_some_and(|v| v.is_annotation() && v.is_volatile());
         let pointee = match own {
             Some(t) => Pointee::Typed(types.get_type_pointer(ptr_size, t, 1).ok()?),
             None if matches!(size, 4 | 8) && carries_float(fd, vn, op) => {
@@ -198,7 +202,7 @@ impl Piece {
         } else if off % size as int8 == 0 {
             Form::Index(off / size as int8)
         } else {
-            Form::Bytes(off)
+            Form::Bytes(off / unit)
         };
         let bytes = matches!(form, Form::Bytes(_)).then_some(char_ptr);
         Some(Piece::Pointer { form, pointee, bytes })

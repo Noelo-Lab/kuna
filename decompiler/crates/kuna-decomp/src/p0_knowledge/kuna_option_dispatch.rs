@@ -37,6 +37,14 @@ kuna_options! { self, p1;
         self.set_print_language_checked(p1)?;
         Ok(format!("Output language set to {}", self.print().get_name()))
     },
+    "carmelc" => {
+        self.tasking_c = match p1 {
+            "portable" => false,
+            "tasking" => true,
+            _ => return Err(KunaError::parse("carmelc takes portable or tasking")),
+        };
+        Ok(format!("Carmel C dialect set to {p1}"))
+    },
     "compareform" => {
         let (form, msg) = crate::kuna_compareform::parse_compare_form(p1)?;
         self.present_lessequal = form.present_lessequal();

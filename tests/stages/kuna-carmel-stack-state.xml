@@ -1,0 +1,72 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- masked: push(0xf888); pop(ccfg1); push(ccfg1); pop(*0x52). The register
+     has 14 bits, and the next issue already saves the new word.
+     fourth and fifth: a static condition that is false becomes a full one,
+     push(0x2888); pop(ccfg1), and ifexe(ce1) a3l = *r0++ stands four or
+     five issues behind the pop. Only the later one keeps r0.
+     The last two issues are only listed. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b
+88f88f 0600cb
+00ec2b 00ec2b
+442630 00ec2b
+442730 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+88288f 0600cb
+00ec2b 00ec2b
+442630 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+88288f 0600cb
+00ec2b 00ec2b
+442630 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+482630 00812c
+462730 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="masked"/>
+<symbol space="CODE" offset="0x42" name="fourth"/>
+<symbol space="CODE" offset="0x7e" name="fifth"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track est 0</com>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>map address data [DATA,0x52] int modes</com>
+  <com>disassemble 0x40 0x44</com>
+  <com>load function masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fourth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fifth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel condition stack: a popped table beside a step" min="1" max="1">pop\(ctbl\) *\|\| +r0\+\+</stringmatch>
+<stringmatch name="Carmel condition stack: a saved register" min="1" max="1">push\(ccfg2\)</stringmatch>
+<stringmatch name="Carmel condition stack: fourteen bits in the next issue" min="1" max="1">modes = (0x3888|14472);</stringmatch>
+<stringmatch name="Carmel condition stack: the fourth issue still steps" min="1" max="1">return \(void \*\)\(\(uint2\)a0 \+ 1\);</stringmatch>
+<stringmatch name="Carmel condition stack: the fifth issue does not" min="1" max="1">return a0;</stringmatch>
+</decompilertest>

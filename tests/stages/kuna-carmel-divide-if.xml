@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Static ce1 set and ce2 clear. Divide 11 by 3 for one step:
+     the left side leaves (11 - 3) * 2 in a0, the right leaves 11.
+     The third routine reads the quotient bit rather than the remainder. -->
+<bytechunk space="CODE" offset="0x0">
+16c031 00ec2b 06c231 00ec2b 00b82d 00ec2b 032430 00ec2b 00d82b 00ec2b
+16c031 00ec2b 06c231 00ec2b 00b82d 00ec2b 00ec2b 032430 00d82b 00ec2b
+16c031 00ec2b 06c231 00ec2b 00b82d 00ec2b 032430 00ec2b 1caa31 00ec2b 00d82b 00ec2b
+<!-- A half, an indexed word, a step, and a long. -->
+032330 00ec2b 032230 00ec2b 212030 00ec2b 092530 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="run_step"/>
+<symbol space="CODE" offset="0x1e" name="skip_step"/>
+<symbol space="CODE" offset="0x3c" name="decision"/>
+</binaryimage>
+<script>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>set track est 0x1000</com>
+  <com>set track ceNext 0x1000</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>disassemble 0 0x27</com>
+  <com>load function run_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function skip_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function decision</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel conditional divide: left history" min="2" max="2">ifexe\(ce1\) btr1 = a0 / a1</stringmatch>
+<stringmatch name="Carmel conditional divide: right history" min="1" max="1">ifexe\(ce2\) btr2 = a0 / a1</stringmatch>
+<stringmatch name="Carmel conditional divide: half" min="1" max="1">ifexe\(ce1\) a0 /= a1l</stringmatch>
+<stringmatch name="Carmel conditional divide: index" min="1" max="1">ifexe\(ce1\) a0 /= \*\(r1\+rn1\)</stringmatch>
+<stringmatch name="Carmel conditional divide: step" min="1" max="1">ifexe\(ce1\) a0 /= \*r0\+\+</stringmatch>
+<stringmatch name="Carmel conditional divide: long" min="1" max="1">ifexe\(ce1\) btr1 = a0 / \*\(long\*\)r4</stringmatch>
+<stringmatch name="Carmel conditional divide: doubled difference" min="1" max="1">return 0x10;</stringmatch>
+<stringmatch name="Carmel conditional divide: unchanged dividend" min="1" max="1">return (0xb|11);</stringmatch>
+<stringmatch name="Carmel conditional divide: new quotient bit" min="1" max="1">return 1;</stringmatch>
+</decompilertest>

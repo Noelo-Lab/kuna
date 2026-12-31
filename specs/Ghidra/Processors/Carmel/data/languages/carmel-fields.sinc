@@ -1,0 +1,75 @@
+# Count the sign run including the sign itself. Zero is exceptional;
+# all ones retains the maximum count. The result is a signed word.
+macro exponent(dst, value, top, extra, shift) {
+    local run:2 = lzcount(value ^ (value s>> top));
+    local count:2 = (run - extra) * zext(value != 0);
+    arFlags(0:1, 0:1, 0:1, count == 0, count s< 0, 0:1, 0x18:2, shift);
+    dst = count;
+}
+
+Whole: arAcc4 is arUnary7=0x6088 & arAcc4 { export arAcc4; }
+Half: arHalf4 is arUnary8=0x3046 & arHalf4 { export arHalf4; }
+Whole: arAcc6 is arUnary9=0x1820 & arAcc6 { export arAcc6; }
+Half: stepDst is stepOp=0xc12 & stepDst { export stepDst; }
+
+with RegisterUnary : rightSide=0 {
+    :WideTarget "=" "exp("^sourceAcc^")" is arUnary7=0x6088 & arLow4<6 & sourceIndex<6
+        & WideTarget & sourceAcc & Wide & Result & FlagBank [ halfIndex=arLow4; ] {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        exponent(Result, Wide, 39, 9, FlagBank);
+        Wide = sext(Result);
+     <<COMMIT>>
+        build WideTarget;
+    }
+    :HalfTarget "=" "exp("^sourceAcc^")" is arUnary8=0x3046 & arLow4<6 & arHigh4 & sourceIndex<6
+        & HalfTarget & sourceAcc & Wide & Result & FlagBank [ halfIndex=arLow4; halfHigh=arHigh4; ] {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        exponent(Result, Wide, 39, 9, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+    :WideTarget "=" "exp("^WordInput^")" is arUnary9=0x1820 & stepIndex<6 & stepCode<30
+        & WideTarget & WordInput & Wide & Result & FlagBank [ halfIndex=stepIndex; ] {
+     <<EVALUATE>>
+        exponent(Result, WordInput, 15, 1, FlagBank);
+        Wide = sext(Result);
+     <<COMMIT>>
+        build WideTarget;
+    }
+    :HalfTarget "=" "exp("^WordInput^")" is stepOp=0xc12 & stepIndex<6 & stepHigh & stepCode<30
+        & HalfTarget & WordInput & Result & FlagBank [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<EVALUATE>>
+        exponent(Result, WordInput, 15, 1, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+}
+# A mode write reaches the other side's EX in this same issue. Input keeps
+# the word from before it for a push(ecfg) on the right.
+with Word : pred=0 & bitBusy=0 & modeBusy=0 {
+    :"clearbit(ecfg," modeBit^")" is modeOp=0x18630 & modeBit & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        ecfg = Input & ~(1:2 << modeBit);
+    }
+    :"setbit(ecfg," modeBit^")" is modeOp=0x186b0 & modeBit & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        ecfg = (Input | (1:2 << modeBit)) & 0x3f;
+    }
+    :"changebit(ecfg," modeBit^")" is modeOp=0x18730 & modeBit & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        ecfg = (Input ^ (1:2 << modeBit)) & 0x3f;
+    }
+    :"testbit(ecfg," modeBit^")" is modeOp=0x187b0 & modeBit & Input & FlagBank [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+     <<EVALUATE>>
+        arFlags(0:1, 0:1, 0:1, (Input & (1:2 << modeBit)) == 0, 0:1, 0:1, 8:2, FlagBank);
+    }
+}

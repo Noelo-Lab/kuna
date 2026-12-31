@@ -1853,7 +1853,11 @@ as a piece of joined storage: that COPY is a parameter spill, and the slot may
 have its address taken or later hold another value, and an excluded slot loses
 both its declaration and its stores. The cost is that a function which
 also pushes such a register to save it, and whose frame escapes, can keep the
-push slot as a dead local assignment of the parameter. The same
+push slot as a dead local assignment of the parameter. A slot also stays where
+the compiler spec makes the word at the entry stack pointer a local and a join
+takes the address of the slot (`kuna_framejoin.rs (address_joins)`): the joined
+pointer would have no object to name (`tests/stages/kuna-carmel-save-slots.xml`).
+The same
 mechanism (`decompiler/crates/kuna-decomp/src/p6_variables/varmap.rs
 (ScopeLocal::mark_not_mapped)`) later excludes an unaliased return-value
 staging slot (`funcdata_spacebase.rs (Funcdata::check_unaliased_return)`).
@@ -2242,6 +2246,24 @@ storage as a local. A reference to the start of an object whose accesses all lie
 past its first byte (the callee fills a record, the body reads only a later
 field) maps nothing: there the reference keeps its storage name, as an open
 range in the local frame keeps its own.
+
+On Carmel, entry `sp` points to one free local DATA word (stack bytes 0–1),
+below the saved return address and arguments. If that word lacks a symbol,
+`kuna_carmelstack.rs` requires one address-tied, written, non-input variable
+occupying exactly the word, with no other storage or overlapping owner. Every
+address of the word must reach a word store through the DATA pointer.
+Word loads through the same address are allowed, as are copies, same-width
+casts and joins. Indexing, other widths and escaping addresses do not qualify. Before naming, `kuna_paramareaslot.rs` maps the
+word with its recovered type: signed, unsigned or unknown of exactly two bytes.
+`&slot` and direct accesses then share a symbol even after a rename.
+
+When a joined pointer below entry `sp` accesses a whole DATA word at both
+`p` and `p[-1]`, `kuna_framejoin.rs` includes consecutive whole words below
+`p` in the same array. The pointer still names the original element. A gap,
+a partial word or a different pointer cannot extend the descending run.
+A tentative stack argument does not displace the caller's entry-word save
+when a later load can reach that word through a pending stack pointer.
+The save stays live even if the final call no longer takes the argument.
 
 **RangeHint gathering.** Each `mainloop` pass,
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
@@ -3703,6 +3725,68 @@ rather than promoted to a spurious local (`funcdata_spacebase.rs
 stack pointer gets a `PTRSUB(sp, #0)` spliced in so the type system renders
 `&local` instead of the bare register (`funcdata_spacebase.rs
 (Funcdata::annotate_raw_stack_ptr)`).
+
+**A frame address behind a join (kuna `kuna_framejoin.rs (resolve)`).** Where
+the compiler spec's local range holds the word at the entry stack pointer, that
+pointer can join another value: Carmel can be entered with a load of `sp` in
+flight, and a push leaves its store address in a register that a later store
+overwrites. A join that takes the entry pointer unchanged gets
+`PTRSUB(sp, #0)`, the address of that local, and assigns `&v1` to a variable
+of its own. Without it, the entry `sp` shares one variable with every pointer
+it joins, and each assignment to that variable prints as a write to the stack
+pointer's storage. Joins in a loop count too. Where a later use adds to or
+subtracts from the joined pointer, `sp` stays: the sum would step off the local.
+The export then reads the stack pointer's storage name, which it declares but
+does not define (`tests/stages/kuna-carmel-joined-frame.xml`).
+
+When a copy or join feeds a saved stack pointer back from the loop, its
+offset stays on that edge. Acyclic paths through up to 32 joins behind a
+saved pointer can still reach a local slot.
+
+A sum of a constant and a join moves ahead of the join only where the join
+reads a saved generation of `sp`, not for a choice between local and nonlocal
+buffers. The saved pointer can have an offset from a previous join.
+`RulePushMulti` leaves the equal offsets on the incoming edges once type
+recovery starts (`keeps_offset`). Pulling them out would undo the frame
+rewrite on each pass. `join(sp, loaded) - 2` is no frame slot, so the constant moves
+ahead of the join, to `join(sp - 2, loaded - 2)`, and the first input is an
+ordinary local. The other path keeps the address it was given. In a loop the same offset must
+come back on every path. A push of two words around an indirect call and a
+matching pop qualify, even if a pending write to `sp` can replace the saved
+base. The local path then names each saved word, and the other path still uses
+the supplied address (`tests/stages/kuna-carmel-callback-frame.xml`). A loop
+with drift, an unrelated base, or more than 32 steps keeps its sums. Outside
+loops the limit is 32 joins behind one address, where a join
+that several paths reach counts once. For a join that can select entry `sp`
+itself, or a load that steps back to it from below, copies and constant sums do
+not count as joins (`tests/stages/kuna-carmel-third-save.xml`). A pop can read a saved
+word after several joins and constant steps. If those steps cancel and the save
+dominates the load, the save stays live. Each word named this way gets an address
+of its own. Where arithmetic on the joined pointer goes on from such words, for
+example in a loop, consecutive words of compatible types stay one array (`walked`, read by
+`Funcdata::gather_open`; `tests/stages/kuna-carmel-frame-walk.xml`). When one address passes through a join, a constant step to a DATA load or
+store also gives a minimum extent. For example, storing two return words
+through `q[1]` and `q[2]` needs three words at a frame address that reaches
+`q`, even if the other two addresses never take part in the join. A pointer
+calculation without an access gives no such bound. An address
+can also go through memory, `*p = &v1; q = *p; q[2] = x`, as `ccarm` compiles a
+local pointer to an array. The last byte of an access through `q`, including
+all words of a long load or store, gives the minimum extent at `v1` (`accessed_extent`,
+`tests/stages/kuna-carmel-frame-reload.xml`). `q` has to be that address
+(`read_back`): the load runs after the store on every path, reads the same word
+of the same space, and no other store through `p` always lies between. A shift
+of the stored word counts only where it is the mode of the data moves.
+Neither array takes the word at the
+entry stack pointer: stack offsets wrap around there, so the layout has no object
+that goes across, and that word stays a local of its own (`last_index`). A walk
+across that boundary is not recovered. A `COPY` or `CAST` between
+two joins, or before the constant, does not hide the next join.
+A path can also resolve to the return address, for example in a function that
+pops more than it pushed. The caller saved that word, and a recompiled caller
+saves another one, so no local is declared for it. The address prints as a
+distance from the entry stack pointer (chapter 09, `kuna_callerstack.rs
+(saved_return)`), and a warning says that the C has no object there
+(`tests/stages/kuna-carmel-saved-link.xml`).
 
 **What counts as a pointer escaping (kuna `kuna_cookiescramble.rs`, always on).**
 The escape sites `gather_additive_base` records are the *non-additive* uses of

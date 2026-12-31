@@ -314,6 +314,7 @@ fn ptr_to(ptrto: Rc<Datatype>) -> Rc<Datatype> {
 fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
     RecoveredTypes {
         inputs: params.to_vec(),
+        arguments: Vec::new(),
         arity_sound: false,
         takes_nothing: false,
         takes_nothing_else: false,
@@ -322,7 +323,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
         result: None,
         vararg_tail: Vec::new(),
         reads: Vec::new(),
-        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(), cut_short: false,
+        passes: Vec::new(), spilled: Vec::new(), live: None, used: Vec::new(), cut_short: false, returning_leaf: false,
         priors: Vec::new(),
         made: Vec::new(),
     }

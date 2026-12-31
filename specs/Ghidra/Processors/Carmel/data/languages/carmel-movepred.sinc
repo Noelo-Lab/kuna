@@ -1,0 +1,93 @@
+# Narrow moves with and without ifexe. D1 stops a whole move in full mode:
+# no read, no pointer step and no use of a port. Every mode stops the results
+# of EX: accumulators, guard bits, flags and stored words. A move into an
+# address register, ff or minmax writes before EX, so only D1 can stop it.
+# The same holds for a step or an address computed for a pointer.
+
+# A suppressed move need not claim a read or write port. Keep unresolved
+# port conflicts apart from the steps that StepGate tracks by pointer.
+MoveGate: StepGate is StepGate [ unknownPorts=3; ] { export StepGate; }
+LatePort: "" is rightSide=1 & latePorts=lateGroup+1 & unknownPorts=3 unimpl
+LatePair: "" is rightSide=1 & latePorts=1 & unknownPorts=3 & skwLowCode<12 unimpl
+LatePair: "" is rightSide=1 & latePorts=2 & unknownPorts=3 & skwHighCode<12 unimpl
+
+@define HALF_MOVES "((copyOp=0x18d5 & copyIndex<6) | (stepOp=0xc68 & stepIndex<6 & (word5to5=0 | skwBank=2 | stepCode=24 | stepCode=26 | stepCode=28)) | (stepOp=0xc69 & stepIndex<6) | (addressShort=0x31ac & arLow4<6))"
+@define WIDE_MOVES "(wideIndex<6 & ((wideCopyOp=0x63a & (sourceBank=0 | (sourceBank=1 & (skwBank=2 | stepCode=24 | stepCode=26 | stepCode=28)) | (sourceBank=3 & dataCode!=6 & dataCode!=7) | (sourceKind=4 & sourceIndex<6))) | (wideCopyOp=0x614 & (sourceBank=0 | (sourceBank=3 & (dataCode<6 | (dataCode>7 & dataCode<14)))))))"
+# btr from a half or from DATA. The codes of ff and x name no source here.
+@define HISTORY_MOVES "((copyOp=0x18d5 & copyIndex=6 & copyHigh=1 & sourceIndex<6) | (stepOp=0xc69 & stepIndex=6 & stepHigh=1) | (addressShort=0x31ac & arLow4=6 & arHigh4=1))"
+@define PART_LOADS "(((copyOp=0x18ee | copyOp=0x18d7) & stepIndex<6) | ((arUnary7=0x63bc | arUnary7=0x637a) & arLow4<6))"
+@define LONG_MOVES "((stepOp=0xc76 & (word6to6=0 | arLow4=5) & arLow7<6) | (stepOp=0xc7a & (word9to9=0 | arLow7=5) & sourceIndex<6))"
+@define WORD_STORES "(addressShort=0x3164 | (wideCopyOp=0x628 & word5to5=0) | stepOp=0xc54)"
+with Word : ($(HALF_MOVES) | $(HISTORY_MOVES) | $(WIDE_MOVES) | $(PART_LOADS) | $(LONG_MOVES) | $(WORD_STORES) | $(UNSIGNED_MOVES) | $(DIVIDE_STEPS)) {
+    :Move is pred=0 & Move { build Move; }
+    :MoveGate Move is pred=1 & MoveGate & Move {
+        build MoveGate;
+        build Move;
+     <<SAMPLED>>
+        build MoveGate;
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build Move;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        if ((est & (MoveGate << 4)) == 0) goto <done>;
+        build Move;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build Move;
+      <done>
+    }
+}
+
+@define EARLY_MOVES "((stepOp=0xc4d & (word9to9=0 | arCode5=26) & sourceIndex<6) | (stepOp=0xc69 & ((stepHigh=0 & stepIndex=6) | stepIndex=7)) | (addressShort=0x31ac & ((arHigh4=0 & arLow4=6) | arLow4=7)) | (wideCopyOp=0x625 & word10to10=0) | nopcode=0x188 | accOp=0x308)"
+with Word : ($(EARLY_MOVES) | $(ADDRESS_MOVES) | $(GROUP_STEPS)) {
+    :EarlyMove is pred=0 & EarlyMove { build EarlyMove; }
+    :MoveGate EarlyMove is pred=1 & MoveGate & EarlyMove {
+        build MoveGate;
+        build EarlyMove;
+     <<SAMPLED>>
+        build MoveGate;
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build EarlyMove;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build EarlyMove;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build EarlyMove;
+      <done>
+    }
+}
+
+# Only the left side can issue a literal into an accumulator.
+LiteralMove: nacc "=" literal8 is accOp=0x31c & nacc & accIndex & literal8 & pred
+    [ leftAcc=accIndex+1; leftPart=pred*3; ] {
+ <<COMMIT>>
+    setLiteral(nacc, literal8);
+}
+LiteralMove: nacc "=" "(unsigned)"^unsigned8 is accOp=0x30b & nacc & accIndex & unsigned8 & pred
+    [ leftAcc=accIndex+1; leftPart=pred*3; ] {
+ <<COMMIT>>
+    setLiteral(nacc, unsigned8);
+}
+LiteralMove: nhalf "=" literal8 is nopcode=0x18c & nhalf & accIndex & accHigh & literal8 & pred
+    [ leftAcc=accIndex+1; leftPart=(accHigh+1) | (pred*3); ] {
+ <<COMMIT>>
+    setLiteral(nhalf, literal8);
+}
+@define LITERAL_MOVES "((accOp=0x31c | accOp=0x30b | nopcode=0x18c) & accIndex<6)"
+Left: LiteralMove is pred=0 & $(LITERAL_MOVES) & LiteralMove { build LiteralMove; }
+Left: MoveGate LiteralMove is pred=1 & $(LITERAL_MOVES) & MoveGate & LiteralMove {
+    build MoveGate;
+    build LiteralMove;
+ <<SAMPLED>>
+    build MoveGate;
+ <<COMMIT>>
+    if ((gateHistory & MoveGate) == 0) goto <done>;
+    if ((est & (MoveGate << 4)) == 0) goto <done>;
+    build LiteralMove;
+  <done>
+}

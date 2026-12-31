@@ -1,0 +1,90 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- setbit(*r4, 1); setbit(*r4, 4). The second one starts from the old word, so
+     only its bit arrives, over the store of the first. -->
+<bytechunk space="CODE" offset="0x0">
+02d930 00ec2b
+08d930 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- The same with an empty issue between them: both bits arrive. -->
+<bytechunk space="CODE" offset="0x12">
+02d930 00ec2b
+00ec2b 00ec2b
+08d930 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- changebit(*0x245, 3); clearbit(*(long*)0x300, 20). -->
+<bytechunk space="CODE" offset="0x2a">
+450283 e008cd
+000394 e00dcd
+00d82b 00ec2b
+</bytechunk>
+<!-- testbit(a0h, 3): one flag changes, no register does. -->
+<bytechunk space="CODE" offset="0x3c">
+000083 6002cd
+00d82b 00ec2b
+</bytechunk>
+<!-- ce1 = dynamic(z1); four empty issues; testbit(a0, 0); ifexe(ce1) setbit(*r4, 3). -->
+<bytechunk space="CODE" offset="0x48">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00f030 00ec2b
+07d930 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- A guarded change beside a move, a guarded full word, and a full word that
+     names an address register: that one has text but no p-code. -->
+<bytechunk space="CODE" offset="0x78">
+02aa31 4fef30
+020003 900ccd
+000081 8406cd
+</bytechunk>
+<!-- A guarded change that steps, beside a store through another pointer. -->
+<bytechunk space="CODE" offset="0x90">
+01cc30 245031
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="lost_change"/>
+<symbol space="CODE" offset="0x12" name="both_changes"/>
+<symbol space="CODE" offset="0x2a" name="fixed_places"/>
+<symbol space="CODE" offset="0x3c" name="half_test"/>
+<symbol space="CODE" offset="0x48" name="guarded_change"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x28 0x2d</com>
+  <com>disassemble 0x30 0x31</com>
+  <com>load function lost_change</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function both_changes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fixed_places</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function half_test</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function guarded_change</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel bits: a guarded change beside a move" min="1" max="1">a0l = a1l *\|\| +ifexe\(ce2\) changebit\(\*r5--,0x7\)</stringmatch>
+<stringmatch name="Carmel bits: a guarded step beside another pointer" min="1" max="1">ifexe\(ce1\) *clearbit\(\*r0\+\+,0x0\) *\|\| +\*r1 = a2l</stringmatch>
+<stringmatch name="Carmel bits: a guarded full word" min="1" max="1">ifexe\(ce1\) *clearbit\(\*\(r4\+0x2\),0x3\)</stringmatch>
+<stringmatch name="Carmel bits: text for an address register" min="1" max="1">setbit\(r1,0x1\)</stringmatch>
+<stringmatch name="Carmel bits: the second change uses the old word" min="1" max="1">\*a1 = v[0-9]+ \| 0x10;</stringmatch>
+<stringmatch name="Carmel bits: an issue later it uses the new word" min="1" max="1">\*a1 = \*a1 \| 0x10;</stringmatch>
+<stringmatch name="Carmel bits: a fixed word" min="1" max="1">dat_48a = v1 \^ 8;</stringmatch>
+<stringmatch name="Carmel bits: a long word at 32 bits" min="1" max="1">^  v2 = dat_600;$
+^  v[0-9]+ = AND5\(ZEXT45\(\(uint4\)CONCAT22\(dat_602,v2\)\),SEXT45\(-0x100001L\)\);$</stringmatch>
+<stringmatch name="Carmel bits: testbit writes the zero flag" min="1" max="1">v1 = \(a1 &amp; 8\) == 0;</stringmatch>
+<stringmatch name="Carmel bits: Z reaches bit three of EST for testbit" min="1" max="1">return \(v[0-9]+ &amp; 0x7ff7 \| v[0-9]+ \| v[0-9]+ \| v1 &lt;&lt; 3\)</stringmatch>
+<stringmatch name="Carmel bits: the condition follows the test before it" min="1" max="1">= \(a2 &amp; 1\) == 0;</stringmatch>
+<stringmatch name="Carmel bits: the store stands under the condition" min="1" max="1">\*a1 = \*a1 \| 8;</stringmatch>
+</decompilertest>

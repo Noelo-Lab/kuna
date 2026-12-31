@@ -1,0 +1,61 @@
+# The clear unit changes no flags. A partner samples the incoming value.
+# Two clears of different accumulators fit in one issue. Beside one clear
+# only the other lane can name an ordinary destination.
+# Index zero means no write and selects the empty pair above the mask.
+ClearApart: "" is clearOverlap=0 { }
+ClearApart: "" is epsilon unimpl
+ClearCheck: "" is hasClear=0 { }
+ClearCheck: "" is hasClear=1 & leftAcc & rightAcc & clearBits & ClearApart
+    [ clearOverlap=clearBits >> (12 - ((leftAcc | rightAcc) << 1)); ] { build ClearApart; }
+
+Clear0: "" is clear0=0 { }
+Clear0: Separator^"clr(a0)" is clear0=1 & Separator [ groupComma=0; ] { <<EVALUATE>> a0 = 0; }
+Clear0: Separator^"clrr(a0)" is clear0=2 & Separator [ groupComma=0; ] { <<EVALUATE>> a0 = 0x8000; }
+Clear1: "" is clear1=0 { }
+Clear1: Separator^"clr(a1)" is clear1=1 & clear0 & Separator [ groupComma=((clear0)+3)>>2; ] { <<EVALUATE>> a1 = 0; }
+Clear1: Separator^"clrr(a1)" is clear1=2 & clear0 & Separator [ groupComma=((clear0)+3)>>2; ] { <<EVALUATE>> a1 = 0x8000; }
+Clear2: "" is clear2=0 { }
+Clear2: Separator^"clr(a2)" is clear2=1 & clear0 & clear1 & Separator [ groupComma=((clear0 | clear1)+3)>>2; ] { <<EVALUATE>> a2 = 0; }
+Clear2: Separator^"clrr(a2)" is clear2=2 & clear0 & clear1 & Separator [ groupComma=((clear0 | clear1)+3)>>2; ] { <<EVALUATE>> a2 = 0x8000; }
+Clear3: "" is clear3=0 { }
+Clear3: Separator^"clr(a3)" is clear3=1 & clear0 & clear1 & clear2 & Separator [ groupComma=((clear0 | clear1 | clear2)+3)>>2; ] { <<EVALUATE>> a3 = 0; }
+Clear3: Separator^"clrr(a3)" is clear3=2 & clear0 & clear1 & clear2 & Separator [ groupComma=((clear0 | clear1 | clear2)+3)>>2; ] { <<EVALUATE>> a3 = 0x8000; }
+Clear4: "" is clear4=0 { }
+Clear4: Separator^"clr(a4)" is clear4=1 & clear0 & clear1 & clear2 & clear3 & Separator [ groupComma=((clear0 | clear1 | clear2 | clear3)+3)>>2; ] { <<EVALUATE>> a4 = 0; }
+Clear4: Separator^"clrr(a4)" is clear4=2 & clear0 & clear1 & clear2 & clear3 & Separator [ groupComma=((clear0 | clear1 | clear2 | clear3)+3)>>2; ] { <<EVALUATE>> a4 = 0x8000; }
+Clear5: "" is clear5=0 { }
+Clear5: Separator^"clr(a5)" is clear5=1 & clear0 & clear1 & clear2 & clear3 & clear4 & Separator [ groupComma=((clear0 | clear1 | clear2 | clear3 | clear4)+3)>>2; ] { <<EVALUATE>> a5 = 0; }
+Clear5: Separator^"clrr(a5)" is clear5=2 & clear0 & clear1 & clear2 & clear3 & clear4 & Separator [ groupComma=((clear0 | clear1 | clear2 | clear3 | clear4)+3)>>2; ] { <<EVALUATE>> a5 = 0x8000; }
+
+ClearList: Clear0^Clear1^Clear2^Clear3^Clear4^Clear5 is invalidClear=0
+    & Clear0 & Clear1 & Clear2 & Clear3 & Clear4 & Clear5 { }
+ClearList: ".word" nword is invalidClear=1 & nword unimpl
+
+# Selector 3 is reserved. Test all six pairs at once, without expanding
+# a product of selector patterns. A word selecting no register is unknown.
+# So are a second clear of one accumulator, and two clears with ifexe on
+# either of them, which leftPart 3 marks for the right side.
+@define NO_CLEAR "(((clearMask & (clearMask >> 1) & 0x555) + 0x7ff) >> 11) | ((clearMask-1) >> 12) | ((((clearMask | (clearMask >> 1)) & (clearBits | (clearBits >> 1)) & 0x555) + 0x7ff) >> 11) | (hasClear & (pred | (leftPart & 1)))"
+ClearWork: ClearList is nopcode=0x16c & clearMask & pred & ClearList
+    [ invalidClear=$(NO_CLEAR); hasClear=1; clearBits=clearBits | clearMask; leftPart=leftPart | (pred*3); ] { build ClearList; }
+ClearWork: "clr(btr)" is nopcode=0x16d & rightSide=0 { <<EVALUATE>> btr1 = 0; }
+ClearWork: "clr(btr)" is nopcode=0x16d & rightSide=1 { <<EVALUATE>> btr2 = 0; }
+
+# A word without a meaning stays a plain ".word".
+ClearIf: JumpGate is invalidClear=0 & JumpGate { export JumpGate; }
+ClearIf: "" is invalidClear=1 & JumpGate { export JumpGate; }
+ClearGate: ClearIf is nopcode=0x16c & clearMask & pred & ClearIf [ invalidClear=$(NO_CLEAR); ] { export ClearIf; }
+ClearGate: JumpGate is nopcode=0x16d & JumpGate { export JumpGate; }
+
+# A clear reads nothing. Its writes wait for both conditions.
+@define CLEAR_WORDS "(nopcode=0x16c | (nopcode=0x16d & clearMask=0xc00))"
+Word: ClearWork is pred=0 & $(CLEAR_WORDS) & ClearWork { build ClearWork; }
+Word: ClearGate ClearWork is pred=1 & $(CLEAR_WORDS) & ClearGate & ClearWork {
+    build ClearGate;
+    build ClearWork;
+ <<EVALUATE>>
+    if ((gateHistory & ClearGate) == 0) goto <done>;
+    if ((est & (ClearGate << 4)) == 0) goto <done>;
+    build ClearWork;
+  <done>
+}

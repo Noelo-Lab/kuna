@@ -255,6 +255,21 @@ all means the target aliases it to `double` (MSVC, ARM32), which is the fallback
 `setup_sizes` applies. Consumers must therefore treat a long-double width as an
 approximation to name, never as a layout guarantee.
 
+`<pointer_size>` is the width of a data pointer. A compiler spec whose function
+pointers are stored differently adds `<code_pointer_size>`
+(`TypeFactory::get_code_pointer_org`). A declared pointer to a function type then
+takes that size and the word size of the default code space, as an argument, a
+return value, a field or an array element. A pointer to such a pointer is still a
+data pointer. The width is never taken from the program counter: AVR with a
+three-byte PC keeps its two-byte function pointers. A Carmel function pointer
+takes four bytes and a data pointer two:
+
+```c
+typedef int (*callback)(int);
+callback give(void);         /* returned in a0 */
+callback *give_table(void);  /* returned in r0 */
+```
+
 SPARC32 objects of size eight have alignment eight in `SparcV9_32.cspec`.
 This places a `double` after five consecutive `short` fields at offset 16,
 with total struct size 24. Argument passing does not follow that alignment:
@@ -4874,6 +4889,8 @@ bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
 `INCR` between two post-increments skips a word and prevents fusion. A
 discarded big-endian prefix must end on a word boundary for the combined
 load to start there.
+Carmel keeps its words apart: its modelled pipeline retires one DATA word at a time,
+and the recovery of the frame and of values in flight follows those words.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs

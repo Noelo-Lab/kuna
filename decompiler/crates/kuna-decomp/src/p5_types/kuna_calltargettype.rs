@@ -343,6 +343,7 @@ fn call_type(data: &mut Funcdata, tlst: &dyn TypeFactory, op: OpId) -> Option<Rc
         } else {
             data.vn_high_type_read_facing(vn, op)
         };
+        let ty = crate::p4_calls::kuna_pointerslots::argument_type(data, op, slot, &ty).unwrap_or(ty);
         let resolved = ty.needs_resolution() && data.get_union_field(&ty, op, slot).is_some_and(|r| r.get_field_num() >= 0);
         if !spellable(&ty, size) || resolved {
             return None;

@@ -1,0 +1,112 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- cut_short: a0 = 0; repeat (3) block; inc(a0); continue, whose slot
+     repeats inc(a0); return. The rest of the block, which clears a0, never
+     runs.
+     some: a0 = 0; a1 = 0; repeat (5) block; inc(a0); cmp(a2, a0); if (eq1)
+     goto the rest of the block, inc(a1); else continue; return.
+     The last three issues are only listed. -->
+<bytechunk space="CODE" offset="0x0">
+00c031 00ec2b
+6b032a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00bc21 00ec2b
+a2402b 00ec2b
+00bc21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00c031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00c031 00ec2b
+00c231 00ec2b
+8b052a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00bc21 00ec2b
+209d20 00ec2b
+201c28 00ec2b
+00ec2b 00ec2b
+a0402b 00ec2b
+00ec2b 00ec2b
+12bc21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+b2402b 00ec2b
+31402b 00ec2b
+00ec2b 27402b
+</bytechunk>
+<symbol space="CODE" offset="0" name="cut_short"/>
+<symbol space="CODE" offset="0x84" name="some"/>
+</binaryimage>
+<script>
+  <com>set track pstatus 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>disassemble 0xc 0xd</com>
+  <com>disassemble 0x62 0x67</com>
+  <com>load function cut_short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function some</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel continue: target and slot" min="1" max="1">continue 0x20 \{1\} *\|\| *nop</stringmatch>
+<stringmatch name="Carmel continue: one slot, 22 words ahead" min="1" max="1">continue 0x78 \{1\} *\|\| *nop</stringmatch>
+<stringmatch name="Carmel continue: condition on the left" min="1" max="1">ifexe\(ce1\) continue</stringmatch>
+<stringmatch name="Carmel continue: condition on the right" min="1" max="1">nop *\|\| *ifexe\(ce2\) continue .*\{3\}</stringmatch>
+<stringmatch name="Carmel continue: three passes" min="1" max="1">^  lc = 3;$
+^  while\( true \) \{$
+^    v3 = lc;$
+^    v1 = 1 &lt; lc;$</stringmatch>
+<stringmatch name="Carmel continue: five passes" min="1" max="1">^  lc = 5;$</stringmatch>
+<stringmatch name="Carmel continue: the last pass leaves the block" min="1" max="1">^    if \(lc &lt;= 1\) \{$
+^      lc = 0;$
+^      pstatus = 0;$</stringmatch>
+<stringmatch name="Carmel continue: the straight path counts down before the back edge" min="1" max="1">^      return;$
+^    \}$
+^    lc -= 1;$
+^  \}$</stringmatch>
+<stringmatch name="Carmel continue: the end of the block goes back" min="1" max="1">^      lc -= 1;$
+^      if \(1 &lt; v[0-9]+\) continue;$</stringmatch>
+<stringmatch name="Carmel continue: the start of the block is known" min="0" max="0">switch|halt_|code \*</stringmatch>
+<stringmatch name="Carmel continue: two steps before the exit or the next pass" min="1" max="1">^    v4 = SEXT44\(\(uint4\)v4 \+ 2\);$
+^    if \(!v1\) break;$
+^    lc = v3 - 1;$</stringmatch>
+</decompilertest>

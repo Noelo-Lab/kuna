@@ -246,6 +246,67 @@ fn next_instruction_addresses_follow_their_own_scope() {
     assert_eq!(m.engine.instruction_length(&pc).unwrap(), 3);
 }
 
+/// A jump to the rounded end of a group is direct once its slots are read.
+#[test]
+fn a_target_computed_from_the_end_of_a_group_is_direct() {
+    let group = r#"
+:over is op=0x25 { delayslot_issues(2); local to:4 = inst_next; to = (to + 3) & 0xfffffffc; goto [to]; }
+:loop is op=0x26 {
+    local left:1 = 2;
+  <again>
+    delayslot_issues(1);
+    left = left - 1;
+    if (left != 0) goto <again>;
+    local to:4 = inst_next;
+    goto [to + 1];
+}
+:byreg is op=0x27 { delayslot_issues(1); local to:4 = inst_next + r0; goto [to]; }
+:either is op=0x28 {
+    delayslot_issues(1);
+    local to:4 = inst_next;
+    if (r0 == 0) goto <go>;
+    to = to + 1;
+  <go>
+    goto [to];
+}
+:alone is op=0x29 { local to:4 = inst_next; to = (to + 3) & 0xfffffffc; goto [to]; }
+:bytewise is op=0x2a { delayslot(1); local to:4 = inst_next; to = (to + 3) & 0xfffffffc; goto [to]; }
+}
+:nothing is empty=1"#;
+    let source = format!("{HEADER}{INSTRUCTIONS}").replacen("}\n:nothing is empty=1", group, 1);
+    let mut m = Machine::of(&source);
+    let jump = |ops: &[Op]| (ops.last().unwrap().code, ops.last().unwrap().ins[0].clone());
+    let to = |at: u64| (OpCode::CPUI_BRANCH, ("ram".to_string(), at));
+    // The same encoding ends its group at 0x103, 0x104, 0x105 or 0x109.
+    for (slots, end) in [
+        ([INC, INC].concat(), 0x104), ([INC, SET2].concat(), 0x104), ([SET2, SET2].concat(), 0x108), ([SET2, SET6].concat(), 0x10c),
+    ] {
+        let (len, ops) = m.group(&[&[0x25][..], &slots].concat());
+        assert_eq!((len as usize, jump(&ops)), (1 + slots.len(), to(end)), "{slots:x?}");
+    }
+    let (_, ops) = m.group(&[&[0x26][..], SET3].concat());
+    assert_eq!(jump(&ops), to(0x105));
+    let again: Vec<_> = ops.iter().filter(|op| op.code == OpCode::CPUI_CBRANCH).collect();
+    assert!(again.len() == 1 && again[0].ins[0].0 == "const", "{ops:?}");
+    // A register, two values, no slots, and slots counted in bytes.
+    for code in [&[0x27, 1][..], &[0x28, 1], &[0x29], &[0x2a, 1]] {
+        let (_, ops) = m.group(code);
+        assert_eq!(jump(&ops).0, OpCode::CPUI_BRANCHIND, "{code:x?}");
+    }
+}
+
+/// An indirect branch counts in words, the direct one in bytes.
+#[test]
+fn a_direct_target_counts_in_bytes() {
+    let source = HEADER.replace("type=ram_space size=4 default", "type=ram_space size=4 wordsize=2 default")
+        + ":inc is op=0x01 { r0 = r0 + 1; }\n\
+           :over is op=0x25 { delayslot_issues(1); local to:4 = inst_next; to = (to >> 1) + 3; goto [to]; }\n";
+    let mut m = Machine::of(&source);
+    let (_, ops) = m.group(&[0x25, 1]);
+    let last = ops.last().unwrap();
+    assert_eq!((last.code, &last.ins[0]), (OpCode::CPUI_BRANCH, &("ram".to_string(), 0x108)));
+}
+
 #[test]
 fn slots_have_their_own_temporaries_and_labels() {
     let mut m = Machine::new();

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<processor_spec>
+  <programcounter register="pc"/>
+  <data_space space="DATA"/>
+  <volatile outputop="write_volatile" inputop="read_volatile">
+    <range space="EXT" first="0" last="0x3ff"/>
+    <range space="IO"/>
+    <range space="register" first="0x17c6" last="0x17c7"/> <!-- interruptMask -->
+  </volatile>
+</processor_spec>

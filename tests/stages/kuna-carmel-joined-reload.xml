@@ -1,0 +1,17 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Conditional return, then push R0, call A2, pop R0 and return. -->
+<bytechunk space="CODE" offset="0x0">
+0c008f 4a46c2 5ae02b 00ec2b 00ecab 00ec2b 00ecab 00ec2b
+0027b0 20cb2b 0026b0 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel joined reload: entry write before call" min="1" max="1">^ +v[0-9]+ = a0;$</stringmatch>
+</decompilertest>

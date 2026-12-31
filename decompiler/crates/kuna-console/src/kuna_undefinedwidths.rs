@@ -232,8 +232,18 @@ pub(crate) fn missing(
 
 /// One `typedef struct { unsigned char b[N]; } undefinedN;` line for each of
 /// `widths`, in ascending order.
-pub(crate) fn typedefs(widths: &BTreeSet<u32>) -> String {
+pub(crate) fn typedefs(widths: &BTreeSet<u32>, ccarm: bool) -> String {
     let mut out = String::new();
+    if ccarm && !widths.is_empty() {
+        out.push_str("#ifdef _CCARM\n");
+        for &width in widths {
+            let _ = writeln!(out, "typedef struct {{ unsigned int w[{}]; }} {};", width.div_ceil(2), name(width));
+        }
+        out.push_str("#else\n");
+        out.push_str(&typedefs(widths, false));
+        out.push_str("#endif\n");
+        return out;
+    }
     for width in widths {
         let _ = writeln!(
             out,
@@ -413,11 +423,19 @@ mod tests {
     }
 
     #[test]
+    fn target_words_cover_the_last_partial_byte() {
+        let defs = typedefs(&BTreeSet::from([9, 12]), true);
+        assert!(defs.contains("unsigned int w[5]; } undefined9;"));
+        assert!(defs.contains("unsigned int w[6]; } undefined12;"));
+        assert!(defs.contains("unsigned char b[12]; } undefined12;"));
+    }
+
+    #[test]
     fn a_4097_byte_width_is_emitted() {
         let used = uses("extern undefined4097 buffer;");
         let none = BTreeSet::new();
         assert_eq!(
-            typedefs(&missing(&used, &none, &none)),
+            typedefs(&missing(&used, &none, &none), false),
             "typedef struct { unsigned char b[4097]; } undefined4097;\n"
         );
     }
@@ -438,7 +456,7 @@ mod tests {
         let used = set(&[9, 10, 12]);
         let missing = missing(&used, &declared, &enumerated);
         assert_eq!(
-            typedefs(&missing),
+            typedefs(&missing, false),
             "typedef struct { unsigned char b[9]; } undefined9;\n"
         );
     }

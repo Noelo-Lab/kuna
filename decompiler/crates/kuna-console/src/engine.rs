@@ -37,6 +37,7 @@ mod kuna_crtnames;
 mod kuna_interiorflow;
 mod kuna_boundaries;
 mod kuna_seededentry;
+pub(crate) mod kuna_carmel;
 
 pub use kuna_boundaries::BoundaryReport;
 pub use kuna_seededentry::EntrySeed;
@@ -638,6 +639,8 @@ pub struct ConsoleProgram {
     /// (kuna) Names a memory map gave some of [`Self::pending_synthetic_entries`],
     /// keyed by entry offset; the rest take generated names.
     pending_entry_names: BTreeMap<u64, String>,
+    /// Secondary-space public names from a located image, including aliases.
+    located: Option<Box<kuna_carmel::Located>>,
     /// (kuna) The origin of each function symbol's name that no
     /// [`ProgramSymbol`] records: an import slot's, by slot address, where
     /// the loader's record of the slot names the same import.
@@ -871,6 +874,8 @@ pub struct ConsoleProgram {
     /// Explicit raw dumps participate in raw FID discovery, unlike a board
     /// memory map with vector tables, device ranges and synthetic entries.
     pub(crate) raw_dumps: bool,
+    /// (kuna) The memory map holds the flash of an Intel HEX file.
+    pub(crate) intel_hex: bool,
     /// (kuna) The loader's **import pointer slots** as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words, read off
     /// `ObjectLoadImage::import_slot_ranges` at bootstrap.
@@ -1180,6 +1185,11 @@ impl ConsoleProgram {
     /// The [`MappedView`] of `bytes` at this program's architecture and byte order.
     pub fn view_of<'a>(&self, bytes: &'a MappedBytes) -> MappedView<'a> {
         MappedView::new(bytes, object_architecture(&self.arch().archid), !self.arch().translate().is_big_endian())
+    }
+
+    /// (kuna) Whether an Intel HEX file supplied the image. Other images can have a memory map too.
+    pub fn is_intel_hex(&self) -> bool {
+        self.intel_hex
     }
 
     /// The target's memories, excluding registers and internal spaces.
@@ -1748,6 +1758,10 @@ impl ConsoleProgram {
     /// other candidate remains; `true` when something was dropped. A name that
     /// selected one function before those aliases existed keeps selecting it.
     fn keep_direct_candidates(&self, candidates: &mut Vec<FunctionEntry>, want: &str) -> bool {
+        // Located public labels are peers, not aliases of lower priority.
+        if self.located.is_some() {
+            return false;
+        }
         let before = candidates.len();
         if candidates.iter().any(|entry| !self.named_only_by_loader_alias(entry, want)) {
             candidates.retain(|entry| !self.named_only_by_loader_alias(entry, want));
@@ -1989,7 +2003,10 @@ impl ConsoleProgram {
                         let origin = self.known_name_origin(&name, address);
                         (name, origin)
                     }
-                    None => (self.arch().name_function(address), Some(NameOrigin::new(NameSource::Placeholder))),
+                    None => {
+                        let (name, origin) = self.name_without_symbol(address);
+                        (name, Some(origin))
+                    }
                 };
                 FunctionEntry {
                     name,
@@ -2258,7 +2275,10 @@ impl ConsoleProgram {
                 let origin = self.known_name_origin(&name, &addr);
                 (name, origin)
             }
-            None => (self.arch().name_function(&addr), Some(NameOrigin::new(NameSource::Placeholder))),
+            None => {
+                let (name, origin) = self.name_without_symbol(&addr);
+                (name, Some(origin))
+            }
         };
         let size = self.function_extent_at(vma);
         FunctionEntry {
@@ -2275,6 +2295,16 @@ impl ConsoleProgram {
             size,
             origin,
             import: self.stub_imports.get(&self.thumb_normalized(vma)).cloned(),
+        }
+    }
+
+    /// The name of a function at `addr` that has no function symbol and that
+    /// the caller did not name: a located image's public label, else the
+    /// placeholder.
+    pub(crate) fn name_without_symbol(&self, addr: &Address) -> (String, NameOrigin) {
+        match self.located_code_name(addr) {
+            Some(name) => (name.to_string(), NameOrigin::new(NameSource::SymbolTable)),
+            None => (self.arch().name_function(addr), NameOrigin::new(NameSource::Placeholder)),
         }
     }
 
@@ -2661,10 +2691,8 @@ impl ConsoleProgram {
                 return None;
             }
         }
-        let mut bytes = vec![0; size];
-        let loader_rc = self.arch().translate().loader_rc();
-        loader_rc.borrow_mut().load_fill(&mut bytes, address).ok()?;
-        Some(bytes)
+        let mut bytes = Vec::new();
+        self.read_bytes_into_at(address, size, &mut bytes).then_some(bytes)
     }
 
     /// (kuna) Whether the image is a memory map with a memory apart from the code.
@@ -2728,10 +2756,19 @@ impl ConsoleProgram {
         let Some(code_space) = self.arch().manage().get_default_code_space().cloned() else {
             return false;
         };
-        let addr = Address::new(code_space, vma);
-        bytes.resize(size, 0);
+        self.read_bytes_into_at(&Address::new(code_space, vma), size, bytes)
+    }
+
+    fn read_bytes_into_at(&self, addr: &Address, size: usize, bytes: &mut Vec<u8>) -> bool {
         let loader_rc = self.arch().translate().loader_rc();
-        let loaded = loader_rc.borrow_mut().load_fill(bytes, &addr).is_ok();
+        let mut loader = loader_rc.borrow_mut();
+        // Mapped CODE permits decoder lookahead past a region. That padding
+        // is not program data and must not appear in explicit byte reads.
+        if self.memory_map.is_some() && loader.mapped_bytes(addr, size as u32) == Some(false) {
+            return false;
+        }
+        bytes.resize(size, 0);
+        let loaded = loader.load_fill(bytes, addr).is_ok();
         if !loaded {
             bytes.clear();
         }
@@ -3199,6 +3236,9 @@ impl ConsoleProgram {
     }
 
     fn register_symbol_record(&mut self, given: &str, addr: Address, sole: bool, origin: Option<NameOrigin>) {
+        // Installing a public label must not erase a function at a different
+        // address carrying the same spelling.
+        let sole = sole && !self.located_code_labels(&addr).is_some_and(|names| names.iter().any(|n| n == given));
         let name = given;
         let _load = self.arch().load_scope();
         self.callwide_changed();
@@ -3278,7 +3318,8 @@ impl ConsoleProgram {
                 return Some(origin);
             }
         }
-        (self.arch().name_function(addr) == name).then(|| NameOrigin::new(NameSource::Placeholder))
+        let (unnamed, origin) = self.name_without_symbol(addr);
+        (unnamed == name).then_some(origin)
     }
 
     /// Record a caller-declared byte extent for the function entered at `vma`
@@ -3590,7 +3631,8 @@ impl ConsoleProgram {
     /// given a second one, but only when the caller named it: the symbol table
     /// keys a function by address, so adding a second symbol there would leave
     /// two names competing for one entry.  With no explicit name, an already-named
-    /// address keeps its name and only the extent is recorded.
+    /// address keeps its name and only the extent is recorded; an unnamed one
+    /// takes a located image's public label there, else the placeholder.
     ///
     /// The ARM/Thumb mode bit is folded out of `addr` first, so the declaration
     /// lands on the address every later resolution of it uses
@@ -3627,7 +3669,7 @@ impl ConsoleProgram {
         let explicit = name.map(str::to_string).filter(|n| !n.is_empty());
         let name = match &explicit {
             Some(n) => n.clone(),
-            None => self.arch().name_function(&addr),
+            None => self.name_without_symbol(&addr).0,
         };
         crate::kuna_dataname::check_unstated(self.arch(), &addr, &name).map_err(KunaError::lowlevel)?;
         crate::kuna_dataname::forget_under(self, &addr, pending.size.unwrap_or(1), false);
@@ -3747,7 +3789,7 @@ impl ConsoleProgram {
                 (name, origin)
             }
             None => {
-                let name = self.arch().name_function(&addr);
+                let (name, origin) = self.name_without_symbol(&addr);
                 let type_code = self.arch().types().get_type_code()?;
                 let min_size = self.arch().min_funcsymbol_size;
                 let num_spaces = self.arch().manage().num_spaces() as int4;
@@ -3757,7 +3799,7 @@ impl ConsoleProgram {
                     .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)?;
                 arch.symboltab
                     .add_function(scope, &addr, &basename, min_size, type_code)?;
-                (name, Some(NameOrigin::new(NameSource::Placeholder)))
+                (name, Some(origin))
             }
         };
         self.register_symbol_record(&name, addr, true, origin);
@@ -4027,6 +4069,16 @@ impl ConsoleProgram {
         Ok((listing, found.mode_paints))
     }
 
+    /// Discovery runs before the assertions are applied. Let it see the jumps they state.
+    fn note_declared_jumps(&mut self) {
+        let jumps = self.assertions().iter().filter_map(|directive| {
+            let crate::assertions::Body::JumpTable { addr, targets } = &directive.body else { return None };
+            let offset = |&at: &u64| self.input_address_offset(at).ok();
+            Some((offset(addr)?, targets.iter().map(offset).collect::<Option<Vec<_>>>()?))
+        }).collect();
+        self.arch_mut().kuna_declared_jumps = jumps;
+    }
+
     /// (kuna `rawdiscover`) Extend [`Self::pending_synthetic_entries`] with every
     /// function the headerless-image discovery finds: the targets of every direct
     /// call in the executable bytes, plus the direct-call closure of those and
@@ -4153,6 +4205,7 @@ impl ConsoleProgram {
             // `object::File`. Discover the rest first, so the entries it finds
             // are named and installed by the same loop.
             let dos_noreturn = if self.container == ProgramContainer::Raw {
+                self.note_declared_jumps();
                 self.discover_raw_entries(flags, &mut raw_mode_paints)
             } else {
                 Vec::new()
@@ -4162,6 +4215,16 @@ impl ConsoleProgram {
             let table_names = std::mem::take(&mut self.pending_table_names);
             let mut names: BTreeMap<u64, (String, NameOrigin)> = BTreeMap::new();
             let mut used_names: BTreeMap<String, u64> = BTreeMap::new();
+            if let Some(image) = &self.located {
+                for entry in &entries {
+                    let offset = entry.get_offset();
+                    if let Some(name) = self.located_code_name(entry) {
+                        let source = if image.functions.contains_key(&offset) { NameSource::DebugInfo } else { NameSource::SymbolTable };
+                        names.insert(offset, (name.to_string(), NameOrigin::new(source)));
+                        used_names.insert(name.to_string(), offset);
+                    }
+                }
+            }
             if !raw_names.is_empty() || !table_names.is_empty() {
                 let mode = kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode();
                 let sanitize = |raw: &str| {
@@ -4226,6 +4289,7 @@ impl ConsoleProgram {
             self.read_loader_symbols()?;
             self.mark_no_return(&dos_noreturn);
         }
+        self.commit_mapped_labels()?;
         // (kuna `entrythumbflow`) The entry-reachable Thumb walk, taken out of
         // the pending slot BEFORE it runs so a failure cannot leave it armed for
         // the next commit. Its paints join the gated stash under their own id.
@@ -5730,6 +5794,7 @@ fn empty_program(
         symbols: SymbolStream::default(),
         pending_synthetic_entries: Vec::new(),
         pending_entry_names: BTreeMap::new(),
+        located: None,
         unrecorded_names: BTreeMap::new(),
         pending_table_names: BTreeMap::new(),
         raw_excluded_spans: Vec::new(),
@@ -5790,6 +5855,7 @@ fn empty_program(
         memory_map: None,
         mapped_spaces: Vec::new(),
         raw_dumps: false,
+        intel_hex: false,
         import_slots: Default::default(),
         function_address_aliases: BTreeMap::new(),
         symbol_underscore_prefix: false,
@@ -6172,7 +6238,7 @@ fn subtract_spans(mut ranges: Vec<(u64, u64)>, excluded: &[(u64, u64)]) -> Vec<(
     ranges
 }
 
-/// Bootstrap a binary or Intel HEX image on disk,
+/// Bootstrap a real image on disk (object, TE, DOS MZ, Intel HEX or located Carmel),
 /// choosing the loader by the file's own bytes. The one dispatcher the CLI,
 /// the browser front-end, and the console share, so a container one of them
 /// accepts is accepted by all. The XML corpus format is the console's alone
@@ -6201,12 +6267,16 @@ pub(crate) fn bootstrap_image(
     if file_is_te_image(path) {
         let _load = enter_load(options, from_env);
         bootstrap_te(path, target, languages, isa, observe_source)
-    } else if let Some(bytes) = file_mz_dos_image(path) {
+    } else if let Some(bytes) = file_mz_or_carmel(path) {
         let _load = enter_load(options, from_env);
         if let Some(observe) = observe_source {
             observe(&bytes);
         }
-        bootstrap_mz_bytes(path, &bytes, target, languages, isa)
+        if kuna_analysis::loader::carmel_image::recognizes(&bytes) {
+            kuna_carmel::load(path, &bytes, target, languages, isa)
+        } else {
+            bootstrap_mz_bytes(path, &bytes, target, languages, isa)
+        }
     } else {
         bootstrap_object(ObjectInput::Image(path, observe_source), target, languages, isa, options, from_env)
     }
@@ -6224,13 +6294,16 @@ fn enter_load(options: &LoadOptions, from_env: bool) -> kuna_decomp::kuna_loadop
     }
 }
 
-/// The file's bytes when it is a plain DOS `MZ` executable. A PE is turned
+/// A located Carmel module or a plain DOS `MZ` executable. A PE is turned
 /// away on its `e_lfanew` signature before the whole file is read.
-fn file_mz_dos_image(path: &str) -> Option<Vec<u8>> {
+fn file_mz_or_carmel(path: &str) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let mut head = [0u8; 0x40];
     let got = file.read(&mut head).ok()?;
+    if kuna_analysis::loader::carmel_image::recognizes(&head[..got]) {
+        return std::fs::read(path).ok();
+    }
     if got < 2 || !matches!(&head[..2], b"MZ" | b"ZM") {
         return None;
     }
@@ -8936,6 +9009,7 @@ pub fn bootstrap_from_file(
 
 /// What [`bootstrap_from_file`] found at a path, by its leading bytes.
 pub(crate) enum FileInput {
+    Carmel(Vec<u8>),
     IntelHex(Vec<u8>),
     Mz(Vec<u8>),
     Te(Vec<u8>),
@@ -8952,6 +9026,9 @@ pub(crate) fn classify_file(path: &str) -> KunaResult<FileInput> {
     }
     let bytes = std::fs::read(path)
         .map_err(|e| KunaError::lowlevel(format!("Unable to recognize imagefile {path}: {e}")))?;
+    if kuna_analysis::loader::carmel_image::recognizes(&bytes) {
+        return Ok(FileInput::Carmel(bytes));
+    }
     if kuna_analysis::loader::ihex::recognizes(&bytes) {
         return Ok(FileInput::IntelHex(bytes));
     }

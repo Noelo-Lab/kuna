@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = 23; a1l = 52. The parallel exchange reads the old a1l.
+     With the same words in sequential issues, a0l gets its own value. -->
+<bytechunk space="CODE" offset="0x0">
+2e80b1 688231
+20aa31 02aa31
+00d82b 00ec2b
+2e80b1 688231
+20aab1 02aa31
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="exchange"/>
+<symbol space="CODE" offset="0x12" name="copy_back"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0xb</com>
+  <com>load function exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copy_back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel moves: parallel exchange" min="1" max="1">a1l = a0l *\|\| +a0l = a1l</stringmatch>
+<stringmatch name="Carmel moves: the right side reads the old left destination" min="1" max="1">return (0x34|52);</stringmatch>
+<stringmatch name="Carmel moves: the next issue reads the new value" min="1" max="1">return (0x17|23);</stringmatch>
+</decompilertest>

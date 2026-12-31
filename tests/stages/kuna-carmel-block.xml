@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- At word 2 open a three-pass block. One slot, then two empty
+     issues and a0l = inc(a0l) at word 10. No register-bank pointers
+     should escape into the C, even with an unknown incoming level. -->
+<bytechunk space="CODE" offset="0">
+5080b1 048231
+21032a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="repeat_block"/>
+</binaryimage>
+<script>
+  <com>load function repeat_block</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel block: starting value" min="1" max="1">v[0-9]+ = 0x28;</stringmatch>
+<stringmatch name="Carmel block: count" min="1" max="1">lc = 3;</stringmatch>
+<stringmatch name="Carmel block: step" min="1" max="1">v[0-9]+ \+= \(uint2\)\(v[0-9]+ != 0x7fff \|\| !\(ecfg &amp; 4\)\);</stringmatch>
+<stringmatch name="Carmel block: back edge" min="1" max="1">\} while \(2 &lt;= v[0-9]+\);</stringmatch>
+<stringmatch name="Carmel block: return" min="1" max="1">return v[0-9]+;</stringmatch>
+<stringmatch name="Carmel block: no register bank in DATA" min="0" max="0">\+ 0x(d0|e0|f0)\) =</stringmatch>
+</decompilertest>

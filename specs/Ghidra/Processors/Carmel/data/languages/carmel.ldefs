@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language_definitions>
+  <language processor="Carmel" endian="little" size="24" variant="default"
+            version="1.0" slafile="carmel.sla" processorspec="carmel.pspec"
+            id="Carmel:LE:24:default">
+    <description>Infineon Carmel DSP, 24-bit CODE words</description>
+    <compiler name="TASKING C" spec="carmel.cspec" id="default"/>
+  </language>
+</language_definitions>

@@ -252,6 +252,172 @@ fn raw_view_arm_thumb_pointers_are_not_byte_selectors() {
 }
 
 #[test]
+fn carmel_frames_each_issue_from_its_own_word_address() {
+    let path = common::scratch_file("raw-carmel", "bin");
+    let binary = path.to_str().unwrap();
+    let query = |command, base, address, status| {
+        let (stdout, stderr, code) = run_kuna(&[
+            command, binary, address, "--raw-image", "--target", "Carmel:LE:24:default",
+            "--base", base, "--json",
+        ]);
+        assert_eq!(code, status, "{stderr}\n{stdout}");
+        serde_json::from_str::<Json>(&stdout).expect(&stdout)
+    };
+    let words = [0, 0xec, 0x2b, 0, 0xec, 0x2b, 0, 0xec, 0xab, 0, 0xec, 0x2b];
+    std::fs::write(&path, words).unwrap();
+    for command in ["disassemble", "raw-pcode"] {
+        let odd = query(command, "0x100", "0x101-0x102", 0);
+        assert_eq!(odd["instructions"][0]["mnemonic"], "nop");
+        assert_eq!(odd["instructions"][0]["size"], 3);
+        let all = query(command, "0x100", "0x100-0x104", 0);
+        let rows = all["instructions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        for (row, (pc, size)) in rows.iter().zip([(0x100, 6), (0x102, 3), (0x103, 3)]) {
+            assert_eq!(row["address"], pc);
+            assert_eq!(row["size"], size);
+        }
+    }
+    // The same odd entry must work with neither neighbour in the file.
+    std::fs::write(&path, &words[3..6]).unwrap();
+    let lone = query("raw-pcode", "0x101", "0x101-0x102", 0);
+    assert_eq!(lone["instructions"][0]["mnemonic"], "nop");
+
+    // The decoder can't distinguish a parallel or serial encoding from a
+    // full instruction until it has the high bit of the second word.
+    for first in [0, 6] {
+        for len in 3..6 {
+            std::fs::write(&path, &words[first..first + len]).unwrap();
+            let short = query("raw-pcode", "0x100", "0x100-0x102", 1);
+            assert_eq!(short["stop_reason"], "decode_error");
+            assert!(short["instructions"].as_array().unwrap().is_empty());
+            let listing = query("disassemble", "0x100", "0x100-0x102", 0);
+            assert_eq!(listing["instructions"][0]["mnemonic"], ".byte");
+        }
+    }
+    // A full relative jump reports word addresses, but the BRANCH input
+    // is a byte offset, including when it is above the 24-bit word limit.
+    std::fs::write(&path, [0x74, 1, 0x80, 0, 0x80, 0xcf]).unwrap();
+    let jump = query("raw-pcode", "0xf00006", "0xf00006-0xf00008", 0);
+    let row = &jump["instructions"][0];
+    assert_eq!(row["operands"], "0xf0017a");
+    let branch = row["ops"].as_array().unwrap().last().unwrap();
+    assert_eq!(branch["opcode"], "BRANCH");
+    assert_eq!(branch["inputs"][0]["offset"], 0xf0017a * 3);
+
+    // The absence of a predicate must not leave an empty mnemonic.
+    let words = [
+        0xa20000_u32, 0xc24286, 0x220000, 0xc24286, 0x620000, 0xc24286,
+        0x910000, 0xc23642, 0x110000, 0xc23642,
+        0x820000, 0xc23404, 0x910000, 0xc23618, 0x510000, 0xc23618, 0xa1a5a3, 0x2bec00,
+        0x900000, 0xc36050, 0x100000, 0xc36050, 0x840000, 0xc36101,
+        0x910000, 0xc36302, 0x400005, 0xc6428c, 0x808001, 0xc6c228,
+    ];
+    let bytes: Vec<_> = words.into_iter().flat_map(|w| w.to_le_bytes().into_iter().take(3)).collect();
+    std::fs::write(&path, bytes).unwrap();
+    for command in ["disassemble", "raw-pcode"] {
+        let decoded = query(command, "0x100", "0x100-0x11e", 0);
+        for (n, (mnemonic, operands)) in [
+            ("cmp(r1,r2)", ""),
+            ("ifexe(ce1)", "cmp(r1,r2)"),
+            ("ifexe(ce2)", "cmp(r1,r2)"),
+            ("a0l", "= inc(a1l)"),
+            ("ifexe(ce1)", "a0l = inc(a1l)"),
+            ("*r1", "= inc(*r2)"),
+            ("inc(*r1++)", ""),
+            ("ifexe(ce2)", "inc(*r1++)"),
+            ("ifexe(ce1)", "inc(*r1++)"),
+            ("nop", ""), // The first word had the serial bit set.
+            ("*r4++", "= *r0++"),
+            ("ifexe(ce1)", "*r4++ = *r0++"),
+            ("*(long*)r0", "= *(long*)r4"),
+            ("ecfg", "= a1l"),
+            ("ifexe(ce2)", "r3 = 0x5"),
+            ("a2", "= (unsigned)0x8001"),
+        ].iter().enumerate() {
+            let row = &decoded["instructions"][n];
+            assert_eq!(row["mnemonic"], *mnemonic, "{command} row {n}");
+            assert_eq!(row["operands"], *operands, "{command} row {n}");
+        }
+    }
+
+    // An absent CLIW definition is not an empty operation. Bit 23 of the
+    // first word is unused; it must not appear among the four enables.
+    std::fs::write(&path, [5, 0, 0x80, 0, 0x80, 0xd0]).unwrap();
+    let cliw = query("disassemble", "0x100", "0x100-0x102", 0);
+    assert_eq!(cliw["instructions"][0]["mnemonic"], "cliw");
+    assert_eq!(cliw["instructions"][0]["operands"], "0x405,0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0");
+    let missing = query("raw-pcode", "0x100", "0x100-0x102", 1);
+    assert!(missing["instructions"].as_array().unwrap().is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn carmel_call_resumes_at_the_saved_word_not_the_end_of_its_short_slot() {
+    let path = common::scratch_file("carmel-slot", "bin");
+    let query = |command, address, status| {
+        let (stdout, stderr, code) = run_kuna(&[
+            command, path.to_str().unwrap(), address, "--raw-image", "--target", "Carmel:LE:24:default",
+            "--base", "0x100", "--count", "1", "--json",
+        ]);
+        assert_eq!(code, status, "{stderr}\n{stdout}");
+        serde_json::from_str::<Json>(&stdout).expect(&stdout)
+    };
+    let words = [
+        0x42, 0x20, 0x2b, 0, 0xec, 0x2b, // call 0x108 {1} || nop
+        0x46, 0, 0xb1, 0x18, 0, 0x2b,    // r0 = 0x23; goto 0x106
+    ];
+    std::fs::write(&path, words).unwrap();
+    let listing = query("disassemble", "0x100", 0);
+    assert_eq!(listing["instructions"][0]["size"], 6);
+    let raw = query("raw-pcode", "0x100", 0);
+    let call = &raw["instructions"][0];
+    assert_eq!(call["size"], 9);
+    let ops = call["ops"].as_array().unwrap();
+    let [.., target, resume] = ops.as_slice() else { panic!("{ops:?}") };
+    assert_eq!(target["opcode"], "CALL");
+    assert_eq!(target["inputs"][0]["offset"], 0x108 * 3);
+    assert_eq!(resume["opcode"], "BRANCH");
+    assert_eq!(resume["inputs"][0]["offset"], 0x104 * 3);
+    let skipped = query("raw-pcode", "0x103", 0);
+    let branch = skipped["instructions"][0]["ops"].as_array().unwrap().last().unwrap();
+    assert_eq!(branch["opcode"], "BRANCH");
+    assert_eq!(branch["inputs"][0]["offset"], 0x106 * 3);
+
+    // The three bytes after the slot are not executed, but their high bit
+    // determines the width of the issue at 0x102.
+    for len in 6..12 {
+        std::fs::write(&path, &words[..len]).unwrap();
+        let short = query("raw-pcode", "0x100", 1);
+        assert_eq!(short["stop_reason"], "decode_error");
+        assert!(short["instructions"].as_array().unwrap().is_empty());
+    }
+
+    // Both sequential words increment a0l. Only the first supplies the
+    // argument, and the return must skip the second, still decodable word.
+    let program = [
+        0x42, 0x20, 0x2b, 0, 0xec, 0x2b,       // call 0x108 {1} || nop
+        0x20, 0xac, 0xa1, 0x20, 0xac, 0x21,    // inc(a0l); inc(a0l)
+        0, 0xd8, 0x2b, 0, 0xec, 0x2b,          // return || nop
+        0, 0xec, 0x2b, 0, 0xec, 0x2b,
+        0, 0xd8, 0x2b, 0, 0xec, 0x2b,
+    ];
+    std::fs::write(&path, program).unwrap();
+    let raw = query("raw-pcode", "0x100", 0);
+    let call = &raw["instructions"][0];
+    assert_eq!(call["size"], 9);
+    let ops = call["ops"].as_array().unwrap();
+    let [.., target, resume] = ops.as_slice() else { panic!("{ops:?}") };
+    assert_eq!(target["opcode"], "CALL");
+    assert_eq!(resume["opcode"], "BRANCH");
+    assert_eq!(resume["inputs"][0]["offset"], 0x104 * 3);
+    let odd = query("raw-pcode", "0x103", 0);
+    assert_eq!(odd["instructions"][0]["size"], 3);
+    assert_eq!(odd["instructions"][0]["mnemonic"], "a0l");
+    assert_eq!(odd["instructions"][0]["operands"], "= inc(a0l)");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn raw_view_validates_the_mapping_flags_at_the_cli() {
     let target = "avr8:LE:16:default";
     for (args, message) in [

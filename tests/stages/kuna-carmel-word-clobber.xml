@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Set a1 to 5, call a helper, then store a1l. Only the second helper
+     writes the low word. The first two are declared void. The last has
+     no prototype: the call can still supply a result. -->
+<bytechunk space="CODE" offset="0x0">
+0ac2b1 00ec2b 060080 0082cf 050091 8e60c3 00d82b 00ec2b
+00ec2b 00ec2b 129231 00d82b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+0ac2b1 00ec2b 060080 0082cf 050091 8e60c3 00d82b 00ec2b
+0e82b1 00ec2b 129231 00d82b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+0ac2b1 00ec2b 060080 0082cf 050091 8e60c3 00d82b 00ec2b
+00ec2b 00ec2b 129231 00d82b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="trial"/>
+<symbol space="CODE" offset="0xd8" name="infer"/>
+<symbol space="CODE" offset="0x0" name="save"/>
+<symbol space="CODE" offset="0x18" name="high"/>
+<symbol space="CODE" offset="0x60" name="change"/>
+<symbol space="CODE" offset="0x78" name="both"/>
+</binaryimage>
+<script>
+  <com>parse line extern void high(void);</com>
+  <com>parse line extern void both(void);</com>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function change</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function trial</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel word clobber: only the unchanged low word survives" min="1" max="1"> = 5 &gt;&gt; </stringmatch>
+<stringmatch name="Carmel word clobber: keep both void calls" min="2" max="2">^ +(high|both)\(\);$</stringmatch>
+<stringmatch name="Carmel word clobber: retain a candidate call result" min="1" max="1"> = .*infer\(.*&gt;&gt; </stringmatch>
+</decompilertest>

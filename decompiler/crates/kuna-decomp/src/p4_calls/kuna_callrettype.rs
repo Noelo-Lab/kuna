@@ -550,7 +550,7 @@ fn void_beside_object(v: &Datatype, o: &Datatype) -> bool {
 /// with no statement, a float its last decompile returned, in exactly the
 /// storage and width the call's output sits in, which must be a floating
 /// register of the call's model (a float recovered in `x0` moves no bits
-/// between register classes).  The listing declares the callee `double
+/// between register classes) or the pair of accumulators that returns a `double`.  The listing declares the callee `double
 /// getd(int)`, so `unsigned long v2 = getd(a0)` would convert the value where
 /// the binary moves its bits (`fmov x0,d0`); the cast pass writes the call into
 /// a float and reinterprets it instead.  Raw bytes kept in memory are left as
@@ -568,10 +568,13 @@ pub fn float_held_as_bits(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>>
         let k = key(fc.get_entry_address())?;
         let outvn = o.get_out()?;
         let out = data.vbank().get(outvn)?;
-        let model = if fc.proto().has_model() { Some(fc.proto().model()) } else { data.get_arch().defaultfp.as_ref() };
-        let list = model.and_then(|m| m.output_list())?;
-        let entry = list.find_entry(out.get_addr(), out.get_size(), true)?;
-        if list.get_entry()[entry].get_type() != crate::dtype::type_class::TYPECLASS_FLOAT {
+        let in_float_register = || {
+            let model = if fc.proto().has_model() { Some(fc.proto().model()) } else { data.get_arch().defaultfp.as_ref() };
+            let list = model.and_then(|m| m.output_list())?;
+            let entry = list.find_entry(out.get_addr(), out.get_size(), true)?;
+            Some(list.get_entry()[entry].get_type() == crate::dtype::type_class::TYPECLASS_FLOAT)
+        };
+        if !crate::p4_calls::kuna_pairslots::is_result_pair(fc.proto(), out.get_addr()) && in_float_register() != Some(true) {
             return None;
         }
         let at = |addr: &Address, size: int4| out.get_addr() == addr && out.get_size() == size;

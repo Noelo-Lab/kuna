@@ -1,0 +1,125 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- *r4++ = *r0++; *r4 = *r0. A plain copy, whatever ecfg says. -->
+<bytechunk space="CODE" offset="0x0">
+000090 5060c3
+000080 1060c3
+00d82b 00ec2b
+</bytechunk>
+<!-- *(long*)r4 = *r0: the sign fills the high word. -->
+<bytechunk space="CODE" offset="0x12">
+000080 1061c3
+00d82b 00ec2b
+</bytechunk>
+<!-- a0l = a1: the high word of an accumulator, not the low one. -->
+<bytechunk space="CODE" offset="0x1e">
+000089 4262c3
+00d82b 00ec2b
+</bytechunk>
+<!-- a1l = 0; *r4 = est. The move reads est before that zero. -->
+<bytechunk space="CODE" offset="0x2a">
+008231 00ec2b
+000081 1360c3
+00d82b 00ec2b
+</bytechunk>
+<!-- The same with two empty issues in front of the move. -->
+<bytechunk space="CODE" offset="0x3c">
+008231 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+000081 1360c3
+00d82b 00ec2b
+</bytechunk>
+<!-- pacfg = *r4; a2l = *r1++; a0l = r1. The step still takes the old mode. -->
+<bytechunk space="CODE" offset="0x5a">
+000084 6863c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+000091 4862c3
+02a031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- One more empty issue: the loaded mode decides the step. -->
+<bytechunk space="CODE" offset="0x7e">
+000084 6863c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+000091 4862c3
+02a031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- lc = *r1 has text but no p-code. -->
+<bytechunk space="CODE" offset="0xa8">
+000081 5063c3
+00d82b 00ec2b
+</bytechunk>
+<!-- return {5}: only the final issue loads pacfg. The caller sees
+     the tagged load, not a changed mode or an empty pipeline. -->
+<bytechunk space="CODE" offset="0xb4">
+0ad82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+000084 6863c3
+</bytechunk>
+<symbol space="CODE" offset="0xb4" name="return_with_mode"/>
+<symbol space="CODE" offset="0x0" name="copy_words"/>
+<symbol space="CODE" offset="0x12" name="widen_word"/>
+<symbol space="CODE" offset="0x1e" name="high_word"/>
+<symbol space="CODE" offset="0x2a" name="flags_too_early"/>
+<symbol space="CODE" offset="0x3c" name="flags_in_time"/>
+<symbol space="CODE" offset="0x5a" name="mode_too_early"/>
+<symbol space="CODE" offset="0x7e" name="mode_in_time"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track estNow 0</com>
+  <com>set track estPrior 0</com>
+  <com>set track ceNext 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>disassemble 0x38 0x39</com>
+  <com>load function copy_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widen_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flags_too_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function flags_in_time</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mode_too_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mode_in_time</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function return_with_mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full moves: a return carries the load in its last slot" min="1" max="1">pendingOF = CONCAT22\(1,\*a1\);</stringmatch>
+<stringmatch name="Carmel full moves: the second copy reads through the stepped pointer" min="1" max="1">= a0\[1\];</stringmatch>
+<stringmatch name="Carmel full moves: a word widens with its sign" min="1" max="1">a1\[1\] = v[0-9]+ &gt;&gt; 0xf;</stringmatch>
+<stringmatch name="Carmel full moves: a move of est misses the flags of the issue before" min="1" max="1">\*a1 = v[0-9]+ &amp; 0x7fff;</stringmatch>
+<stringmatch name="Carmel full moves: the same move sees them two issues later" min="1" max="1">\*a1 = v[0-9]+ &amp; 0x7fc4 \| 8;</stringmatch>
+<stringmatch name="Carmel full moves: a loaded mode does not reach the third issue" min="1" max="1">return \(uint2\)a2 \+ 1;</stringmatch>
+<stringmatch name="Carmel full moves: it decides the step in the fourth" min="1" max="1">= v[0-9]+ &gt;&gt; 2 &amp; 3;</stringmatch>
+<stringmatch name="Carmel full moves: a loop count keeps its name without p-code" min="1" max="1">lc += \*r1</stringmatch>
+</decompilertest>

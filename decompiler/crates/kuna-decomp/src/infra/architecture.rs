@@ -390,6 +390,9 @@ pub struct Architecture {
     /// by byte offset in the default data space. The printer gives one where it
     /// would spell the address (`dat_<address>`); a symbol there has it too.
     pub stated_data_names: std::collections::BTreeMap<u64, StatedDataName>,
+    /// Processor state that an exported program must provide across function
+    /// boundaries: lift-only storage and the control registers.
+    pub(crate) pipeline_registers: std::collections::BTreeMap<String, Rc<crate::dtype::Datatype>>,
 
     // --- Configuration data (architecture.hh:170-208) ---------------------
     /// How many levels to let parameter trims recurse (C++ `trim_recurse_max`).
@@ -594,6 +597,8 @@ pub struct Architecture {
     /// (kuna `wrapadd`) Print a four-byte addition that a wider sign extension
     /// observes through unsigned C, so it wraps as the machine word does.
     pub wrap_add: bool,
+    /// Select TASKING C for Carmel, not an assumption about the input's ECFG.
+    pub tasking_c: bool,
     pub rust_array_zero: bool,
     /// (kuna `charbyte`) Keep `char` for a byte loaded through a `char *` when
     /// the only unsigned vote on it is a zero-extension.  Implementation:
@@ -1799,6 +1804,9 @@ pub struct Architecture {
         (int4, uintb),
         Option<std::rc::Rc<crate::kuna_calleedeadarg::CalleeEntryDead>>,
     >,
+    /// Per-image cache of the callees that never name a hardware loop register
+    /// ([`crate::p4_calls::kuna_loopkeep::seed`]).
+    pub(crate) kuna_loopkeep_cache: std::collections::HashMap<(int4, uintb), bool>,
     pub kuna_callee_memory_cache: std::collections::HashMap<
         (int4, uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -1913,6 +1921,12 @@ pub struct Architecture {
     /// (kuna `voidret`) The void functions a caller reads a result from, and the
     /// storage each is decompiled again to return in.
     pub kuna_voidret: crate::kuna_voidret::Ledger,
+    /// (kuna) The argument slots each function passed before its callee stated
+    /// a list, for a compiler spec with `positional="all"`.
+    pub kuna_cycleargs: crate::kuna_cycleargs::Ledger,
+    /// (kuna) The calls of a callee-first run and its functions that never
+    /// return, for a compiler spec with `positional="all"`.
+    pub kuna_terminalargs: crate::kuna_terminalargs::Ledger,
     /// (kuna `gottailcall`) What a callee-first run filed for one-destination
     /// tail calls, and the callers waiting to be decompiled again.
     pub kuna_gottailcall: crate::kuna_gottailcall::Ledger,
@@ -2275,7 +2289,11 @@ pub struct Architecture {
     /// function entry -> call site -> callee entry
     /// ([`crate::p2_lift::kuna_calleeoverride`]).
     pub kuna_callee_overrides: std::collections::BTreeMap<Address, std::collections::BTreeMap<Address, Address>>,
+    /// Selected Carmel callees whose stated destinations a nested loop walk can replay.
+    pub kuna_loop_callee_owners: std::collections::BTreeSet<Address>,
     /// Complete sets of taken destinations stated for individual computed jumps.
+    /// Targets available to raw discovery before assertion installation.
+    pub kuna_declared_jumps: std::collections::BTreeMap<u64, Vec<u64>>,
     pub stated_jump_targets: std::collections::BTreeMap<Address, crate::jumptable::StatedJump>,
     /// Whether the mapped code can run at another address. A load fact; true
     /// until the loader proves a fixed placement or the caller states the base.
@@ -2837,6 +2855,16 @@ impl Drop for KunaDriveScope {
 }
 
 impl Architecture {
+    /// These identifiers share the ordinary C namespace with program data.
+    pub fn pipeline_register_names(&self) -> impl Iterator<Item = &String> {
+        self.pipeline_registers.keys()
+    }
+
+    /// The shared storage type, independent of how a particular user reads it.
+    pub fn pipeline_register_type(&self, name: &str) -> Option<&Rc<crate::dtype::Datatype>> {
+        self.pipeline_registers.get(name)
+    }
+
     /// (kuna) Record the `.sla` bytes this engine was decoded from.
     ///
     /// Called by the one construction path that has them
@@ -2975,6 +3003,7 @@ impl Architecture {
             nullable_literal_values: Rc::default(),
             mmio_field_masks: std::collections::BTreeMap::new(),
             stated_data_names: std::collections::BTreeMap::new(),
+            pipeline_registers: std::collections::BTreeMap::new(),
 
             symbol_snapshots: RefCell::new(SymbolSnapshots::default()),
             kuna_snapshot_cache: std::env::var_os("KUNA_NO_SYMBOL_SNAPSHOT_CACHE").is_none(),
@@ -3043,6 +3072,7 @@ impl Architecture {
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default
             range_test: crate::p9_emit::kuna_rangetest::RangeTestMode::Merged, // (kuna) option rangetest; reset_defaults sets the shipped default
             wrap_add: false,
+            tasking_c: false,
             rust_array_zero: false,
             char_byte: true, // (kuna) option charbyte; reset_defaults sets the shipped default
             cast_arith: false, // (kuna) option castarith; reset_defaults sets the shipped default
@@ -3315,6 +3345,7 @@ impl Architecture {
             kuna_outline_calls: Default::default(),
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_carried_walks: std::collections::HashMap::new(),
+            kuna_loopkeep_cache: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
@@ -3342,6 +3373,8 @@ impl Architecture {
             kuna_narrowret: std::collections::HashMap::new(),
             kuna_callret_refused: std::collections::HashSet::new(),
             kuna_voidret: Default::default(),
+            kuna_cycleargs: Default::default(),
+            kuna_terminalargs: Default::default(),
             kuna_gottailcall: Default::default(),
             kuna_elemptr: crate::kuna_elemptr::Ledger::default(),
             kuna_pending_name_recs: Vec::new(), // (ghidra Phase 4) staged per drive
@@ -3406,6 +3439,8 @@ impl Architecture {
             format_site_audit: None,
             format_site_discovery: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
+            kuna_loop_callee_owners: std::collections::BTreeSet::new(),
+            kuna_declared_jumps: Default::default(),
             stated_jump_targets: Default::default(),
             runtime_code_relocation: true,
             format_vararg_abi: None, // (kuna) a load-time fact; set by the console's `load file`
@@ -3739,6 +3774,7 @@ impl Architecture {
         self.frame_pointee = true; // (kuna) option framepointee default-on: see its phases.d/ row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
+        self.tasking_c = false;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
         self.range_test = crate::p9_emit::kuna_rangetest::RangeTestMode::Auto; // (kuna) option rangetest default `auto`: split except in loop conditions and in stand-alone conditions of at most 16 values; `merged` restores the one comparison
         self.wrap_add = false; // (kuna) option wrapadd: default off, the casts cost readability on every widened int sum
@@ -4496,6 +4532,9 @@ impl Architecture {
         ctx.exception_return_userops = ids(crate::p4_calls::kuna_restoredreturn::EXCEPTION_USEROP_NAMES);
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
+        ctx.tasking_c = self.tasking_c
+            && self.print.out_lang() == crate::kuna_lang::OutLang::C
+            && crate::kuna_wordc::applies(self);
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
         ctx.import_tested_arg =
             self.import_tested_arg && crate::p4_calls::kuna_importtestedarg::applies_to(&self.archid);
@@ -4666,6 +4705,11 @@ impl Architecture {
         ctx.counted_walk = self.counted_walk; // countedwalk
         ctx.array_size = self.array_size; // arraysize
         ctx.stack_alias_deadstore = self.stack_alias_deadstore; // stackalias
+        ctx.private_registers = !self.pipeline_registers.is_empty();
+        ctx.code_calls = crate::kuna_wordc::applies(self);
+        if let Some(half) = self.defaultfp.as_ref().and_then(|model| crate::p4_calls::kuna_sharedslots::half_width(model)) {
+            ctx.lane_join_width = half;
+        }
         ctx.stack_views = self.stack_views;
         ctx.stack_alloc = self.stack_alloc;
         ctx.stack_alloc_scopes = self.stack_alloc
@@ -4715,6 +4759,13 @@ impl Architecture {
             .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
+        if self.archid.starts_with("Carmel:") {
+            ctx.carmel_entry_word = true;
+            ctx.carmel_mask_userops = crate::p2_lift::kuna_returnbranch::kuna_carmelmask::USEROP_NAMES
+                .iter()
+                .filter_map(|name| self.userops.get_op_by_name(name).map(|op| op.get_index() as u32))
+                .collect();
+        }
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
         ctx.x64_syscall_memory_target = self.archid == "x86:LE:64:default:gcc";
         ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
@@ -6451,6 +6502,11 @@ impl Architecture {
                         self.types.set_size_of_pointer(v);
                     }
                 }
+                "code_pointer_size" => {
+                    if let (Some(v), Some(code)) = (read(child), self.manage().get_default_code_space()) {
+                        self.types.set_code_pointer_org(v, code.get_word_size());
+                    }
+                }
                 "char_size" => {
                     if let Some(v) = read(child) {
                         self.types.set_size_of_char(v);
@@ -7763,6 +7819,12 @@ impl Architecture {
                 plist.push_model_rule(rule);
             }
         }
+        // (kuna) See `kuna_pointerslots` and `kuna_sharedslots`.
+        match attr_str(list_el, "positional").as_deref() {
+            None => {}
+            Some("all") => plist.set_positional(),
+            Some(other) => return Err(KunaError::lowlevel(format!("Unknown positional storage class: {other}"))),
+        }
         // C++ tail: resourceStart / calcDelay / populateResolver.
         plist.finish_decode();
         // C++ fspec.cc:1507-1512: if pointermax > 0, append a trailing
@@ -7987,11 +8049,16 @@ impl Architecture {
         let stackspace = self.manage().get_stack_space().cloned();
         let stackspace_index = stackspace.as_ref().map(|s| s.get_index());
         let truncated = self.manage().get_default_data_space().is_some_and(|s| s.is_truncated());
+        let mut rules = Vec::new();
+        if self.archid.starts_with("Carmel:") {
+            rules.push(crate::p3_dataflow::kuna_carmelstores::RULE);
+            rules.push(crate::p3_dataflow::kuna_carmelzero::RULE);
+        }
         crate::universalaction::install_universal(
             &mut self.allacts,
             stackspace,
             stackspace_index,
-            Vec::new(),
+            rules,
             truncated,
         );
         // C++ `Architecture::buildAction` runs `allacts.resetDefaults()`
@@ -8167,6 +8234,10 @@ impl Architecture {
         // global-scope mechanism as a cspec `<global><register/>`, applied
         // kuna-side so the vendored spec stays pristine.
         self.kuna_install_goreg()?;
+        if self.archid.starts_with("Carmel:") {
+            crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::install(self)?;
+            crate::p9_emit::kuna_entryguard::install(self)?;
+        }
         self.build_default_proto();
         self.kuna_go_stack_default()?;
         // Share `defaultfp` + the engine address-space manager into the type

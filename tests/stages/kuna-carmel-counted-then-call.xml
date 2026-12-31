@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- The inner block counts from a0l and its body has two issues, so its first passes
+     begin while that count is still on its way. leaf runs behind it, inside the
+     outer block, and nothing is on its way there. -->
+<bytechunk space="CODE" offset="0x30">
+0e80b1 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x240">
+00ec2b 00ec2b
+50022a 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+3effbf 0382cf
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x30" name="leaf"/>
+<symbol space="CODE" offset="0x240" name="counted_then_call"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pstatus 0x10</com>
+  <com>load function counted_then_call</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel counted then call: both blocks go round" min="2" max="2">while \(2 &lt;= v[0-9]+\);</stringmatch>
+<stringmatch name="Carmel counted then call: the leaf is called once for each outer pass" min="1" max="1">^    (?:[a-z0-9]+ = )?leaf\([^;]*\);$</stringmatch>
+<stringmatch name="Carmel counted then call: no start stays computed" min="0" max="0">\)lsa\)\(</stringmatch>
+</decompilertest>

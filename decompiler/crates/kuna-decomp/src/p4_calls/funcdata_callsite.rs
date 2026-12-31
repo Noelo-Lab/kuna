@@ -443,6 +443,14 @@ pub fn check_input_trial_use(
             } else if crate::p4_calls::kuna_unsetarg::keeps_place(data, idx, i) {
                 // (kuna) A slot the callee ignores in front of one it reads.
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).set_unset();
+            } else if {
+                // (kuna) A later argument makes this register one too.
+                let fc = data.get_call_specs(idx);
+                let t = fc.active_input().get_trial(i);
+                crate::p4_calls::kuna_pointerslots::is_slot(fc.proto(), t.get_address(), t.get_size())
+                    || crate::p4_calls::kuna_sharedslots::is_slot(fc.proto(), t.get_address(), t.get_size())
+            } {
+                data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
             } else {
                 // An ancestor is unaffected, an unusual input, or killed by a call
                 data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
@@ -580,7 +588,8 @@ pub fn build_input_from_trials(
             // Translate the parameter address relative to the caller's spacebase.
             off = spc.wrap_offset(stackoffset.wrapping_add(off));
         }
-        let vn: VarnodeId = if is_unref && crate::kuna_armfloatargs::unread_slot(data, fc, &addr, sz) {
+        let vn: VarnodeId = if (is_unref && crate::kuna_armfloatargs::unread_slot(data, fc, &addr, sz))
+            || crate::p4_calls::kuna_sharedslots::unread_slot(data, fc, &addr, sz, (!is_unref).then_some(slot)) {
             data.new_constant(sz, 0)
         } else if let Some(unset) = crate::p4_calls::kuna_unsetarg::holds_nothing(data, fc, i)
             .then(|| crate::p4_calls::kuna_unsetarg::value(data, fc, op, &addr, sz))
@@ -627,7 +636,7 @@ pub fn build_input_from_trials(
         };
         newparam.push(vn);
         // Mark the stack range used to pass this parameter as unmapped.
-        if isspacebase {
+        if isspacebase && !data.joined_frame_stores.contains(&vn) {
             data.scope_local_mark_not_mapped(&spc, off, sz, true);
         }
     }
@@ -757,7 +766,11 @@ pub fn check_output_trial_use(fc: &mut FuncCallSpecs, data: &mut Funcdata) -> Ve
     // output or a copy — mark it active.  A trial Varnode that was found is used.
     let num_trials = fc.get_active_output().get_num_trials();
     for i in 0..num_trials {
-        if trialvn[i as usize].is_some() {
+        let leftover = trialvn[i as usize].is_some_and(|vn| {
+            let at = fc.get_active_output().get_trial(i).get_address().clone();
+            crate::p4_calls::kuna_pairslots::leftover_result(data, fc, &at, vn)
+        });
+        if trialvn[i as usize].is_some() && !leftover {
             fc.get_active_output().get_trial_mut(i).mark_active();
         } else {
             fc.get_active_output().get_trial_mut(i).mark_no_use();
@@ -776,7 +789,8 @@ pub fn build_output_from_trials(
     data: &mut Funcdata,
     trialvn: &[Option<VarnodeId>],
 ) {
-    if crate::p4_calls::kuna_callretpair::build_partial_pair(fc, data, trialvn)
+    if crate::p4_calls::kuna_pairslots::build_result(fc, data, trialvn)
+        || crate::p4_calls::kuna_callretpair::build_partial_pair(fc, data, trialvn)
         || crate::kuna_bejoin::build_high_read(fc, data, trialvn)
     {
         return;

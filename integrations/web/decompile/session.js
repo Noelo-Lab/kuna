@@ -518,12 +518,12 @@ export class Session {
    * function-scoped directives. `words`: the program's addresses count words,
    * so a `bytes` directive stays as written. Returns `{added, raw, unbound}` counts.
    */
-  importText(text, { resolveFunc = () => null, bindTo = null, words = false } = {}) {
+  importText(text, { resolveFunc = () => null, bindTo = null, words = false, codeSpace = null } = {}) {
     let added = 0, raw = 0, unbound = 0;
     for (const line of text.split(/\r?\n/)) {
       const d = stripComment(line);
       if (!d) continue;
-      const kind = this.#importOne(d, resolveFunc, bindTo, words);
+      const kind = this.#importOne(d, resolveFunc, bindTo, words, codeSpace);
       if (kind === 'raw') raw++;
       if (kind === 'unbound') unbound++;
       added++;
@@ -531,7 +531,7 @@ export class Session {
     return { added, raw, unbound };
   }
 
-  #importOne(d, resolveFunc, bindTo, words) {
+  #importOne(d, resolveFunc, bindTo, words, codeSpace) {
     const [keyword] = d.split(/\s+/, 1);
     const rest = d.slice(keyword.length).trim();
     const scope = (tok) => {
@@ -586,7 +586,7 @@ export class Session {
       const decl = parseParam(m[4]);
       if (decl.name) {
         const addr = '0x' + BigInt('0x' + (m[2] || m[3]).replace(/^0x/i, '')).toString(16);
-        this.setData(m[1] ? `${m[1]}:${addr}` : addr, decl.type, decl.name);
+        this.setData(m[1] && m[1] !== codeSpace ? `${m[1]}:${addr}` : addr, decl.type, decl.name);
         return 'data';
       }
     }

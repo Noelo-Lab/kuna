@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Full block repeats. The first takes its count from DATA and steps the
+     pointer, the second from a1l. Three empty slots run once, then each
+     pass is a0l = inc(a0l) and two empty issues. -->
+<bytechunk space="CODE" offset="0">
+0c0090 0498ce
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+0c0090 2498ce
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="count_from_data"/>
+<symbol space="CODE" offset="0x30" name="count_from_half"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x3</com>
+  <com>disassemble 0x10 0x13</com>
+  <com>load function count_from_data</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_from_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel block count: a stepped word of DATA is listed" min="1" max="1">repeat +\(\*r1\+\+\) block 0xc \{3\}</stringmatch>
+<stringmatch name="Carmel block count: an accumulator half is listed" min="1" max="1">repeat +\(a1l\) block 0x1c \{3\}</stringmatch>
+<stringmatch name="Carmel block count: the word is read once, before the loop" min="1" max="1">^  lc = \*a2;$</stringmatch>
+<stringmatch name="Carmel block count: the second count comes from the half" min="1" max="1">^  lc = a2;$</stringmatch>
+<stringmatch name="Carmel block count: both bodies step their result" min="2" max="2">^    a(0 = \(uint2\)a0|3 = \(uint2\)a3) \+ 1;$</stringmatch>
+<stringmatch name="Carmel block count: both bodies test the count from before the step" min="2" max="2">^    v6 = lc;$
+^    a(0 = \(uint2\)a0|3 = \(uint2\)a3) \+ 1;$
+^    lc -= 1;
+^  \} while \(2 &lt;= v6\);$</stringmatch>
+</decompilertest>

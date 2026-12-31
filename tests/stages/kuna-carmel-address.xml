@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- r0 = 23 || r1 = 52; r0 == r1 || r1 == r0; a0l = r1; return.
+     The second function makes the two copies sequential. -->
+<bytechunk space="CODE" offset="0x0">
+2e0031 680231
+02382c 40382c
+02a031 00ec2b
+00d82b 00ec2b
+2e0031 680231
+0238ac 40382c
+02a031 00ec2b
+00d82b 00ec2b
+<!-- A reserved destination must not prevent decoding the next pair. -->
+000080 a040c0
+000080 8c40c0
+</bytechunk>
+<symbol space="CODE" offset="0" name="swap_addresses"/>
+<symbol space="CODE" offset="0x18" name="copy_addresses"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <!-- No incoming pointer load collides with the exchange. See kuna-carmel-history.xml for live entry. -->
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x13</com>
+  <com>load function swap_addresses</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copy_addresses</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel addresses: two address units" min="1" max="1">r0 == r1 *\|\| +r1 == r0</stringmatch>
+<stringmatch name="Carmel addresses: partner reads old pointer" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel addresses: next issue sees new pointer" min="1" max="1">return (0x34|52);</stringmatch>
+<stringmatch name="Carmel addresses: reserved full destination" min="1" max="1">\.pair</stringmatch>
+<stringmatch name="Carmel addresses: full source window" min="1" max="1">r3 +== r0\+0x0</stringmatch>
+</decompilertest>

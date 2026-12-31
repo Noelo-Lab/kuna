@@ -783,6 +783,10 @@ fn base_explicit(data: &Funcdata, vn: crate::context::VarnodeId, mut maxref: int
                 return -1;
             }
         }
+        // (kuna) Each read of CODE prints as a call that copies the word again.
+        if dcode == OpCode::CPUI_LOAD && crate::kuna_codespace::accesses(data, def) {
+            maxref = 1;
+        }
         // PTRSUB of a spacebase const/input -> always implicit: lift the maxref.
         if dcode == OpCode::CPUI_PTRSUB {
             if let Some(basevn) = data.obank().get(def).unwrap().get_in(0) {
@@ -870,7 +874,11 @@ fn process_multiplier(data: &mut Funcdata, vn: crate::context::VarnodeId, max: i
                     finalcount += 1; // Don't count space base
                 }
             }
-            if finalcount > max {
+            // A duplicated select must not sample a volatile Carmel DATA
+            // word twice. Keep its shared expression in a temporary.
+            let word = isaterm && data.get_arch().private_registers && v.is_persist()
+                && data.get_arch().manage.get_default_data_space().is_some_and(|s| s.get_index() == v.get_space().get_index());
+            if finalcount > max || word {
                 let m = data.vbank_mut().get_mut(vn).expect("processMultiplier: stale vn");
                 m.set_explicit(); // Make this variable explicit
                 m.clear_implied();

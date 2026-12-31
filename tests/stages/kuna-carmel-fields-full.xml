@@ -1,0 +1,80 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = extractz(a0l, 5, 3); then the same with extracts and with the
+     length and position in a1. insert(a0l, a1l, 4, 8). insert(*r0, a0l, 4, 8)
+     alone, then before a load of the same word, which is still old.
+     *r0 = extractz(*r1, 4, 8). a0 = extractz(a0, 12, 20). -->
+<bytechunk space="CODE" offset="0x0">
+03058f 2121f7
+00d82b 00ec2b
+03058f 2121f5
+00d82b 00ec2b
+000089 2121f7
+00d82b 00ec2b
+08048f 2321f9
+00d82b 00ec2b
+08048f 2101f8
+00d82b 00ec2b
+00ec2b 00ec2b
+08048f 2101f8
+08048f 0120f7
+00d82b 00ec2b
+08040f 2121f8
+08048f 0300f6
+00d82b 00ec2b
+00ec2b 00ec2b
+140c8f 1111f7
+00d82b 00ec2b
+000084 240cf7
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="take_unsigned"/>
+<symbol space="CODE" offset="0xc" name="take_signed"/>
+<symbol space="CODE" offset="0x18" name="take_register"/>
+<symbol space="CODE" offset="0x24" name="put_half"/>
+<symbol space="CODE" offset="0x30" name="put_data"/>
+<symbol space="CODE" offset="0x42" name="put_then_take"/>
+<symbol space="CODE" offset="0x5a" name="copy_field"/>
+<symbol space="CODE" offset="0x6c" name="take_long"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x0 0x29</com>
+  <com>load function take_unsigned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function take_signed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function take_register</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_data</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_then_take</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copy_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function take_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full fields: length and position in DATA" min="1" max="1">rmw1 += extractz\(\*r2\+\+,\*\(long\*\)r4\)</stringmatch>
+<stringmatch name="Carmel full fields: a literal length and position" min="1" max="1">a0l += extractz\(a0l,0x5,0x3\)</stringmatch>
+<stringmatch name="Carmel full fields: length and position in an accumulator" min="1" max="1">a0l += extractz\(a0l,a1\)</stringmatch>
+<stringmatch name="Carmel full fields: a condition and an update of DATA" min="1" max="1">ifexe\(ce1\) *insert\(\*r0\+\+,a0l,0x4,0x8\)</stringmatch>
+<stringmatch name="Carmel full fields: from DATA to DATA" min="1" max="1">\*r0 += extractz\(\*r1,0x4,0x8\)</stringmatch>
+<stringmatch name="Carmel full fields: an unsigned field of a word" min="1" max="1">return a0 &gt;&gt; 3;</stringmatch>
+<stringmatch name="Carmel full fields: a signed field of a word" min="1" max="1">return \(int2\)\(\(uint2\)a0 &lt;&lt; 8\) &gt;&gt; 0xb;</stringmatch>
+<stringmatch name="Carmel full fields: a register gives five bits of each" min="1" max="1">SHR5\(SEXT45\(a0\),a3 &amp; 0x1f\).* &amp; .*SHL5\(ZEXT45\(1\),a2 &amp; 0x1f\)</stringmatch>
+<stringmatch name="Carmel full fields: an update of a half" min="1" max="1">return a0 &amp; 0xf0ff \| \(a2 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
+<stringmatch name="Carmel full fields: an update in DATA" min="2" max="2">\*(a0|v[0-9]+) = v[0-9]+ &amp; 0xf0ff \| \(a1 &amp; 0xf\) &lt;&lt; 8;</stringmatch>
+<stringmatch name="Carmel full fields: the next issue loads the old word" min="1" max="1">return v[0-9]+ &gt;&gt; 8 &amp; 0xf;</stringmatch>
+<stringmatch name="Carmel full fields: a copy of a field" min="1" max="1">\*a0 = v[0-9]+ &gt;&gt; 8 &amp; 0xf;</stringmatch>
+<stringmatch name="Carmel full fields: a whole accumulator is returned" min="1" max="1">return \(uint4\)SEXT34\(\(undefined3\)\(a0 &gt;&gt; 8\)\) &gt;&gt; 0xc &amp; 0xfff;</stringmatch>
+</decompilertest>

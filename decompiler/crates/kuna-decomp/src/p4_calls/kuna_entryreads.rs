@@ -417,6 +417,7 @@ pub fn used_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
         .filter(|v| is_register(data, *v) && computes(*v))
         .filter_map(|v| data.vbank().get(v))
         .map(|v| (v.get_addr().clone(), v.get_size()))
+        .chain(pair_inputs(data, computes))
         .collect()
 }
 
@@ -427,6 +428,13 @@ pub fn cut_short(data: &Funcdata) -> bool {
     data.obank().iter_code(OpCode::CPUI_RETURN).filter_map(|op| data.obank().get(op)).any(|o| o.get_halt_type() & bad != 0)
 }
 
+/// Did flow stop in the body of `data` at an instruction without semantics, or
+/// where the image has no bytes?
+pub(crate) fn stopped_unread(data: &Funcdata) -> bool {
+    let unread = crate::op::pcodeop_flags::unimplemented | crate::op::pcodeop_flags::missing;
+    data.obank().iter_code(OpCode::CPUI_RETURN).filter_map(|op| data.obank().get(op)).any(|o| o.get_halt_type() & unread != 0)
+}
+
 /// The incoming registers some op of the finished function `data` still uses.
 pub fn live_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
     data.vbank()
@@ -435,7 +443,17 @@ pub fn live_inputs(data: &Funcdata) -> Vec<(Address, int4)> {
         .filter_map(|v| data.vbank().get(v))
         .filter(|v| !v.has_no_descend())
         .map(|v| (v.get_addr().clone(), v.get_size()))
+        .chain(pair_inputs(data, |_| true))
         .collect()
+}
+
+/// The registers of the 64-bit inputs that `wanted` holds for.
+fn pair_inputs<'a>(data: &'a Funcdata, wanted: impl Fn(VarnodeId) -> bool + 'a) -> impl Iterator<Item = (Address, int4)> + 'a {
+    data.vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter(move |v| data.vbank().get(*v).is_some_and(|vn| !vn.has_no_descend()) && wanted(*v))
+        .filter_map(|v| crate::p4_calls::kuna_pairslots::registers(data, v))
+        .flatten()
 }
 
 /// Does the callee at `entry` read `[addr, addr+size)`, by the best evidence

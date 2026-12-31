@@ -1,0 +1,82 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- tested: ctbl = 0x80; ccfg1 = 0x1888; a2l = a1l; ifexe(ce1) a0l = 7. The
+     dynamic condition is Z1 of the issue before.
+     masked: ccfg2 = 0xf888; push(ccfg2); pop(*0x52). The register has 14
+     bits, and the next issue already saves the new word.
+     third and sixth: ccfg1 = 0x2888 makes a false static condition a full
+     one. ifexe(ce1) a3l = *r0++ still steps r0 three issues behind it,
+     but not six.
+     threshold: fftv = 0x23; *0x52 = fftv. Five bits.
+     guarded is only listed. -->
+<bytechunk space="CODE" offset="0x0">
+800080 1043c6
+881880 0843c6
+42aa31 00ec2b
+0f8031 00ec2b
+00d82b 00ec2b
+88f880 0c43c6
+462730 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00d82b 00ec2b
+882880 0843c6
+00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+882880 0843c6
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+230080 1443c6
+520085 e360c3
+00d82b 00ec2b
+a63540 1043c6
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="tested"/>
+<symbol space="CODE" offset="0x1e" name="masked"/>
+<symbol space="CODE" offset="0x3c" name="third"/>
+<symbol space="CODE" offset="0x5a" name="sixth"/>
+<symbol space="CODE" offset="0x8a" name="threshold"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track est 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>map address data [DATA,0x52] int modes</com>
+  <com>disassemble 0x0 0x1</com>
+  <com>disassemble 0x34 0x35</com>
+  <com>load function tested</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sixth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function threshold</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel condition literals: a table" min="1" max="1">ctbl = 0x80</stringmatch>
+<stringmatch name="Carmel condition literals: a guarded table" min="1" max="1">ifexe\(ce2\) *ctbl = 0x35a6</stringmatch>
+<stringmatch name="Carmel condition literals: the table and mode select a flag" min="1" max="1">if \(0x80U &gt;&gt; \(v[0-9]+ &lt;&lt; 2 \| v[0-9]+ &lt;&lt; 1 \| v[0-9]+\) &amp; 1\)</stringmatch>
+<stringmatch name="Carmel condition literals: fourteen bits in the next issue" min="1" max="1">modes = (0x3888|14472);</stringmatch>
+<stringmatch name="Carmel condition literals: the third issue still steps" min="1" max="1">return \(void \*\)\(\(uint2\)a0 \+ 1\);</stringmatch>
+<stringmatch name="Carmel condition literals: the sixth issue does not" min="2" max="2">return a0;</stringmatch>
+<stringmatch name="Carmel condition literals: five bits of a threshold" min="1" max="1">modes = 3;</stringmatch>
+</decompilertest>

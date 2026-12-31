@@ -1589,10 +1589,11 @@ fn decompile_one(
             decompile_all::zero_discovery_error(&args.binary)
                 .unwrap_or_else(|| format!("no function {target:?} in {}", args.binary))
         } else {
+            let selector = kuna_console::engine::EntrySelector::Name(target.to_string());
             let hint = prog
-                .resolve_entry(&kuna_console::engine::EntrySelector::Name(target.to_string()))
+                .resolve_entry(&selector)
                 .err()
-                .and_then(|error| decompile_all::name_miss_hint(&error))
+                .and_then(|error| decompile_all::name_miss_hint(&prog, error))
                 .unwrap_or_else(|| "for a stripped binary pass an address with --addr".to_string());
             format!("no function {target:?} in {}; {hint}", args.binary)
         };

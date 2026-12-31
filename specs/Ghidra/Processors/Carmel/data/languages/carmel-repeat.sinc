@@ -1,0 +1,288 @@
+define register offset=0x171c size=1 onePass;
+define register offset=0x1720 size=3 previousStart;
+
+# Mark both addresses of a possible final pair, not the whole body.
+# Other paths through the same code need not have an active loop.
+BlockEnd: "" is loopEnd=0 { }
+# Only the last issue of a pair can count it. The first sequential
+# word must not put a second, dead computed branch in the flow graph.
+CountAtEnd: "" is oddPC=0 & wide=0 & serial=1 { }
+CountAtEnd: "" is epsilon {
+    if (((lsaAge | leaAge | lcAge | statusAge) & 0x3f) == 0) goto <settled>;
+    # The fetch may still have the block that a popped status word leaves.
+    local before:2;
+    statusBefore(before, statusAge & 0x3f);
+    if (((pstatus | before) & 8) == 0) goto <done>;
+    loopStateError(1:1);
+  <settled>
+    # A register or DATA count lands in OF. PA is two clocks ahead of
+    # D1, so the first five issues cannot count the new pass.
+    if ((pstatus & 8) == 0 || (countAge & 0x3e) != 0) goto <done>;
+    local here:4 = inst_start;
+    if (((here / 3) & 0xfffffe) != zext(lea)) goto <done>;
+    local left:2 = lc;
+    lc = lc - 1;
+    if (left > 1) goto <again>;
+    if (left == 0) goto <done>;
+    local level:2 = (pstatus & 7) - 1;
+    pstatus = (pstatus & 0xfff0) | level | (zext(level != 0) << 3);
+    # The first issue deposits its start after the counter closes.
+    # A one-issue, one-pass block therefore overwrites the outer start.
+    local short:1 = onePass && (here / 3 == zext(lsa));
+    local inner:3 = lsa;
+    if (!short) goto <close>;
+    lsa = previousStart;
+  <close>
+    if (level == 0) goto <done>;
+    keepLevel(level + 1);
+    takeLevel(level);
+    if (!short) goto <done>;
+    lsa = inner;
+    onePass = 0;
+    goto <done>;
+  <again>
+    goto [lsa];
+  <done>
+}
+
+# Both words reserve the control lane. Only the even one needs to
+# look at the partner, just as it does for the instruction itself.
+BlockEnd: "" is loopEnd=1 & oddPC=0 & CountAtEnd [ hasTransfer=1; wide=pairTop; ] { build CountAtEnd; }
+BlockEnd: "" is loopEnd=1 & oddPC=1 & CountAtEnd [ hasTransfer=1; ] { build CountAtEnd; }
+
+# The new level gets its count and end at once. Its start stays what the last
+# block of that level left until openBody. A pop on its way belongs to the
+# level before; an opener so close to a pop finds it landed.
+macro beginBlock(count, last) {
+    local level:2 = pstatus & 7;
+    if (level == 0) goto <start>;
+    keepLevel(level);
+    level = level & 3;
+    takeLevel(level + 1);
+  <start>
+    lsaAge = 0; leaAge = 0; lcAge = 0; statusAge = 0;
+    countAge = 0; startAge = 0;
+    pstatus = (pstatus & 0xfff0) | 8 | (level + 1);
+    priorCount = lc;
+    lc = count;
+    local endWord:4 = &:4 last / 3;
+    lea = endWord:3;
+}
+# Behind the filled slots, or at once without any.
+macro openBody() {
+    local next:4 = inst_next;
+    next = ((next / 3) + 1) & 0xfffffe;
+    onePass = (lc == 1) && (next == zext(lea));
+    previousStart = lsa;
+    lsa = next:3;
+    startAge = 1;
+}
+
+BlockPair: dest is blockOffset [ dest=(inst_start+blockOffset) & 0xfffffe; ] { export *[CODE]:3 dest; }
+BlockOdd: dest is blockOffset [ dest=((inst_start+blockOffset) & 0xfffffe) | 1; ] { export *[CODE]:3 dest; }
+# The pair before the last one, for the readers of D1.
+BlockEve: dest is blockOffset [ dest=((inst_start+blockOffset) & 0xfffffe) - 2; ] { export *[CODE]:3 dest; }
+BlockEveOdd: dest is blockOffset [ dest=((inst_start+blockOffset) & 0xfffffe) - 1; ] { export *[CODE]:3 dest; }
+# Pairs from which the slots of a copy can approach the block end.
+BlockBack4: dest is blockOffset [ dest=((inst_start+blockOffset) - 4) & 0xfffffe; ] { export *[CODE]:3 dest; }
+BlockBack6: dest is blockOffset [ dest=((inst_start+blockOffset) - 6) & 0xfffffe; ] { export *[CODE]:3 dest; }
+BlockBack8: dest is blockOffset [ dest=((inst_start+blockOffset) - 8) & 0xfffffe; ] { export *[CODE]:3 dest; }
+# Even with no filled slots this is a control transfer. The explicit
+# successor also prevents nesting it in another counted transfer.
+BlockWait: "" is blockSlots=0 { openBody(); goto inst_next; }
+BlockWait: " {1}" is blockSlots=1 { delayslot_issues(1); openBody(); }
+BlockWait: " {2}" is blockSlots=2 { delayslot_issues(2); openBody(); }
+BlockWait: " {3}" is blockSlots=3 { delayslot_issues(3); openBody(); }
+
+Lane: ".word" nword is hasTransfer=0 & blockOp=0x54 & (blockCount=0 | blockOffset=0 | (blockOffset=1 & oddPC=0)) & nword unimpl
+Lane: "repeat ("^blockCount^") block " ^BlockPair^BlockWait is hasTransfer=0 & blockOp=0x54 & blockCount
+    & BlockPair & BlockOdd & BlockEve & BlockEveOdd & BlockBack4 & BlockBack6 & BlockBack8 & BlockWait
+    [ hasTransfer=1; loopEnd=1; globalset(BlockPair,loopEnd); globalset(BlockOdd,loopEnd);
+      loopNear=1; globalset(BlockEve,loopNear); globalset(BlockEveOdd,loopNear);
+      copyNear=1; globalset(BlockEve,copyNear); globalset(BlockBack4,copyNear); globalset(BlockBack6,copyNear); globalset(BlockBack8,copyNear); ] {
+    beginBlock(blockCount:2, BlockPair);
+    build BlockWait;
+}
+
+CountSource: countRegister is countPointer=0 & countIndex<6 & countRegister & countPrior {
+ <<SAMPLED>>
+    ofRead(loopCount, countRegister, countPrior);
+}
+# Do not assume the ordinary two-reader zero result for a loop count.
+CountPort: "" is rightSide=0 & countBank [ leftBus=countBank+1; skwPortOpen=1; ] { }
+CountPort: "" is rightSide=1 { }
+CountPort: "" is rightSide=1 & leftBus=countBank+1 [ needsNop=1; ] { }
+CountPort: "" is rightSide=1 & leftBus=3 [ needsNop=1; ] { }
+CountPort: "" is rightSide=1 & frameBus=countBank+1 [ needsNop=1; ] { }
+CountSource: countRegister is countPointer=1 & countRegister & CountPort {
+ <<SAMPLED>>
+    d2Read(loopCount, countRegister);
+}
+CountPair: dest is countOffset [ dest=(inst_start+countOffset) & 0xfffffe; ] { export *[CODE]:3 dest; }
+CountOdd: dest is countOffset [ dest=((inst_start+countOffset) & 0xfffffe) | 1; ] { export *[CODE]:3 dest; }
+CountEve: dest is countOffset [ dest=((inst_start+countOffset) & 0xfffffe) - 2; ] { export *[CODE]:3 dest; }
+CountEveOdd: dest is countOffset [ dest=((inst_start+countOffset) & 0xfffffe) - 1; ] { export *[CODE]:3 dest; }
+CountBack4: dest is countOffset [ dest=((inst_start+countOffset) - 4) & 0xfffffe; ] { export *[CODE]:3 dest; }
+CountBack6: dest is countOffset [ dest=((inst_start+countOffset) - 6) & 0xfffffe; ] { export *[CODE]:3 dest; }
+CountBack8: dest is countOffset [ dest=((inst_start+countOffset) - 8) & 0xfffffe; ] { export *[CODE]:3 dest; }
+CountWait: "" is countDelay=0 { openBody(); goto inst_next; }
+CountWait: " {1}" is countDelay=1 { delayslot_issues(1); openBody(); }
+CountWait: " {2}" is countDelay=2 { delayslot_issues(2); openBody(); }
+CountWait: " {3}" is countDelay=3 { delayslot_issues(3); openBody(); }
+CountWait: " {4}" is countDelay=4 { delayslot_issues(4); openBody(); }
+CountWait: " {5}" is countDelay=5 { delayslot_issues(5); openBody(); }
+CountWait: " {6}" is countDelay=6 { delayslot_issues(6); openBody(); }
+CountWait: " {7}" is countDelay=7 { delayslot_issues(7); openBody(); }
+Lane: ".word" nword is hasTransfer=0 & countedBlock=0xaa & (countOffset=0 | (countOffset=1 & oddPC=0))
+    & (countPointer=1 | (countPointer=0 & countIndex<6)) & nword unimpl
+Lane: "repeat ("^CountSource^") block " ^CountPair^CountWait is hasTransfer=0 & countedBlock=0xaa
+    & CountSource & CountPair & CountOdd & CountEve & CountEveOdd & CountBack4 & CountBack6 & CountBack8 & CountWait
+    [ hasTransfer=1; loopEnd=1; globalset(CountPair,loopEnd); globalset(CountOdd,loopEnd);
+      loopNear=1; globalset(CountEve,loopNear); globalset(CountEveOdd,loopNear);
+      copyNear=1; globalset(CountEve,copyNear); globalset(CountBack4,copyNear); globalset(CountBack6,copyNear); globalset(CountBack8,copyNear); ] {
+    beginBlock(loopCount, CountPair);
+    countAge = 1;
+    build CountWait;
+}
+
+LongPair: dest is blockDistance [ dest=(inst_start+blockDistance) & 0xfffffe; ] { export *[CODE]:3 dest; }
+LongOdd: dest is blockDistance [ dest=((inst_start+blockDistance) & 0xfffffe) | 1; ] { export *[CODE]:3 dest; }
+LongEve: dest is blockDistance [ dest=((inst_start+blockDistance) & 0xfffffe) - 2; ] { export *[CODE]:3 dest; }
+LongEveOdd: dest is blockDistance [ dest=((inst_start+blockDistance) & 0xfffffe) - 1; ] { export *[CODE]:3 dest; }
+LongBack4: dest is blockDistance [ dest=((inst_start+blockDistance) - 4) & 0xfffffe; ] { export *[CODE]:3 dest; }
+LongBack6: dest is blockDistance [ dest=((inst_start+blockDistance) - 6) & 0xfffffe; ] { export *[CODE]:3 dest; }
+LongBack8: dest is blockDistance [ dest=((inst_start+blockDistance) - 8) & 0xfffffe; ] { export *[CODE]:3 dest; }
+LongWait: "" is blockDelay=0 { openBody(); goto inst_next; }
+LongWait: " {1}" is blockDelay=1 { delayslot_issues(1); openBody(); }
+LongWait: " {2}" is blockDelay=2 { delayslot_issues(2); openBody(); }
+LongWait: " {3}" is blockDelay=3 { delayslot_issues(3); openBody(); }
+LongWait: " {4}" is blockDelay=4 { delayslot_issues(4); openBody(); }
+LongWait: " {5}" is blockDelay=5 { delayslot_issues(5); openBody(); }
+LongWait: " {6}" is blockDelay=6 { delayslot_issues(6); openBody(); }
+LongWait: " {7}" is blockDelay=7 { delayslot_issues(7); openBody(); }
+with : phase=2 & wide=1 & always=1 & hasTransfer=0 & blockWide=0x338 & blockPad=0 {
+    :".pair" lowWord,highWord is ((blockHigh=0 & blockLow=0) | blockDistance=0 | blockDistance=1) & lowWord & highWord unimpl
+    :repeat "("^passes^") block" LongPair^LongWait is blockHigh & blockLow & LongPair & LongOdd & LongEve & LongEveOdd & LongBack4 & LongBack6 & LongBack8 & LongWait
+        [ passes=(blockHigh << 2) | blockLow; loopEnd=1; globalset(LongPair,loopEnd); globalset(LongOdd,loopEnd);
+      loopNear=1; globalset(LongEve,loopNear); globalset(LongEveOdd,loopNear);
+          copyNear=1; globalset(LongEve,copyNear); globalset(LongBack4,copyNear); globalset(LongBack6,copyNear); globalset(LongBack8,copyNear); ] {
+        beginBlock(passes:2, LongPair);
+        build LongWait;
+    }
+}
+
+# A full block can also count from a word of DATA, a half or a pointer.
+# The operand number crosses the two words. A displacement, a direct
+# address or a constant would need the bits that hold the end.
+BlockHalf: blockHalf is blockHalf & blockPrior {
+    export loopCount;
+ <<SAMPLED>>
+    ofRead(loopCount, blockHalf, blockPrior);
+}
+@define SHORT_STEP "(blockMode=0 | blockMode=1 | blockMode=2 | blockMode=3)"
+@define BLOCK_DATA "(blockBare=0 & blockKind=0 & ($(SHORT_STEP) | blockMode=5))"
+@define BLOCK_HALF "(blockBare=0 & blockKind=2 & (blockMode=2 | blockMode=3) & (blockTop=0 | blockLow=0 | blockLow=1))"
+@define BLOCK_POINTER "(blockBare=0 & blockKind=2 & (blockMode=4 | blockMode=5))"
+@define BLOCK_BARE "(blockBare=1 & blockKind=0 & $(SHORT_STEP))"
+BlockCount: "(*"^FullAddress^")" is $(BLOCK_DATA) & blockTop & blockLow & blockMode & FullAddress
+    [ groupNumber=(blockTop << 2) | blockLow; fdMode=blockMode; fdLong=0; ] {
+    local word:2 = *[DATA]:2 FullAddress;
+    export word;
+}
+BlockCount: "("^BlockHalf^")" is $(BLOCK_HALF) & blockTop & blockLow & blockMode & BlockHalf
+    [ blockAcc=((blockMode & 1) << 3) | (blockTop << 2) | blockLow; ] { export BlockHalf; }
+BlockCount: "("^Member^")" is $(BLOCK_POINTER) & blockMode=4 & blockTop & blockLow & Member
+    [ groupNumber=(blockTop << 2) | blockLow; ] { local word:2; d2Read(word, Member); export word; }
+BlockCount: "("^MemberIndex^")" is $(BLOCK_POINTER) & blockMode=5 & blockTop & blockLow & MemberIndex
+    [ groupNumber=(blockTop << 2) | blockLow; ] { local word:2; d2Read(word, MemberIndex); export word; }
+# Without the star the old pointer is the count, and the step still runs.
+BlockCount: "("^FullAddress^")" is $(BLOCK_BARE) & (blockMode=0 | blockMode=2 | blockMode=3) & blockTop & blockLow & blockMode & FullAddress
+    [ groupNumber=(blockTop << 2) | blockLow; fdMode=blockMode; fdLong=0; ] { export FullAddress; }
+BlockCount: FullAddress is $(BLOCK_BARE) & blockMode=1 & blockTop & blockLow & FullAddress
+    [ groupNumber=(blockTop << 2) | blockLow; fdMode=1; fdLong=0; ] { export FullAddress; }
+with : phase=2 & wide=1 & always=1 & hasTransfer=0 & blockWide=0x33a & blockUnused=0
+    & ($(BLOCK_DATA) | $(BLOCK_HALF) | $(BLOCK_POINTER) | $(BLOCK_BARE)) {
+    :".pair" lowWord,highWord is (blockDistance=0 | blockDistance=1) & lowWord & highWord unimpl
+    :repeat BlockCount^" block" LongPair^LongWait is BlockCount & LongPair & LongOdd & LongEve & LongEveOdd & LongBack4 & LongBack6 & LongBack8 & LongWait
+        [ loopEnd=1; globalset(LongPair,loopEnd); globalset(LongOdd,loopEnd);
+      loopNear=1; globalset(LongEve,loopNear); globalset(LongEveOdd,loopNear);
+          copyNear=1; globalset(LongEve,copyNear); globalset(LongBack4,copyNear); globalset(LongBack6,copyNear); globalset(LongBack8,copyNear); ] {
+        build BlockCount;
+        beginBlock(BlockCount, LongPair);
+        countAge = 1;
+        build LongWait;
+    }
+}
+
+SingleSource: singleRegister is singleOp=0xaf10 & singlePointer=0 & sourceIndex<6 & singleRegister & singlePrior {
+ <<SAMPLED>>
+    ofRead(loopCount, singleRegister, singlePrior);
+}
+SinglePort: "" is rightSide=0 & stepGroup [ leftBus=stepGroup+1; skwPortOpen=1; ] { }
+SinglePort: "" is rightSide=1 { }
+SinglePort: "" is rightSide=1 & leftBus=stepGroup+1 [ needsNop=1; ] { }
+SinglePort: "" is rightSide=1 & leftBus=3 [ needsNop=1; ] { }
+SinglePort: "" is rightSide=1 & frameBus=stepGroup+1 [ needsNop=1; ] { }
+SingleSource: singleRegister is singleOp=0xaf10 & singlePointer=1 & singleRegister & SinglePort {
+ <<SAMPLED>>
+    d2Read(loopCount, singleRegister);
+}
+SingleSource: ReadWord is singleOp=0xaf18 & ReadWord {
+ <<SAMPLED>>
+    build ReadWord;
+    loopCount = ReadWord;
+ <<COMMIT>>
+    build ReadWord;
+}
+SingleSource: IndexedWord is singleIndexed=0x2bc70 & sourceIndex & IndexedWord
+    [ groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(loopCount, IndexedWord);
+}
+macro repeatAfterSlots(count) {
+    local remaining:2 = count;
+    delayslot_issues(3);
+    if (remaining == 0) goto inst_next;
+  <again>
+    delayslot_issues(1);
+    remaining = remaining - 1;
+    if (remaining != 0) goto <again>;
+    local following:4 = inst_next;
+    following = ((following / 3) + 1) & 0xfffffe;
+    goto [following:3];
+}
+Lane: "repeat ("^SingleSource^") single {3}" is hasTransfer=0 & SingleSource [ hasTransfer=1; ] {
+    repeatAfterSlots(loopCount);
+}
+:repeat "("^FullWord^") single {3}" is phase=2 & wide=1 & always=1 & hasTransfer=0 & fdOp=0x33c6 & fdValueKind=0 & FullWord {
+    repeatAfterSlots(FullWord);
+}
+
+# The next issue is the body. Its pair is consumed even if the body
+# is just one word. An odd body starts on the right word but runs left.
+AfterSingle: target is epsilon [ target = ((inst_next & 0xfffffe) + 2) & 0xffffff; ] {
+    export *[CODE]:3 target;
+}
+
+Lane: ".word" nword is hasTransfer=0 & repeatOp=0xaf0 & repeatLimit=0 & nword unimpl
+Lane: "repeat ("^repeatCount^") single" is hasTransfer=0 & repeatOp=0xaf0 & repeatCount & AfterSingle
+    [ hasTransfer=1; ] {
+    local remaining:2 = repeatCount;
+  <again>
+    delayslot_issues(1);
+    remaining = remaining - 1;
+    if (remaining != 0) goto <again>;
+    goto AfterSingle;
+}
+:".pair" lowWord,highWord is phase=2 & wide=1 & always=1 & hasTransfer=0 & repeatWide=0xcec000
+    & repeatPad=0 & repeatNumber=0 & lowWord & highWord unimpl
+:repeat "("^repeatNumber^") single" is phase=2 & wide=1 & always=1 & hasTransfer=0 & repeatWide=0xcec000
+    & repeatPad=0 & repeatNumber & AfterSingle {
+    local remaining:2 = repeatNumber;
+  <again>
+    delayslot_issues(1);
+    remaining = remaining - 1;
+    if (remaining != 0) goto <again>;
+    goto AfterSingle;
+}

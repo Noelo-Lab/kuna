@@ -10,8 +10,18 @@ use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
 #[derive(Clone, Debug)]
 pub(crate) struct Extension {
     pub input: VarnodeData,
-    output: VarnodeData,
+    pub(crate) output: VarnodeData,
     opcode: OpCode,
+}
+
+impl Extension {
+    /// The rest of a declared register holds no part of the shorter result.
+    pub(crate) fn partial_result(mut self, input: i32, output: i32) -> Self {
+        self.input.size = input as u32;
+        self.output.size = output as u32;
+        self.opcode = OpCode::CPUI_PIECE;
+        self
+    }
 }
 
 fn overlaps(extension: &Extension, entry: &ParamEntry) -> bool {
@@ -36,17 +46,19 @@ fn overlaps(extension: &Extension, entry: &ParamEntry) -> bool {
 fn extensions(entries: &[ParamEntry]) -> impl Iterator<Item = &Extension> {
     entries.iter().enumerate().filter_map(|(index, entry)| {
         let extension = entry.register_extension.as_ref()?;
-        (!entries
-            .iter()
-            .enumerate()
-            .any(|(other, peer)| other != index && overlaps(extension, peer)))
+        (extension.opcode != OpCode::CPUI_PIECE
+            && !entries
+                .iter()
+                .enumerate()
+                .any(|(other, peer)| other != index && overlaps(extension, peer)))
         .then_some(extension)
     })
 }
 
 /// `registerextension` states only the slot-to-register extension, independently
 /// of how a smaller C type fills the slot. Existing fixed `extension` declarations
-/// continue to cover both extents.
+/// continue to cover both extents. `none` states a wider register whose other
+/// bytes are not defined; its extension is a `PIECE` with them.
 pub(crate) fn decode(
     element: &kuna_base::xml::Element,
     register: Option<VarnodeData>,
@@ -57,7 +69,7 @@ pub(crate) fn decode(
     let explicit = element.get_attribute_value("registerextension").ok();
     let flags = match explicit {
         None => flags,
-        Some(b"sign") => param_entry_flags::SMALLSIZE_SEXT,
+        Some(b"sign") | Some(b"none") => param_entry_flags::SMALLSIZE_SEXT,
         Some(b"zero") => param_entry_flags::SMALLSIZE_ZEXT,
         _ => {
             return Err(KunaError::lowlevel(
@@ -65,7 +77,10 @@ pub(crate) fn decode(
             ))
         }
     };
-    let extension = declared(register, size, alignment, flags);
+    let mut extension = declared(register, size, alignment, flags);
+    if let (Some(b"none"), Some(extension)) = (explicit, extension.as_mut()) {
+        extension.opcode = OpCode::CPUI_PIECE;
+    }
     if explicit.is_some() && extension.is_none() {
         return Err(KunaError::lowlevel(
             "registerextension requires a slot in a wider register",
@@ -293,6 +308,7 @@ pub(crate) fn guard_output(
     let Some(extension) = extensions(call.proto().model().output().get_entry())
         .find(|e| e.output.size as i32 == size && e.output.get_addr() == *translated)
         .cloned()
+        .or_else(|| crate::p4_calls::kuna_sharedslots::output_extension(data, call, translated, size))
     else {
         return false;
     };
@@ -314,12 +330,20 @@ pub(crate) fn guard_output(
         .expect("return-slot call")
         .get_addr()
         .clone();
-    let extend = data.new_op(1, pc);
+    let rest = (extension.opcode == OpCode::CPUI_PIECE).then(|| {
+        let at = if extension.input.offset == extension.output.offset { slot_size as i64 } else { 0 };
+        let rest = data.new_indirect_creation(op, &(addr + at), size - slot_size, false);
+        data.obank().get(rest).and_then(|op| op.get_out()).expect("return-slot rest")
+    });
+    let extend = data.new_op(1 + rest.is_some() as i32, pc);
     let output = data
         .new_varnode_out(size, addr, extend)
         .expect("return-slot extension");
     data.op_set_opcode_code(extend, extension.opcode);
-    data.op_set_input(extend, input, 0)
+    if let Some(rest) = rest {
+        data.op_set_input(extend, rest, 0).expect("return-slot rest");
+    }
+    data.op_set_input(extend, input, rest.is_some() as i32)
         .expect("return-slot input");
     data.op_insert_after(extend, op);
     data.vbank_mut()
@@ -353,6 +377,14 @@ mod tests {
             offset: 0x20,
             size,
         }
+    }
+
+    #[test]
+    fn a_partial_result_leaves_the_rest_clobbered_even_in_a_signed_slot() {
+        let slot = declared(Some(register(false, 5)), 4, 0, param_entry_flags::SMALLSIZE_SEXT).unwrap();
+        let result = slot.partial_result(2, 5);
+        assert_eq!(result.opcode, OpCode::CPUI_PIECE);
+        assert_eq!((result.input.size, result.output.size), (2, 5));
     }
 
     #[test]

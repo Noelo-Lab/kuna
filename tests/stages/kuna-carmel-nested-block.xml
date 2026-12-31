@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Repeat three times. The inner repeat has two filled slots, then
+     increments a0l seven times. The outer jump returns to the issue
+     before the inner repeat. No initial level or saved start is known. -->
+<bytechunk space="CODE" offset="0">
+38032a 00ec2b
+00ec2b 00ec2b
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- The right lane now replaces the outer start before the inner save. -->
+<bytechunk space="CODE" offset="0x60">
+38032a 00ec2b
+00ec2b 043230
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="nested"/>
+<symbol space="CODE" offset="0x60" name="new_start"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>load function nested</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function new_start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel nested block: only the saved outer start closes the loop" min="1" max="1">^    lc -= 1;$
+^    v[0-9]+ = pendingExtYoungV;$
+^  \} while \(2 &lt;= v[0-9]+\);$</stringmatch>
+<stringmatch name="Carmel nested block: inner setup is repeated by the outer loop" min="1" max="1">^    lc = 7;$</stringmatch>
+<stringmatch name="Carmel nested block: increment inside both loops" min="1" max="1">^      a0 = \(uint2\)a0 \+ 1;$</stringmatch>
+<stringmatch name="Carmel nested block: the popped start stays computed" min="1" max="1">\)lsa\)\(</stringmatch>
+</decompilertest>

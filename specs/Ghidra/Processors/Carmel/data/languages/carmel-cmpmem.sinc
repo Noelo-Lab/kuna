@@ -1,0 +1,95 @@
+# Narrow comparisons that read DATA. Selector 0x82c/0x83c names an indexed
+# word and a register, but the chip does not compare those two: it stays
+# without p-code, as do the register codes 30 and 31.
+@define CMP_TWO_STEPS "(wideCopyOp=0x410 | wideCopyOp=0x414)"
+@define CMP_REG_STEP "(wideCopyOp=0x411 | wideCopyOp=0x415)"
+@define CMP_STEP_INDEX "(copyOp=0x1048 | copyOp=0x1058)"
+@define CMP_REG_INDEX "(copyOp=0x1049 | copyOp=0x1059)"
+@define CMP_INDEX_STEP "(copyOp=0x104a | copyOp=0x105a)"
+@define CMP_TWO_INDEXES "(arUnary7=0x413b | arUnary7=0x417b)"
+@define CMP_READS "($(CMP_TWO_STEPS) | $(CMP_STEP_INDEX) | $(CMP_INDEX_STEP) | $(CMP_TWO_INDEXES))"
+
+CompareReads: FirstRead","ReadWord is $(CMP_TWO_STEPS) & FirstRead & ReadWord { }
+CompareReads: StepFirst","IndexedSecond is $(CMP_STEP_INDEX) & StepFirst & IndexedSecond {
+ <<SAMPLED>>
+    build IndexedSecond;
+    build StepFirst;
+}
+CompareReads: IndexedFirst","ReadWord is $(CMP_INDEX_STEP) & stepIndex & IndexedFirst & ReadWord
+    [ groupNumber=stepIndex; ] { }
+CompareReads: IndexedFirst","IndexedSecond is $(CMP_TWO_INDEXES) & arLow4 & IndexedFirst & IndexedSecond
+    [ groupNumber=arLow4; ] {
+ <<SAMPLED>>
+    build IndexedSecond;
+    build IndexedFirst;
+}
+
+# A register goes to Input, where the other side can still cancel its read.
+CompareInput: arData4 is productCode>=16 & arData4 & Input {
+ <<SAMPLED>>
+    Input = arData4;
+}
+CompareInput: ProductSource is productCode<16 & ProductSource { }
+CompareRegister: SumInput","ReadWord is $(CMP_REG_STEP) & SumInput & ReadWord & Other {
+ <<SAMPLED>>
+    build ReadWord;
+    Other = ReadWord;
+    build SumInput;
+}
+CompareRegister: CompareInput","IndexedFirst is $(CMP_REG_INDEX) & sourceIndex & CompareInput & IndexedFirst
+    [ groupNumber=sourceIndex; ] { }
+
+# Zero-extend the long DATA word for cmpu. The accumulator keeps all 40 bits.
+CompareLongWord: LongRead is nopcode=0x104 & LongRead { }
+CompareLongWord: LongRead is nopcode=0x105 & LongRead & Addend {
+ <<SAMPLED>>
+    build LongRead;
+    Addend = zext(Addend:4);
+}
+CompareLongs: CompareLongWord","sourceAcc is $(CMP_LONG_FIRST) & CompareLongWord & sourceAcc & Wide & Addend {
+ <<SAMPLED>>
+    build CompareLongWord;
+    Wide = Addend;
+    Addend = sourceAcc;
+}
+CompareLongs: shiftAcc5","CompareLongWord is $(CMP_LONG_SECOND) & shiftAcc5 & CompareLongWord & Wide {
+ <<SAMPLED>>
+    build CompareLongWord;
+    Wide = shiftAcc5;
+}
+
+ReadsTest: "cmp" is nopcode=0x104 & Input & Other & FlagBank { <<EVALUATE>> compareWords(Other, Input, FlagBank); }
+ReadsTest: "cmpu" is nopcode=0x105 & Input & Other & FlagBank { <<EVALUATE>> compareUnsigned(Other, Input, FlagBank); }
+RegisterTest: "cmp" is nopcode=0x104 & Input & Other & FlagBank { <<EVALUATE>> compareWords(Input, Other, FlagBank); }
+RegisterTest: "cmpu" is nopcode=0x105 & Input & Other & FlagBank { <<EVALUATE>> compareUnsigned(Input, Other, FlagBank); }
+LongsTest: "cmp" is nopcode=0x104 & Wide & Addend & FlagBank { <<EVALUATE>> compareWide(Wide, Addend, FlagBank); }
+LongsTest: "cmpu" is nopcode=0x105 & Wide & Addend & FlagBank { <<EVALUATE>> compareUnsigned(Wide, Addend, FlagBank); }
+
+CompareIssue: ReadsTest^"("^CompareReads^")" is $(CMP_READS) & ReadsTest & CompareReads { }
+CompareIssue: RegisterTest^"("^CompareRegister^")" is ($(CMP_REG_STEP) | $(CMP_REG_INDEX)) & RegisterTest & CompareRegister { }
+CompareIssue: LongsTest^"("^CompareLongs^")" is ($(CMP_LONG_FIRST) | $(CMP_LONG_SECOND)) & LongsTest & CompareLongs { }
+
+# D1 admits the reads and the steps, EX the flags. Codes without an operand
+# stay in the fallback, so each row repeats the limits of the tables.
+@define CMP_NARROW "($(CMP_READS) | ($(CMP_REG_STEP) & loadCode<30) | ($(CMP_REG_INDEX) & productCode<30) | ($(CMP_LONG_FIRST) & sourceIndex<6) | ($(CMP_LONG_SECOND) & shiftIndex5<6) | ((stepOp=0x826 | stepOp=0x82e) & arCode5<30 & dataCode<14) | ((accCompareOp=0x413a | accCompareOp=0x417a) & arLow4<6 & sourceIndex<6))"
+with Word : $(CMP_NARROW) {
+    :CompareIssue is pred=0 & CompareIssue { }
+    :StepGate CompareIssue is pred=1 & StepGate & CompareIssue {
+        build StepGate;
+        build CompareIssue;
+     <<SAMPLED>>
+        build StepGate;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build CompareIssue;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        if ((est & (StepGate << 4)) == 0) goto <done>;
+        build CompareIssue;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build CompareIssue;
+      <done>
+    }
+}

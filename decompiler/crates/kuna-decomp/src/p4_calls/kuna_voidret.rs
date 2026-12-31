@@ -1233,7 +1233,10 @@ impl Owed {
 /// second decompile of sort -O2's `main` alone cost ten seconds, two thirds of
 /// the first. Where `armfloatreturn` applies, a float result it held as
 /// something else does not count: the widened model makes many more callees
-/// return a float, and those redos were most of the option's cost.
+/// return a float, and those redos were most of the option's cost. A convention
+/// that keeps a result register for pointers (Carmel) is held to it: its compiler
+/// rejects that conversion, so a reader holding such a result as a number is
+/// decompiled again at any size.
 ///
 /// (kuna `floatbits`) A function whose bit-op float its withdrawal took back
 /// also takes back its float parameters, so every function that called it
@@ -1256,8 +1259,13 @@ pub fn stale_readers(
         let float = arch.kuna_voidret.returns.get(callee) == Some(&Returns::Float);
         let withdrawn = arch.kuna_voidret.withdrawn.contains(callee);
         let widened = arch.kuna_voidret.wide.contains_key(callee);
+        let pointer = arch.kuna_voidret.returns.get(callee) == Some(&Returns::Other)
+            && arch.default_fp().zip(arch.kuna_voidret.storage.get(callee)).is_some_and(|(model, (addr, size))| {
+                crate::p4_calls::kuna_pointerslots::is_pointer_result(model, addr, *size)
+            });
         let states = float
             || withdrawn
+            || pointer
             || arch.kuna_callret_types.contains_key(callee)
             || arch.kuna_narrowret.contains_key(callee);
         let scaled = arch.kuna_callret_types.get(callee).is_some_and(|s| {
@@ -1282,6 +1290,7 @@ pub fn stale_readers(
                 .get(&(*reader, *callee))
                 .is_some_and(|h| {
                     (scaled && !h.pointer && h.arithmetic)
+                        || (pointer && !h.pointer)
                         || (float && !h.float && !(large && vfp))
                         || (withdrawn && h.float)
                         || (widened && h.signed)

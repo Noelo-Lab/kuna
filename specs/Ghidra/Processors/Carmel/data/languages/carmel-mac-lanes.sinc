@@ -1,0 +1,385 @@
+# Narrow products. The first tables turn the opcode into the kinds of the
+# operands, the numbers of the accumulator or pointer that receives the
+# result and the signs. The others see only these.
+#   prodPlace  0 accumulator, 1 half, 2 word, 3 long word, 4 or 5 the word
+#              of the left or the right factor, 7 a code without a meaning
+#   prodLeft   0 x, 1 the right factor again, 2 ff1, 3 ff2, 4 *r with a step,
+#              5 *(r+rn), 6 a register beside a half
+#   prodRight  0 a register, 1 *r with a step, 2 *(r+rn), 3 a half
+# aluOp has a bit for each unsigned factor: 1 the right, 2 the left one.
+@define PM_SUM "(macHead=0xb | arOp=0x14 | (shiftTop=6 & macMinus=0 & macSign=3))"
+@define PM_SET "(productHead=4 | arOp=0x15)"
+@define PM_NEAR "(arOp=0x15 | blockOp=0xe0)"
+@define PM_ROUND "($(PM_NEAR) | (arOp=0x14 & (macSign=0 | macSign=1)))"
+@define PM_DOWN "(shiftTop=6 | (arOp=0x14 & (macSign=2 | macSign=3)))"
+
+# One name for the layout of the two factors: X is x, ff or the square, U and
+# I are words of DATA, R is a register, L a half. Below them, by destination:
+# a register half, a word, a long word.
+@define PM_XR "((($(PM_SUM)) & auxForm=0x1c) | ($(PM_SET) & (arForm11=0x2a | arForm12=0x2a)) | (arOp=0x15 & arForm12=0x2b) | (productHead=4 & arForm12=2))"
+@define PM_XU "((($(PM_SUM)) & auxForm=0x1d) | ($(PM_SET) & arForm11=0x3a) | (arOp=0x15 & (arForm12=0x3f | arForm12=0x17)) | (productHead=4 & (arForm12=0x3a | arForm12=3)))"
+@define PM_XI "((($(PM_SUM)) & macSeven=0x78) | ($(PM_SET) & (productNine=0xfa | arForm10=0xfa)) | (arOp=0x15 & arForm10=0xfb) | (productHead=4 & arForm10=0x1e))"
+@define PM_RL "((($(PM_SUM)) & macForm=13) | ($(PM_SET) & (arForm12=0x16 | arForm13=0x16 | arForm13=0)))"
+@define PM_UR "((($(PM_SUM)) & word15to14=0) | ($(PM_SET) & (arForm14=4 | arForm15=4)) | (arOp=0x15 & arForm15=1))"
+@define PM_UU "((($(PM_SUM)) & word15to14=1) | ($(PM_SET) & (arForm14=6 | arForm15=6)) | blockOp=0xe0)"
+@define PM_UI "((($(PM_SUM)) & macForm=9) | ($(PM_SET) & (arForm12=0x1e | arForm13=0x1e)) | (arOp=0x15 & arForm13=1))"
+@define PM_IU "((($(PM_SUM)) & macForm=10) | ($(PM_SET) & (arForm12=0x1c | arForm13=0x1c)) | (arOp=0x15 & arForm13=0x1d))"
+@define PM_IR "((($(PM_SUM)) & macForm=11) | ($(PM_SET) & (arForm12=0x14 | arForm13=0x14)) | (arOp=0x15 & arForm13=0x17))"
+@define PM_II "((($(PM_SUM)) & macForm=12 & word11to10=0) | ($(PM_SET) & (arForm10=0x7c | arForm11=0x7c)) | (arOp=0x15 & arForm11=0x2b))"
+# With a long result one bit gives its bank. The factors are in the other.
+@define PB_UR "(productHead=4 & arForm14=2)"
+@define PB_UU "(productHead=4 & arForm13=6)"
+@define PB_UI "(productHead=4 & arForm11=0x1c)"
+@define PB_IU "(productHead=4 & arForm11=0xa)"
+@define PB_IR "(productHead=4 & arForm12=4)"
+@define PB_II "(productHead=4 & productNine=0x2c)"
+@define PM_HALF "(($(PM_SET) & (arForm12=0x2a | arForm10=0xfa | arForm13=0x16 | arForm15=4 | arForm15=6 | arForm13=0x1e | arForm13=0x1c | arForm13=0x14 | arForm11=0x7c)) | (productHead=4 & arForm12=0x3a) | (arOp=0x15 & arForm12=0x3f))"
+@define PM_WORD "((arOp=0x15 & (arForm12=0x2b | arForm12=0x17 | arForm10=0xfb | arForm13=0 | arForm15=1 | arForm13=1 | arForm13=0x1d | arForm13=0x17 | arForm11=0x2b)) | blockOp=0xe0)"
+@define PM_BANKED "($(PB_UR) | $(PB_UU) | $(PB_UI) | $(PB_IU) | $(PB_IR) | $(PB_II))"
+@define PM_LONG "((productHead=4 & (arForm12=2 | arForm12=3 | arForm10=0x1e | arForm13=0)) | $(PM_BANKED))"
+@define PM_CHANGE1 "(arOp=0x15 & (arForm15=4 | arForm15=6 | arForm13=0x1e | arForm13=0x1c | arForm13=0x14 | arForm11=0x7c))"
+@define PM_CHANGE2 "(arOp=0x15 & (arForm12=0x3f | arForm10=0xfa | arForm15=6 | arForm13=0x1e | arForm13=0x1c | arForm11=0x7c))"
+@define PM_ANY "($(PM_XR) | $(PM_XU) | $(PM_XI) | $(PM_RL) | $(PM_UR) | $(PM_UU) | $(PM_UI) | $(PM_IU) | $(PM_IR) | $(PM_II) | $(PM_BANKED))"
+
+ProductTo: "" is ($(PM_UR) | $(PM_UU)) & shiftIndex11 & word14to14 [ halfIndex=shiftIndex11; halfHigh=word14to14; ] { }
+ProductTo: "" is ($(PM_UI) | $(PM_IU) | $(PM_IR) | $(PM_RL)) & accIndex & accHigh [ halfIndex=accIndex; halfHigh=accHigh; ] { }
+ProductTo: "" is ($(PM_XR) | $(PM_XU)) & wideIndex & word11to11 [ halfIndex=wideIndex; halfHigh=word11to11; ] { }
+ProductTo: "" is $(PM_II) & arLow7 & arHigh7 [ halfIndex=arLow7; halfHigh=arHigh7; ] { }
+ProductTo: "" is $(PM_XI) & stepIndex & stepHigh [ halfIndex=stepIndex; halfHigh=stepHigh; ] { }
+ProductTo: "" is $(PB_UR) & word12to12 & word11to10 & word13to13 [ halfIndex=(word12to12<<2) | word11to10; halfHigh=word13to13; ] { }
+ProductTo: "" is $(PB_UU) & word11to11 & word10to9 & word12to12 [ halfIndex=(word11to11<<2) | word10to9; halfHigh=word12to12; ] { }
+ProductTo: "" is ($(PB_UI) | $(PB_IU)) & word9to9 & word8to7 & word10to10 [ halfIndex=(word9to9<<2) | word8to7; halfHigh=word10to10; ] { }
+ProductTo: "" is $(PB_IR) & word10to10 & word9to8 & word11to11 [ halfIndex=(word10to10<<2) | word9to8; halfHigh=word11to11; ] { }
+ProductTo: "" is $(PB_II) & word7to7 & word6to5 & word8to8 [ halfIndex=(word7to7<<2) | word6to5; halfHigh=word8to8; ] { }
+
+ProductAt1: "" is stepIndex & pointerStoreMode [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+ProductAt1: "" is ($(PM_UI) | $(PM_II)) & arLow4 & word8to7 [ groupNumber=arLow4; groupAction=word8to7; ] { }
+ProductAt1: "" is $(PB_UR) & word12to12 & word7to6 & word9to8 [ groupNumber=((1-word12to12)<<2) | word7to6; groupAction=word9to8; ] { }
+ProductAt1: "" is $(PB_UU) & word11to11 & word6to5 & word8to7 [ groupNumber=((1-word11to11)<<2) | word6to5; groupAction=word8to7; ] { }
+ProductAt1: "" is $(PB_UI) & word9to9 & word4to3 & word6to5 [ groupNumber=((1-word9to9)<<2) | word4to3; groupAction=word6to5; ] { }
+ProductAt1: "" is $(PB_IU) & word9to9 & word6to5 [ groupNumber=((1-word9to9)<<2) | word6to5; ] { }
+ProductAt1: "" is $(PB_IR) & word10to10 & word7to6 [ groupNumber=((1-word10to10)<<2) | word7to6; ] { }
+ProductAt1: "" is $(PB_II) & word7to7 & word4to3 [ groupNumber=((1-word7to7)<<2) | word4to3; ] { }
+ProductAt2: "" is sourceIndex & addressMode [ groupNumber=sourceIndex; groupAction=addressMode; ] { }
+ProductAt2: "" is $(PB_UU) & word11to11 & nearCount & word4to3 [ groupNumber=((1-word11to11)<<2) | nearCount; groupAction=word4to3; ] { }
+ProductAt2: "" is ($(PB_UI) | $(PB_IU)) & word9to9 & nearCount & word4to3 [ groupNumber=((1-word9to9)<<2) | nearCount; groupAction=word4to3; ] { }
+ProductAt2: "" is $(PB_II) & word7to7 & nearCount [ groupNumber=((1-word7to7)<<2) | nearCount; ] { }
+
+ProductKinds: "" is ($(PM_XR)) & auxFactor [ prodLeft=auxFactor; prodRight=0; ] { }
+ProductKinds: "" is ($(PM_XU)) & auxFactor [ prodLeft=auxFactor; prodRight=1; ] { }
+ProductKinds: "" is ($(PM_XI)) & word5to4 [ prodLeft=word5to4; prodRight=2; ] { }
+ProductKinds: "" is ($(PM_RL)) [ prodLeft=6; prodRight=3; ] { }
+ProductKinds: "" is ($(PM_UR) | $(PB_UR)) [ prodLeft=4; prodRight=0; ] { }
+ProductKinds: "" is ($(PM_UU) | $(PB_UU)) [ prodLeft=4; prodRight=1; ] { }
+ProductKinds: "" is ($(PM_UI) | $(PB_UI)) [ prodLeft=4; prodRight=2; ] { }
+ProductKinds: "" is ($(PM_IU) | $(PB_IU)) [ prodLeft=5; prodRight=1; ] { }
+ProductKinds: "" is ($(PM_IR) | $(PB_IR)) [ prodLeft=5; prodRight=0; ] { }
+ProductKinds: "" is ($(PM_II) | $(PB_II)) [ prodLeft=5; prodRight=2; ] { }
+
+# There are six accumulators. In a half, 6 and 7 can name a changed word.
+@define PM_NONE "((halfIndex>>2) & (halfIndex>>1) & 1)"
+ProductClass: "" is halfIndex [ prodPlace=$(PM_NONE)*7; ] { }
+ProductClass: "" is $(PM_HALF) & halfIndex [ prodPlace=1 + $(PM_NONE)*6; ] { }
+ProductClass: "" is $(PM_CHANGE1) & halfIndex=6 & halfHigh=0 [ prodPlace=4; ] { }
+ProductClass: "" is $(PM_CHANGE2) & halfIndex=7 & halfHigh=0 [ prodPlace=5; ] { }
+ProductClass: "" is $(PM_WORD) [ prodPlace=2; ] { }
+ProductClass: "" is $(PM_LONG) [ prodPlace=3; ] { }
+ProductCodes: "" is epsilon { }
+ProductCodes: "" is prodRight=0 & (stepCode=21 | stepCode=28 | stepCode=29) [ prodPlace=7; ] { }
+ProductCodes: "" is prodRight=3 & (productCode=21 | productCode=28 | productCode=29) [ prodPlace=7; ] { }
+
+ProductCall: "" is productHead=4 & productSign [ aluOp=productSign; ] { }
+ProductCall: "" is macHead=0xb & macSign [ aluOp=macSign; ] { }
+ProductCall: "" is ($(PM_ROUND) | shiftTop=6) [ aluOp=0; ] { }
+ProductCall: "" is arOp=0x14 & macSign=2 [ aluOp=1; ] { }
+ProductCall: "" is arOp=0x14 & macSign=3 [ aluOp=2; ] { }
+
+@define PM_ACC "($(PM_SUM) | $(PM_SET))"
+Whole: a0 is $(PM_ACC) & halfIndex=0 & a0 { export a0; }
+Whole: a1 is $(PM_ACC) & halfIndex=1 & a1 { export a1; }
+Whole: a2 is $(PM_ACC) & halfIndex=2 & a2 { export a2; }
+Whole: a3 is $(PM_ACC) & halfIndex=3 & a3 { export a3; }
+Whole: a4 is $(PM_ACC) & halfIndex=4 & a4 { export a4; }
+Whole: a5 is $(PM_ACC) & halfIndex=5 & a5 { export a5; }
+Half: a0l is $(PM_SET) & halfHigh=0 & halfIndex=0 & a0l { export a0l; }
+Half: a1l is $(PM_SET) & halfHigh=0 & halfIndex=1 & a1l { export a1l; }
+Half: a2l is $(PM_SET) & halfHigh=0 & halfIndex=2 & a2l { export a2l; }
+Half: a3l is $(PM_SET) & halfHigh=0 & halfIndex=3 & a3l { export a3l; }
+Half: a4l is $(PM_SET) & halfHigh=0 & halfIndex=4 & a4l { export a4l; }
+Half: a5l is $(PM_SET) & halfHigh=0 & halfIndex=5 & a5l { export a5l; }
+Half: a0h is $(PM_SET) & halfHigh=1 & halfIndex=0 & a0h { export a0h; }
+Half: a1h is $(PM_SET) & halfHigh=1 & halfIndex=1 & a1h { export a1h; }
+Half: a2h is $(PM_SET) & halfHigh=1 & halfIndex=2 & a2h { export a2h; }
+Half: a3h is $(PM_SET) & halfHigh=1 & halfIndex=3 & a3h { export a3h; }
+Half: a4h is $(PM_SET) & halfHigh=1 & halfIndex=4 & a4h { export a4h; }
+Half: a5h is $(PM_SET) & halfHigh=1 & halfIndex=5 & a5h { export a5h; }
+
+# The address of a store waits in Result, and its value in Wide.
+ProductAt0: "" is halfIndex & halfHigh [ groupNumber=halfIndex; groupAction=halfHigh; ] { }
+ProductSink: "*"^StoreStep is (prodPlace=2 | (prodPlace=4 & prodLeft=4) | (prodPlace=5 & prodRight=1)) & StoreStep & Member & WordOffset & Result {
+    export Result;
+ <<SAMPLED>>
+    d2Read(Result, Member);
+    Result = Result + WordOffset;
+}
+ProductSink: IndexedPlace is ((prodPlace=4 & prodLeft=5) | (prodPlace=5 & prodRight=2)) & IndexedPlace & Result [ singleStore=1; ] {
+    export Result;
+ <<SAMPLED>>
+    build IndexedPlace;
+    Result = IndexedPlace;
+}
+ProductPlace: Whole is prodPlace=0 & Whole { }
+ProductPlace: Half is prodPlace=1 & Half { }
+ProductPlace: ProductSink is prodPlace=2 & ProductAt0 & ProductSink { }
+ProductPlace: "*(long*)"^LongUnits^LongStep is prodPlace=3 & ProductAt0 & LongUnits & LongStep & Member & Result
+    [ groupComma=0; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongStep;
+    d2Read(Result, Member);
+}
+ProductPlace: "rmw1" is prodPlace=4 { }
+ProductPlace: "rmw2" is prodPlace=5 { }
+
+# The changed word is a read as well, but steps like a store.
+# The left factor goes to Other and the right one to Input, but a register
+# beside a half to Input: a shared port clears it there.
+ProductFirst: "x" is prodLeft=0 & ProductX & Other { <<SAMPLED>> Other = ProductX; }
+ProductFirst: ff1 is prodLeft=2 & ff1 & Other { <<SAMPLED>> Other = ff1; }
+ProductFirst: ff2 is prodLeft=3 & ff2 & Other { <<SAMPLED>> Other = ff2; }
+@define PM_READS1 "(prodPlace<4 | prodPlace=5)"
+ProductFirst: "*"^ReadStep is $(PM_READS1) & prodLeft=4 & ProductAt1 & ReadStep & Member & WordOffset & Other {
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Other, (at + WordOffset));
+}
+ProductFirst: IndexedFirst is $(PM_READS1) & prodLeft=5 & ProductAt1 & IndexedFirst { }
+ProductFirst: ProductSink is prodPlace=4 & (prodLeft=4 | prodLeft=5) & ProductAt1 & ProductSink & Other [ dataReads=dataReads+1; ] {
+ <<SAMPLED>>
+    build ProductSink;
+    sampleData(Other, ProductSink);
+}
+ProductFirst: ProductSource is prodLeft=6 & ProductSource { }
+ProductFirst: "op1" is prodLeft=6 & productCode=30 { }
+ProductFirst: "op2" is prodLeft=6 & productCode=31 { }
+
+ProductSecond: WordInput is prodRight=0 & WordInput { }
+# The multiplier has no path from x on its right.
+ProductSecond: "x" is prodRight=0 & stepCode=20 & Input { <<SAMPLED>> Input = 0; }
+ProductSecond: "op1" is prodRight=0 & stepCode=30 { }
+ProductSecond: "op2" is prodRight=0 & stepCode=31 { }
+ProductSecond: "*"^ReadStep is prodPlace<5 & prodRight=1 & ProductAt2 & ReadStep & Member & WordOffset & Input {
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Input, (at + WordOffset));
+}
+ProductSecond: IndexedWord is prodPlace<5 & prodRight=2 & ProductAt2 & IndexedWord & Input {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+ProductSecond: ProductSink is prodPlace=5 & (prodRight=1 | prodRight=2) & ProductAt2 & ProductSink & Input [ dataReads=dataReads+1; ] {
+ <<SAMPLED>>
+    build ProductSink;
+    sampleData(Input, ProductSink);
+}
+ProductSecond: productLow is prodRight=3 & productLow & Other { <<SAMPLED>> Other = productLow; }
+
+# The left side of a pair as an operand of the right one has not been
+# observed. Beside a word of DATA with an unsigned factor, x on the right
+# gives a zero product: neither its old word nor the one that this issue
+# puts there. A signed sum is another case, since that of sqr(x) adds one.
+ProductKnown: "" is epsilon { }
+ProductKnown: "" is prodRight=0 & (stepCode=30 | stepCode=31) unimpl
+ProductKnown: "" is prodRight=3 & (productCode=30 | productCode=31) unimpl
+ProductKnown: "" is prodRight=0 & stepCode=20 & (prodLeft=0 | prodLeft>=2) unimpl
+ProductKnown: "" is prodRight=0 & stepCode=20 & (prodLeft=4 | prodLeft=5) & pred=0
+    & (productHead=4 | (macHead=0xb & macMinus=0)) & (aluOp=1 | aluOp=2 | aluOp=3) { }
+
+# The spelling of a square with one unsigned factor, without its access.
+ProductAgain: "x" is prodRight=0 & stepCode=20 { }
+ProductAgain: "op1" is prodRight=0 & stepCode=30 { }
+ProductAgain: "op2" is prodRight=0 & stepCode=31 { }
+ProductAgain: stepSrc is prodRight=0 & stepSrc { }
+ProductAgain: "*"^addressPtr is prodRight=1 & addressMode=0 & addressPtr { }
+ProductAgain: "*("^addressPtr^"+="^addressIndex^")" is prodRight=1 & addressMode=1 & addressPtr & addressIndex { }
+ProductAgain: "*"^addressPtr^"++" is prodRight=1 & addressMode=2 & addressPtr { }
+ProductAgain: "*"^addressPtr^"--" is prodRight=1 & addressMode=3 & addressPtr { }
+ProductAgain: "*("^addressPtr^"+"^addressIndex^")" is prodRight=2 & addressPtr & addressIndex { }
+
+ProductLeft: ProductFirst is (aluOp=0 | aluOp=1) & ProductFirst { }
+ProductLeft: "(unsigned)"^ProductFirst is (aluOp=2 | aluOp=3) & ProductFirst { }
+ProductRight: ProductSecond is (aluOp=0 | aluOp=2) & ProductSecond { }
+ProductRight: "(unsigned)"^ProductSecond is (aluOp=1 | aluOp=3) & ProductSecond { }
+# The left step comes first: a second step of the same pointer extends it.
+ProductTerms: ProductLeft "*" ProductRight is (prodLeft=0 | prodLeft>=2) & (prodRight<2 | prodRight=3) & ProductLeft & ProductRight {
+ <<SAMPLED>>
+    build ProductLeft;
+    build ProductRight;
+}
+# An index does not see that step, but forms its address in Other.
+ProductTerms: ProductLeft "*" ProductRight is (prodLeft=0 | prodLeft>=2) & prodRight=2 & ProductLeft & ProductRight {
+ <<SAMPLED>>
+    build ProductRight;
+    build ProductLeft;
+}
+ProductTerms: "sqr("^ProductRight^")" is prodLeft=1 & (aluOp=0 | aluOp=3) & ProductRight { }
+ProductTerms: ProductAgain "*" ProductRight is prodLeft=1 & aluOp=1 & ProductAgain & ProductRight { }
+ProductTerms: "(unsigned)"^ProductAgain "*" ProductRight is prodLeft=1 & aluOp=2 & ProductAgain & ProductRight { }
+
+ProductAssign: "=" is $(PM_SET) { }
+ProductAssign: "=" is blockOp=0xe0 { }
+ProductAssign: "+=" is ((macHead=0xb & macMinus=0) | (arOp=0x14 & macSign=0)) & Whole & Wide { <<SAMPLED>> Wide = Whole; }
+ProductAssign: "-=" is ((macHead=0xb & macMinus=1) | (arOp=0x14 & macSign=1)) & Whole & Wide { <<SAMPLED>> Wide = Whole; }
+ProductAssign: "+=" is $(PM_DOWN) & Whole & Wide { <<SAMPLED>> Wide = Whole s>> 16; }
+
+ProductText: ProductPlace ProductAssign ProductTerms is (productHead=4 | macHead=0xb) & ProductPlace & ProductAssign & ProductTerms { }
+ProductText: "round("^ProductPlace ProductAssign ProductTerms^")" is $(PM_ROUND) & ProductPlace & ProductAssign & ProductTerms { }
+ProductText: ProductPlace ProductAssign "round("^ProductTerms^")" is $(PM_NEAR) & prodLeft=1 & ProductPlace & ProductAssign & ProductTerms { }
+ProductText: "("^ProductPlace^">>16)" ProductAssign ProductTerms is $(PM_DOWN) & ProductPlace & ProductAssign & ProductTerms { }
+
+ProductSquare: "" is epsilon { }
+ProductSquare: "" is prodLeft=1 & Input & Other { <<EVALUATE>> Other = Input; }
+ProductFactors: "" is aluOp=0 & Input & Other & Addend { <<EVALUATE>> Addend = sext(Input) * sext(Other); }
+ProductFactors: "" is aluOp=1 & Input & Other & Addend { <<EVALUATE>> Addend = sext(Other) * zext(Input); }
+ProductFactors: "" is aluOp=2 & Input & Other & Addend { <<EVALUATE>> Addend = zext(Other) * sext(Input); }
+ProductFactors: "" is aluOp=3 & Input & Other & Addend { <<EVALUATE>> Addend = zext(Input) * zext(Other); }
+ProductFactors: "" is prodLeft=6 & aluOp=1 & Input & Other & Addend { <<EVALUATE>> Addend = sext(Input) * zext(Other); }
+ProductFactors: "" is prodLeft=6 & aluOp=2 & Input & Other & Addend { <<EVALUATE>> Addend = zext(Input) * sext(Other); }
+ProductScale: "" is Addend { <<EVALUATE>> Addend = Addend << (ecfg & 1); }
+# A square of x has no right factor. Only signed MAC without rounding adds
+# one, even when fractional mode would double a product.
+ProductScale: "" is macHead=0xb & macMinus=0 & macSign=0 & prodLeft=1 & prodRight=0 & stepCode=20 & Addend {
+ <<EVALUATE>>
+    Addend = 1;
+}
+ProductHalf: "" is epsilon { export 0:1; }
+ProductHalf: "" is prodPlace=1 { export 1:1; }
+ProductUnsigned: "" is aluOp=0 { export 0:1; }
+ProductUnsigned: "" is (aluOp=1 | aluOp=2 | aluOp=3) { export 1:1; }
+
+# A product with an unsigned factor passes no limiter on its way to DATA.
+# SR1 halves it all the same.
+macro storeUnsigned(dst, total, shift) {
+    local sum:5 = total;
+    local ext:1 = sext(sum:4) != sum;
+    arFlags(0:1, 0:1, ext && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8), sum == 0, sum s< 0, ext, 0x3b:2, shift);
+    sum = sum s>> ((ecfg >> 5) & 1);
+    dst = sum:4;
+    watchStore(dst(2));
+}
+# With SR1 a word is rounded one bit higher, for the half of it that is stored.
+macro storeRounded(dst, product, shift) {
+    local sum:5 = product << (ecfg & 1);
+    local unit:5 = 0x8000 << ((ecfg >> 5) & 1);
+    local total:5 = (sum + unit) & -(unit << 1);
+    arMemory(dst, total, carry(sum, unit), 0:1, 1:1, shift);
+}
+ProductTotal: "" is productHead=4 & (prodPlace=0 | prodPlace=1) & ProductScale & ProductHalf & ProductUnsigned & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFlags(Wide, Addend, 0:1, 0:1, ProductUnsigned, ProductHalf, FlagBank);
+}
+ProductTotal: "" is productHead=4 & prodPlace=3 & (aluOp=1 | aluOp=2 | aluOp=3) & ProductScale & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    storeUnsigned(out, Addend, FlagBank);
+    Wide = zext(out);
+}
+ProductTotal: "" is productHead=4 & prodPlace=3 & aluOp=0 & ProductScale & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    arMemory(out, Addend, 0:1, 0:1, 0:1, FlagBank);
+    Wide = zext(out);
+}
+ProductTotal: "" is ((macHead=0xb & macMinus=0) | $(PM_DOWN)) & ProductScale & ProductUnsigned & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFlags(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), ProductUnsigned, 0:1, FlagBank);
+}
+ProductTotal: "" is macHead=0xb & macMinus=1 & ProductScale & ProductUnsigned & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    productFlags(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), ProductUnsigned, 0:1, FlagBank);
+}
+ProductTotal: "" is $(PM_NEAR) & (prodPlace=2 | prodPlace=4 | prodPlace=5) & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    storeRounded(out, Addend, FlagBank);
+    Wide = zext(out);
+}
+ProductTotal: "" is $(PM_NEAR) & (prodPlace=0 | prodPlace=1) & ProductScale & ProductHalf & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    roundProduct(Wide, Addend, 0:1, 0:1, ProductHalf, FlagBank);
+}
+ProductTotal: "" is arOp=0x14 & macSign=0 & ProductScale & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    roundProduct(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), 0:1, FlagBank);
+}
+ProductTotal: "" is arOp=0x14 & macSign=1 & ProductScale & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    roundProduct(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), 0:1, FlagBank);
+}
+
+# x keeps a left factor that did not come from an accumulator or from x.
+# It is written in OF. On a shared port, x taking the same zero as the
+# multiplier is inferred.
+ProductKeep: "" is epsilon { }
+ProductKeep: "" is (prodLeft>=2 & prodLeft<6) & ProductX & Other { <<COMMIT>> ProductX = Other; }
+ProductKeep: "" is prodLeft=1 & (prodRight=1 | prodRight=2 | (prodRight=0 & (word5to5=0 | word5to2=11))) & ProductX & Input { <<COMMIT>> ProductX = Input; }
+ProductKeep: "" is prodLeft=6 & (word8to8=0 | productCode=22 | productCode=23) & ProductX & Input { <<COMMIT>> ProductX = Input; }
+
+ProductPut: "" is prodPlace=0 & WideTarget { }
+ProductPut: "" is prodPlace=1 & AloneHigh & HalfTarget & Wide & Result {
+ <<COMMIT>>
+    local high:3 = Wide(2);
+    Result = high:2;
+    build HalfTarget;
+}
+ProductPut: "" is (prodPlace=2 | prodPlace=4 | prodPlace=5) & Wide & Result {
+ <<COMMIT>>
+    local high:3 = Wide(2);
+    wbStore(Result, high:2);
+}
+ProductPut: "" is prodPlace=3 & Wide & Result {
+ <<COMMIT>>
+    local both:4 = Wide:4;
+    storeLong(Result, both);
+}
+
+# D1 admits the reads, the steps and x, EX the flags and the result. The
+# right side binds its accumulator and read port when it decodes. Neither a
+# suppressed write nor a port that full mode may leave free can share them.
+ProductClaim: "" is rightSide=0 [ leftPart=3; ] { }
+ProductClaim: "" is rightSide=1 { }
+ProductClaim: "" is rightSide=1 & (prodPlace=0 | prodPlace=1) & leftAcc=halfIndex+1 unimpl
+
+ProductWork: "" is ProductKnown & ProductSquare & ProductFactors & ProductTotal { }
+ProductIssue: ProductText is pred=0 & ProductText & ProductWork & ProductKeep & ProductPut { }
+ProductIssue: StepGate ProductText is pred=1 & StepGate & ProductText & ProductWork & ProductKeep & ProductPut & ProductClaim {
+    build StepGate;
+    build ProductText;
+    build ProductWork;
+    build ProductKeep;
+    build ProductPut;
+    build ProductClaim;
+ <<SAMPLED>>
+    build StepGate;
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build ProductText;
+  <done>
+ <<EVALUATE>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build ProductWork;
+  <done>
+ <<COMMIT>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build ProductText;
+    build ProductKeep;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build ProductPut;
+  <done>
+}
+# Without a valid operand the word keeps its number.
+ProductWord: ProductIssue is prodPlace<7 & ProductIssue { }
+ProductWord: ".word" nword is prodPlace=7 & nword unimpl
+Word: ProductWord is $(PM_ANY) & ProductTo & ProductKinds & ProductClass & ProductCodes & ProductCall & ProductWord { }

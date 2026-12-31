@@ -483,7 +483,7 @@ fn project(binary: &str, prog: &mut ConsoleProgram, display: &str) -> Result<Str
     let types = print_c_types(prog.arch_mut());
 
     let header = build_header(display, &prelude, &types, &results)?;
-    let data = build_data(prog, &prelude, &types, &results, None, false);
+    let data = build_data(prog, &prelude, &types, &results, None, false)?;
     let c_file = build_c(display, &results) + &data;
     let dat_addrs = collect_dat_addrs(&results);
     let asm = build_asm(prog, &results, &dat_addrs, display);
@@ -898,6 +898,9 @@ mod study_tests;
 
 #[cfg(test)]
 mod word_tests;
+
+#[cfg(test)]
+mod carmel_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,35 @@
+StateWord: ccfg1 is stepCode=2 & ccfg1 { export ccfg1; }
+StateWord: ccfg2 is stepCode=3 & ccfg2 { export ccfg2; }
+StateWord: ctbl is stepCode=4 & ctbl { export ctbl; }
+StateLand: "" is stepCode=2 & Result { loadConfig(ccfg1, Result, ctbl, 0:1); }
+StateLand: "" is stepCode=3 & Result { loadConfig(ccfg2, Result, ctbl >> 8, 1:1); }
+StateLand: "" is stepCode=4 & Result { loadTable(Result); }
+with Word : pred=0 & writesStack=0 & stepCode>1 & stepCode<5 {
+    :"push("^StateWord^")" is stackWordOp=0xc09d & StateWord [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(StateWord);
+    }
+    :"pop("^StateWord^")" is stackWordOp=0xc099 & StateWord & StateLand & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+     <<STATUS>>
+        build StateLand;
+    }
+}
+
+# Whether the other side of the same issue already obeys a popped condition
+# is not established: results read it in EX, just behind the pop. A word on
+# the left asks for ce1, one on the right for ce2.
+# Transfers begin with 01010. A guard on them asks in D1 alone, and in the
+# conditional ones the lowest bit counts slots.
+@define STATE_POP "stackWordOp=0xc099 & pred=0"
+@define GUARDED "pred=1 & bestTop!=0x0a"
+@define ASKS_CE "(((testOp=0x50 | testOp=0x51 | testOp=0x52) & (testCondition=8 | testCondition=9 | testCondition=40 | testCondition=41)) | ((testReturnOp=0x15f0 | testReturnOp=0x15f1) & (returnCondition=8 | returnCondition=9 | returnCondition=40 | returnCondition=41)) | (traceHead=0x6058 & (traceCode=8 | traceCode=9 | traceCode=40 | traceCode=41)))"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & $(STATE_POP) & (stepCode=3 | stepCode=4) & Left ; $(GUARDED) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATE_POP) & stepCode>1 & stepCode<5 & Left ; $(ASKS_CE) & Right unimpl
+    :^Left "||" Right is serial=0 & $(GUARDED) & Left ; $(STATE_POP) & (stepCode=2 | stepCode=4) & Right unimpl
+    :^Left "||" Right is serial=0 & $(ASKS_CE) & Left ; $(STATE_POP) & stepCode>1 & stepCode<5 & Right unimpl
+}

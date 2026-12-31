@@ -1,0 +1,34 @@
+# eni opens and disi closes the core for interrupts. Both act in D1, where
+# pstatus is read too: the next issue finds the new vecm, the other side of
+# their own issue the old one. The loop level and vecp keep their bits.
+# interruptMask is the same bit as C sees it. It is volatile, since a request
+# can enter between two writes that nothing else separates.
+# No instruction uses the two operations: an execution would stop at them. The
+# decompiler puts them beside each write, since C masks nothing by a variable.
+define pcodeop _disable;
+define pcodeop _enable;
+macro maskInterrupts(on) {
+    pstatus = (pstatus & 0xffef) | (on << 4);
+    interruptMask = on;
+}
+# One issue has one such unit, and ifexe does not stand before it.
+Word: "eni" is nword=0x2be800 & maskBusy=0 [ maskBusy=1; ] { <<COMMIT>> maskInterrupts(0:2); }
+Word: "disi" is nword=0x2be802 & maskBusy=0 [ maskBusy=1; ] { <<COMMIT>> maskInterrupts(1:2); }
+Word: "eni" is nword=0x2be800 & maskBusy=1 unimpl
+Word: "disi" is nword=0x2be802 & maskBusy=1 unimpl
+
+# Vectors 1 to 3 leave the mask alone and set a separate latch on entry.
+# A taken iret clears the latch if set, otherwise the mask. The latch is
+# an input when execution starts in a handler.
+define register offset=0x17c8 size=2 insideException;
+macro endInterrupt() {
+    if (insideException != 0) goto <inside>;
+    maskInterrupts(0:2);
+  <inside>
+    insideException = 0;
+}
+
+ReturnAction: "return" is retOp=0x2bd80 { }
+ReturnAction: "iret" is retOp=0x2bd81 { endInterrupt(); }
+TestReturnAction: "return" is testReturnOp=0x15f0 { }
+TestReturnAction: "iret" is testReturnOp=0x15f1 { endInterrupt(); }

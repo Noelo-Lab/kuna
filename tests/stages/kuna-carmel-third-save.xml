@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Save a3, call an unknown routine and restore a3, three times.
+     The return address and both halves of a3 occupy four words. -->
+<bytechunk space="CODE" offset="0x0">
+8637b0 00ec2b fe0380 0082cf 8633b0 00ec2b
+8637b0 00ec2b f80380 0082cf 8633b0 00ec2b
+8637b0 00ec2b f20380 0082cf 8633b0 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel third save: no indexing off an isolated stack word" min="0" max="0">v[0-9]+\[-[123]\] = </stringmatch>
+<stringmatch name="Carmel third save: four local words" min="4" max="4">^ +unsigned int v[0-9]+; // stack [+-] 0x[0246]$</stringmatch>
+</decompilertest>

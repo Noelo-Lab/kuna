@@ -170,7 +170,7 @@ fn pushed_constant(data: &Funcdata, ptr: VarnodeId) -> bool {
 }
 
 /// Is `vn` the stack space's base register, whole?
-fn is_stack_pointer(data: &Funcdata, vn: VarnodeId) -> bool {
+pub(crate) fn is_stack_pointer(data: &Funcdata, vn: VarnodeId) -> bool {
     let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return false };
     let Ok(sp) = stack.get_spacebase(0) else { return false };
     let Some(v) = data.vbank().get(vn) else { return false };

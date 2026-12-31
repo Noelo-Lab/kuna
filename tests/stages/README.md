@@ -2693,3 +2693,6 @@ address: the old value is copied out in front of the call.
 
 `kuna-keptvalue-a64.xml` checks the same where GCC leaves the old value in a register that the callee
 does not use.
+
+`kuna-carmel-indexed-frame.xml` checks that the local loop counter reaches
+six and the DATA copy after the loop remains reachable.

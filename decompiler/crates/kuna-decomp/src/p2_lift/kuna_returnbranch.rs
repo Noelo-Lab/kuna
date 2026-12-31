@@ -14,7 +14,12 @@ use kuna_base::address::{calc_mask, Address};
 use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[path = "kuna_carmeleffects.rs"]
+pub(crate) mod kuna_carmeleffects;
+#[path = "kuna_carmelmask.rs"]
+pub(crate) mod kuna_carmelmask;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Loc(i32, u64, i32);
 
 impl Loc {
@@ -57,6 +62,9 @@ pub(crate) struct Prefix<'a, F> {
     mode_switch: F,
     /// Image reads of table loads: operation, then space, address, size.
     loads: Vec<(OpId, (i32, u64, i32))>,
+    /// A whole-function proof tracks accesses in this register space and
+    /// evaluates comparisons. The other proofs stop at those comparisons.
+    registers: Option<i32>,
 }
 
 impl<'a, F: Fn(u64) -> bool> Prefix<'a, F> {
@@ -84,7 +92,24 @@ impl<'a, F: Fn(u64) -> bool> Prefix<'a, F> {
                 (1..=8).contains(&size).then(|| (loc, t.val & calc_mask(size)))
             })
             .collect();
-        Prefix { data, known, previous: None, mode_switch, loads: Vec::new() }
+        Prefix { data, known, previous: None, mode_switch, loads: Vec::new(), registers: None }
+    }
+
+    /// Where operation `id` loads or stores through an address in `registers`,
+    /// None when that is not proven. The outer None is any other operation.
+    fn indexed(&mut self, id: OpId) -> Option<Option<Loc>> {
+        let registers = self.registers?;
+        let op = self.data.obank().get(id)?;
+        let value = match op.code() {
+            OpCode::CPUI_LOAD => op.get_out()?,
+            OpCode::CPUI_STORE => op.get_in(2)?,
+            _ => return None,
+        };
+        let space = self.data.vbank().get(op.get_in(0)?).filter(|v| v.is_constant());
+        if space.is_some_and(|v| v.get_offset() != registers as u64) { return None; }
+        self.enter(id);
+        let size = self.data.vbank().get(value)?.get_size();
+        Some(space.and(self.value(op.get_in(1)?)).map(|at| Loc(registers, at, size)))
     }
 
     /// Forget each register that holds the value stated for its entry
@@ -201,6 +226,17 @@ impl<'a, F: Fn(u64) -> bool> Prefix<'a, F> {
                         | OpCode::CPUI_INT_RIGHT
                         | OpCode::CPUI_SUBPIECE
                 )
+                && !(self.registers.is_some() && matches!(
+                    op.code(),
+                    OpCode::CPUI_INT_LESS
+                        | OpCode::CPUI_INT_LESSEQUAL
+                        | OpCode::CPUI_INT_SLESS
+                        | OpCode::CPUI_INT_SLESSEQUAL
+                        | OpCode::CPUI_BOOL_NEGATE
+                        | OpCode::CPUI_BOOL_AND
+                        | OpCode::CPUI_BOOL_OR
+                        | OpCode::CPUI_BOOL_XOR
+                ))
             {
                 return None;
             }
@@ -380,7 +416,7 @@ pub(crate) fn target_on_edge(
     mode_switch: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     let (run, slot) = edge_path(data, from, dispatch, table_entry)?;
-    let mut prefix = Prefix { data, known: Vec::new(), previous: None, mode_switch, loads: Vec::new() };
+    let mut prefix = Prefix { data, known: Vec::new(), previous: None, mode_switch, loads: Vec::new(), registers: None };
     for id in run {
         if !prefix.execute(id) {
             return None;
@@ -506,7 +542,7 @@ pub(crate) fn classify_indexed_edge(
     }
     let row_op = chain.first().copied();
     let mut replay = |seed: Option<(usize, u64)>| -> Replay {
-        let mut prefix = Prefix { data, known: Vec::new(), previous: None, mode_switch, loads: Vec::new() };
+        let mut prefix = Prefix { data, known: Vec::new(), previous: None, mode_switch, loads: Vec::new(), registers: None };
         for (at, &(id, table)) in path.iter().enumerate() {
             let Some(left) = budget.checked_sub(1) else { return Replay::Unproved };
             *budget = left;
@@ -574,7 +610,7 @@ pub(crate) fn classify_indexed_edge(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::context::ArchContext;
     use kuna_base::address::{Address, SeqNum};
@@ -593,7 +629,7 @@ mod tests {
         computed_target(fd, ret, &crate::flow::VisitedMap::new(), mode_switch)
     }
 
-    fn function() -> Funcdata {
+    pub(crate) fn function() -> Funcdata {
         function_with_known_return(false)
     }
 
@@ -639,6 +675,7 @@ mod tests {
             Rc::new(OpBehaviorIntLeft),
             Rc::new(OpBehaviorIntRight),
             Rc::new(OpBehaviorIntMult),
+            Rc::new(OpBehaviorIntSlessEqual),
         ];
         for behavior in behaviors {
             let code = behavior.get_opcode();
@@ -669,7 +706,7 @@ mod tests {
     }
 
     // Inputs are (constant, offset/value, byte width); outputs use register offsets.
-    fn emit(
+    pub(crate) fn emit(
         fd: &mut Funcdata,
         pc: u64,
         code: OpCode,
@@ -1066,6 +1103,29 @@ mod tests {
              &[(false, 0x28, 8), (false, 0x18, 8), (true, 0, 8)]);
         let ret = emit(&mut fd, 0x1008, OpCode::CPUI_RETURN, None, &[(false, 0x10, 8)]);
         assert!(!proves(&fd, ret, |_| false), "unknown space");
+    }
+
+    #[test]
+    fn a_register_address_limits_the_access_but_does_not_assume_the_value() {
+        use OpCode::*;
+        let facts = |registers, pointer: (bool, u64, i32)| {
+            let mut fd = function();
+            let set = emit(&mut fd, 0x1000, CPUI_COPY, Some((0x10, 4)), &[(true, 0x80000000, 4)]);
+            let test = emit(&mut fd, 0x1000, CPUI_INT_SLESSEQUAL, Some((0x40, 1)), &[(false, 0x10, 4), (true, 0, 4)]);
+            let store = emit(&mut fd, 0x1000, CPUI_STORE, None, &[(true, 2, 8), pointer, (true, 5, 4)]);
+            let mut prefix = Prefix {
+                data: &fd, known: Vec::new(), previous: None, mode_switch: |_| false, loads: Vec::new(), registers,
+            };
+            assert!(prefix.execute(set) && prefix.execute(test));
+            let le = read_known(Loc(2, 0x40, 1), false, &prefix.known);
+            let at = prefix.indexed(store);
+            assert!(prefix.execute(store));
+            (at, le, read_known(Loc(2, 0x10, 4), false, &prefix.known))
+        };
+        assert_eq!(facts(Some(2), (true, 0x20, 8)), (Some(Some(Loc(2, 0x20, 4))), Some(1), None));
+        assert_eq!(facts(Some(2), (false, 0x50, 8)), (Some(None), Some(1), None));
+        assert_eq!(facts(Some(7), (true, 0x20, 8)), (None, Some(1), None));
+        assert_eq!(facts(None, (true, 0x20, 8)), (None, None, None));
     }
 
     #[test]

@@ -1110,8 +1110,8 @@ fn export(
     let types = jobs::merge_type_definitions(&type_blocks, jobs::STREAM_TAG);
     writer.write_header(Some(&types))?;
     let data = build_data(
-        &prog, &writer.prelude, &types, &writer.records, Some(&writer.global_alias_names), layout.selection,
-    );
+        &mut prog, &writer.prelude, &types, &writer.records, Some(&writer.global_alias_names), layout.selection,
+    )?;
     writer.write_data(&data)?;
     asm.write_all(render_variables_section(&writer.records).as_bytes())
         .and_then(|()| {

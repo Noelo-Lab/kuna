@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Clear est and ecfg, then *(long*)r0 = (unsigned)a0l * (unsigned)a1l.
+     The second function adds a product to the long in place. -->
+<bytechunk space="CODE" offset="0">
+000080 0043c6 000091 a140b3 00d82b 00ec2b
+000080 0043c6 000091 a140ab 00d82b 00ec2b
+02ff91 4b21a8 8a0182 5080cb 000094 9c01ac 01d188 888ccb 004685 a038b3 030091 438ab0
+</bytechunk>
+<symbol space="CODE" offset="0" name="store"/>
+<symbol space="CODE" offset="0x12" name="accumulate"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>disassemble 0 0x18</com>
+  <com>load function store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function accumulate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel product: first factor uses low displacement" min="1" max="1">a2 = \*\(r1\+0x3\) \* a1l</stringmatch>
+<stringmatch name="Carmel product into DATA: two displacements" min="1" max="1">\*\(r1\+0x2\) \+= \*\(r5\+-0x1\) \* a1l</stringmatch>
+<stringmatch name="Carmel product into DATA: rounded long" min="1" max="1">\*\(long\*\)r0\+\+ = round\(\*r4 \* \*r1 \+ a2\)</stringmatch>
+<stringmatch name="Carmel product into DATA: square from a word" min="1" max="1">\*r1 -= sqr\(\*r4\+\+\)</stringmatch>
+<stringmatch name="Carmel product: addend after a stepped factor" min="1" max="1">a0 = \*r1 - \*r1\+\+ \* a1l</stringmatch>
+<stringmatch name="Carmel product into DATA: low word" min="1" max="1">\*a0 = \(int2\)SUB54\(ZEXT45\(\(uint4\)a1 \* \(uint4\)a3\),0\);</stringmatch>
+<stringmatch name="Carmel product into DATA: old long as the addend" min="1" max="1">ADD5\(SEXT45\(\(int4\)CONCAT22\(a0\[1\],\*a0\)\),ZEXT45\(\(uint4\)a1 \* \(uint4\)a3\)\);</stringmatch>
+<stringmatch name="Carmel product into DATA: high word" min="1" max="1">a0\[1\] = \(int2\)SUB54\(v[0-9]+,2\);</stringmatch>
+</decompilertest>

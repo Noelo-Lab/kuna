@@ -1,0 +1,54 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Both entries start with a0l = 23; a1l = 52. At word 2 the
+     decrement sees 52. At word 9 it sees the incremented value, 24. -->
+<bytechunk space="CODE" offset="0x0">
+2e80b1 688231
+60ac21 222c21
+00d82b 00ec2b
+2e80b1 688231
+60aca1 222c21
+00d82b 00ec2b
+</bytechunk>
+<!-- The slot at 0x22 increments once. The call saves word 0x24,
+     so its sequential partner at 0x23 is not a second increment. -->
+<bytechunk space="CODE" offset="0x60">
+42202b 00ec2b
+20aca1 20ac21
+00d82b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">20aca1 00d82b</bytechunk>
+<symbol space="CODE" offset="0xc0" name="increment_wrapping"/>
+<symbol space="CODE" offset="0x60" name="step_in_slot"/>
+<symbol space="CODE" offset="0x78" name="consume"/>
+<symbol space="CODE" offset="0x0" name="parallel_steps"/>
+<symbol space="CODE" offset="0x12" name="sequential_steps"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0 0x40 0x42</com>
+  <com>disassemble 0x0 0xb</com>
+  <com>load function parallel_steps</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sequential_steps</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function step_in_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function increment_wrapping</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel steps: one two-sided issue" min="1" max="1">a1l = inc\(a0l\) *\|\| +a0l = dec\(a1l\)</stringmatch>
+<stringmatch name="Carmel steps: arithmetic limit is a register input" min="1" max="1">ecfg &amp; 4</stringmatch>
+<stringmatch name="Carmel steps: trusted mode removes the clamp" min="1" max="1">return \(uint2\)a0 \+ 1;</stringmatch>
+<stringmatch name="Carmel steps: tracking never writes the mode" min="0" max="0">ecfg =</stringmatch>
+<stringmatch name="Carmel steps: only one increment in caller" min="1" max="1">a0 != 0x7fff</stringmatch>
+<stringmatch name="Carmel steps: call receives incremented argument" min="1" max="1">consume\(a0 \+ \(uint2\)\(a0 != 0x7fff \|\| !\(ecfg &amp; 4\)\)\);</stringmatch>
+<stringmatch name="Carmel steps: parallel read precedes either write" min="1" max="1">return (0x33|51);</stringmatch>
+<stringmatch name="Carmel steps: sequential read sees preceding result" min="1" max="1">return (0x17|23);</stringmatch>
+</decompilertest>

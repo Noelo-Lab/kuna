@@ -46,6 +46,8 @@ use crate::translate::{
 
 #[path = "kuna_sparctail.rs"]
 mod kuna_sparctail;
+#[path = "kuna_issuetarget.rs"]
+mod kuna_issuetarget;
 #[path = "kuna_operandmask.rs"]
 mod kuna_operandmask;
 
@@ -2976,10 +2978,9 @@ impl Sleigh {
         cache.clear();
         // walker over the main context, baseState
         let mut builder = SleighBuilder {
-            uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
-
             // Delayed-call rewrites inspect neighboring operations.
             only_direct_calls: contexts.len() == 1 && emit.only_direct_calls(),
+            uniqueoffset: (baseaddr.get_offset() & u64::from(umask)) << 8,
             labelbase: 0,
             labelcount: 0,
             cur: WalkCursor::new(),
@@ -3031,6 +3032,9 @@ impl Sleigh {
         }
         if delayed {
             kuna_sparctail::finish(&mut cache, &self.base);
+            if let Some(code) = baseaddr.get_space().filter(|_| contexts[0].ctx.get_delay_issues() != 0) {
+                kuna_issuetarget::finish(&mut cache, code);
+            }
         }
         cache.resolve_relatives()?;
         if let Some(commits) = issue_commits {

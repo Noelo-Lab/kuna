@@ -1,0 +1,107 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ce1 = dynamic(flag); four empty issues; ifexe(ce1) a0l = a1l; return. -->
+<bytechunk space="CODE" offset="0x0">
+800080 40e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+800091 44e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+8000a2 48e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x90">
+8000b3 4ce0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x180">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x1b0">
+800099 66e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+03aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="test_v1"/>
+<symbol space="CODE" offset="0x30" name="test_v2"/>
+<symbol space="CODE" offset="0x60" name="test_c1"/>
+<symbol space="CODE" offset="0x90" name="test_c2"/>
+<symbol space="CODE" offset="0x180" name="test_z1"/>
+<symbol space="CODE" offset="0x1b0" name="test_z2"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingExtYoungAt 0</com>
+  <com>set track pendingExtReadyAt 0</com>
+  <com>set track pendingExtMiddleAt 0</com>
+  <com>load function test_v1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function test_v2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function test_c1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function test_c2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function test_z1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function test_z2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel condition inputs: V1 alone" min="1" max="1">= \(v[0-9]+ &amp; 2\) &gt;&gt; 1;</stringmatch>
+<stringmatch name="Carmel condition inputs: V2 alone" min="1" max="1">= v[0-9]+ &amp; 0x80;</stringmatch>
+<stringmatch name="Carmel condition inputs: C1 alone" min="1" max="1">if \(0x80U &gt;&gt; \(\(v[0-9]+ &amp; 1\) &lt;&lt; 2</stringmatch>
+<stringmatch name="Carmel condition inputs: C2 alone" min="1" max="1">= v[0-9]+ &amp; 0x40;</stringmatch>
+<stringmatch name="Carmel condition inputs: Z1 alone" min="1" max="1">if \(0x80U &gt;&gt; \(\(\(v[0-9]+ &amp; 8\) &gt;&gt; 3\) &lt;&lt; 2</stringmatch>
+<stringmatch name="Carmel condition inputs: Z2 alone" min="1" max="1">if \(0x80U &gt;&gt; \(\(\(v[0-9]+ &amp; 0x200\) &gt;&gt; 9\) &lt;&lt; 2</stringmatch>
+<stringmatch name="Carmel condition inputs: each lookup guards the move" min="6" max="6">^  if \(0x80U &gt;&gt; .* &amp; 1\)$
+^    a0 = a2;$</stringmatch>
+</decompilertest>

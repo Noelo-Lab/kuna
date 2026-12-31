@@ -11,19 +11,34 @@ mod arm_neon_vldm_regression;
 #[path = "arm_pop_return.rs"]
 mod arm_pop_return;
 
+#[path = "carmel_address.rs"]
+mod carmel_address;
+
+#[path = "carmel_conditions.rs"]
+mod carmel_conditions;
+
+#[path = "carmel_data_full.rs"]
+mod carmel_data_full;
+
+#[path = "carmel_machine.rs"]
+mod carmel_machine;
+
+#[path = "carmel_stack_words.rs"]
+mod carmel_stack_words;
+
 #[path = "combined_decode.rs"]
 mod combined_decode;
 
 #[path = "golden_lift.rs"]
 mod golden_lift;
 
+#[path = "indirect_control_flow.rs"]
+mod indirect_control_flow;
 #[path = "hexagon_shift.rs"]
 mod hexagon_shift;
 
 #[path = "hexagon_vhist.rs"]
 mod hexagon_vhist;
-#[path = "indirect_control_flow.rs"]
-mod indirect_control_flow;
 
 #[path = "instruction_mask.rs"]
 mod instruction_mask;

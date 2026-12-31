@@ -390,7 +390,8 @@ impl Funcdata {
     ///    saved value is stashed in — unmap it so it is not promoted to a spurious
     ///    `undefined8 v//rsp` local.  (kuna) Skipped when the register overlaps a
     ///    declared parameter of this function (directly or as a join piece): that
-    ///    copy is a parameter spill whose slot may escape or be reused.
+    ///    copy is a parameter spill whose slot may escape or be reused.  Skipped too
+    ///    when a join takes the address of the slot (`kuna_framejoin`).
     ///
     /// Transcribes the two C++ loops (no name/register/offset
     /// special-casing; the spacebase/join classification and the unaffected/COPY
@@ -462,6 +463,12 @@ impl Funcdata {
                     }
                     _ => {}
                 }
+            }
+            if !self.joined_frame_stores.is_empty() {
+                marks.retain(|(space, off, size)| !self.joined_frame_stores.iter().any(|&id| {
+                    self.vbank().get(id).is_some_and(|v| Rc::ptr_eq(v.get_space(), space)
+                        && v.get_offset() == *off && v.get_size() == *size)
+                }));
             }
             if let Some(lm) = self.get_scope_local_mut() {
                 for (space, off, psize) in marks {
@@ -546,7 +553,9 @@ impl Funcdata {
                     .get_scope_local()
                     .map(|lm| lm.is_unaffected_storage(&ospace))
                     .unwrap_or(false);
-                if !is_unaff_storage {
+                if !is_unaff_storage
+                    || super::kuna_framejoin::address_joins(self, &ospace, ov.get_offset(), ov.get_size())
+                {
                     continue;
                 }
                 outs.push((ospace, ov.get_offset(), ov.get_size()));
@@ -704,7 +713,7 @@ impl Funcdata {
         if let (Some(t), Some(lm)) = (types_rc, self.get_scope_local_mut()) {
             let _ = lm.restructure(&mut state, t.as_ref());
         }
-        let rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
+        let mut rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
         self.note_store_reach_checks(reach_checks);
         if crate::kuna_libcfit::in_force(self) {
             self.note_libc_released(std::mem::take(&mut state.libc_released));
@@ -746,6 +755,12 @@ impl Funcdata {
         let alias = state.get_alias();
         if alias.first() == Some(&0) {
             self.annotate_raw_stack_ptr(&space);
+        }
+        // The next pass gives a resolved address its local.
+        match super::kuna_framejoin::resolve(self, &space) {
+            Ok(true) => rebased += 1,
+            Ok(false) => {}
+            Err(error) => self.warning_header(&format!("Frame address behind a join not resolved: {}", error.explain())),
         }
 
         // (kuna framelayout) Fold this pass's layout into the running union, so a
@@ -1497,6 +1512,7 @@ impl Funcdata {
             true => super::kuna_libcslot::records_at(self, &addbase),
             false => Vec::new(),
         };
+        let walked = super::kuna_framejoin::walked(self, addbase.iter().map(|&(offset, _, base)| (offset, base)));
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() {
                 let (claims, escapes, through) = super::kuna_libcslot::claims(self, base, &windows_records);
@@ -1571,7 +1587,22 @@ impl Funcdata {
                     min_items = min_items.max(items - 1);
                 }
             }
-            state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, min_items);
+            // (kuna `framejoin`) The words after it that a walk goes over, or that it
+            // reaches after a round trip through memory.
+            let elem = ct.as_ref().map_or(1, |c| c.get_align_size().max(1)) as uintb;
+            let mut start = offset;
+            if let Some((first, last)) = super::kuna_framejoin::array_range(self, space, base, offset, elem, &walked) {
+                start = first;
+                // A byte-sized unknown can have word alignment. The two full
+                // word accesses give the element size, not just its stride.
+                if first < offset && elem == space.get_word_size() as uintb && ct.as_ref().is_some_and(|ty| {
+                    ty.get_size() < elem as int4 && ty.get_metatype() == crate::dtype::type_metatype::TYPE_UNKNOWN
+                }) {
+                    ct = self.get_arch().types().and_then(|t| t.get_base(elem as int4, crate::dtype::type_metatype::TYPE_UINT).ok()).or(ct);
+                }
+                min_items = (min_items + ((offset - first) / elem) as int4).max(last);
+            }
+            state.add_range_pub(start, ct, 0, crate::varmap::RangeType::Open, min_items);
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
         // heritage-recorded indexed LOAD/STORE guard contributes an open hint.

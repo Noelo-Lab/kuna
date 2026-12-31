@@ -392,7 +392,9 @@ fn refuses_maps_that_cannot_load() {
     overlap.regions[1].address = FLASH + len - 4;
     let empty = firmware_map().region(LoadRegion::bytes(FLASH2, []));
     let outside = firmware_map().entry(LoadEntry::new(SRAM + 1));
+    let no_entry = LoadMap::new().region(LoadRegion::bytes(FLASH, flash()).executable(true));
     for (map, expected) in [
+        (no_entry, "at least one entry"),
         (overlap, "overlap"),
         (empty, "is empty"),
         (outside, "outside every executable region"),

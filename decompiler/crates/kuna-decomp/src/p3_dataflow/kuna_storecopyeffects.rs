@@ -9,6 +9,45 @@ use crate::varnode::varnode_flags;
 use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
 
+/// The C exporter uses volatile views for untyped Carmel DATA. A declaration
+/// must cover the entire access: the next word can belong to another object.
+pub(crate) fn untyped_data(data: &Funcdata, addr: &Address, size: i32) -> bool {
+    let arch = data.get_arch();
+    arch.carmel_entry_word && addr.get_space().is_some_and(|space| space.get_name() == "DATA")
+        && !arch.query_container_global(addr, size, &Address::new_invalid()).is_some_and(|o| o.is_type_locked())
+}
+
+/// An annotation only names an address. Use the actual read's output for
+/// width and type; never infer a read from a write or an unrelated userop.
+pub(crate) fn read_value(data: &Funcdata, vn: VarnodeId) -> Option<&crate::varnode::Varnode> {
+    let v = data.vbank().get(vn)?;
+    if !v.is_annotation() {
+        return Some(v);
+    }
+    if !v.is_volatile() {
+        return None;
+    }
+    let op = data.obank().get(data.lone_descend(vn)?)?;
+    if op.code() != OpCode::CPUI_CALLOTHER || op.get_in(1) != Some(vn) {
+        return None;
+    }
+    let id = data.vbank().get(op.get_in(0)?)?;
+    if !id.is_constant() || id.get_offset() != u64::from(crate::userop::BUILTIN_VOLATILE_READ) {
+        return None;
+    }
+    data.vbank().get(op.get_out()?)
+}
+
+/// Heritage groups a direct long read with stores to either DATA word.
+/// Keep the STORE so it cannot widen to a rewrite of both words.
+pub(crate) fn overlaps_long_read(data: &Funcdata, addr: &Address) -> bool {
+    let Some(space) = addr.get_space() else { return false };
+    let lo = Address::new(space.clone(), addr.get_offset().saturating_sub(2));
+    data.vbank().iter_loc_addr_range(&lo, &(addr + 2)).any(|vn| {
+        read_value(data, vn).is_some_and(|v| v.get_size() == 4 && !v.has_no_descend())
+    })
+}
+
 /// A known global range needs effects covering every byte of the new write.
 /// Without them its existing readers and exit values still name the old SSA
 /// version, and dead-code removal can discard the new COPY.

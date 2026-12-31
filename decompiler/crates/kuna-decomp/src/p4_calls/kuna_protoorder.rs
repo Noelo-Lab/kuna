@@ -147,6 +147,9 @@ pub struct RecoveredTypes {
     /// One entry per recovered parameter, in the callee's own order: the storage
     /// recovery put it in, and the type recovery gave it.
     pub inputs: Vec<(Address, int4, Rc<Datatype>)>,
+    /// (`kuna_pairslots`) The list as recovered where [`Self::inputs`] has the
+    /// registers of a 64-bit parameter apart; empty otherwise.
+    pub arguments: Vec<(Address, int4, Rc<Datatype>)>,
     /// Would [`ProtoOrderMode::Lock`]'s arity policy accept this list -- it does
     /// not end on the register-file boundary a variadic's register-save prologue
     /// leaves, and it is where the convention would put those types?  Computed
@@ -212,11 +215,13 @@ pub struct RecoveredTypes {
     /// binds no argument by this list
     /// ([`crate::substrate::funcdata::Funcdata::kuna_binding_statement`]).
     pub cut_short: bool,
+    /// Finished without any call (including a tail jump) and with a normal return.
+    pub returning_leaf: bool,
     /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
     /// that is a headless record had before the record: what the callee states
     /// to a caller that refuses the record.
     pub priors: Vec<(Address, int4, Rc<Datatype>)>,
-    /// (`ptrptr`) The positions in [`Self::inputs`] whose pointer to a pointer
+    /// (`ptrptr`) Positions in the original argument list, before any split, whose pointer to a pointer
     /// the callee holds only because `ptrptr` built it
     /// ([`crate::kuna_ptrptr::introduced`]).
     pub made: Vec<bool>,
@@ -233,7 +238,8 @@ impl RecoveredTypes {
     /// a type across a slot boundary.  Together they say "we are talking about
     /// the same argument", which is the only claim a type vote may rest on.
     pub fn param_type_at(&self, index: usize, addr: &Address, size: int4) -> Option<&Rc<Datatype>> {
-        let (paddr, psize, ct) = self.inputs.get(index)?;
+        let list = if self.arguments.is_empty() { &self.inputs } else { &self.arguments };
+        let (paddr, psize, ct) = list.get(index)?;
         if psize != &size || paddr != addr {
             return None;
         }
@@ -1999,7 +2005,11 @@ pub fn park_recovered(
     if mode.states_types_only() {
         // A body cut short proves nothing by what it does not show: the callee
         // states its list, and no call is bound by it.
-        let cut_short = crate::kuna_entryreads::cut_short(data);
+        // Where a list decides which positional slots a call passes, a body that
+        // stops at an instruction without semantics hides reads just the same.
+        let positional = arch.default_fp().and_then(|model| crate::p4_calls::kuna_sharedslots::half_width(model)).is_some();
+        let cut_short = crate::kuna_entryreads::cut_short(data)
+            || (positional && crate::kuna_entryreads::stopped_unread(data));
         let binds = arch.pass_through && !cut_short;
         let spilled = if binds {
             crate::p4_calls::kuna_passthrough::spilled_inputs(data, &storage)
@@ -2064,9 +2074,13 @@ pub fn park_recovered(
             spilled,
             live,
             used,
+            returning_leaf: binds && data.get_arch().private_registers && data.num_calls() == 0
+                && data.obank().iter_code(OpCode::CPUI_RETURN).any(|id| {
+                    data.obank().get(id).is_some_and(|op| !op.is_dead() && op.get_halt_type() == 0)
+                }),
             cut_short,
         };
-        return state_recovered_types(arch, entry, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
+        return state_recovered_types(arch, entry, proto, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
     }
     let mut trimmed = 0usize;
     if let Some(facts) = entry_facts(arch, entry) {
@@ -2196,6 +2210,7 @@ struct Stated {
     live: Option<Vec<(Address, int4)>>,
     used: Vec<(Address, int4)>,
     cut_short: bool,
+    returning_leaf: bool,
 }
 
 /// The storage of `proto`'s recovered return value, or `None` for `void`.
@@ -2260,6 +2275,7 @@ fn recovered_output(
 fn state_recovered_types(
     arch: &mut Architecture,
     entry: &Address,
+    proto: &FuncProto,
     pieces: PrototypePieces,
     storage: Vec<(Address, int4)>,
     stated: Stated,
@@ -2280,6 +2296,7 @@ fn state_recovered_types(
         live,
         used,
         cut_short,
+        returning_leaf,
     } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
@@ -2289,6 +2306,8 @@ fn state_recovered_types(
     if inputs.is_empty() && output.is_none() {
         return Err(Decline::VoidVoid);
     }
+    let long = |size| arch.types().get_base(size, type_metatype::TYPE_UNKNOWN).ok();
+    let (inputs, arguments) = crate::p4_calls::kuna_pairslots::state(proto, inputs, long);
     let arity_sound = arity_sound && !inputs.is_empty();
     let Some(key) = stated_key(entry) else {
         return Err(Decline::InvalidStorage);
@@ -2298,6 +2317,7 @@ fn state_recovered_types(
             key,
             Rc::new(RecoveredTypes {
                 inputs,
+                arguments,
                 arity_sound,
                 takes_nothing,
                 takes_nothing_else: takes_nothing_else && arity_sound,
@@ -2311,6 +2331,7 @@ fn state_recovered_types(
                 live,
                 used,
                 cut_short,
+                returning_leaf,
                 priors,
                 made,
             }),
@@ -2405,6 +2426,7 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<Reco
 /// parameters ([`state_variadic`]), what it returns
 /// (`kuna_callrettype`), the narrow value it returns zero-extended
 /// (`kuna_narrowret`), its `kuna_voidret` rows ([`crate::kuna_voidret::OwnRows`]),
+/// the slots it passes its callees (`kuna_cycleargs`, `kuna_terminalargs`),
 /// its indexed buffers (`kuna_elemptr`), whether a tail call to it loses nothing
 /// (`kuna_gottailcall`), and what a round reads of its body: its member flows
 /// (`kuna_structflow`), its callback facts (`kuna_callbacktype`) and the
@@ -2434,6 +2456,8 @@ pub struct Statements {
     returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
     narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
     voidret: crate::kuna_voidret::OwnRows,
+    passed: Option<crate::kuna_cycleargs::Passed>,
+    terminal: Option<crate::kuna_terminalargs::Facts>,
     elemptr: Option<Rc<crate::kuna_elemptr::Stated>>,
     callable: Option<crate::kuna_gottailcall::Callee>,
     flows: Option<crate::kuna_structflow::Summary>,
@@ -2499,6 +2523,8 @@ impl Statements {
             returned: key.and_then(|k| crate::kuna_callrettype::statement(arch, k)),
             narrow: key.and_then(|k| crate::kuna_narrowret::statement(arch, k)),
             voidret: key.map(|k| crate::kuna_voidret::own_rows(arch, k)).unwrap_or_default(),
+            passed: key.and_then(|k| crate::kuna_cycleargs::passed(arch, k)),
+            terminal: key.and_then(|k| arch.kuna_terminalargs.get(&k).cloned()),
             elemptr: key.and_then(|k| crate::kuna_elemptr::statement(arch, k)),
             callable: key.and_then(|k| arch.kuna_gottailcall.callable.get(&k).copied()),
             flows: key.and_then(|k| arch.kuna_structflow.summaries.get(&k).cloned()),
@@ -2519,6 +2545,8 @@ impl Statements {
         crate::kuna_callrettype::restore(arch, k, self.returned.clone());
         crate::kuna_narrowret::restore(arch, k, self.narrow.clone());
         crate::kuna_voidret::restore_rows(arch, k, &self.voidret);
+        crate::kuna_cycleargs::restore(arch, k, self.passed.clone());
+        put_back!(arch.kuna_terminalargs, k, self.terminal.clone());
         crate::kuna_elemptr::restore(arch, k, self.elemptr.clone());
         put_back!(arch.kuna_gottailcall.callable, k, self.callable);
         put_back!(arch.kuna_structflow.summaries, k, self.flows.clone());
@@ -2603,11 +2631,11 @@ pub fn forget_statements_naming(arch: &mut Architecture, names: &[String]) {
         true
     });
     statements.retain(|_, stated| {
-        if !stated.inputs.iter().any(|(_, _, ct)| stale(ct)) {
+        if !stated.inputs.iter().chain(&stated.arguments).any(|(_, _, ct)| stale(ct)) {
             return true;
         }
         let mut kept = RecoveredTypes::clone(stated);
-        if !untype(&mut kept.inputs) {
+        if !untype(&mut kept.inputs) || !untype(&mut kept.arguments) {
             return false;
         }
         kept.priors.retain(|(_, _, ct)| !stale(ct));

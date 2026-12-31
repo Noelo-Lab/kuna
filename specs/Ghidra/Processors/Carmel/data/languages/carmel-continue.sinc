@@ -1,0 +1,149 @@
+# Two ways out of a pass of the active block. Slots and empty clocks are
+# those of goto, or of a conditional goto for break.
+#
+# continue ends the pass early. With passes left it counts
+# one and goes to the start of the block. Otherwise it clears the count,
+# leaves the block and goes to its own target. Without an active block it is
+# a goto. D1 decides, so the slots see the new count and level.
+macro leaveBlock(left) {
+    if ((pstatus & 8) == 0) goto <done>;
+    lc = left;
+    local level:2 = (pstatus & 7) - 1;
+    pstatus = (pstatus & 0xfff0) | level | (zext(level != 0) << 3);
+    if (level == 0) goto <done>;
+    keepLevel(level + 1);
+    takeLevel(level);
+  <done>
+}
+macro readBlock(start, last, left, status) {
+    start = lsa;
+    last = lea;
+    left = lc;
+    status = pstatus;
+}
+macro countPass(again) {
+    if (again) goto <next>;
+    leaveBlock(0:2);
+    goto <done>;
+  <next>
+    lc = lc - 1;
+  <done>
+}
+# Both paths share the slots. Only the back edge needs to recover the
+# active start from before the join. Keep what the slots changed as a
+# difference: the jump recovery folds x - x, but not x ^ x or x == x.
+macro slotsWrote(start, last, left, status) {
+    start = lsa - start;
+    last = lea - last;
+    left = lc - left;
+    status = pstatus - status;
+}
+macro rewindBlock(start, last, left, status) {
+    lsa = start;
+    lea = last;
+    lc = left;
+    pstatus = status;
+}
+macro keepWritten(start, last, left, status) {
+    lsa = lsa + start;
+    lea = lea + last;
+    lc = lc + left;
+    pstatus = pstatus + status;
+}
+
+macro beginPass(again, start, last, left, status, start2, last2, left2, status2) {
+    # D1 needs the level, count and start. A pop or a count supplied by
+    # DATA or a register could still be on the way.
+    if (((lsaAge | lcAge | statusAge | countAge) & 0xe) == 0) goto <ready>;
+    loopStateError(4:1);
+  <ready>
+    readBlock(start, last, left, status);
+    again = (status & 8) != 0 && left > 1;
+    countPass(again);
+    readBlock(start2, last2, left2, status2);
+}
+macro endPass(again, start, last, left, status, start2, last2, left2, status2, target) {
+    if (!again) goto target;
+    slotsWrote(start2, last2, left2, status2);
+    rewindBlock(start, last, left, status);
+    lc = lc - 1;
+    keepWritten(start2, last2, left2, status2);
+    goto [start];
+}
+
+Lane: "continue" nearTarget^NearSlots is hasTransfer=0 & nopcode=0x15a & pred=0 & nearTarget & NearSlots
+    [ hasTransfer=1; ] {
+    local again:1; local start:3; local last:3; local left:2; local status:2;
+    local start2:3; local last2:3; local left2:2; local status2:2;
+    beginPass(again, start, last, left, status, start2, last2, left2, status2);
+    build NearSlots;
+    endPass(again, start, last, left, status, start2, last2, left2, status2, nearTarget);
+}
+:"continue" farTarget^FarSlots is phase=2 & wide=1 & always=1 & hasTransfer=0 & branchOp=0x33e & branchAction=2 & branchPad=0 & farTarget & FarSlots {
+    local again:1; local start:3; local last:3; local left:2; local status:2;
+    local start2:3; local last2:3; local left2:2; local status2:2;
+    beginPass(again, start, last, left, status, start2, last2, left2, status2);
+    build FarSlots;
+    endPass(again, start, last, left, status, start2, last2, left2, status2, farTarget);
+}
+
+# Only D1 can stop continue. It then neither counts nor jumps, the slots run
+# as ordinary issues, and no clock is lost.
+PassSlots: "" is nearCount=0 { jumpGap(3:1); }
+PassSlots: " {1}" is nearCount=1 { delayslot_issues(1); jumpGap(2:1); }
+PassSlots: " {2}" is nearCount=2 { delayslot_issues(2); jumpGap(1:1); }
+PassSlots: " {3}" is nearCount=3 { delayslot_issues(3); }
+FarPassSlots: "" is farCount=0 { jumpGap(3:1); }
+FarPassSlots: " {1}" is farCount=1 { delayslot_issues(1); jumpGap(2:1); }
+FarPassSlots: " {2}" is farCount=2 { delayslot_issues(2); jumpGap(1:1); }
+FarPassSlots: FarSlots is farCount>2 & FarSlots { build FarSlots; }
+Lane: JumpGate "continue" nearTarget^PassSlots is hasTransfer=0 & nopcode=0x15a & pred=1 & JumpGate & nearTarget & PassSlots
+    [ hasTransfer=1; ] {
+    local again:1; local start:3; local last:3; local left:2; local status:2;
+    local start2:3; local last2:3; local left2:2; local status2:2;
+    takeBranch = (gateHistory & JumpGate) != 0;
+    if (takeBranch == 0) goto <slots>;
+    beginPass(again, start, last, left, status, start2, last2, left2, status2);
+  <slots>
+    build PassSlots;
+    if (takeBranch == 0) goto inst_next;
+    endPass(again, start, last, left, status, start2, last2, left2, status2, nearTarget);
+}
+:^FullGate "continue" farTarget^FarPassSlots is phase=2 & wide=1 & always=0 & hasTransfer=0 & branchOp=0x33e & branchAction=2 & branchPad=0 & FullGate & farTarget & FarPassSlots {
+    local again:1; local start:3; local last:3; local left:2; local status:2;
+    local start2:3; local last2:3; local left2:2; local status2:2;
+    takeBranch = (gateHistory & FullGate) != 0;
+    if (takeBranch == 0) goto <slots>;
+    beginPass(again, start, last, left, status, start2, last2, left2, status2);
+  <slots>
+    build FarPassSlots;
+    if (takeBranch == 0) goto inst_next;
+    endPass(again, start, last, left, status, start2, last2, left2, status2, farTarget);
+}
+
+# break is a conditional goto that also leaves the block, whose count stays
+# in lc if no other block is open. The flags of the issue before decide in
+# EX. The slots have read the loop registers in D1 by then, so the level
+# changes behind them. This order is inferred from the stages.
+Lane: "if ("^BranchTest^") break" TestTarget^TestSlots is hasTransfer=0 & testOp=0x52 & testCondition & testKind<20 & testSlots<3 & BranchTest & TestTarget & TestSlots
+    [ hasTransfer=1; testCode=testCondition; ] {
+    build TestSlots;
+    if (!takeBranch) goto inst_next;
+    leaveBlock(lc);
+    goto TestTarget;
+}
+:"if" "("^BranchTest^") break" farTarget^FarTestSlots is phase=2 & wide=1 & always=1 & hasTransfer=0 & branchOp=0x339 & branchAction=2 & testPad=0 & farCondition & farTestKind<20 & farCount<3 & BranchTest & farTarget & FarTestSlots
+    [ testCode=farCondition; ] {
+    build FarTestSlots;
+    if (!takeBranch) goto inst_next;
+    leaveBlock(lc);
+    goto farTarget;
+}
+
+# A simultaneous pop and exit can name different levels or compete for
+# the same register. Do not serialize them in either order.
+@define LOOP_EXIT "(nopcode=0x15a | testOp=0x52)"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & ($(LOOP_POP) | $(SYSTEM_POP)) & Left ; $(LOOP_EXIT) & Right unimpl
+    :^Left "||" Right is serial=0 & $(LOOP_EXIT) & Left ; ($(LOOP_POP) | $(SYSTEM_POP)) & Right unimpl
+}

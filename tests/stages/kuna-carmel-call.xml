@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- The call at word 0x100 saves 0x104. Its slot at 0x102 sets r0.
+     Returning to 0x103 instead would jump to the return of 13. -->
+<!-- Two NOP issues before the call settle any incoming pointer loads. -->
+<bytechunk space="CODE" offset="0x2f4">
+00ec2b 00ec2b 00ec2b 00ec2b
+42202b 00ec2b
+4600b1 18002b
+5480b1 00d82b
+1a80b1 00d82b
+7c0231 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x2f4" name="call_with_short_slot"/>
+<symbol space="CODE" offset="0x309" name="enter_skipped_word"/>
+<symbol space="CODE" offset="0x318" name="callee"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x100 0x109</com>
+  <com>load function call_with_short_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function enter_skipped_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel call: one encoded delay issue" min="1" max="1">call +0x108 +\{1\}</stringmatch>
+<stringmatch name="Carmel call: pass the delayed value" min="1" max="1">callee\(\(void \*\)0x23\);</stringmatch>
+<stringmatch name="Carmel call: resume at word 0x104" min="1" max="1">return 0x2a;</stringmatch>
+<stringmatch name="Carmel call: enter skipped partner separately" min="1" max="1">return (0xd|13);</stringmatch>
+</decompilertest>

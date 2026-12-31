@@ -1420,8 +1420,7 @@ fn loaded_handle(data: &mut Funcdata, base: VarnodeId, e: &Evidence, raw: &BTree
     if !arg.is_input() || arg.is_type_lock() || arg.is_spacebase() || arg.is_persist()
         || !data.get_func_proto().possible_input_param(arg.get_addr(), arg.get_size())
         || !data.get_arch().types().is_some_and(|types| types.get_size_of_pointer() == size)
-        // The synthesized pointer below counts bytes.
-        || !data.get_arch().manage().get_default_data_space().is_some_and(|s| s.get_word_size() == 1)
+        || !data.get_arch().manage().get_default_data_space().is_some_and(|s| s.get_word_size() == e.unit())
     {
         return false;
     }

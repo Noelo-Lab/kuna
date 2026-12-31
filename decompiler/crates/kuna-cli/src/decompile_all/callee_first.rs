@@ -58,6 +58,7 @@ pub(crate) fn decompile_callee_first(
     base: kuna_console::project::DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    kuna_console::assertions::seed_loop_callees(prog, &targets);
     super::arm_fn_budgets(prog, args);
     if whole {
         kuna_decomp::kuna_calleereginputs::resolve_auto(prog.arch_mut());
@@ -133,6 +134,8 @@ pub(crate) fn decompile_callee_first(
     let mut slots = ResultStore::new(targets.len());
     kuna_decomp::kuna_elemptr::start(prog.arch_mut(), true);
     prog.arch_mut().kuna_voidret = Default::default();
+    prog.arch_mut().kuna_cycleargs = Default::default();
+    prog.arch_mut().kuna_terminalargs = Default::default();
     // (kuna `structmerge flow`) Summarize every decompile for the merge the
     // convergence sweep applies.
     prog.arch_mut().kuna_structflow = kuna_decomp::kuna_structflow::Ledger {
@@ -170,6 +173,7 @@ pub(crate) fn decompile_callee_first(
             callback_park_round(prog, refs, open, &targets, &plan, &base, &mut slots);
         }
     }
+    terminal_args_round(prog, &targets, &plan, &base, &mut slots);
     let returned = prog.arch().kuna_structflow.watching.then(|| super::return_units::outputs(prog));
     converge_element_globals_callee_first(prog, &targets, &plan, &base, &mut slots);
     decompile_bound_stubs(prog, &targets, &plan, stated, &base, &mut slots);
@@ -180,6 +184,8 @@ pub(crate) fn decompile_callee_first(
     reads.settle_tests(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
+    prog.arch_mut().kuna_cycleargs = Default::default();
+    prog.arch_mut().kuna_terminalargs = Default::default();
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
     let mut results: Vec<FuncResult> = slots.into_results();
@@ -255,7 +261,9 @@ impl VoidReads {
     /// left. It runs after each function of the callee-first plan, so a
     /// wrapper is redone as soon as its first reader is decompiled: only that
     /// reader is decompiled again, and every later one reads the wrapper's
-    /// return the first time. Once none of those is left, every caller that
+    /// return the first time. A caller that passed a slot its callee has since
+    /// left out of its list (`kuna_decomp::kuna_cycleargs`) is redone with
+    /// them. Once none of those is left, every caller that
     /// copied in a callee `gottailcall` has since filed, and has seen every
     /// planned callee it copied in decompiled, is decompiled again
     /// (`kuna_decomp::kuna_gottailcall`), so the callee's return is settled
@@ -273,6 +281,7 @@ impl VoidReads {
             redo.extend(kuna_decomp::kuna_voidret::withdrawals(prog.arch_mut()));
             redo.extend(kuna_decomp::kuna_voidret::stale_readers(prog.arch(), &self.stamp_of, &mut self.owed));
             redo.extend(kuna_decomp::kuna_voidret::extension::misread(prog.arch_mut()));
+            redo.extend(kuna_decomp::kuna_cycleargs::due(prog.arch_mut()));
             if redo.is_empty() {
                 redo = kuna_decomp::kuna_gottailcall::due(prog.arch_mut());
             }
@@ -754,6 +763,32 @@ fn callback_park_round(
             continue;
         }
         let redo = Redo::of(prog, &targets[i], park, base);
+        if slots.get(i).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
+            slots.put(i, redo.again);
+        } else {
+            redo.discard(prog);
+        }
+    }
+}
+
+/// Decompile again each endless function whose callers show its parameters
+/// ([`kuna_decomp::kuna_terminalargs`]). Its callers already print them.
+fn terminal_args_round(
+    prog: &mut ConsoleProgram,
+    targets: &[FunctionEntry],
+    plan: &[(usize, bool)],
+    base: &kuna_console::project::DecompileOptions,
+    slots: &mut ResultStore,
+) {
+    if prog.arch().kuna_terminalargs.is_empty() {
+        return;
+    }
+    for &(i, park) in plan {
+        let target = &targets[i];
+        if !kuna_decomp::kuna_terminalargs::park(prog.arch_mut(), &target.addr, &target.name) {
+            continue;
+        }
+        let redo = Redo::of(prog, target, park, base);
         if slots.get(i).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
             slots.put(i, redo.again);
         } else {

@@ -1,0 +1,82 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- last_pair: push(lea); nop; nop; pop(a0); return. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+063630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- old_start: push(a0); nop; nop; pop(lsa); push(lsa); nop; nop; pop(a0);
+     return. The push still finds the address from before the pop. -->
+<bytechunk space="CODE" offset="0x36">
+00ec2b 00ec2b
+00ec2b 00ec2b
+803730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- Words that are only listed. -->
+<bytechunk space="CODE" offset="0x84">
+043630 00ec2b
+00ec2b 063630
+043230 00ec2b
+063230 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="last_pair"/>
+<symbol space="CODE" offset="0x36" name="old_start"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pstatus 0x19</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0x2c 0x34</com>
+  <com>load function last_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function old_start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel loop addresses: push the start" min="1" max="1">push\(lsa\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel loop addresses: push the end on the right" min="1" max="1">nop *\|\| +push\(lea\)</stringmatch>
+<stringmatch name="Carmel loop addresses: pop the start" min="1" max="1">pop\(lsa\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel loop addresses: pop the end" min="1" max="1">pop\(lea\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel loop addresses: the end goes through the stack" min="1" max="1">^  return lea;$</stringmatch>
+<stringmatch name="Carmel loop addresses: a push behind a pop finds the old start" min="1" max="1">^  v1 = lsa;$
+^  lsa = a0 &amp; 0xfffffe;$
+^  next_ofValid = 0;$
+^  return v1;$</stringmatch>
+<stringmatch name="Carmel loop addresses: both addresses return as longs" min="2" max="2">^uint4 (last_pair|old_start)\(</stringmatch>
+</decompilertest>

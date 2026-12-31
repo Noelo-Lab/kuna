@@ -1,0 +1,355 @@
+# Full products. The word runs alone, so one gate covers it: D1 admits the
+# reads, steps and x, EX the result, flags and store.
+# mulOp has the codes of a multiply-accumulate; a lone product adds zero.
+@define MUL_ALONE "(mulAlone=0x2c | mulRound=0xb5)"
+@define MUL_TWO "($(MUL_ALONE) | mulThree=0xa)"
+@define MUL_FOUR "(mulFour=0x32e)"
+@define MUL_PLUS "(mulOp>=8 & mulOp<12)"
+@define MUL_MINUS "(mulOp>=12)"
+@define MUL_ROUND "(mulOp<2)"
+@define MUL_SUM "(mulOp>=8 | mulOp<2)"
+@define MUL_DOWN "(mulOp=2 | mulOp=3 | mulOp=7)"
+
+# The operands use the fields of a full sum: D is the destination, X the
+# left factor and Y the right one. Only a word with four operands has a
+# separate addend, in its low byte. binOp tells the unsigned factors: 16 for
+# Y, which also selects the spelling of its literal, and 1 for X.
+@define MUL_SS "binOp=0"
+@define MUL_US "binOp=1"
+@define MUL_SU "binOp=16"
+@define MUL_UU "binOp=17"
+
+# One bit for each code of an operand, by its low six bits. Factors are DATA,
+# a0l to a3h, ff, r and rn. The left one is also x1, or op3 for the right
+# one again, the right one also a literal (code 15). A word with four operands
+# has no room for a literal, displacement or address.
+@define MUL_DATA "0x0000ff00ffffffff"
+@define MUL_LEFT "0x0000ffff4fcf4000"
+@define MUL_RIGHT "0x0000ffff0fcf0000"
+@define MUL_ADDEND "0x0000ffff3fff3f00"
+@define MUL_WHOLE "0x3f00"
+@define MUL_EITHER "0x3f3f3f00"
+@define MUL_HAS1 "((($(MUL_LEFT) >> mulSlot1) & mulKind1) | (1 - mulKind1))"
+@define MUL_HAS2 "(((($(MUL_RIGHT) | 0x8000) >> mulCode2) & mulKind2) | (1 - mulKind2))"
+@define MUL_HAS3 "((($(MUL_LEFT) >> mulSlot3) & mulKind3) | (($(MUL_DATA) >> mulSlot3) & (1 - mulKind3)))"
+@define MUL_HAS4 "((($(MUL_RIGHT) >> mulSlot4) & mulKind4) | (($(MUL_DATA) >> mulSlot4) & (1 - mulKind4)))"
+
+# The destination, by its size and place.
+@define MUL_ACC "(binDKind=2 & binDMode=1)"
+@define MUL_HALF "(binDKind=2 & (binDMode=2 | binDMode=3))"
+@define MUL_CORE "(binDKind=2)"
+@define MUL_WORD "(binDKind=0)"
+@define MUL_LONG "(binDKind=1)"
+@define MUL_STORED "(binDKind=0 | binDKind=1)"
+
+# Sample every address in the order of the fields, whatever the text says.
+# leftInput keeps the address of the destination, rightInput and rightOther
+# the factors and leftWide an addend from DATA or a register.
+@define MUL_PTRX "(binXKind=2 & (binXMode=4 | binXMode=5))"
+@define MUL_PTRY "(binYKind=2 & (binYMode=4 | binYMode=5))"
+@define MUL_REGX "(binXKind=2 & (binXMode=2 | binXMode=4 | binXMode=5 | (binXMode=3 & binXIndex<4)))"
+@define MUL_REGY "(binYKind=2 & binYMode>=2 & binYMode<6)"
+@define MUL_SAME "binX=0x8e"
+# A row matches binArg before its own actions, so don't leave a long there.
+MulNext: "" is epsilon [ binArg=0; ] { }
+MulTo: BinTarget is $(MUL_STORED) & BinTarget & ChangeDirection & MulNext { build BinTarget; }
+MulTo: "" is $(MUL_CORE) { }
+MulX: BinWord is (binXKind=0 | $(MUL_REGX)) & binX & BinWord [ binArg=binX; binSide=0; ] {
+    build BinWord;
+    rightInput = BinWord;
+}
+MulX: x1 is binX=0x9e & x1 { rightInput = x1; }
+MulX: "" is $(MUL_SAME) { }
+MulY: BinWord is binY & BinWord [ binArg=binY; binSide=1; ] {
+    build BinWord;
+    rightOther = BinWord;
+}
+
+# One read port serves both address registers of a group.
+MulShare: "" is epsilon { }
+MulShare: "" is $(MUL_SAME) { rightInput = rightOther; }
+MulShare: "" is $(MUL_PTRX) & $(MUL_PTRY) & binXGroup=binYGroup { rightInput = rightOther; }
+
+# x1 keeps a left factor that did not come from an accumulator.
+MulLatch: "" is epsilon { }
+MulLatch: "" is binXKind=0 | $(MUL_PTRX) | binX=0x96 | binX=0x97 { x1 = rightInput; }
+MulLatch: "" is $(MUL_SAME) & (binYKind=0 | $(MUL_PTRY) | binY=0x96 | binY=0x97) { x1 = rightInput; }
+
+# An accumulator or a half waits for EX.
+MulLoad: BinWord is binKind=0 & BinWord { build BinWord; leftWide = sext(BinWord); }
+MulLoad: BinLong is binKind=1 & BinLong { build BinLong; leftWide = sext(BinLong); }
+MulLoad: "" is binKind=2 & (binMode=1 | binMode=2 | binMode=3) { }
+MulLoad: mulReg5 is binKind=2 & (binMode=4 | binMode=5) & mulReg5 {
+    local word:2;
+    d2Read(word, mulReg5);
+    leftWide = sext(word);
+}
+
+# A changed word or long is read at the address of its store.
+MulThird: "" is $(MUL_ALONE) { }
+MulThird: "" is mulThree=0xa & $(MUL_CORE) { }
+MulThird: "" is mulThree=0xa & $(MUL_WORD) [ dataReads=dataReads+1; ] {
+    local word:2;
+    sampleData(word, leftInput);
+    leftWide = sext(word);
+}
+MulThird: "" is mulThree=0xa & $(MUL_LONG) [ dataReads=dataReads+2; ] {
+    local both:4;
+    sampleLong(both, leftInput);
+    leftWide = sext(both);
+}
+MulThird: MulLoad is $(MUL_FOUR) & mulLast & MulLoad [ binArg=mulLast; ] { build MulLoad; }
+
+# Refuse an address register as the addend beside another one of its group.
+# It is not known which of them their read port selects.
+@define MUL_PTR5 "($(MUL_FOUR) & mulKind5=2 & (mulMode5=4 | mulMode5=5))"
+MulPortX: "" is epsilon { }
+MulPortX: "" is $(MUL_PTR5) & $(MUL_PTRX) & mulFar3=mulFar5 unimpl
+MulPortX: "" is $(MUL_PTR5) & $(MUL_PTRX) & mulFar3=mulFar5 & mulReg3=mulReg5 { }
+MulPortY: "" is epsilon { }
+MulPortY: "" is $(MUL_PTR5) & $(MUL_PTRY) & mulFar4=mulFar5 unimpl
+MulPortY: "" is $(MUL_PTR5) & $(MUL_PTRY) & mulFar4=mulFar5 & mulReg4=mulReg5 { }
+
+MulStepZ: "" is epsilon { }
+MulStepZ: "" is $(MUL_FOUR) & (mulKind5=0 | mulKind5=1) & mulMode5 & mulNum5 & FullStep [ groupNumber=mulNum5; fdMode=mulMode5; ] { build FullStep; }
+MulSample: "" is MulTo & MulX & MulY & MulThird & MulPortX & MulPortY & MulShare & MulLatch
+    & AddressCapacity & BinCapacity & FullReads & BinStepD & BinStepX & BinStepY & MulStepZ {
+    build AddressCapacity;
+    build BinCapacity;
+    build MulPortX;
+    build MulPortY;
+    build MulTo;
+    build MulX;
+    build MulY;
+    build MulThird;
+    build FullReads;
+    build MulShare;
+    build MulLatch;
+    build BinStepD;
+    build BinStepX;
+    build BinStepY;
+    build MulStepZ;
+}
+
+# The text of the operands has no effects. The first displacement is the low
+# byte of the word, the second the high one.
+@define MUL_SHIFTD "((binDMode >> 2) & ~binDMode & ~(binDKind >> 1))"
+@define MUL_SHIFTX "((binXMode >> 2) & ~binXMode & ~(binXKind >> 1))"
+MulPointer: Member is fdMode=0 & Member { }
+MulPointer: "("^Member^"+="^MemberIndex^")" is fdMode=1 & Member & MemberIndex { }
+MulPointer: Member^"++" is fdMode=2 & Member { }
+MulPointer: Member^"--" is fdMode=3 & Member { }
+MulPointer: "("^Member^"+"^FullOffset^")" is fdMode=4 & Member & FullOffset { }
+MulPointer: "("^Member^"+"^MemberIndex^")" is fdMode=5 & Member & MemberIndex { }
+MulPointer: "("^Member^"+="^FullOffset^")" is fdMode=6 & Member & FullOffset { }
+MulPointer: unsigned16 is fdMode=7 & unsigned16 { }
+MulData: "*"^MulPointer is binLongForm=0 & binMode & binIndex & MulPointer [ groupNumber=binIndex; fdMode=binMode; ] { }
+MulData: "*(long*)"^MulPointer is binLongForm=1 & binMode & binIndex & MulPointer [ groupNumber=binIndex; fdMode=binMode; ] { }
+MulPlace: MulData is $(MUL_STORED) & binD & MulData [ binArg=binD; upperOffset=0; ] { }
+MulPlace: binAcc is $(MUL_ACC) & binAcc { }
+MulPlace: binHalf is $(MUL_HALF) & binHalf { }
+MulFirst: MulData is binXKind=0 & binX & binDMode & binDKind & MulData [ binArg=binX; upperOffset=$(MUL_SHIFTD) & 1; ] { }
+MulFirst: binXReg is $(MUL_REGX) & binXReg { }
+MulFirst: x1 is binX=0x9e & x1 { }
+MulSecond: MulData is binYKind=0 & binY & binDMode & binDKind & binXMode & binXKind & MulData
+    [ binArg=binY; upperOffset=($(MUL_SHIFTD) | $(MUL_SHIFTX)) & 1; ] { }
+MulSecond: binYReg is $(MUL_REGY) & binYReg { }
+MulSecond: literal16 is binY=0x8f & (binOp=0 | binOp=1) & literal16 { }
+MulSecond: unsigned16 is binY=0x8f & (binOp=16 | binOp=17) & unsigned16 { }
+# A square of mixed signs spells its literal in both ways.
+MulAgain: MulData is binYKind=0 & binY & binDMode & binDKind & MulData [ binArg=binY; upperOffset=$(MUL_SHIFTD) & 1; ] { }
+MulAgain: binYReg is $(MUL_REGY) & binYReg { }
+MulAgain: literal16 is binY=0x8f & binOp=16 & literal16 { }
+MulAgain: unsigned16 is binY=0x8f & binOp=1 & unsigned16 { }
+
+MulLeft: MulFirst is ($(MUL_SS) | $(MUL_SU)) & MulFirst { }
+MulLeft: "(unsigned)"^MulFirst is ($(MUL_US) | $(MUL_UU)) & MulFirst { }
+MulLeft: MulAgain is $(MUL_SAME) & $(MUL_SU) & MulAgain { }
+MulLeft: "(unsigned)"^MulAgain is $(MUL_SAME) & $(MUL_US) & MulAgain { }
+MulRight: MulSecond is ($(MUL_SS) | $(MUL_US)) & MulSecond { }
+MulRight: "(unsigned)"^MulSecond is ($(MUL_SU) | $(MUL_UU)) & MulSecond { }
+MulTerms: MulLeft "*" MulRight is MulLeft & MulRight { }
+MulTerms: "sqr("^MulRight^")" is $(MUL_SAME) & ($(MUL_SS) | $(MUL_UU)) & MulRight { }
+MulLast: MulData is (mulKind5=0 | mulKind5=1) & mulLast & MulData [ binArg=mulLast; ] { }
+MulLast: mulAcc5 is mulKind5=2 & mulMode5=1 & mulAcc5 { }
+MulLast: mulReg5 is mulKind5=2 & mulMode5>=2 & mulReg5 { }
+MulText: MulPlace "=" MulTerms is mulAlone=0x2c & MulPlace & MulTerms { }
+MulText: "round("^MulPlace "=" MulTerms^")" is mulRound=0xb5 & MulPlace & MulTerms { }
+MulText: MulPlace "=" "round("^MulTerms^")" is mulRound=0xb5 & $(MUL_SAME) & MulPlace & MulTerms { }
+MulText: MulPlace "+=" MulTerms is mulThree=0xa & $(MUL_PLUS) & MulPlace & MulTerms { }
+MulText: MulPlace "-=" MulTerms is mulThree=0xa & $(MUL_MINUS) & MulPlace & MulTerms { }
+MulText: "round("^MulPlace "+=" MulTerms^")" is mulThree=0xa & mulOp=0 & MulPlace & MulTerms { }
+MulText: "round("^MulPlace "-=" MulTerms^")" is mulThree=0xa & mulOp=1 & MulPlace & MulTerms { }
+MulText: "("^MulPlace^">>16)" "+=" MulTerms is mulThree=0xa & $(MUL_DOWN) & MulPlace & MulTerms { }
+MulText: MulPlace "=" MulTerms "+" MulLast is $(MUL_FOUR) & $(MUL_PLUS) & MulPlace & MulTerms & MulLast { }
+MulText: MulPlace "=" MulLast "-" MulTerms is $(MUL_FOUR) & $(MUL_MINUS) & MulPlace & MulTerms & MulLast { }
+MulText: MulPlace "=" "round("^MulTerms "+" MulLast^")" is $(MUL_FOUR) & mulOp=0 & MulPlace & MulTerms & MulLast { }
+MulText: MulPlace "=" "round("^MulLast "-" MulTerms^")" is $(MUL_FOUR) & mulOp=1 & MulPlace & MulTerms & MulLast { }
+MulText: MulPlace "=" MulTerms "+" "("^MulLast^">>16)" is $(MUL_FOUR) & $(MUL_DOWN) & MulPlace & MulTerms & MulLast { }
+
+# A word counts from bit 16 beside a fraction, from bit 0 otherwise.
+# It is not known what is left of a word of DATA after the shift by 16.
+MulAddend: "" is $(MUL_ALONE) { leftWide = 0; }
+MulAddend: "" is mulThree=0xa & $(MUL_SUM) & $(MUL_ACC) & binAcc { leftWide = binAcc; }
+MulAddend: "" is mulThree=0xa & $(MUL_DOWN) & $(MUL_ACC) & binAcc { leftWide = binAcc s>> 16; }
+MulAddend: "" is mulThree=0xa & $(MUL_HALF) & binHalf { leftWide = sext(binHalf) << ((ecfg & 1) << 4); }
+MulAddend: "" is mulThree=0xa & $(MUL_SUM) & $(MUL_WORD) { leftWide = leftWide << ((ecfg & 1) << 4); }
+MulAddend: "" is mulThree=0xa & $(MUL_DOWN) & $(MUL_WORD) unimpl
+MulAddend: "" is mulThree=0xa & $(MUL_SUM) & $(MUL_LONG) { }
+MulAddend: "" is mulThree=0xa & $(MUL_DOWN) & $(MUL_LONG) { leftWide = leftWide s>> 16; }
+MulAddend: "" is $(MUL_FOUR) & $(MUL_SUM) & mulKind5=1 { }
+MulAddend: "" is $(MUL_FOUR) & $(MUL_DOWN) & mulKind5=1 { leftWide = leftWide s>> 16; }
+MulAddend: "" is $(MUL_FOUR) & $(MUL_SUM) & mulKind5=2 & mulMode5=1 & mulAcc5 { leftWide = mulAcc5; }
+MulAddend: "" is $(MUL_FOUR) & $(MUL_DOWN) & mulKind5=2 & mulMode5=1 & mulAcc5 { leftWide = mulAcc5 s>> 16; }
+MulAddend: "" is $(MUL_FOUR) & mulKind5=2 & (mulMode5=2 | mulMode5=3) & mulReg5 { leftWide = sext(mulReg5) << ((ecfg & 1) << 4); }
+MulAddend: "" is $(MUL_FOUR) & (mulKind5=0 | (mulKind5=2 & (mulMode5=4 | mulMode5=5))) { leftWide = leftWide << ((ecfg & 1) << 4); }
+
+MulSigned: "" is $(MUL_SS) { export 0:1; }
+MulSigned: "" is $(MUL_US) | $(MUL_SU) | $(MUL_UU) { export 1:1; }
+MulProduct: "" is $(MUL_SS) { leftAddend = sext(rightInput) * sext(rightOther); }
+MulProduct: "" is $(MUL_SU) { leftAddend = sext(rightInput) * zext(rightOther); }
+MulProduct: "" is $(MUL_US) { leftAddend = zext(rightInput) * sext(rightOther); }
+MulProduct: "" is $(MUL_UU) { leftAddend = zext(rightInput) * zext(rightOther); }
+MulWidth: "" is $(MUL_ACC) | $(MUL_LONG) { export 0:1; }
+MulWidth: "" is $(MUL_HALF) | $(MUL_WORD) { export 1:1; }
+
+# A register gets the sum with its flags in leftWide.
+MulTotal: "" is mulOp=0 & MulWidth {
+    leftAddend = leftAddend << (ecfg & 1);
+    roundProduct(leftWide, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), MulWidth, 0:1);
+}
+MulTotal: "" is mulOp=1 & MulWidth {
+    leftAddend = leftAddend << (ecfg & 1);
+    roundProduct(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulWidth, 0:1);
+}
+MulTotal: "" is ($(MUL_PLUS) | $(MUL_DOWN)) & MulWidth & MulSigned {
+    leftAddend = leftAddend << (ecfg & 1);
+    productFlags(leftWide, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), MulSigned, MulWidth, 0:1);
+}
+MulTotal: "" is $(MUL_MINUS) & MulWidth & MulSigned {
+    leftAddend = leftAddend << (ecfg & 1);
+    productFlags(leftWide, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), MulSigned, MulWidth, 0:1);
+}
+MulWrite: "" is $(MUL_ACC) & binAcc { binAcc = leftWide; }
+MulWrite: "" is $(MUL_HALF) & binHalf { local high:3 = leftWide(2); binHalf = high:2; }
+
+# A store has the limiter and the scaling of a full sum instead. Rounding
+# leaves out the bit that SR1 will shift into the low word. An unsigned
+# factor turns off both limiters, but not the scaling.
+MulStored: "" is $(MUL_PLUS) | $(MUL_DOWN) { leftAddend = leftAddend << (ecfg & 1); binPlus(leftWide, leftAddend); }
+MulStored: "" is $(MUL_MINUS) { leftAddend = leftAddend << (ecfg & 1); binMinus(leftWide, leftAddend); }
+macro roundStored() {
+    local half:5 = 0x8000 << ((ecfg >> 5) & 1);
+    local carries:1 = leftResult:1;
+    local overflows:1 = rightResult:1;
+    roundSum(rightWide, carries, overflows, half);
+    leftResult = zext(carries);
+    rightResult = zext(overflows);
+}
+MulStored: "" is mulOp=0 { leftAddend = leftAddend << (ecfg & 1); binPlus(leftWide, leftAddend); roundStored(); }
+MulStored: "" is mulOp=1 { leftAddend = leftAddend << (ecfg & 1); binMinus(leftWide, leftAddend); roundStored(); }
+macro storedProduct(dst, half) {
+    local overflow:1 = rightResult:1;
+    local ext:1 = sext(rightWide:4) != rightWide;
+    arFlags(leftResult:1, overflow, (overflow || ext) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8),
+        (rightWide >> (half << 4)) == 0, rightWide s< 0, ext, 0x3b:2, 0:1);
+    local scaled:5 = rightWide s>> ((ecfg >> 5) & 1);
+    dst = scaled:4;
+    watchStore(dst(2));
+}
+MulStore: "" is $(MUL_WORD) & $(MUL_SS) {
+    local stored:4;
+    arMemory(stored, rightWide, leftResult:1, rightResult:1, 1:1, 0:1);
+    wbStore(leftInput, stored(2));
+}
+MulStore: "" is $(MUL_LONG) & $(MUL_SS) & $(MUL_ROUND) {
+    local stored:4;
+    arMemory(stored, rightWide, leftResult:1, rightResult:1, 0:1, 0:1);
+    stored = stored & 0xffff0000;
+    storeLong(leftInput, stored);
+}
+MulStore: "" is $(MUL_LONG) & $(MUL_SS) & mulOp>=2 {
+    local stored:4;
+    arMemory(stored, rightWide, leftResult:1, rightResult:1, 0:1, 0:1);
+    storeLong(leftInput, stored);
+}
+MulStore: "" is $(MUL_WORD) & ($(MUL_US) | $(MUL_SU) | $(MUL_UU)) {
+    local stored:4;
+    storedProduct(stored, 1:1);
+    wbStore(leftInput, stored(2));
+}
+MulStore: "" is $(MUL_LONG) & ($(MUL_US) | $(MUL_SU) | $(MUL_UU)) {
+    local stored:4;
+    storedProduct(stored, 0:1);
+    storeLong(leftInput, stored);
+}
+MulResult: "" is $(MUL_CORE) & MulAddend & MulProduct & MulTotal & MulWrite {
+    build MulAddend;
+    build MulProduct;
+    build MulTotal;
+    build MulWrite;
+}
+MulResult: "" is $(MUL_STORED) & MulAddend & MulProduct & MulStored & MulStore {
+    build MulAddend;
+    build MulProduct;
+    build MulStored;
+    build MulStore;
+}
+
+# The empty text of the samples comes first, and so do their addresses.
+MulRead: MulSample^MulText is MulSample & MulText { build MulSample; }
+
+# The two low bits of a multiply-accumulate name its unsigned factors. Of
+# the older codes only 2 and 3 have one.
+@define MUL_SIGNS2 "(((0x3210321000002100 >> (mulCall2*4)) & 1)*16 + ((0x3210321000002100 >> (mulCall2*4 + 1)) & 1))"
+@define MUL_SIGNS4 "(((0x3210321000002100 >> (mulCall4*4)) & 1)*16 + ((0x3210321000002100 >> (mulCall4*4 + 1)) & 1))"
+# An operand code without a meaning turns the operation into 4, which has
+# none either. Matching the codes here would multiply out into thousands of
+# patterns.
+@define MUL_TO2 "((mulToKind2>>1) & ~mulToKind2)"
+@define MUL_TO4 "((mulToKind4>>1) & ~mulToKind4)"
+@define MUL_ANY2 "((($(MUL_EITHER) >> mulToSlot2) & $(MUL_TO2)) | ~(mulToKind2>>1))"
+@define MUL_BIG2 "((($(MUL_WHOLE) >> mulToSlot2) & $(MUL_TO2)) | ~(mulToKind2>>1))"
+@define MUL_ANY4 "((($(MUL_EITHER) >> mulToSlot4) & $(MUL_TO4)) | (($(MUL_DATA) >> mulToSlot4) & ~(mulToKind4>>1)))"
+@define MUL_DATA5 "($(MUL_DATA) >> mulSlot5) & ~(mulKind5>>1)"
+@define MUL_CORE5 "(mulKind5>>1) & ~mulKind5"
+@define MUL_CODES2 "mulToSlot2 & mulToKind2 & mulKind1 & mulSlot1 & mulKind2 & mulCode2"
+@define MUL_CODES4 "mulToSlot4 & mulToKind4 & mulKind3 & mulSlot3 & mulKind4 & mulSlot4 & mulKind5 & mulSlot5"
+@define MUL_FIELDS2 "phase=3; binD=(mulToKind2<<6)+mulToSlot2; binX=(mulKind1<<7)+mulSlot1; binY=(mulKind2<<7)+mulCode2;"
+@define MUL_FIELDS4 "phase=3; binD=(mulToKind4<<6)+mulToSlot4; binX=(mulKind3<<7)+mulSlot3; binY=(mulKind4<<7)+mulSlot4;"
+with : phase=2 & wide=1 {
+    :^instruction is mulAlone=0x2c & mulSign2 & $(MUL_CODES2) & instruction
+        [ $(MUL_FIELDS2) binOp=(mulSign2 & 1)*16 + (mulSign2 >> 1);
+          mulOp=4 + (4+mulSign2)*($(MUL_ANY2) & $(MUL_HAS1) & $(MUL_HAS2) & 1); ] { build instruction; }
+    :^instruction is mulRound=0xb5 & $(MUL_CODES2) & instruction
+        [ $(MUL_FIELDS2) binOp=0; mulOp=4 - 4*($(MUL_ANY2) & $(MUL_HAS1) & $(MUL_HAS2) & 1); ] { build instruction; }
+    :^instruction is mulThree=0xa & (mulCall2<2 | mulCall2>=8) & mulCall2 & $(MUL_CODES2) & instruction
+        [ $(MUL_FIELDS2) binOp=$(MUL_SIGNS2); mulOp=4 + (mulCall2-4)*($(MUL_ANY2) & $(MUL_HAS1) & $(MUL_HAS2) & 1); ] { build instruction; }
+    :^instruction is mulThree=0xa & (mulCall2=2 | mulCall2=3 | mulCall2=7) & mulCall2 & $(MUL_CODES2) & instruction
+        [ $(MUL_FIELDS2) binOp=$(MUL_SIGNS2); mulOp=4 + (mulCall2-4)*($(MUL_BIG2) & $(MUL_HAS1) & $(MUL_HAS2) & 1); ] { build instruction; }
+}
+with : phase=2 & wide=1 & $(MUL_FOUR) & mulPad=0 {
+    :^instruction is (mulCall4<2 | mulCall4>=8) & mulCall4 & $(MUL_CODES4) & instruction
+        [ $(MUL_FIELDS4) binOp=$(MUL_SIGNS4); mulOp=4 + (mulCall4-4)*($(MUL_ANY4) & $(MUL_HAS3) & $(MUL_HAS4)
+            & ((($(MUL_ADDEND) >> mulSlot5) & $(MUL_CORE5)) | ($(MUL_DATA5))) & 1); ] { build instruction; }
+    :^instruction is (mulCall4=2 | mulCall4=3 | mulCall4=7) & mulCall4 & $(MUL_CODES4) & instruction
+        [ $(MUL_FIELDS4) binOp=$(MUL_SIGNS4); mulOp=4 + (mulCall4-4)*($(MUL_ANY4) & $(MUL_HAS3) & $(MUL_HAS4)
+            & ((($(MUL_WHOLE) >> mulSlot5) & $(MUL_CORE5)) | ($(MUL_DATA5) & mulKind5)) & 1); ] { build instruction; }
+}
+# An unconditional word has no branch at all, not one on a constant.
+with : phase=3 {
+    with : (mulOp<4 | mulOp=7 | mulOp>=8) {
+        :^MulRead is always=1 & MulRead & MulResult {
+            build MulRead;
+            build MulResult;
+        }
+        :^FullGate MulRead is always=0 & FullGate & MulRead & MulResult {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build MulRead;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            build MulResult;
+          <done>
+        }
+    }
+    :".pair" lowWord,highWord is lowWord & highWord unimpl
+}

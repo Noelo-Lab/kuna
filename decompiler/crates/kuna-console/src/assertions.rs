@@ -821,7 +821,7 @@ pub(crate) fn resolve_proto_target(
             // In particular, do not turn two executable definitions with the same
             // name into an arbitrary global-scope choice. The public selector
             // reports every candidate, which lets an agent retry with an address.
-            Err(err) => return Err(err.to_string()),
+            Err(err) => return Err(err.diagnostic(prog, None)),
         }
     }
     let hex = func.strip_prefix("0x").or_else(|| func.strip_prefix("0X"));
@@ -1150,6 +1150,7 @@ pub(crate) fn declare_global(
     use kuna_decomp::varnode::varnode_flags;
     crate::kuna_dataname::check_unstated(prog.arch(), addr, name)?;
     let size = ct.get_size();
+    let restore_labels = prog.check_data_extent(addr, size)?;
     let inherit = prog.arch().symboltab.get_property(addr);
     let flags = varnode_flags::namelock
         | varnode_flags::typelock
@@ -1162,12 +1163,22 @@ pub(crate) fn declare_global(
         .find_create_scope_from_symbol_name(name, "::", None, num_spaces)
         .map_err(|e| e.explain().to_string())?;
     let invalid = Address::new_invalid();
+    let previous = if restore_labels {
+        arch.symboltab.find_addr(scope, addr, &invalid)
+            .map_or(0, |e| arch.symboltab.entry(scope, e).get_size() as u64)
+    } else {
+        0
+    };
     let (sym, entry) = arch
         .symboltab
         .upsert_data_mapped(scope, &basename, ct, addr, &invalid)
         .map_err(|e| e.explain().to_string())?;
     arch.symboltab.set_attribute(sym, flags);
     arch.symboltab.symbol_mut(sym).user_declared = true;
+    if restore_labels {
+        prog.replace_mapped_data(addr, size, sym, previous).map_err(|e| e.explain().to_string())?;
+    }
+    let arch = prog.arch_mut();
     // The declaration's name replaces one a `data-name` stated before it.
     crate::kuna_dataname::replaced(arch, addr);
     crate::kuna_dataname::forget_under(prog, addr, size.max(0) as u64, true);
@@ -1210,6 +1221,33 @@ pub(crate) struct LocalDirectives {
 impl LocalDirectives {
     fn iter(&self) -> impl Iterator<Item = (usize, &Directive)> {
         self.slots.iter().map(|&i| (i, &self.all[i]))
+    }
+}
+
+/// A Carmel loop can depend on a call inside a function selected later in the
+/// same batch. Park its named destinations before the first loop walk. Leave
+/// reporting to `function_seed` and the audit of the owner's actual flow.
+pub fn seed_loop_callees(prog: &mut ConsoleProgram, targets: &[crate::engine::FunctionEntry]) {
+    prog.arch_mut().kuna_loop_callee_owners.clear();
+    if targets.len() < 2 || !prog.arch().archid.starts_with("Carmel:") || prog.assertions().is_empty() {
+        return;
+    }
+    let _load = prog.arch().load_scope();
+    let local = prog.local_directives();
+    for (_, directive) in local.iter() {
+        let Body::Callee { func: Some(name), addr, callee } = &directive.body else { continue };
+        // Neither a different flow nor a call-site prototype is replayed by
+        // the isolated walk. Refuse the owner in either selection order.
+        if local.iter().any(|(_, d)| matches!(d.body, Body::Flow { .. } | Body::CallProto { .. }) && binds_to(&d.body, name, false)) {
+            continue;
+        }
+        let Ok(site) = code_addr(prog, *addr) else { continue };
+        for target in targets.iter().filter(|entry| entry.name == *name) {
+            // The same validation runs on the owner, where failures are reported.
+            if crate::kuna_calleeoverride::plant(prog, &target.addr, &site, callee).is_ok() {
+                prog.arch_mut().kuna_loop_callee_owners.insert(target.addr.clone());
+            }
+        }
     }
 }
 

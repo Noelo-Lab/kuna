@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Clear ecfg and set a1 = 7. The full product or increment supplies
+     the only write to the result, with no conditional path around it. -->
+<bytechunk space="CODE" offset="0">
+000080 0043c6 0ec231 00ec2b 03008f a388b0 00d82b 00ec2b
+000080 0043c6 0ec231 00ec2b 000089 2236c2 00d82b 00ec2b
+000094 9c88b0 8cdaa8 8888cb
+</bytechunk>
+<symbol space="CODE" offset="0" name="triple"/>
+<symbol space="CODE" offset="0x18" name="successor"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x13</com>
+  <com>load function triple</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function successor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full product: one pointer step" min="1" max="1">a0 += sqr\(\*r4\+\+\)</stringmatch>
+<stringmatch name="Carmel full product: explicit addend" min="1" max="1">a0 += a1l \* a2h \+ a4</stringmatch>
+<stringmatch name="Carmel full product: integer result" min="1" max="1">return 0x15;</stringmatch>
+<stringmatch name="Carmel full unary: unconditional result" min="1" max="1">return 8;</stringmatch>
+</decompilertest>

@@ -37,20 +37,20 @@ impl PcodeEmit for Transfers {
     }
 }
 
-fn transfers(trans: &dyn Translate, site: &Address) -> Result<Transfers, String> {
+fn transfers(trans: &dyn Translate, site: &Address, display: u64) -> Result<Transfers, String> {
     let mut seen = Transfers::default();
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         trans.one_instruction(&mut seen, site)
     }));
     if !matches!(decoded, Ok(Ok(len)) if len > 0) {
-        return Err(format!("no instruction decodes at {:#x}", site.get_offset()));
+        return Err(format!("no instruction decodes at {display:#x}"));
     }
     Ok(seen)
 }
 
 /// A register contract at a pointer call does not identify a destination.
 pub(crate) fn require_pointer_call(prog: &ConsoleProgram, site: &Address) -> Result<(), String> {
-    let seen = transfers(prog.arch().translate(), site)?;
+    let seen = transfers(prog.arch().translate(), site, prog.output_address_offset(site))?;
     if seen.indirect_calls != 1 || seen.direct_call || seen.indirect_jumps != 0 {
         return Err("keeps @<site> requires a single indirect call".into());
     }
@@ -78,13 +78,13 @@ impl Transfers {
 fn callee_entry(prog: &ConsoleProgram, token: &str) -> Result<Address, String> {
     match EntrySelector::parse(token) {
         EntrySelector::Numeric(vma) => prog
-            .find_entry_at(vma)
+            .find_entry_at(prog.input_code_offset(vma).map_err(|e| e.explain().to_string())?)
             .map(|entry| entry.addr)
             .ok_or_else(|| format!("{vma:#x} is not a function entry")),
         selector => match prog.resolve_entry(&selector) {
             Ok(entry) => Ok(entry.addr),
             Err(EntryLookupError::NotFound { .. }) => Err(format!("{token:?} does not name a function")),
-            Err(other) => Err(other.to_string()),
+            Err(other) => Err(other.diagnostic(prog, None)),
         },
     }
 }
@@ -98,7 +98,8 @@ pub fn plant(
     callee: &str,
 ) -> Result<(), String> {
     crate::jump_targets::require_unstated(prog, site)?;
-    transfers(prog.arch().translate(), site)?.admit(site.get_offset())?;
+    let display = prog.output_address_offset(site);
+    transfers(prog.arch().translate(), site, display)?.admit(display)?;
     let target = callee_entry(prog, callee)?;
     prog.arch_mut()
         .kuna_callee_overrides

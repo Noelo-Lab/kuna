@@ -1,0 +1,113 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     indexed: *(r4+rn4) = *(r0+rn0). stepped: *(r4+rn4) = *r0++.
+     loaded and early: r5 = *(r0+rn0), then a0l = r5 at a distance of three
+     and of two issues. stored: *(r4+rn4) = rn1.
+     The last four issues are conditional copies, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+406631 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+206331 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+503831 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0aa031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+503831 00ec2b
+00ec2b 00ec2b
+0aa031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+126131 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+416631 00ec2b
+00ec2b c15831
+513831 00ec2b
+00ec2b 214c31
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="indexed"/>
+<symbol space="CODE" offset="0x3c" name="stepped"/>
+<symbol space="CODE" offset="0x78" name="loaded"/>
+<symbol space="CODE" offset="0xc6" name="early"/>
+<symbol space="CODE" offset="0x10e" name="stored"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x75</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>load function indexed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stepped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function loaded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel data copies: both places can have an index" min="2" max="2">\*\(r4\+rn4\) = \*\(r0\+rn0\)</stringmatch>
+<stringmatch name="Carmel data copies: conditional copies keep both places" min="4" max="4">ifexe\(ce[12]\)</stringmatch>
+<stringmatch name="Carmel data copies: an indexed copy adds to both pointers" min="1" max="1">^ *\*\([^=]*\)\(\(uint2\)a1 \+ v2\) = \*\([^=]*\)\(\(uint2\)a0 \+ v1\);</stringmatch>
+<stringmatch name="Carmel data copies: the read steps and the store has an index" min="1" max="1">^ *\*\([^=]*\)\(\(uint2\)a1 \+ v1\) = \*a0;</stringmatch>
+<stringmatch name="Carmel data copies: the third issue reads the loaded register" min="1" max="1">return \*\([^=]*\)\(\(uint2\)a0 \+ v1\);</stringmatch>
+<stringmatch name="Carmel data copies: the second issue reads the old register" min="1" max="1">return \(uint2\)a3;</stringmatch>
+<stringmatch name="Carmel data copies: a register goes to an indexed place" min="1" max="1">^ *\*\([^=]*\)\(\(uint2\)a1 \+ v2\) = v1;</stringmatch>
+</decompilertest>
+

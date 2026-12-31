@@ -185,7 +185,7 @@ mod stack_pointer_high_leaf {
         Rc::new(Datatype::new(8, type_metatype::TYPE_UNKNOWN))
     }
 
-    fn merge_highs(fd: &mut Funcdata, first: VarnodeId, rest: &[VarnodeId]) {
+    pub(super) fn merge_highs(fd: &mut Funcdata, first: VarnodeId, rest: &[VarnodeId]) {
         fd.set_high_level();
         let first_high = fd.vbank().get(first).unwrap().get_high().unwrap();
         for &vn in rest {
@@ -236,6 +236,20 @@ mod stack_pointer_high_leaf {
         print.set_output_stream();
         print.push_vn_explicit_ir(fd, &bare_arch(), vn, op);
         print.emit_mut().output_str().to_string()
+    }
+
+    #[test]
+    fn a_nameless_register_is_not_data_where_each_data_name_is_declared() {
+        let (mut fd, register) = build_fd();
+        let vn = fd.new_varnode(8, &Address::new(Rc::clone(&register), 0x8c), Some(unknown8()));
+        let op = fd.new_op(0, Address::new(register, 0x1000));
+        assert_eq!(render_leaf(&fd, vn, op), "dat_8c");
+        let mut arch = bare_arch();
+        arch.archid = "Carmel:LE:24:default".into();
+        let mut print = PrintC::new();
+        print.set_output_stream();
+        print.push_vn_explicit_ir(&fd, &arch, vn, op);
+        assert_eq!(print.emit_mut().output_str(), "Register000000000000008c");
     }
 
     #[test]
@@ -2540,6 +2554,9 @@ mod w10_printc_cast_render {
 
     #[path = "rust_wrapping_arithmetic.rs"]
     mod rust_wrapping_arithmetic;
+
+    #[path = "carmel_words.rs"]
+    mod carmel_words;
 
     #[path = "rust_niche_option.rs"]
     mod rust_niche_option;

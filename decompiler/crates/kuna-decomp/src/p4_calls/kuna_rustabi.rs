@@ -723,6 +723,12 @@ struct ProbeEmit {
     /// Constants a `COPY` placed into an internal temp inside this instruction,
     /// as `(offset, size, value)`.  `INT imm8` lifts the vector through one.
     temp_consts: Vec<(u64, int4, u64)>,
+    /// What [`probe_leaves_alone`] also needs: the processor ranges read, and
+    /// each load through an address, whose range is None unless it is fixed.
+    reads: Option<Vec<(int4, u64, int4)>>,
+    loaded: Vec<(i64, int4, Option<(u64, int4)>)>,
+    /// User ops that write nothing if they return.
+    inert: Vec<u32>,
     /// The `intloc` temp a matched `swi(0x29)` wrote, as `(offset, size)`.
     fastfail_intloc: Option<(u64, int4)>,
 }
@@ -738,7 +744,7 @@ impl ProbeEmit {
                 .find(|s| s.get_type() == spacetype::IPTR_PROCESSOR && s.get_name() == "register" && s.get_word_size() == 1)
                 .map(|s| (s.get_index(), s.get_highest()));
         }
-        if opc == OpCode::CPUI_STORE {
+        if opc == OpCode::CPUI_STORE || (opc == OpCode::CPUI_LOAD && self.reads.is_some()) {
             return;
         }
         self.address_sum = None;
@@ -758,18 +764,61 @@ impl ProbeEmit {
             return;
         };
         let idx = space.offset as int4;
-        if let Some((tmp, size, off)) = sum {
-            if ptr.offset == tmp && ptr.size as int4 == size
-                && ptr.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
-                && self.register.is_some_and(|(id, max)| {
-                    id == idx && off <= max && value.size > 0 && value.size as u64 - 1 <= max - off
-                })
-            {
-                self.indexed.push((self.ordinal, idx, off, value.size as int4));
-                return;
-            }
+        if let Some(off) = self.fixed_register(sum, idx, ptr, value.size) {
+            self.indexed.push((self.ordinal, idx, off, value.size as int4));
+            return;
         }
         self.store_spaces.push(idx);
+    }
+
+    /// The register offset that `ptr` holds by the sum just before it.
+    fn fixed_register(&self, sum: Option<(u64, int4, u64)>, idx: int4, ptr: &kuna_num::pcoderaw::VarnodeData, width: u32) -> Option<u64> {
+        let (tmp, size, off) = sum?;
+        (ptr.offset == tmp && ptr.size as int4 == size
+            && ptr.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
+            && self.register.is_some_and(|(id, max)| {
+                id == idx && off <= max && width > 0 && width as u64 - 1 <= max - off
+            })).then_some(off)
+    }
+
+    fn note_reads(&mut self, opc: OpCode, out: Option<&kuna_num::pcoderaw::VarnodeData>, inputs: &[kuna_num::pcoderaw::VarnodeData]) {
+        if self.reads.is_none() { return; }
+        let inputs = match opc {
+            OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL => inputs.get(1..).unwrap_or_default(),
+            _ => inputs,
+        };
+        if opc == OpCode::CPUI_LOAD {
+            let sum = self.address_sum.take();
+            let (Some(out), [space, ptr]) = (out, inputs) else {
+                self.unresolved = true;
+                return;
+            };
+            let idx = space.offset as int4;
+            let at = self.fixed_register(sum, idx, ptr, out.size).map(|off| (off, out.size as int4));
+            self.loaded.push((self.ordinal, idx, at));
+        }
+        if let Some(reads) = &mut self.reads {
+            reads.extend(inputs.iter().filter_map(|v| {
+                let space = v.space.as_ref().filter(|s| s.get_type() == spacetype::IPTR_PROCESSOR)?;
+                Some((space.get_index(), v.offset, v.size as int4))
+            }));
+        }
+    }
+
+    /// Can the instruction read or write a byte of `ranges`?
+    fn touches(&self, ranges: &[(int4, u64, int4)]) -> bool {
+        ranges.iter().any(|&(idx, first, len)| {
+            let meets = |id: int4, off: u64, size: int4| {
+                id == idx && off < first + len as u64 && first < off.saturating_add(size as u64)
+            };
+            self.store_spaces.contains(&idx)
+                || self.writes.iter().chain(self.reads.iter().flatten()).any(|&(id, off, size)| meets(id, off, size))
+                // A branch to the load itself can bring another address.
+                || self.loaded.iter().any(|&(at, id, place)| id == idx && match place {
+                    Some((off, size)) if !self.entries.contains(&at) => meets(id, off, size),
+                    _ => true,
+                })
+        })
     }
 
     fn finish_stores(&mut self) {
@@ -804,11 +853,14 @@ impl ProbeEmit {
 
     fn resolve_calls(&mut self, no_return: &impl Fn(&Address) -> bool) -> Vec<(Address, bool)> {
         let mut facts = Vec::new();
+        // A branch in the instruction can skip the call. [`probe_leaves_alone`]
+        // reads all of the instruction and of the callee, so either way will do.
+        let guarded = self.internal_branch && self.reads.is_none();
         for target in self.calls.drain(..) {
             let terminal = no_return(&target);
             if terminal && !self.internal_branch {
                 self.ends_flow = true;
-            } else if terminal || self.internal_branch {
+            } else if terminal || guarded {
                 self.unresolved = true;
             } else {
                 self.returning_calls.push(target.clone());
@@ -867,6 +919,7 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
         vars: &[kuna_num::pcoderaw::VarnodeData],
     ) {
         self.note_register_address(opc, outvar, vars);
+        self.note_reads(opc, outvar, vars);
 
         let index = self.ops;
         self.ops += 1;
@@ -917,8 +970,11 @@ impl kuna_sleigh::translate::PcodeEmit for ProbeEmit {
                 let mode_switch = outvar.is_none()
                     && self.mode_switch.is_some()
                     && vars.first().map(|v| v.offset) == self.mode_switch.map(u64::from);
+                let inert = outvar.is_none()
+                    && vars.first().is_some_and(|v| self.inert.iter().any(|&id| u64::from(id) == v.offset));
                 if mode_switch {
                     self.mode_switched = true;
+                } else if inert {
                 } else if !self.note_fastfail_swi(outvar, vars) {
                     self.unresolved = true;
                 }
@@ -1025,7 +1081,7 @@ pub fn probe_callee_return_writes<T: kuna_sleigh::translate::Translate + ?Sized>
     userops: ProbeUserOps,
     no_return: impl Fn(&Address) -> bool,
 ) -> CalleeReturnWrites {
-    walk_body(tr, entry, userops, no_return, &[], false).0
+    walk_body(tr, entry, userops, no_return, &[], false, None).0
 }
 
 /// [`probe_callee_return_writes`] for a body that ended it at its bounds: it reads
@@ -1037,7 +1093,33 @@ fn probe_long_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     no_return: impl Fn(&Address) -> bool,
     result: (int4, u64, int4),
 ) -> CalleeReturnWrites {
-    walk_body(tr, entry, userops, no_return, &[result], false).0
+    walk_body(tr, entry, userops, no_return, &[result], false, None).0
+}
+
+/// The direct calls of the body at `entry`, if it is read to its returns, within
+/// `budget` instructions, without a read or write of any of `ranges`.
+///
+/// The walk of [`probe_body_through_calls`] stops at the first access. The caller
+/// has to ask the same of the calls. A summary of writes alone cannot answer: a
+/// callee that only reads a register still needs the word its caller put there.
+/// `inert` names the user ops that change nothing if they return.
+pub(crate) fn probe_leaves_alone<T: kuna_sleigh::translate::Translate + ?Sized>(
+    tr: &T,
+    entry: &Address,
+    userops: ProbeUserOps,
+    inert: &[u32],
+    ranges: &[(int4, u64, int4)],
+    budget: u32,
+) -> Option<Vec<Address>> {
+    let (body, calls) = walk_body(tr, entry, userops, |_| false, &[], true, Some(Watch { ranges, inert, budget }));
+    body.complete.then_some(calls)
+}
+
+#[derive(Clone, Copy)]
+struct Watch<'a> {
+    ranges: &'a [(int4, u64, int4)],
+    inert: &'a [u32],
+    budget: u32,
 }
 
 /// [`probe_callee_return_writes`] that reads past a returning direct call
@@ -1056,7 +1138,7 @@ pub(crate) fn probe_body_through_calls<T: kuna_sleigh::translate::Translate + ?S
     no_return: impl Fn(&Address) -> bool,
     stop: &[(int4, u64, int4)],
 ) -> (CalleeReturnWrites, Vec<Address>) {
-    walk_body(tr, entry, userops, no_return, stop, true)
+    walk_body(tr, entry, userops, no_return, stop, true, None)
 }
 
 /// Move the elements of `from` that `to` does not hold into it.
@@ -1075,6 +1157,7 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     no_return: impl Fn(&Address) -> bool,
     stop: &[(int4, u64, int4)],
     through_calls: bool,
+    watch: Option<Watch<'_>>,
 ) -> (CalleeReturnWrites, Vec<Address>) {
     let mut nested: Vec<Address> = Vec::new();
     let mut res = CalleeReturnWrites {
@@ -1105,7 +1188,8 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
     let mut seen: std::collections::HashSet<(int4, u64)> = std::collections::HashSet::new();
     let mut todo: Vec<Address> = vec![entry.clone()];
     let mut register = None;
-    let mut budget = if stop.is_empty() { MAX_PROBE_INSTRUCTIONS } else { MAX_STOPPING_WALK_INSTRUCTIONS };
+    let bound = if stop.is_empty() { MAX_PROBE_INSTRUCTIONS } else { MAX_STOPPING_WALK_INSTRUCTIONS };
+    let mut budget = watch.map_or(bound, |w| w.budget);
     while let Some(at) = todo.pop() {
         let Some(sp) = at.get_space() else {
             res.complete = false;
@@ -1125,6 +1209,8 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
             stack: return_stack.clone(),
             fastfail_swi: userops.fastfail_swi,
             mode_switch: userops.mode_switch,
+            reads: watch.map(|_| Vec::new()),
+            inert: watch.map_or_else(Vec::new, |w| w.inert.to_vec()),
             ..ProbeEmit::default()
         };
         let len = match tr.one_instruction(&mut emit, &at) {
@@ -1136,6 +1222,14 @@ fn walk_body<T: kuna_sleigh::translate::Translate + ?Sized>(
         };
         register = emit.register;
         emit.finish_stores();
+        if let Some(watch) = watch {
+            if emit.touches(watch.ranges) {
+                res.complete = false;
+                break;
+            }
+            // Only the answer is kept, so the write budget does not apply.
+            emit.writes.clear();
+        }
         res.reads_nonreturn_memory |= !emit.loads.is_empty() && !emit.return_only_memory_reads(&return_stack);
         res.reads_offstack_memory |= emit.offstack_read;
         res.writes_stack_outside_return |= emit.changes_stack_outside_return(&return_stack);

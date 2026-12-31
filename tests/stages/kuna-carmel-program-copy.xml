@@ -1,0 +1,87 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- fetch: movp2d(*r0++, a0, 2); two empty issues; return.
+     patch: movd2p(a0, *r0++, 1); two empty issues; return.
+     late: movd2p(a0, *r0, 1); nop; *r1++ = a0l; return. The store may hit a
+     copied word.
+     startup: movp2d(*r0++, a0, 1); repeat (2) single; nop; return.
+     The last words are only listed: a step without an established sequence. -->
+<bytechunk space="CODE" offset="0x0">
+040088 42e0c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+020090 20c2c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+020080 20c2c3
+00ec2b 00ec2b
+205231 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x120">
+020088 62e0c3
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x180">
+020088 42e0c3
+02c02b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x180" name="startup"/>
+<symbol space="CODE" offset="0x0" name="fetch"/>
+<symbol space="CODE" offset="0x60" name="patch"/>
+<symbol space="CODE" offset="0xc0" name="late"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x2</com>
+  <com>disassemble 0x20 0x22</com>
+  <com>disassemble 0x60 0x62</com>
+  <com>load function fetch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function patch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>disassemble 0x80 0x84</com>
+  <com>load function startup</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel program copy: a copy to DATA is listed" min="1" max="1">movp2d\(\*r0\+\+, a0, 0x2\)</stringmatch>
+<stringmatch name="Carmel program copy: a copy to CODE is listed" min="1" max="1">movd2p\(a0, \*r0\+\+, 0x1\)</stringmatch>
+<stringmatch name="Carmel program copy: an open step is listed" min="1" max="1">movp2d\(\*r0--, a0, 0x1\)</stringmatch>
+<stringmatch name="Carmel program copy: a repeat in the slots is listed with the copy" min="1" max="1">movp2d\(\*r0\+\+, a0, 0x1\); repeat \(0x2\) single</stringmatch>
+<stringmatch name="Carmel program copy: the low half of the even word is stored first" min="1" max="1">^    \*a0 = \(int2\)v[0-9]+;$</stringmatch>
+<stringmatch name="Carmel program copy: the two words go to CODE together" min="2" max="2">^ +code_write_pair\(v[0-9]+,CONCAT12\(SEXT12\(\(char\)a0\[1\]\),\*a0\),CONCAT21\(a0\[2\],</stringmatch>
+<stringmatch name="Carmel program copy: the odd word is one CODE word further" min="2" max="2">^ +v[0-9]+ = code_read\(v[0-9]+ \+ 1 &amp; 0xffffff\);$</stringmatch>
+<stringmatch name="Carmel program copy: no DATA pointer to a CODE word" min="0" max="0">undefined3 \*</stringmatch>
+<stringmatch name="Carmel program copy: only a store in a slot can hit the copied words" min="1" max="1">programCopyError\(1\);$</stringmatch>
+<stringmatch name="Carmel program copy: each copy refuses the mirrored table" min="4" max="4">programCopyError\(4\);$</stringmatch>
+<stringmatch name="Carmel program copy: no function is cut short" min="0" max="0">halt_</stringmatch>
+</decompilertest>

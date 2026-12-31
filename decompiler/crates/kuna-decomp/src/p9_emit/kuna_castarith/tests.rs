@@ -18,6 +18,9 @@ struct Fx {
     ram: Rc<AddrSpace>,
     next: u64,
     bl: crate::context::BlockId,
+    /// The bytes of a pointer, and those that an address counts.
+    width: int4,
+    unit: u32,
 }
 
 impl Fx {
@@ -30,6 +33,15 @@ impl Fx {
     }
 
     fn with_index(cast_arith: bool, cast_index: bool) -> Fx {
+        Fx::memory(cast_arith, cast_index, 8, 1)
+    }
+
+    /// Two-byte addresses of two-byte words.
+    fn words() -> Fx {
+        Fx::memory(true, true, 2, 2)
+    }
+
+    fn memory(cast_arith: bool, cast_index: bool, width: int4, unit: u32) -> Fx {
         let mut m = AddrSpaceManager::new();
         m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
         m.insert_space(Rc::new(UniqueSpace::new(1, 0, false)))
@@ -40,16 +52,20 @@ impl Fx {
             spacetype::IPTR_PROCESSOR,
             "ram",
             false,
-            8,
-            1,
+            width as u32,
+            unit,
             4,
             addrspace_flags::hasphysical,
             1,
             1,
         )))
         .unwrap();
+        m.set_default_code_space(4).unwrap();
         let tf = TypeFactoryImpl::new();
-        tf.setup_sizes(Some(4), 8, 8);
+        if width == 2 {
+            tf.set_size_of_long(4);
+        }
+        tf.setup_sizes(Some(width.min(4)), width, width);
         tf.set_default_alignment_map();
         tf.set_max_basetype_size(8);
         let tf = Rc::new(tf);
@@ -78,6 +94,8 @@ impl Fx {
             ram,
             next: 0x5000,
             bl,
+            width,
+            unit,
         }
     }
 
@@ -86,7 +104,7 @@ impl Fx {
     }
 
     fn ptr(&self, to: Rc<Datatype>) -> Rc<Datatype> {
-        self.tf.get_type_pointer(8, to, 1).unwrap()
+        self.tf.get_type_pointer(self.width, to, self.unit).unwrap()
     }
 
     fn void_ptr(&self) -> Rc<Datatype> {
@@ -108,7 +126,7 @@ impl Fx {
 
     fn var(&mut self, size: int4, ty: Rc<Datatype>) -> VarnodeId {
         self.next += 0x10;
-        let at = Address::new(Rc::clone(&self.ram), 0x10_0000 + self.next);
+        let at = Address::new(Rc::clone(&self.ram), (0x10_0000 + self.next) & kuna_base::address::calc_mask(self.width));
         let vn = self.fd.new_varnode(size, &at, Some(ty));
         self.fd.set_input_varnode(vn).unwrap()
     }
@@ -116,10 +134,10 @@ impl Fx {
     /// `out = INT_ADD(p, #k)`, `out` a fresh implied temporary typed `outty`.
     fn add(&mut self, p: VarnodeId, k: i64, outty: Rc<Datatype>) -> (OpId, VarnodeId) {
         let op = self.op(2, OpCode::CPUI_INT_ADD);
-        let c = self.fd.new_constant(8, k as uintb);
+        let c = self.fd.new_constant(self.width, k as uintb & kuna_base::address::calc_mask(self.width));
         self.fd.op_set_input(op, p, 0).unwrap();
         self.fd.op_set_input(op, c, 1).unwrap();
-        let out = self.fd.new_unique_out(8, op).unwrap();
+        let out = self.fd.new_unique_out(self.width, op).unwrap();
         self.fd.vn_update_type(out, outty);
         self.fd.vbank_mut().get_mut(out).unwrap().set_implied();
         (op, out)
@@ -128,7 +146,7 @@ impl Fx {
     /// `val = LOAD(ram, addr)`, `val` explicit and typed `ty`.
     fn load(&mut self, addr: VarnodeId, ty: Rc<Datatype>) -> OpId {
         let op = self.op(2, OpCode::CPUI_LOAD);
-        let spc = self.fd.new_constant(8, 0);
+        let spc = self.fd.new_constant(8, self.ram.get_index() as uintb);
         self.fd.op_set_input(op, spc, 0).unwrap();
         self.fd.op_set_input(op, addr, 1).unwrap();
         let size = ty.get_size();
@@ -141,7 +159,7 @@ impl Fx {
     /// `STORE(ram, addr, val)`.
     fn store(&mut self, addr: VarnodeId, val: VarnodeId) -> OpId {
         let op = self.op(3, OpCode::CPUI_STORE);
-        let spc = self.fd.new_constant(8, 0);
+        let spc = self.fd.new_constant(8, self.ram.get_index() as uintb);
         self.fd.op_set_input(op, spc, 0).unwrap();
         self.fd.op_set_input(op, addr, 1).unwrap();
         self.fd.op_set_input(op, val, 2).unwrap();
@@ -556,6 +574,58 @@ fn an_integer_sum_or_an_integer_base_keeps_the_integer_form() {
     fx.high();
     assert!(matches!(plan(&mut fx.fd, add), Err(Leave::OutNotPointer)));
     assert!(matches!(plan(&mut fx.fd, add2), Err(Leave::NoPointer)));
+}
+
+/// `v + 0xf` in memory of two-byte words is element 0xf of an `int` and none of a
+/// `long`; `v - 4` is element -2 of a `long`.
+#[test]
+fn a_word_address_counts_elements_in_words() {
+    for integer in [false, true] {
+        for (size, k, index) in [(2, 0xf, Some(0xf)), (2, -1, Some(-1)), (4, -4, Some(-2)), (4, 0xf, None), (1, 2, None)] {
+            let mut fx = Fx::words();
+            let base = if integer { fx.base(2, type_metatype::TYPE_INT) } else { fx.void_ptr() };
+            let t = fx.base(size, type_metatype::TYPE_UINT);
+            let tp = fx.ptr(Rc::clone(&t));
+            let p = fx.var(2, base);
+            let (add, out) = fx.add(p, k, Rc::clone(&tp));
+            fx.load(out, t);
+            fx.high();
+            assert_eq!(rewrite(&mut fx.fd, add), index.is_some(), "size {size} k {k}");
+            let Some(index) = index else { continue };
+            assert_eq!(fx.offset(fx.input(add, 1)), index as uintb & 0xffff);
+            assert_eq!(fx.offset(fx.input(add, 2)), size as u64 / 2);
+            let cast = fx.input(add, 0);
+            assert_eq!(cast_input_of(&fx, cast), Some(p));
+            assert!(Rc::ptr_eq(fx.fd.vbank().get(cast).unwrap().get_type(), &tp));
+        }
+    }
+}
+
+/// An unsigned base needs one cast in either form, and a sum that is not the
+/// address of one access can mean anything.
+#[test]
+fn other_word_sums_keep_the_integer_form() {
+    let mut fx = Fx::words();
+    let t = fx.base(2, type_metatype::TYPE_UINT);
+    let int = fx.base(2, type_metatype::TYPE_INT);
+    let vp = fx.void_ptr();
+    let tp = fx.ptr(Rc::clone(&t));
+    let u = fx.var(2, Rc::clone(&t));
+    let (unsigned, out) = fx.add(u, 3, Rc::clone(&tp));
+    fx.load(out, Rc::clone(&t));
+    let mut twice = Vec::new();
+    for base in [int, vp] {
+        let v = fx.var(2, base);
+        let (add, out) = fx.add(v, 3, Rc::clone(&tp));
+        fx.load(out, Rc::clone(&t));
+        fx.load(out, Rc::clone(&t));
+        twice.push(add);
+    }
+    fx.high();
+    assert!(!rewrite(&mut fx.fd, unsigned));
+    for add in twice {
+        assert!(!rewrite(&mut fx.fd, add));
+    }
 }
 
 #[test]

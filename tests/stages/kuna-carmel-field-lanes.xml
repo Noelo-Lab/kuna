@@ -1,0 +1,78 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = extractz(a0l, a1); then the same with extracts. insert(a0l, a1l, a2).
+     *r0 = extractz(*r1, a1). rmw1 = extractz(*r0++, a1) reads and writes at
+     the old pointer. Two words in sequence. a0l = extractz(a0l, a2) beside
+     a2 = a1, which the field does not see. The last function is only listed:
+     the right side has no field unit. -->
+<bytechunk space="CODE" offset="0x0">
+028037 00ec2b
+00d82b 00ec2b
+028035 00ec2b
+00d82b 00ec2b
+144032 00ec2b
+00d82b 00ec2b
+122037 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+020d37 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+14f0b7 243832
+00d82b 00ec2b
+048037 42d231
+00d82b 00ec2b
+a83036 00ec2b
+1f0132 f25231
+00ec2b 028037
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="take_unsigned"/>
+<symbol space="CODE" offset="0xc" name="take_signed"/>
+<symbol space="CODE" offset="0x18" name="put_half"/>
+<symbol space="CODE" offset="0x24" name="copy_field"/>
+<symbol space="CODE" offset="0x36" name="change_word"/>
+<symbol space="CODE" offset="0x48" name="take_two"/>
+<symbol space="CODE" offset="0x54" name="beside"/>
+<symbol space="CODE" offset="0x60" name="listed"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>disassemble 0x0 0x27</com>
+  <com>load function take_unsigned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function take_signed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function put_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copy_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function change_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function take_two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function beside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel narrow fields: a word and an accumulator" min="1" max="1">a0l += extractz\(a0l,a1\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel narrow fields: a change of a word in place" min="1" max="1">rmw1 += extractz\(\*r0\+\+,a1\)</stringmatch>
+<stringmatch name="Carmel narrow fields: two words in sequence" min="1" max="1">insert\(a0,a2,a2\)</stringmatch>
+<stringmatch name="Carmel narrow fields: beside a move" min="1" max="1">a0l += extractz\(a0l,a2\) *\|\| +a2 += +a1</stringmatch>
+<stringmatch name="Carmel narrow fields: three operands in DATA" min="1" max="1">\*r0\+\+ += extractz\(\*\(r1\+=rn1\),\*\(long\*\)r4\)</stringmatch>
+<stringmatch name="Carmel narrow fields: a condition and ff12" min="1" max="1">ifexe\(ce1\) +insert\(a0,\*r1\+\+,ff12\) *\|\| +\*r7\+\+ = a1h</stringmatch>
+<stringmatch name="Carmel narrow fields: no field unit on the right" min="1" max="1">nop *\|\| +\.word 0x378002</stringmatch>
+<stringmatch name="Carmel narrow fields: an unsigned field" min="1" max="1">return .*SHR5\(SEXT45\(a0\),a3 &amp; 0x1f\).* &amp; .*SHL5\(ZEXT45\(1\),a2 &amp; 0x1f\)</stringmatch>
+<stringmatch name="Carmel narrow fields: two registers give the place of an insert" min="1" max="1">return .*a0 &amp; ~v[0-9]+ \| </stringmatch>
+<stringmatch name="Carmel narrow fields: from DATA to DATA" min="1" max="1">\*a0 = .*SHR5\(SEXT45\(v[0-9]+\),a5 &amp; 0x1f\)</stringmatch>
+</decompilertest>

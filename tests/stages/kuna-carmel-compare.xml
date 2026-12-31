@@ -1,0 +1,68 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Two entries start with a0l = 23; a1l = 52. In parallel the comparison
+     sees 23 beside a0l = a1l. In sequence it sees 52 twice. -->
+<bytechunk space="CODE" offset="0x0">
+2e80b1 688231
+029a20 02aa31
+00d82b 00ec2b
+2e80b1 688231
+02aab1 029a20
+00d82b 00ec2b
+</bytechunk>
+<!-- r1 = 5; r2 = 9; cmp(r1, r2). They share a port, so both inputs are 9.
+     Then cmpu(a0l, 0xffff) in the slot of a jump, behind a0l = -1. -->
+<bytechunk space="CODE" offset="0x24">
+0a02b1 120431
+0000a2 8642c2
+00d82b 00ec2b
+fe8131 00ec2b
+22002b 00ec2b
+ffff8f 4246c2
+00d82b 00ec2b
+029d20 00ec2b
+00d82b 00ec2b
+3a009a e244c2
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="compare_beside_write"/>
+<symbol space="CODE" offset="0x12" name="compare_after_write"/>
+<symbol space="CODE" offset="0x24" name="compare_one_port"/>
+<symbol space="CODE" offset="0x36" name="compare_in_slot"/>
+<symbol space="CODE" offset="0x4e" name="compare_accumulators"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x0 0x21</com>
+  <com>load function compare_beside_write</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare_after_write</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare_one_port</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare_in_slot</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function compare_accumulators</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel compare: a parallel write on the right" min="1" max="1">cmp\(a0l,a1l\) *\|\| +a0l = a1l</stringmatch>
+<stringmatch name="Carmel compare: a full word prints both address registers" min="1" max="1">cmp\(r1,r2\)</stringmatch>
+<stringmatch name="Carmel compare: unsigned DATA word and high half" min="1" max="1">cmpu\(\*0x3a,a2h\)</stringmatch>
+<stringmatch name="Carmel compare: the parallel write is not seen (M)" min="1" max="1">return \(v[0-9]+ &amp; 0xf125 \| v[0-9]+ \| v[0-9]+ \| 0x10\)</stringmatch>
+<stringmatch name="Carmel compare: the next issue sees the write (Z)" min="1" max="1">return \(v[0-9]+ \| v[0-9]+ \| v[0-9]+ \| 8\)</stringmatch>
+<stringmatch name="Carmel compare: a shared port gives equal inputs" min="1" max="1">return \(v[0-9]+ &amp; 0xffe5 \| v[0-9]+ \| v[0-9]+ \| 8\)</stringmatch>
+<stringmatch name="Carmel compare: unsigned flags from a delay slot" min="1" max="1">return \(v[0-9]+ \| v[0-9]+ \| v[0-9]+ \| 9\)</stringmatch>
+<stringmatch name="Carmel compare: V of the 40-bit difference" min="1" max="1">v1 = SBORROW5\(v[0-9]+,v[0-9]+\);</stringmatch>
+<stringmatch name="Carmel compare: V reaches bit one of EST" min="1" max="1">&amp; 0xffe5 \| v[0-9]+ \| v[0-9]+ \| v1 &lt;&lt; 1 \|</stringmatch>
+<stringmatch name="Carmel compare: L depends on the arithmetic mode" min="1" max="1">ecfg &amp; 4</stringmatch>
+</decompilertest>

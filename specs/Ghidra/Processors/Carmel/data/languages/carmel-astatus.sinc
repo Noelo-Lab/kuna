@@ -1,0 +1,57 @@
+# astatus on the stack. It lands in OF and is stored from OF, so the next
+# issue finds a popped word (setAstatus). The operand code stands with those
+# of r0 to r3, and no measurement tells whether astatus uses their data port:
+# refuse a second read or a second write of that group.
+AstatusPort: "" is rightSide=0 [ leftBus=1; skwPortOpen=1; ] { }
+AstatusPort: "" is rightSide=1 { }
+AstatusPort: "" is rightSide=1 & (leftBus=1 | leftBus=3) unimpl
+LatePair: "" is rightSide=1 & latePorts=1 & skwLowCode=13 unimpl
+
+@define ASTATUS_PUSH "((stackWordOp=0xc09c & stepCode=25 & pred=0) | (skwPairOp=0x181a & skwLowCode=13 & skwHighCode<13 & pred=0))"
+@define ASTATUS_POP "((stackWordOp=0xc098 & stepCode=25 & pred=0) | (skwPairOp=0x1818 & skwLowCode=13 & skwHighCode<13 & pred=0))"
+with Word : pred=0 & writesStack=0 {
+    :"push("^astatus^")" is stackWordOp=0xc09c & stepCode=25 & astatus & AstatusPort & Input [ writesStack=1; singleStore=1; ] {
+        build AstatusPort;
+     <<SAMPLED>>
+        Input = astatus;
+     <<COMMIT>>
+        skwPush(Input);
+    }
+    :"push("^astatus^", "^skwHigh^")" is skwPairOp=0x181a & skwLowCode=13 & skwHighCode<13 & astatus & skwHigh & SkwPorts & Input & Result
+        [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+        build SkwPorts;
+     <<SAMPLED>>
+        Result = astatus;
+        d2Read(Input, skwHigh);
+     <<COMMIT>>
+        skwPushTwo(Result, Input);
+    }
+    :"pop("^astatus^")" is stackWordOp=0xc098 & stepCode=25 & astatus & Result & Input & RFPort
+        [ writesStack=1; stackReads=1; lateGroup=0; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        setAstatus(Result);
+    }
+    :"pop("^astatus^", "^skwHigh^")" is skwPairOp=0x1818 & skwLowCode=13 & skwHighCode<13 & astatus & skwHigh & SkwHighMask
+        & Result & Input & Other & LatePair [ writesStack=1; stackReads=2; ] {
+     <<SAMPLED>>
+        skwPopTwo(Result, Input, Other);
+     <<COMMIT>>
+        d2Early(sp, Other);
+        setAstatus(Result);
+        d2Late(skwHigh, Input & SkwHighMask);
+    }
+}
+
+# minmax, x, lsa and lea share the bus of astatus. It has one read and one
+# write in an issue. goabs writes it, and a block opener writes lsa and lea.
+@define STATUS_BUS_READ "((wideCopyOp=0x614 | wideCopyOp=0x63a) & ((sourceBank=1 & (stepCode=25 | stepCode=26)) | (sourceBank=6 & (stepCode=2 | stepCode=3))))"
+@define STATUS_BUS_WRITE "($(MINMAX_WRITE) | $(X_WRITE) | $(PC_WRITE) | blockOp=0x54 | countedBlock=0xaa)"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & $(ASTATUS_PUSH) & Left ; $(STATUS_BUS_READ) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATUS_BUS_READ) & Left ; $(ASTATUS_PUSH) & Right unimpl
+    :^Left "||" Right is serial=0 & $(ASTATUS_POP) & Left ; $(STATUS_BUS_WRITE) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATUS_BUS_WRITE) & Left ; $(ASTATUS_POP) & Right unimpl
+}

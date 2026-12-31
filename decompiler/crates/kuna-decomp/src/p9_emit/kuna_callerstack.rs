@@ -1,10 +1,15 @@
 //! Render an unnamed incoming-stack address of AMD64 or AArch64 through the
 //! compiler builtin that gives the stack pointer the function was entered with.
+//!
+//! Carmel's compiler has no such builtin. A function that uses the address of the
+//! return address its caller saved ([`saved_return`]) takes the stack pointer from its
+//! environment instead, once, before anything else runs ([`declaration`]).
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
 
 use crate::architecture::Architecture;
+use crate::fspec::effect_type;
 use crate::funcdata::Funcdata;
 
 /// What the AArch64 body calls its entry stack pointer. GCC's CFA is that
@@ -79,4 +84,88 @@ pub(crate) fn address(
         0 => format!("((char *){builtin})"),
         offset => format!("((char *){builtin} + {offset:#x})"),
     })
+}
+
+/// The function of the environment that gives a Carmel function the stack pointer it was
+/// entered with.
+pub(crate) const ENTRY_SP: &str = "entryStackPointer";
+/// The local that keeps the result, if the function has no other use for the name.
+pub(crate) const ENTRY_LOCAL: &str = "entryStack";
+/// The start of the warning, which has a kind of its own.
+pub(crate) const INCOMPLETE: &str = "Incomplete without entryStackPointer";
+
+/// The distance in words from the entry stack pointer to `loc`, if a word of the return
+/// address that the caller of a Carmel function saved is there. An argument above it is
+/// no part of this: it needs a parameter, and keeps its storage name until it has one.
+pub(crate) fn saved_return(arch: &Architecture, fd: &Funcdata, loc: &Address) -> Option<u64> {
+    if arch.remote_scope.is_some() || !crate::kuna_wordc::applies(arch) {
+        return None;
+    }
+    let space = loc.get_space()?;
+    let unit = u64::from(space.get_word_size());
+    if !std::rc::Rc::ptr_eq(arch.manage().get_stack_space()?, space)
+        || !loc.get_offset().is_multiple_of(unit)
+        || fd.get_func_proto().has_effect(loc, unit as int4) != effect_type::RETURN_ADDRESS
+    {
+        return None;
+    }
+    // An address of the stack space is its distance from the entry stack pointer.
+    Some(loc.get_offset() / unit)
+}
+
+/// The C for the address `words` above the entry stack pointer that `local` keeps. `int`
+/// is one word for the target's compiler.
+pub(crate) fn above(local: &str, words: u64) -> String {
+    format!("((void *)((int *){local} + {words}))")
+}
+
+/// The warning for a function that takes the entry stack pointer from its environment.
+pub(crate) fn note() -> String {
+    format!("WARNING: {INCOMPLETE}: the environment must supply the stack pointer of the original call")
+}
+
+/// The contract of the environment. It has no definition, so the program does not link
+/// until the user supplies one. The C compiler's own frame is no substitute.
+pub(crate) fn declaration(name: &str) -> Option<String> {
+    (name == ENTRY_SP).then(|| {
+        "/* Supply this function. Each function that uses it calls it once per entry, before any other call.\n   \
+         Return the DATA address in the stack pointer when the original program enters the calling function.\n   \
+         The two words above that address must hold the return address of the original call.\n   \
+         Preserve the entry guard bytes. A nested or recursive entry needs its own value. The stack of the rebuilt C is not a substitute. */\n\
+         extern void *entryStackPointer(void);\n".to_owned()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stack_provider_is_declared_only_when_required() {
+        let mut calls = crate::kuna_unitcalls::Calls::default();
+        calls.record_sized(ENTRY_SP, 2);
+        assert_eq!(calls.declarations(), ["undefined2 entryStackPointer(KUNA_ANY_ARGS);"]);
+        let call = ["undefined2 entryStackPointer(KUNA_ANY_ARGS);"];
+        let ccarm = crate::kuna_unitcalls::header_block(call, |_| false, true);
+        assert_eq!(ccarm.matches("extern void *entryStackPointer(void);").count(), 1, "{ccarm}");
+        assert!(!ccarm.contains("asm("));
+        // An import with this name is no helper, and beside one it stops the build.
+        let import = "extern undefined2 entryStackPointer(KUNA_ANY_ARGS);";
+        assert!(!crate::kuna_unitcalls::header_block([import], |_| false, true).contains("_CCARM"));
+        let both = crate::kuna_unitcalls::header_block([call[0], import], |_| false, true);
+        assert!(both.contains("#error \"entryStackPointer ") && !both.contains("__asm"), "{both}");
+        // A function of the program with this name would be called instead.
+        assert!(crate::kuna_unitcalls::header_block(call, |_| true, true).contains("#error \"entryStackPointer "));
+
+        let options = |calls: &[&str]| {
+            let calls: Vec<String> = calls.iter().map(|c| c.to_string()).collect();
+            crate::kuna_wordc::ordered(&calls).map(|(before, _)| before)
+        };
+        assert_eq!(options(&call), None);
+        assert_eq!(options(&[call[0], "void _enable(KUNA_ANY_ARGS);"]), Some("#pragma optimize RH\n"));
+        assert_eq!(options(&["void _enable(KUNA_ANY_ARGS);"]), Some("#pragma optimize RH\n"));
+        for other in [import, "undefined2 entryStackPointer(void);", "undefined2 myentryStackPointer(KUNA_ANY_ARGS);"] {
+            assert_eq!(options(&[other]), None, "{other}");
+        }
+    }
 }

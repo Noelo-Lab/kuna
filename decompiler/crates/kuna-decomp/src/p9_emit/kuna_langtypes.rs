@@ -52,6 +52,8 @@ pub struct SpellCtx {
     /// (kuna `ctypes`) The target's declared C scalar widths, which is what makes
     /// the spelling per-architecture rather than a guess.
     pub(crate) model: crate::kuna_ctypes::CDataModel,
+    /// The Carmel C ABI has distinct CODE pointers and no `long long`.
+    pub(crate) ccarm: bool,
     pub(crate) c_type_definition: bool,
     pub(crate) go_package: Option<Rc<str>>,
     pub(crate) go_pair_types: Option<Rc<crate::dtype::TypeFactoryImpl>>,
@@ -70,6 +72,7 @@ impl SpellCtx {
         enabled: false,
         ctypes: false,
         model: crate::kuna_ctypes::CDataModel::LP64,
+        ccarm: false,
         c_type_definition: false,
         go_package: None,
         go_pair_types: None,

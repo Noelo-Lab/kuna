@@ -1,0 +1,76 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- addl(a1, *r4++) || subh(a0, *r4). The right side reads
+     the next word and subtracts it at bit 16. -->
+<bytechunk space="CODE" offset="0x0">
+680c30 081c30
+00d82b 00ec2b
+</bytechunk>
+<!-- subl(a0, *0x245). -->
+<bytechunk space="CODE" offset="0xc">
+4502b8 2002c2
+00d82b 00ec2b
+</bytechunk>
+<!-- addh(a0, -2): the word stands at bit 16. -->
+<bytechunk space="CODE" offset="0x18">
+feff8f 2216c2
+00d82b 00ec2b
+</bytechunk>
+<!-- testbf1(a0l, a0h): are the bits of a0h all set in a0l? -->
+<bytechunk space="CODE" offset="0x24">
+307830 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- testbf0(*(long*)0x300, a0). -->
+<bytechunk space="CODE" offset="0x30">
+000388 e209c2
+00d82b 00ec2b
+</bytechunk>
+<!-- A guard on each side, and a full test with two steps. -->
+<bytechunk space="CODE" offset="0x3c">
+250830 636d30
+fc0034 580cc2
+946e30 3a1630
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="sum_beside_step"/>
+<symbol space="CODE" offset="0xc" name="full_sum"/>
+<symbol space="CODE" offset="0x18" name="literal_sum"/>
+<symbol space="CODE" offset="0x24" name="all_bits_set"/>
+<symbol space="CODE" offset="0x30" name="any_bit_set"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+
+  <com>disassemble 0x14 0x19</com>
+  <com>load function sum_beside_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function full_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function literal_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function all_bits_set</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function any_bit_set</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel half operations: a guard on each side" min="1" max="1">ifexe\(ce1\) *addl\(a0,a2l\) *\|\| +ifexe\(ce2\) *testbf0\(\*\(r5\+rn5\),a1l\)</stringmatch>
+<stringmatch name="Carmel half operations: a full test with two displacements" min="1" max="1">ifexe\(ce1\) *testbf1\(\*r6\+\+,\*\(r4\+=-0x4\)\)</stringmatch>
+<stringmatch name="Carmel half operations: a long word beside an indexed one" min="1" max="1">testbf0\(\*\(long\*\)\(r1\+=rn1\),a2\) *\|\| +addh\(a3,\*\(r5\+rn5\)\)</stringmatch>
+<stringmatch name="Carmel half operations: subh takes the next word at bit 16" min="1" max="1">= ADD5\(CONCAT14\(v[0-9]+,a2\),MUL5\(SEXT45\(\(int2\)a1\[1\]\),SEXT45\(-0x10000L\)\)\);</stringmatch>
+<stringmatch name="Carmel half operations: subl takes a word without its sign" min="1" max="1">= MINUS5\(CONCAT14\(v[0-9]+,a0\),ZEXT45\(\(uint2\)dat_48a\)\);</stringmatch>
+<stringmatch name="Carmel half operations: a literal at bit 16" min="1" max="1">= MINUS5\(CONCAT14\(v[0-9]+,a0\),ZEXT45\(0x20000L\)\);</stringmatch>
+<stringmatch name="Carmel half operations: all bits of the mask" min="1" max="1">v1 = \(~a0 &amp; a1\) == 0;</stringmatch>
+<stringmatch name="Carmel half operations: any bit of the mask" min="1" max="1">v1 = \(\*\(volatile unsigned long \*\)0x300 &amp; a0\) == 0;</stringmatch>
+<stringmatch name="Carmel half operations: Z reaches bit three of EST for both tests" min="2" max="2">return \(v[0-9]+ &amp; 0x7ff7 \| v[0-9]+ \| v[0-9]+ \| v1 &lt;&lt; 3\)</stringmatch>
+</decompilertest>

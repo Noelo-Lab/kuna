@@ -1,0 +1,102 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- (ext)0x46 = 0x1234; a0l, a1l and a2l = (ext)0x46 in turn;
+     *0x50 = a0l; *0x51 = a1l; *0x52 = a2l; return. Only the third read
+     sees the new word. -->
+<bytechunk space="CODE" offset="0x0">
+341280 1801cc
+000086 8184cc
+000086 8984cc
+000086 9184cc
+500090 e260c3
+510091 e260c3
+520092 e260c3
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- return {5} with (ext)0x47 = 0x5678 in its last slot. -->
+<bytechunk space="CODE" offset="0x42">
+0ad82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+785680 1c01cc
+</bytechunk>
+<!-- Call that function, then read (ext)0x47 three times as above. -->
+<bytechunk space="CODE" offset="0x66">
+f4ffbf 0382cf
+000087 8184cc
+000087 8984cc
+000087 9184cc
+500090 e260c3
+510091 e260c3
+520092 e260c3
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- Only a return. -->
+<bytechunk space="CODE" offset="0xa8">
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="write_port"/>
+<symbol space="CODE" offset="0x42" name="leave_port"/>
+<symbol space="CODE" offset="0x66" name="call_port"/>
+<symbol space="CODE" offset="0xa8" name="receive_port"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>map address data [EXT,0x46] int port</com>
+  <com>map address data [EXT,0x47] int other</com>
+  <com>map address data [DATA,0x50] int seen0</com>
+  <com>map address data [DATA,0x51] int seen1</com>
+  <com>map address data [DATA,0x52] int seen2</com>
+  <com>load function receive_port</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>load function write_port</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function leave_port</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function call_port</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel port writes: the ready write of a caller lands" min="1" max="1">ext_write_port\(\(uint2\)pendingExtReadyAt &amp; 0x1ff,pendingExtReadyV\);</stringmatch>
+<stringmatch name="Carmel port writes: the middle write of a caller lands" min="1" max="1">ext_write_port\(\(uint2\)pendingExtMiddleAt &amp; 0x1ff,pendingExtMiddleV\);</stringmatch>
+<stringmatch name="Carmel port writes: the young write of a caller lands" min="1" max="1">ext_write_port\(\(uint2\)pendingExtYoungAt &amp; 0x1ff,pendingExtYoungV\);</stringmatch>
+<stringmatch name="Carmel port writes: a write in the last return slot is kept" min="1" max="1">pendingExtYoungAt = 0x8047;</stringmatch>
+<stringmatch name="Carmel port writes: with its word" min="1" max="1">pendingExtYoungV = 0x5678;</stringmatch>
+<stringmatch name="Carmel port writes: two reads come before the write" min="1" max="1">v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);
+v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);
+ext_write\(0x046 /\* port \*/,0x1234\);
+v[0-9]+ = \(int2\)ext_read\(0x046 /\* port \*/\);</stringmatch>
+<stringmatch name="Carmel port writes: two reads after the call come before the write" min="1" max="1">v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);
+v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);
+ext_write\(0x047 /\* other \*/,pendingExtYoungV\);
+v[0-9]+ = \(int2\)ext_read\(0x047 /\* other \*/\);</stringmatch>
+<stringmatch name="Carmel port writes: a caller can leave a write to IO instead" min="3" max="3">io_write_port\(pendingExt(Ready|Middle|Young)At,pendingExt(Ready|Middle|Young)V\);</stringmatch>
+</decompilertest>

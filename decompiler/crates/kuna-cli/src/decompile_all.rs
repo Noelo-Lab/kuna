@@ -435,7 +435,7 @@ fn summarize(
 ) -> Summary {
     let entry = image_entry(prog);
     let reachable_from_entry = entry.as_ref().and_then(|(vma, _)| {
-        let reached = graph.reachable_from(prog, &format!("0x{vma:x}")).ok()?;
+        let reached = graph.reachable_from_address(*vma)?;
         Some(all.iter().filter(|e| reached.contains(&e.addr.get_offset())).count())
     });
 
@@ -1545,8 +1545,8 @@ pub(crate) fn parse_max_fn_memory(v: &str) -> Result<u64, String> {
 /// (kuna `protoorder`) Whether this run takes the callee-first order, and
 /// whether the option was named on the command line.
 ///
-/// A narrowed run skips the order unless the option is named. A raw image
-/// takes it like an object file: its call graph is walked over the bytes it
+/// A narrowed run skips the order unless the option is named. A raw image and
+/// a located one take it like an object file: their call graph is walked over the bytes
 /// loaded ([`crate::callgraph::CallGraph::build`]), and without the order the
 /// rounds that settle a wrapper's return for the callers reading it never run,
 /// so a project header declared `void` what its own callers assigned. Every
@@ -2274,9 +2274,9 @@ fn finish_program_load(
 /// [`EntryLookupError::NotFound`] (a near spelling, the count of names the
 /// image does carry, or the data object the name labels). `None` for a bare
 /// miss, which is what a stripped image answers.
-pub(crate) fn name_miss_hint(error: &EntryLookupError) -> Option<String> {
+pub(crate) fn name_miss_hint(prog: &ConsoleProgram, error: EntryLookupError) -> Option<String> {
     let EntryLookupError::NotFound { .. } = error else { return None };
-    let text = error.to_string();
+    let text = error.diagnostic(prog, None);
     let (_, hint) = text.split_once("\"; ")?;
     (!hint.trim().is_empty()).then(|| hint.trim().to_string())
 }
@@ -2312,21 +2312,27 @@ fn resolve_targets_with_policy(
     let mut targets: Vec<FunctionEntry> = Vec::new();
     let selectors = args.addrs.len() + args.names.as_ref().map_or(0, Vec::len);
     let mut skipped = 0usize;
-    let mut skip_import = |error: &EntryLookupError| -> bool {
-        if selectors < 2 || !matches!(error, EntryLookupError::BodylessImport { .. }) {
-            return false;
+    let mut report = |error: EntryLookupError, typed: &EntrySelector| -> Result<(), String> {
+        let skip = selectors >= 2 && matches!(error, EntryLookupError::BodylessImport { .. });
+        let address = match typed {
+            EntrySelector::Numeric(address) => Some(*address),
+            _ => None,
+        };
+        let text = error.diagnostic(prog, address);
+        if !skip {
+            return Err(text);
         }
-        eprintln!("warning: {error}; skipped");
+        eprintln!("warning: {text}; skipped");
         skipped += 1;
-        true
+        Ok(())
     };
 
     // Resolve every address form through the program's shared selector model.
     // `args.entry_seeds` is deliberately not here: a raw image's `--entry`
     // loaded the image, and selecting on it would hide everything discovery
     // found from it.
-    for selector in &args.addrs {
-        let selector = match selector {
+    for typed in &args.addrs {
+        let selector = match typed {
             EntrySelector::Numeric(entry) => EntrySelector::Numeric(
                 prog.input_code_offset(*entry)
                     .map_err(|error| error.explain().to_string())?,
@@ -2340,8 +2346,7 @@ fn resolve_targets_with_policy(
         };
         match entry {
             Ok(entry) => targets.push(entry),
-            Err(error) if skip_import(&error) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => report(error, typed)?,
         }
     }
 
@@ -2361,7 +2366,7 @@ fn resolve_targets_with_policy(
                 Ok(entry) => targets.push(entry),
                 Err(error @ EntryLookupError::NotFound { .. }) => {
                     let tail = match &error {
-                        EntryLookupError::NotFound { data: Some(_), .. } => name_miss_hint(&error),
+                        EntryLookupError::NotFound { data: Some(_), .. } => name_miss_hint(prog, error),
                         _ => None,
                     };
                     match tail {
@@ -2372,8 +2377,7 @@ fn resolve_targets_with_policy(
                         None => eprintln!("warning: no function named {want:?} in {}", args.binary),
                     }
                 }
-                Err(error) if skip_import(&error) => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => report(error, &selector)?,
             }
         }
     }

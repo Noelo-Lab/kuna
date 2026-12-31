@@ -1,0 +1,134 @@
+# D2 visibility of r, rn, rm, rl, rf and sp. A register holds the newest value.
+# d2P0, d2P1 and d2P2 say which registers got a result of OF from this issue, the
+# last one and the one before; readers in D2 must not see those results yet.
+# All reads precede a late write to the same register. Only the last two
+# issues can hide values from a reader, so two saved values suffice.
+# Bits: r0-r7, rn0-rn7, rm0-rm6, rl0-rl6, rf0, rf4, sp. Cold start: all masks 0.
+define register offset=0x15c0 size=4 [ d2P0 d2P1 d2P2 ];
+# Only two generations can survive the next d2Begin at a transfer.
+define register offset=0x1600 size=4 [ pendingP0 pendingP1 ];
+define register offset=0x1610 size=2 [
+    pendingR0 pendingR1 pendingR2 pendingR3 pendingR4 pendingR5 pendingR6 pendingR7
+    pendingRn0 pendingRn1 pendingRn2 pendingRn3 pendingRn4 pendingRn5 pendingRn6 pendingRn7
+    pendingRm0 pendingRm2 pendingRm4 pendingRm6 pendingRl0 pendingRl2 pendingRl4 pendingRl6
+    pendingRf0 pendingRf4 pendingSp
+];
+define register offset=0x1650 size=2 [
+    olderR0 olderR1 olderR2 olderR3 olderR4 olderR5 olderR6 olderR7
+    olderRn0 olderRn1 olderRn2 olderRn3 olderRn4 olderRn5 olderRn6 olderRn7
+    olderRm0 olderRm2 olderRm4 olderRm6 olderRl0 olderRl2 olderRl4 olderRl6
+    olderRf0 olderRf4 olderSp
+];
+define register offset=0x1500 size=2 [
+    heldR0 heldR1 heldR2 heldR3 heldR4 heldR5 heldR6 heldR7
+    heldRn0 heldRn1 heldRn2 heldRn3 heldRn4 heldRn5 heldRn6 heldRn7
+    heldRm0 heldRm2 heldRm4 heldRm6 heldRl0 heldRl2 heldRl4 heldRl6
+    heldRf0 heldRf4 heldSp
+];
+define register offset=0x1540 size=2 [
+    priorR0 priorR1 priorR2 priorR3 priorR4 priorR5 priorR6 priorR7
+    priorRn0 priorRn1 priorRn2 priorRn3 priorRn4 priorRn5 priorRn6 priorRn7
+    priorRm0 priorRm2 priorRm4 priorRm6 priorRl0 priorRl2 priorRl4 priorRl6
+    priorRf0 priorRf4 priorSp
+];
+# The word a pending load of sp has put in sp. A function takes its entry sp
+# for its own frame, but this word is an address the caller loaded. A late
+# write of sp also records it here for a D2 write that it overtakes.
+define register offset=0x1580 size=2 landedNow;
+define register offset=0x1686 size=2 landedSp;
+@define D2_SP "0x4000000"
+@define D2_OLD "0x14c0"
+@define D2_PRIOR "0x1500"
+
+macro d2Bit(bit, reg) {
+    bit = 1:4 << (((&:2 reg) >> 1) & 31);
+}
+
+# Once for each issue, before anything reads.
+macro d2Begin() {
+    d2P2 = d2P1;
+    d2P1 = d2P0;
+    d2P0 = 0;
+}
+
+# Clocks without an issue. count is a constant of one byte.
+macro d2Idle(count) {
+    if (count == 0) goto <done>;
+    d2Begin();
+    if (count == 1) goto <done>;
+    d2Begin();
+    if (count == 2) goto <done>;
+    d2Begin();
+  <done>
+}
+
+macro d2Read(out, reg) {
+    local bit:4;
+    d2Bit(bit, reg);
+    out = reg;
+    if (((d2P1 | d2P2) & bit) == 0) goto <done>;
+    local at:2 = (&:2 reg) + $(D2_OLD);
+    out = *[register]:2 at;
+    if (((d2P1 & d2P2) & bit) == 0) goto <done>;
+    at = (&:2 reg) + $(D2_PRIOR);
+    out = *[register]:2 at;
+  <done>
+}
+
+# Both sides writing the same destination have already selected zero.
+# Only the first write saves a generation of history. Calculate each store
+# address at the store, even across branches: a block alone then shows
+# that the write targets history, not an accumulator.
+macro d2Late(dst, word) {
+    local value:2 = word;
+    local bit:4;
+    d2Bit(bit, dst);
+    if ((d2P0 & bit) != 0) goto <done>;
+    if ((d2P1 & bit) == 0) goto <first>;
+    local held:2 = *[register]:2 ((&:2 dst) + $(D2_OLD));
+    *[register]:2 ((&:2 dst) + $(D2_PRIOR)) = held;
+  <first>
+    *[register]:2 ((&:2 dst) + $(D2_OLD)) = dst;
+    dst = value;
+    if (bit != $(D2_SP)) goto <mark>;
+    landedNow = value;
+  <mark>
+    d2P0 = d2P0 | bit;
+  <done>
+}
+
+# A write in D2 that stays below the results of OF still to land.
+macro d2Below(dst, value, bit) {
+    if (((d2P0 | d2P1) & bit) != 0) goto <below>;
+    dst = value;
+    goto <done>;
+  <below>
+    # sp already holds this word. Name it, so that it isn't read as the frame.
+    if (bit != $(D2_SP)) goto <hold>;
+    dst = landedNow;
+  <hold>
+    if (((d2P0 & bit) != 0) && ((d2P1 & bit) != 0)) goto <second>;
+    *[register]:2 ((&:2 dst) + $(D2_OLD)) = value;
+    goto <done>;
+  <second>
+    *[register]:2 ((&:2 dst) + $(D2_PRIOR)) = value;
+  <done>
+}
+
+# A result of D2: constants, "==" and steps. It goes below the results that are
+# still to land. With the one that lands in the same clock the chip leaves ffff.
+# If a load is still pending, the intervening value of a step is inferred.
+macro d2Early(dst, word) {
+    local value:2 = word;
+    local bit:4;
+    d2Bit(bit, dst);
+    if (((d2P0 | d2P1 | d2P2) & bit) != 0) goto <pending>;
+    dst = value;
+    goto <done>;
+  <pending>
+    if ((d2P2 & bit) == 0) goto <alone>;
+    value = 0xffff;
+  <alone>
+    d2Below(dst, value, bit);
+  <done>
+}

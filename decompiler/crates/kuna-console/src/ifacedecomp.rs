@@ -1335,11 +1335,17 @@ decomp_command!(
         // the per-pass `--option` gates apply; this only covers a hand session.
         prog.commit_pending_analysis()
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
-        let selector = crate::engine::EntrySelector::parse(&funcname);
+        let mut selector = crate::engine::EntrySelector::parse(&funcname);
+        let mut typed = None;
+        if let crate::engine::EntrySelector::Numeric(address) = &mut selector {
+            typed = Some(*address);
+            *address = prog.input_code_offset(*address)
+                .map_err(|error| IfaceError::execution(error.explain().to_string()))?;
+        }
         crate::kuna_callwide::prepare(prog);
         let selected = prog
             .resolve_body_entry(&selector)
-            .map_err(|error| IfaceError::execution(error.to_string()))?;
+            .map_err(|error| IfaceError::execution(error.diagnostic(prog, typed)))?;
         let entry = selected.addr;
         if !prog.entry_bytes_mapped(&entry) {
             return Err(IfaceError::execution(
@@ -1415,7 +1421,10 @@ decomp_command!(
         } else {
             prog.resolve_address(&requested)
         }
-        .map_err(|error| IfaceError::execution(error.to_string()))?;
+        .map_err(|error| {
+            let typed = in_default_space.then(|| prog.output_address_offset(&requested));
+            IfaceError::execution(error.diagnostic(prog, typed))
+        })?;
         let offset = selected.addr;
         if !prog.entry_bytes_mapped(&offset) {
             return Err(IfaceError::execution(
@@ -1439,7 +1448,7 @@ decomp_command!(
             prog.arch()
                 .symboltab
                 .function_display_name_across_scopes(&offset)
-                .unwrap_or_else(|| prog.arch().name_function(&offset))
+                .unwrap_or(selected.name)
         };
         // The symbol-table addFunction is a later boundary; build the Funcdata
         // + follow flow directly (C++ addFunction + followFlow).
@@ -1815,8 +1824,7 @@ decomp_command!(
         let mut name = s.read_token(); // optional
         let mut origin = crate::engine::NameOrigin::new(crate::engine::NameSource::Declared);
         if name.is_empty() {
-            name = prog.arch().name_function(&addr);
-            origin = crate::engine::NameOrigin::new(crate::engine::NameSource::Placeholder);
+            (name, origin) = prog.name_without_symbol(&addr);
         }
         let type_code = prog
             .arch()

@@ -1,0 +1,285 @@
+# The two multiplier units of a CLIW. An x on the left passes the right
+# operand on without a product. Any other left factor multiplies, also in
+# move, add and sub.
+define register offset=0x1900 size=5 [ cmSum cmTerm cmAddend ];
+define register offset=0x1910 size=2 [ cmLeft cmRight cmHeld1 cmHeld2 ];
+define register offset=0x1918 size=1 [ cmCarry cmOver ];
+
+@define CM_ADDEND "(clF<14 | (clF>=16 & clF<22) | clF=23 | (clF>=24 & clF<28))"
+@define CM_PASS "(clL=15 & clR=15)"
+
+# cmDo: 1 product, 2 addend + product, 3 addend - product, 4 addend + right,
+# 5 addend - right, 6 move, 7 product + 1, 8 product - 1, 9 source + 1,
+# 10 source - 1, 11 source, 12 rounded source, 13 nothing. 0 is unknown.
+# cmSigns has a bit for each unsigned factor, the left one is the high bit.
+# It turns off the limiters, which a move does not have either.
+# cmFrom: 0 addend, 1 right factor, 2 x, 3 zero.
+#
+# A row tests the operation and only the operand codes that change what it
+# does. Tables of their own then take the row back if an operand is not one
+# that the unit has. Ranges of all three operands in each row would multiply
+# in the decision tree.
+@define CM_UNKNOWN "cmDo=0; cmSigns=0; cmRound=0; cmShift=0; cmFrom=0;"
+CmAddendOk: "" is epsilon [ $(CM_UNKNOWN) ] { }
+CmAddendOk: "" is $(CM_ADDEND) { }
+CmLeftOk: "" is epsilon { }
+CmLeftOk: "" is clL=14 [ $(CM_UNKNOWN) ] { }
+CmRightOk: "" is epsilon { }
+CmRightOk: "" is clR=15 [ $(CM_UNKNOWN) ] { }
+CmAloneOk: "" is epsilon [ $(CM_UNKNOWN) ] { }
+CmAloneOk: "" is clL<8 | clL=15 { }
+CmOperation: "" is epsilon [ $(CM_UNKNOWN) ] { }
+CmOperation: "" is (clOp>=16 & clOp<20) & clOp & clF=31 & CmLeftOk & CmRightOk [ cmDo=1; cmSigns=clOp; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=21 & clF=31 & CmLeftOk & CmRightOk [ cmDo=1; cmSigns=0; cmRound=1; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp<2 & clOp & CmAddendOk & CmLeftOk & CmRightOk [ cmDo=2+clOp; cmSigns=0; cmRound=1; cmShift=0; cmFrom=0; ] { }
+# Only a wide addend can move down by 16.
+CmOperation: "" is (clOp=2 | clOp=3) & clOp & clFWide=1 & CmAddendOk & CmLeftOk & CmRightOk [ cmDo=2; cmSigns=clOp-1; cmRound=0; cmShift=1; cmFrom=0; ] { }
+CmOperation: "" is clOp=7 & clFWide=1 & CmAddendOk & CmLeftOk & CmRightOk [ cmDo=2; cmSigns=0; cmRound=0; cmShift=1; cmFrom=0; ] { }
+CmOperation: "" is clOp>=24 & clOp & CmAddendOk & CmLeftOk & CmRightOk [ cmDo=2+((clOp>>2)&1); cmSigns=clOp; cmRound=0; cmShift=0; cmFrom=0; ] { }
+# Without an addend the unit adds or subtracts one. An x on the right is no
+# factor: the unit steps the addend, whatever accumulator is on the left. It
+# is not known whether another left factor would still load x.
+CmOperation: "" is (clOp=24 | clOp=28) & clOp & clF=31 & clR<15 & CmLeftOk [ cmDo=7+((clOp>>2)&1); cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is (clOp=24 | clOp=28) & clOp & clF=31 & clL=15 & clR<15 [ cmDo=9+((clOp>>2)&1); cmSigns=0; cmRound=0; cmShift=0; cmFrom=1; ] { }
+CmOperation: "" is (clOp=24 | clOp=28) & clOp & clR=15 & CmAddendOk & CmAloneOk [ cmDo=9+((clOp>>2)&1); cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=4 & clF=31 & CmLeftOk & CmRightOk [ cmDo=1; cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=4 & clF=31 & clL=15 & CmRightOk [ cmDo=6; cmSigns=1; cmRound=0; cmShift=0; cmFrom=1; ] { }
+CmOperation: "" is clOp=4 & $(CM_PASS) & CmAddendOk [ cmDo=6; cmSigns=1; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=4 & clF=31 & $(CM_PASS) [ cmDo=6; cmSigns=1; cmRound=0; cmShift=0; cmFrom=2; ] { }
+CmOperation: "" is (clOp=5 | clOp=8) & clOp & CmAddendOk & CmLeftOk & CmRightOk [ cmDo=2+(clOp>>3); cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is (clOp=5 | clOp=8) & clOp & clL=15 & CmAddendOk & CmRightOk [ cmDo=4+(clOp>>3); cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=6 & clFWide=1 & $(CM_PASS) & CmAddendOk [ cmDo=12; cmSigns=0; cmRound=1; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=13 & $(CM_PASS) & CmAddendOk [ cmDo=11; cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+CmOperation: "" is clOp=13 & clF=31 & $(CM_PASS) [ cmDo=11; cmSigns=0; cmRound=0; cmShift=0; cmFrom=3; ] { }
+# It is not known whether a nop loads x from a port, ff or rn.
+CmOperation: "" is clOp=15 & (clL<8 | clL=15) [ cmDo=13; cmSigns=0; cmRound=0; cmShift=0; cmFrom=0; ] { }
+
+# cmOut: 0 accumulator, 1 half, 2 word and 3 long of DATA, 4 none, 5 a half
+# and a word, 6 an accumulator and a long.
+CmPlace: "" is epsilon [ cmOut=7; ] { }
+CmPlace: "" is clD>=16 & clD<22 [ cmOut=0; ] { }
+CmPlace: "" is clD<6 | (clD>=8 & clD<14) [ cmOut=1; ] { }
+CmPlace: "" is clDWide=0 & (clD=24 | clD=25) [ cmOut=2; ] { }
+CmPlace: "" is clDWide=1 & clD=24 [ cmOut=3; ] { }
+CmPlace: "" is clD=31 [ cmOut=4; ] { }
+CmPlace: "" is clDWide=0 & (clD=28 | clD=29) [ cmOut=5; ] { }
+CmPlace: "" is clDWide=1 & clD=28 [ cmOut=6; ] { }
+CmSame: "" is epsilon [ cmSame=0; ] { }
+CmSame: "" is clD=clF [ cmSame=1; ] { }
+CmSquare: "" is epsilon [ cmSquare=0; ] { }
+CmSquare: "" is clL=clR [ cmSquare=1; ] { }
+CmPlan: "" is CmOperation & CmPlace & CmSame & CmSquare { }
+
+CmLeft: ClL is (cmSigns=0 | cmSigns=1) & ClL { }
+CmLeft: "(unsigned)"^ClL is (cmSigns=2 | cmSigns=3) & ClL { }
+CmRight: ClR is (cmSigns=0 | cmSigns=2) & ClR { }
+CmRight: "(unsigned)"^ClR is (cmSigns=1 | cmSigns=3) & ClR { }
+CmTerms: CmLeft "*" CmRight is CmLeft & CmRight { }
+CmTerms: "sqr("^CmRight^")" is cmSquare=1 & (cmSigns=0 | cmSigns=3) & CmRight { }
+CmThird: ClF is cmShift=0 & ClF { }
+CmThird: "("^ClF^">>16)" is cmShift=1 & ClF { }
+CmSource: ClF is cmFrom=0 & ClF { }
+CmSource: ClR is cmFrom=1 & ClR { }
+CmSource: ClL is cmFrom=2 & ClL { }
+CmSource: "0" is cmFrom=3 { }
+@define CM_AGAIN "cmSame=1 & cmShift=0 & cmRound=0"
+@define CM_APART "(cmSame=0 | cmShift=1) & cmRound=0"
+CmUnknown: ".mac1" clM1Op,clM1Left,clM1Right,clM1Add,clM1Dest is rightSide=0 & clM1Op & clM1Left & clM1Right & clM1Add & clM1Dest { }
+CmUnknown: ".mac2" clM2Op,clM2Left,clM2Right,clM2Add,clM2Dest is rightSide=1 & clM2Op & clM2Left & clM2Right & clM2Add & clM2Dest { }
+CmText: CmUnknown is CmUnknown { }
+CmText: ClTarget "=" CmTerms is cmDo=1 & cmRound=0 & ClTarget & CmTerms { }
+CmText: ClTarget "=" "round("^CmTerms^")" is cmDo=1 & cmRound=1 & ClTarget & CmTerms { }
+CmText: ClTarget "=" CmTerms "+" CmThird is cmDo=2 & $(CM_APART) & ClTarget & CmTerms & CmThird { }
+CmText: ClTarget "+=" CmTerms is cmDo=2 & $(CM_AGAIN) & ClTarget & CmTerms { }
+CmText: ClTarget "=" "round("^CmTerms "+" CmThird^")" is cmDo=2 & cmRound=1 & ClTarget & CmTerms & CmThird { }
+CmText: ClTarget "=" CmThird "-" CmTerms is cmDo=3 & $(CM_APART) & ClTarget & CmTerms & CmThird { }
+CmText: ClTarget "-=" CmTerms is cmDo=3 & $(CM_AGAIN) & ClTarget & CmTerms { }
+CmText: ClTarget "=" "round("^CmThird "-" CmTerms^")" is cmDo=3 & cmRound=1 & ClTarget & CmTerms & CmThird { }
+CmText: ClTarget "=" ClR "+" ClF is cmDo=4 & cmSame=0 & ClTarget & ClR & ClF { }
+CmText: ClTarget "+=" ClR is cmDo=4 & cmSame=1 & ClTarget & ClR { }
+CmText: ClTarget "=" ClF "-" ClR is cmDo=5 & cmSame=0 & ClTarget & ClR & ClF { }
+CmText: ClTarget "-=" ClR is cmDo=5 & cmSame=1 & ClTarget & ClR { }
+CmText: ClTarget "=" CmSource is cmDo=6 & ClTarget & CmSource { }
+CmText: ClTarget "=" CmTerms "+" "1" is cmDo=7 & ClTarget & CmTerms { }
+CmText: ClTarget "=" CmTerms "-" "1" is cmDo=8 & ClTarget & CmTerms { }
+CmText: ClTarget "=" CmSource "+" "1" is cmDo=9 & ClTarget & CmSource { }
+CmText: ClTarget "=" CmSource "-" "1" is cmDo=10 & ClTarget & CmSource { }
+CmText: ClTarget "=" CmSource "+" "0" is cmDo=11 & cmFrom=0 & ClTarget & CmSource { }
+CmText: ClTarget "=" CmSource is cmDo=11 & cmFrom=3 & ClTarget & CmSource { }
+CmText: ClTarget "=" "round("^ClF^")" is cmDo=12 & ClTarget & ClF { }
+CmText: ClTarget "=" "0" is cmDo=13 & (cmOut<4 | cmOut>4) & ClTarget { }
+CmText: "nop" is cmDo=13 & cmOut=4 { }
+
+# The product is doubled in fraction mode, whatever its signs are.
+CmProduct: "" is cmSigns=0 { <<EVALUATE>> cmTerm = sext(cmLeft) * sext(cmRight); }
+CmProduct: "" is cmSigns=1 { <<EVALUATE>> cmTerm = sext(cmLeft) * zext(cmRight); }
+CmProduct: "" is cmSigns=2 { <<EVALUATE>> cmTerm = zext(cmLeft) * sext(cmRight); }
+CmProduct: "" is cmSigns=3 { <<EVALUATE>> cmTerm = zext(cmLeft) * zext(cmRight); }
+CmHeld: cmHeld1 is rightSide=0 & cmHeld1 { export cmHeld1; }
+CmHeld: cmHeld2 is rightSide=1 & cmHeld2 { export cmHeld2; }
+CmFactors: "" is ClL & ClR & CmProduct & CmHeld {
+ <<EVALUATE>>
+    build ClL;
+    cmLeft = ClL;
+    build ClR;
+    cmRight = ClR;
+    CmHeld = cmLeft;
+    build CmProduct;
+    cmTerm = cmTerm << (ecfg & 1);
+}
+# A word beside a product counts from bit 16 in fraction mode, else from bit 0.
+CmBeside: "" is clFWide=0 & ClF { <<EVALUATE>> build ClF; cmAddend = ClF << ((ecfg & 1) << 4); }
+CmBeside: "" is clFWide=1 & cmShift=0 & ClF { <<EVALUATE>> build ClF; cmAddend = ClF; }
+CmBeside: "" is clFWide=1 & cmShift=1 & ClF { <<EVALUATE>> build ClF; cmAddend = ClF s>> 16; }
+
+# Without a product a word counts from bit 16 if the result is one too.
+CmHigh: "" is clDWide=0 { export 1:1; }
+CmHigh: "" is clDWide=1 { export 0:1; }
+CmValue: "" is cmFrom=0 & clFWide=0 & ClF & CmHigh { <<EVALUATE>> build ClF; cmAddend = ClF << (CmHigh << 4); }
+CmValue: "" is cmFrom=0 & clFWide=1 & ClF { <<EVALUATE>> build ClF; cmAddend = ClF; }
+CmValue: "" is cmFrom=1 & ClR & CmHigh { <<EVALUATE>> build ClR; cmAddend = sext(ClR) << (CmHigh << 4); }
+CmValue: "" is cmFrom=2 & ClL & CmHigh { <<EVALUATE>> build ClL; cmAddend = sext(ClL) << (CmHigh << 4); }
+CmValue: "" is cmFrom=3 { <<EVALUATE>> cmAddend = 0; }
+CmOne: "" is epsilon { export 0x10000:5; }
+CmOne: "" is clDWide=1 { export 1:5; }
+CmOne: "" is clDWide=0 & cmFrom=0 & clFWide=1 { export 1:5; }
+
+macro cmPlus(x, y) {
+    cmCarry = carry(x, y);
+    cmOver = scarry(x, y);
+    cmSum = x + y;
+}
+macro cmMinus(x, y) {
+    cmCarry = y <= x;
+    cmOver = sborrow(x, y);
+    cmSum = x - y;
+}
+CmTotal: "" is epsilon unimpl
+CmTotal: "" is cmDo=1 & CmFactors { <<EVALUATE>> build CmFactors; cmSum = cmTerm; cmCarry = 0; cmOver = 0; }
+CmTotal: "" is cmDo=2 & CmFactors & CmBeside { <<EVALUATE>> build CmFactors; build CmBeside; cmPlus(cmAddend, cmTerm); }
+CmTotal: "" is cmDo=3 & CmFactors & CmBeside { <<EVALUATE>> build CmFactors; build CmBeside; cmMinus(cmAddend, cmTerm); }
+CmTotal: "" is cmDo=4 & CmValue & ClR & CmHigh { <<EVALUATE>> build CmValue; build ClR; cmTerm = sext(ClR) << (CmHigh << 4); cmPlus(cmAddend, cmTerm); }
+CmTotal: "" is cmDo=5 & CmValue & ClR & CmHigh { <<EVALUATE>> build CmValue; build ClR; cmTerm = sext(ClR) << (CmHigh << 4); cmMinus(cmAddend, cmTerm); }
+CmTotal: "" is (cmDo=6 | cmDo=11 | cmDo=12) & CmValue { <<EVALUATE>> build CmValue; cmSum = cmAddend; cmCarry = 0; cmOver = 0; }
+CmTotal: "" is cmDo=7 & CmFactors { <<EVALUATE>> build CmFactors; cmPlus(cmTerm, 1); }
+CmTotal: "" is cmDo=8 & CmFactors { <<EVALUATE>> build CmFactors; cmMinus(cmTerm, 1); }
+CmTotal: "" is cmDo=9 & CmValue & CmOne { <<EVALUATE>> build CmValue; cmPlus(cmAddend, CmOne); }
+CmTotal: "" is cmDo=10 & CmValue & CmOne { <<EVALUATE>> build CmValue; cmMinus(cmAddend, CmOne); }
+
+# A rounded store leaves out the bit that SR1 shifts into the low word. With
+# R a single input halfway between two results goes to the even one, a sum
+# does not. Without its half bit it is already there.
+CmHalfUnit: "" is epsilon { <<EVALUATE>> cmTerm = 0x8000; }
+CmHalfUnit: "" is cmOut=2 | cmOut=3 { <<EVALUATE>> cmTerm = 0x8000 << ((ecfg >> 5) & 1); }
+CmTie: "" is epsilon { }
+CmTie: "" is cmDo=12 {
+ <<EVALUATE>>
+    local tie:1 = ((ecfg & 2) != 0) && ((cmSum & ((cmTerm << 2) - 1)) == cmTerm);
+    cmSum = cmSum & ~(cmTerm & -zext(tie));
+}
+CmRounding: "" is epsilon { }
+CmRounding: "" is cmRound=1 & CmHalfUnit & CmTie {
+ <<EVALUATE>>
+    build CmHalfUnit;
+    build CmTie;
+    roundSum(cmSum, cmCarry, cmOver, cmTerm);
+}
+
+# A register gets the limited sum, a store also the scaling or the limit of
+# the store unit. A rounded result has no low word, even after a limit.
+CmFree: "" is epsilon { export 1:1; }
+CmFree: "" is cmSigns=0 { export 0:1; }
+CmKeep: "" is cmRound=0 { export 0xffffffffff:5; }
+CmKeep: "" is cmRound=1 { export 0xffffff0000:5; }
+macro cmStoreFree(dst, half, shift) {
+    local ext:1 = sext(cmSum:4) != cmSum;
+    arFlags(cmCarry, cmOver, (cmOver || ext) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8),
+        (cmSum >> (half << 4)) == 0, cmSum s< 0, ext, 0x3b:2, shift);
+    dst = cmSum s>> ((ecfg >> 5) & 1);
+    watchHigh(dst);
+}
+# A stored move has no flags but L of the limit. A word that comes from DATA
+# passes neither the scaling nor the detector.
+macro cmStoreMove(dst, shift) {
+    local low:4;
+    scaleAccumulator(low, cmSum, shift);
+    dst = sext(low);
+}
+@define CM_COPY "((cmFrom=0 & clF>=24) | (cmFrom=1 & clR>=8 & clR<12))"
+@define CM_NAMED "((cmFrom=0 & clF<24) | (cmFrom=1 & (clR<8 | (clR>=12 & clR<15))) | cmFrom=2)"
+CmStored: "" is epsilon unimpl
+CmStored: "" is cmDo<6 & cmSigns=0 & CmHigh & FlagBank { <<EVALUATE>> local out:4; arMemory(out, cmSum, cmCarry, cmOver, CmHigh, FlagBank); cmSum = zext(out); }
+CmStored: "" is cmDo>=7 & cmDo<13 & CmHigh & FlagBank { <<EVALUATE>> local out:4; arMemory(out, cmSum, cmCarry, cmOver, CmHigh, FlagBank); cmSum = zext(out); }
+CmStored: "" is cmDo<6 & (cmSigns=1 | cmSigns=2 | cmSigns=3) & CmHigh & FlagBank { <<EVALUATE>> local out:5; cmStoreFree(out, CmHigh, FlagBank); cmSum = out; }
+CmStored: "" is cmDo=6 & $(CM_COPY) { }
+CmStored: "" is cmDo=6 & $(CM_NAMED) & FlagBank { <<EVALUATE>> local out:5; cmStoreMove(out, FlagBank); cmSum = out; }
+CmFinish: "" is epsilon unimpl
+CmFinish: "" is cmOut=0 & ClOut & CmFree & CmKeep & FlagBank {
+ <<EVALUATE>>
+    local out:5;
+    productFlags(out, cmSum, cmCarry, cmOver, CmFree, 0:1, FlagBank);
+    ClOut = out & CmKeep;
+}
+CmFinish: "" is cmOut=1 & ClOut & CmFree & FlagBank {
+ <<EVALUATE>>
+    local out:5;
+    productFlags(out, cmSum, cmCarry, cmOver, CmFree, 1:1, FlagBank);
+    ClOut = out s>> 16;
+}
+CmFinish: "" is cmOut=2 & ClOut & CmStored { <<EVALUATE>> build CmStored; ClOut = cmSum s>> 16; }
+CmFinish: "" is cmOut=3 & ClOut & CmStored & CmKeep { <<EVALUATE>> build CmStored; ClOut = cmSum & CmKeep; }
+
+# Beside a register DATA gets the register's result, scaled or limited by the
+# store unit. The register keeps what it was before that, and the sum is
+# rounded as for a register. S takes the sign of the exact sum.
+macro cmStoreBeside(value, shift) {
+    local clipped:1 = ((ecfg & 0x28) == 8) && (cmOver || (sext(cmSum:4) != cmSum));
+    value = value s>> ((ecfg >> 5) & 1);
+    watchHigh(value);
+    local mask:5 = -zext(clipped);
+    local bound:5 = 0x7fffffff + zext((cmSum s< 0) != cmOver);
+    value = (value & ~mask) | (bound & mask);
+    est = est | (zext(clipped) << (shift + 2));
+}
+# The result of the register comes and that of DATA leaves in cmAddend.
+CmBesideStore: "" is epsilon unimpl
+CmBesideStore: "" is (cmDo<6 | (cmDo>=7 & cmDo<13)) & cmSigns=0 & FlagBank { <<EVALUATE>> cmStoreBeside(cmAddend, FlagBank); }
+CmBesideStore: "" is cmDo<6 & (cmSigns=1 | cmSigns=2 | cmSigns=3) { <<EVALUATE>> cmAddend = cmAddend s>> ((ecfg >> 5) & 1); watchHigh(cmAddend); }
+CmBesideStore: "" is cmDo=6 & $(CM_COPY) { <<EVALUATE>> cmAddend = cmSum; }
+CmBesideStore: "" is cmDo=6 & $(CM_NAMED) & FlagBank { <<EVALUATE>> local out:5; cmStoreMove(out, FlagBank); cmAddend = out; }
+CmBoth: "" is CmFree & CmHigh & CmKeep & FlagBank & CmBesideStore & ClOut {
+ <<EVALUATE>>
+    local out:5;
+    productFlags(out, cmSum, cmCarry, cmOver, CmFree, CmHigh, FlagBank);
+    out = out & CmKeep;
+    ClOut = out;
+    cmAddend = out;
+    build CmBesideStore;
+    cmAddend = cmAddend & CmKeep;
+}
+CmFinish: "" is cmOut=5 & CmBoth & ClOut & ClStore { <<EVALUATE>> build CmBoth; ClOut = ClOut s>> 16; local top:3 = cmAddend(2); ClStore = zext(top:2); }
+CmFinish: "" is cmOut=6 & CmBoth & ClStore { <<EVALUATE>> build CmBoth; ClStore = cmAddend:4; }
+
+# x keeps a left factor from a port or ff for the next issue, but not an
+# accumulator. The table below is what a false condition must not reach.
+@define CM_LATCH "(((cmDo>=1 & cmDo<4) | cmDo=7 | cmDo=8) & clL>=8 & clL<14)"
+CmLatch: "" is epsilon { }
+CmLatch: "" is $(CM_LATCH) & ProductX & CmHeld { <<COMMIT>> ProductX = CmHeld; }
+
+CmBody: "" is epsilon unimpl
+CmBody: "" is (cmDo>=1 & cmDo<13) & (cmOut<4 | cmOut=5 | cmOut=6) & CmTotal & CmRounding & CmFinish & CmLatch {
+ <<EVALUATE>>
+    build CmTotal;
+    build CmRounding;
+    build CmFinish;
+ <<COMMIT>>
+    build CmLatch;
+}
+CmBody: "" is cmDo=13 & cmOut<4 & ClOut { <<EVALUATE>> ClOut = 0; }
+CmBody: "" is cmDo=13 & cmOut=4 { }
+ClMac: CmPlan^CmText is CmPlan & CmText & CmBody {
+ <<EVALUATE>>
+    build CmBody;
+ <<COMMIT>>
+    build CmBody;
+}

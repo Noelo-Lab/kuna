@@ -1,0 +1,160 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- critical: disi; *r0 = a0l; two issues in which the word is stored; eni;
+     return. Both changes have to stay, with the store between them.
+     twice: disi; eni; return.
+     saved: disi || r0++; push(pstatus); nop; pop(*0x52); return.
+     exchange: disi || a1l = *r0; *r0 = a0l; eni || a0l = a1l; return. The
+     store lands two issues behind its own, but no handler sees the old word:
+     _enable() comes after it. The load beside disi is inside, too.
+     joined: disi; if (neq1) goto L {0}; *r0 = a0l; eni; L: a0l = a1l; nop;
+     return. The store lands behind L, and the jump arrives there without eni:
+     its mask must stay. slotted: the same with eni as a delay issue.
+     window: disi; *r0 = a0l || eni; disi; nop; eni; return. An interrupt can
+     enter behind the first eni, when the store counts as done.
+     loaded: the same with disi || a1l = *r0. No order of statements is right:
+     the load follows the window and still reads the word from before the store.
+     The issue at 0x28 is only listed: it asks for two changes at once. -->
+<bytechunk space="CODE" offset="0x0">
+02e82b 00ec2b
+005031 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00e82b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+02e82b 00ec2b
+00e82b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+02e82b 00812c
+ca2730 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+02e82b 00e82b
+02e82b 40a431
+005031 00ec2b
+00e82b 02aa31
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+02e82b 00ec2b
+181e28 00ec2b
+005031 00ec2b
+00e82b 00ec2b
+02aa31 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+02e82b 00ec2b
+281e28 00ec2b
+005031 00ec2b
+34002b 00ec2b
+00ec2b 00ec2b
+00e82b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+02e82b 00ec2b
+005031 00e82b
+02e82b 00ec2b
+00ec2b 00ec2b
+00e82b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+02e82b 00ec2b
+005031 00e82b
+02e82b 40a431
+00ec2b 00ec2b
+00e82b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="critical"/>
+<symbol space="CODE" offset="0x30" name="twice"/>
+<symbol space="CODE" offset="0x4e" name="saved"/>
+<symbol space="CODE" offset="0x7e" name="exchange"/>
+<symbol space="CODE" offset="0xa2" name="joined"/>
+<symbol space="CODE" offset="0xd8" name="slotted"/>
+<symbol space="CODE" offset="0x114" name="window"/>
+<symbol space="CODE" offset="0x144" name="loaded"/>
+</binaryimage>
+<script>
+  <com>set track statusAge 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pstatus 0x20</com>
+  <com>set track ecfg 0</com>
+  <com>map address data [DATA,0x52] int status</com>
+  <com>disassemble 0 0x1</com>
+  <com>disassemble 0x8 0x9</com>
+  <com>disassemble 0x28 0x29</com>
+  <com>load function critical</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function saved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function slotted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function window</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function loaded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set track ofValid 0</com>
+  <com>load function slotted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel interrupt mask: disi on the left" min="1" max="1">disi *\|\| *nop</stringmatch>
+<stringmatch name="Carmel interrupt mask: eni on the right" min="1" max="1">nop *\|\| *eni</stringmatch>
+<stringmatch name="Carmel interrupt mask: two changes are listed" min="1" max="1">disi *\|\| *eni</stringmatch>
+<stringmatch name="Carmel interrupt mask: every closing stays" min="11" max="11">interruptMask = 1;</stringmatch>
+<stringmatch name="Carmel interrupt mask: every opening stays" min="10" max="10">interruptMask = 0;</stringmatch>
+<stringmatch name="Carmel interrupt mask: the saved word has the new bit" min="1" max="1">^  status = (0x30|48);$</stringmatch>
+<stringmatch name="Carmel interrupt mask: each closing is an instruction" min="11" max="11">^  _disable\(\);</stringmatch>
+<stringmatch name="Carmel interrupt mask: each opening is an instruction" min="10" max="10">^ +_enable\(\);$</stringmatch>
+<stringmatch name="Carmel interrupt mask: an opening on one way in is decided at the join" min="2" max="2">^  if \(v[0-9]+\)$
+^    _enable\(\);$</stringmatch>
+<stringmatch name="Carmel interrupt mask: the load is not repeated outside" min="1" max="1">v[0-9]+ = \*a0;</stringmatch>
+<stringmatch name="Carmel interrupt mask: the slot sets the flag only on the store path" min="1" max="1">^    \*a0 = a1;$
+^    pstatus = 0x20;$
+^    interruptMask = 0;$
+^    v1 = 1;$
+^  \}$
+^  if \(!v1\) \{$</stringmatch>
+<stringmatch name="Carmel interrupt mask: the other path returns before the opening" min="1" max="1">^    return;$
+^  \}$
+^  _enable\(\);$</stringmatch>
+<stringmatch name="Carmel interrupt mask: the untracked slot guards the opening" min="1" max="1">^    \*a0 = a1;$
+^    pstatus = 0x20;$
+^    interruptMask = 0;$
+^    v1 = 1;$
+^  \}$
+^  if \(v1\)$
+^    _enable\(\);$</stringmatch>
+</decompilertest>

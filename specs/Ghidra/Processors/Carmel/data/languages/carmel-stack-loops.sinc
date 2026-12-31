@@ -1,0 +1,87 @@
+# lsa and lea on the stack: 24 bits in a long, with zeros above. Both name
+# the registers of the active loop level (carmel-loop-state.sinc).
+macro pushedAddress(high, low, at) {
+    low = at:2;
+    local top:1 = at(2);
+    high = zext(top);
+}
+macro poppedAddress(at, high, low) {
+    local both:4 = ((zext(high) << 16) | zext(low)) & 0xfffffe;
+    at = both:3;
+}
+
+LoopAddress: lsa is sourceIndex=2 & lsa & Input & Result {
+ <<SAMPLED>>
+    local at:3;
+    readLoopStart(at);
+    pushedAddress(Result, Input, at);
+}
+LoopAddress: lea is sourceIndex=3 & lea & Input & Result {
+ <<SAMPLED>>
+    local at:3;
+    readLoopEnd(at);
+    pushedAddress(Result, Input, at);
+}
+LoopTarget: lsa is sourceIndex=2 & lsa & Result & Other {
+ <<COMMIT>>
+    local at:3;
+    poppedAddress(at, Other, Result);
+    loopWrite(at, lsa, lsa1, lsa2, lsa3, lsa4, heldLsa1, heldLsa2, heldLsa3, levelLsa1, levelLsa2, levelLsa3, lsaAge);
+}
+LoopTarget: lea is sourceIndex=3 & lea & Result & Other {
+ <<COMMIT>>
+    local at:3;
+    poppedAddress(at, Other, Result);
+    loopWrite(at, lea, lea1, lea2, lea3, lea4, heldLea1, heldLea2, heldLea3, levelLea1, levelLea2, levelLea3, leaAge);
+}
+
+# In the last two issues of the last pass pstatus already shows the outer
+# level. At level 1 both name the same registers. For a nested block no
+# measurement tells which addresses a push finds.
+LoopNear: "" is loopEnd=0 & loopNear=0 { }
+LoopNear: "" is loopEnd=0 & loopNear=1 & wide=0 & serial=1 & oddPC=0 & BlockLast & BlockNext { }
+LoopNear: "" is loopEnd=1 & BlockLast & BlockNext {
+ <<SAMPLED>>
+    nestedClosed(BlockLast, BlockNext);
+}
+LoopNear: "" is loopEnd=0 & loopNear=1 & BlockLast & BlockNext {
+ <<SAMPLED>>
+    nestedClosed(BlockLast, BlockNext);
+}
+
+@define LOOP_PUSH "(retOp=0x30360 & (sourceIndex=2 | sourceIndex=3) & pred=0)"
+@define LOOP_POP "(retOp=0x30320 & (sourceIndex=2 | sourceIndex=3) & pred=0)"
+with Word : writesStack=0 {
+    :"push("^LoopAddress^")" is $(LOOP_PUSH) & LoopAddress & LoopNear & Input & Result
+        [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+     <<COMMIT>>
+        skwPushTwo(Result, Input);
+    }
+    :"pop("^LoopTarget^")" is $(LOOP_POP) & LoopTarget & Input & Result & Other [ writesStack=1; stackReads=2; ] {
+     <<SAMPLED>>
+        skwPopTwo(Other, Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        build LoopTarget;
+    }
+}
+
+# The addresses share the two buses of the control registers, minmax and x,
+# each with one read and one write in an issue. What a second one does is not
+# known, nor is a level that opens beside the pop.
+@define BUS_READ "((wideCopyOp=0x614 | wideCopyOp=0x63a) & ((sourceBank=1 & (stepCode=25 | stepCode=26)) | (sourceBank=4 & ((stepCode>3 & stepCode<8) | stepCode=10)) | (sourceBank=6 & (stepCode=2 | stepCode=3))))"
+@define MINMAX_WRITE "((stepOp=0xc4d & arCode5=26) | (wideCopyOp=0x625 & loadCode=26) | (copyOp=0x189c & productCode=26) | $(BEST_READ) | $(BEST_INDEX) | $(BEST_HALF) | $(BEST_WIDE))"
+@define X_WRITE "((stepOp=0xc69 & stepHigh=1 & stepIndex=7) | (addressShort=0x31ac & arHigh4=1 & arLow4=7))"
+@define PC_WRITE "(repeatOp=0xaf2 & word9to9=0)"
+@define SYSTEM_POP "(stackWordOp=0xc09b & skwData=0 & (dataCode=4 | dataCode=5) & pred=0)"
+@define LEVEL_WRITE "(blockOp=0x54 | countedBlock=0xaa | nword=0x2be800 | nword=0x2be802)"
+@define BUS_WRITE "($(MINMAX_WRITE) | $(X_WRITE) | $(PC_WRITE) | $(LEVEL_WRITE))"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & $(LOOP_PUSH) & Left ; $(BUS_READ) & Right unimpl
+    :^Left "||" Right is serial=0 & $(BUS_READ) & Left ; $(LOOP_PUSH) & Right unimpl
+    :^Left "||" Right is serial=0 & $(LOOP_POP) & Left ; $(BUS_WRITE) & Right unimpl
+    :^Left "||" Right is serial=0 & $(BUS_WRITE) & Left ; $(LOOP_POP) & Right unimpl
+    # lc and pstatus use only one of the buses.
+    :^Left "||" Right is serial=0 & $(SYSTEM_POP) & Left ; ($(PC_WRITE) | $(LEVEL_WRITE)) & Right unimpl
+    :^Left "||" Right is serial=0 & ($(PC_WRITE) | $(LEVEL_WRITE)) & Left ; $(SYSTEM_POP) & Right unimpl
+}

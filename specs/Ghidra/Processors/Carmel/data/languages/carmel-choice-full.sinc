@@ -1,0 +1,164 @@
+# Full minimum and maximum. Operands decode like those of a full sum:
+# binD is the destination, binX and binY the sources. binOp holds the
+# choice: binLogic for unsigned numbers, then chooseMax, chooseKind
+# (0 value only, 1 btr1, 2 btr2, 3 address) and chooseThree.
+
+ChooseName: "min" is chooseMax=0 { }
+ChooseName: "max" is chooseMax=1 { }
+ChooseTail: "" is chooseKind=0 { }
+ChooseTail: "btr1" is chooseKind=1 { }
+ChooseTail: "btr2" is chooseKind=2 { }
+ChooseTail: "m" is chooseKind=3 { }
+ChooseSignX: "" is binLogic=0 { }
+ChooseSignX: "(unsigned)" is binLogic=1 { }
+ChooseSignY: "" is binLogic=0 { }
+ChooseSignY: "(unsigned)" is binLogic=1 { }
+
+# The last operand of the long form of minm names an address. No word is
+# read there.
+ChooseAddress: SampleAddress is fdValueMode & fdValueNumber & SampleAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; upperOffset=0; ] {
+    build SampleAddress;
+    leftOther = SampleAddress;
+}
+ChooseStep: "" is epsilon { }
+ChooseStep: "" is branchOp=0x32b & fdValueMode & fdValueNumber & FullStep [ groupNumber=fdValueNumber; fdMode=fdValueMode; ] { build FullStep; }
+
+ChooseText: ChooseName^ChooseTail^"("^ChooseSignX^BinFirst","ChooseSignY^BinLast^")" is branchOp=0x30a
+    & ChooseName & ChooseTail & ChooseSignX & ChooseSignY & BinFirst & BinLast {
+    build BinFirst;
+    build BinLast;
+}
+ChooseText: BinTarget "=" ChooseName^ChooseTail^"("^ChooseSignX^BinFirst","ChooseSignY^BinLast^")" is addressFull=0xc8
+    & ChooseName & ChooseTail & ChooseSignX & ChooseSignY & BinTarget & BinFirst & BinLast {
+    build BinTarget;
+    build BinFirst;
+    build BinLast;
+}
+ChooseText: BinTarget "=" ChooseName^ChooseTail^"("^ChooseSignX^BinLast","ChooseSignY^ChooseAddress^")" is branchOp=0x32b
+    & ChooseName & ChooseTail & ChooseSignX & ChooseSignY & BinTarget & BinFirst & BinLast & ChooseAddress {
+    build BinFirst;
+    build BinLast;
+    build ChooseAddress;
+}
+ChooseRead: ChooseText is ChooseText & AddressCapacity & BinCapacity & FullReads & BinStepD & BinStepX & BinStepY & ChooseStep {
+    build AddressCapacity;
+    build BinCapacity;
+    build ChooseText;
+    build FullReads;
+    build BinStepD;
+    build BinStepX;
+    build BinStepY;
+    build ChooseStep;
+}
+
+# The first operand stays on a tie, and the flags are those of second -
+# first. A separate destination in DATA exchanges the two.
+ChooseOrder: "" is chooseThree=0 { }
+ChooseOrder: "" is chooseThree=1 {
+    local held:5 = leftWide;
+    leftWide = leftAddend;
+    leftAddend = held;
+}
+ChooseWide: "" is chooseMax=0 & binLogic=0 { leftTaken = leftAddend s< leftWide; compareWide(leftAddend, leftWide, 0:1); }
+ChooseWide: "" is chooseMax=1 & binLogic=0 { leftTaken = leftWide s< leftAddend; compareWide(leftAddend, leftWide, 0:1); }
+ChooseWide: "" is chooseMax=0 & binLogic=1 { leftTaken = leftAddend < leftWide; compareUnsigned(leftAddend, leftWide, 0:1); }
+ChooseWide: "" is chooseMax=1 & binLogic=1 { leftTaken = leftWide < leftAddend; compareUnsigned(leftAddend, leftWide, 0:1); }
+# Words keep the natural width of the C type.
+macro chooseInputs(a, b) {
+    a = leftWide:2;
+    b = leftAddend:2;
+}
+ChooseWord: "" is chooseMax=0 & binLogic=0 {
+    local a:2; local b:2; chooseInputs(a, b);
+    leftTaken = b s< a;
+    compareWords(b, a, 0:1);
+}
+ChooseWord: "" is chooseMax=1 & binLogic=0 {
+    local a:2; local b:2; chooseInputs(a, b);
+    leftTaken = a s< b;
+    compareWords(b, a, 0:1);
+}
+ChooseWord: "" is chooseMax=0 & binLogic=1 {
+    local a:2; local b:2; chooseInputs(a, b);
+    leftTaken = b < a;
+    compareUnsigned(b, a, 0:1);
+}
+ChooseWord: "" is chooseMax=1 & binLogic=1 {
+    local a:2; local b:2; chooseInputs(a, b);
+    leftTaken = a < b;
+    compareUnsigned(b, a, 0:1);
+}
+ChoosePick: "" is binOutWide=0 & ChooseWord {
+    build ChooseWord;
+    local a:2; local b:2; chooseInputs(a, b);
+    chooseWord(leftResult, a, b, leftTaken);
+}
+ChoosePick: "" is binOutWide=1 & ChooseWide {
+    build ChooseWide;
+    chooseWide(rightWide, leftWide, leftAddend, leftTaken);
+}
+ChooseHistory: "" is chooseKind=0 { }
+ChooseHistory: "" is chooseKind=1 { btr1 = (btr1 << 1) | zext(leftTaken); }
+ChooseHistory: "" is chooseKind=2 { btr2 = (btr2 << 1) | zext(leftTaken); }
+ChooseHistory: "" is chooseKind=3 { chooseWord(minmax, minmax, leftOther, leftTaken); }
+
+ChooseWrite: "" is binOut=0 & binLogic=0 { storeRegister(leftInput, leftResult); }
+ChooseWrite: "" is binOut=0 & binLogic=1 { storeChoiceWordUnsigned(leftInput, leftResult); }
+ChooseWrite: "" is binOut=1 & binLogic=0 { storeChoice(leftInput, rightWide, 0:1); }
+ChooseWrite: "" is binOut=1 & binLogic=1 { storeChoiceUnsigned(leftInput, rightWide); }
+ChooseWrite: "" is binOut=2 & binHalf { binHalf = leftResult; }
+ChooseWrite: "" is binOut=3 & binAcc { binAcc = rightWide; }
+ChooseResult: "" is ChooseOrder & ChoosePick & ChooseHistory & ChooseWrite {
+    build ChooseOrder;
+    build ChoosePick;
+    build ChooseHistory;
+    build ChooseWrite;
+}
+
+# All operands are words, or all are longs and accumulators. The unit does
+# something else with a mixture, and with three operands and a register
+# destination. An unsigned minimum with a bare address is not established.
+@define CHOOSE_EVEN "((binWidths=0 & binOutWide=0) | (binWidths=3 & binOutWide=1))"
+@define CHOOSE_KNOWN "($(CHOOSE_EVEN) & (branchOp=0x30a | (addressFull=0xc8 & binOut<2) | (branchOp=0x32b & (binLogic=0 | chooseMax=1))))"
+ChooseIssue: ChooseRead is binOK=1 & always=1 & $(CHOOSE_KNOWN) & ChooseRead & ChooseResult {
+    build ChooseRead;
+    build ChooseResult;
+}
+ChooseIssue: FullGate ChooseRead is binOK=1 & always=0 & $(CHOOSE_KNOWN) & FullGate & ChooseRead & ChooseResult {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build ChooseRead;
+    if ((est & (FullGate << 4)) == 0) goto <done>;
+    build ChooseResult;
+  <done>
+}
+ChooseIssue: ChooseText is binOK=1 & always=1 & ChooseText unimpl
+ChooseIssue: FullGate ChooseText is binOK=1 & always=0 & FullGate & ChooseText unimpl
+ChooseIssue: ".pair" lowWord,highWord is lowWord & highWord unimpl
+
+# The table has one digit for each pair of codes: the kind of the choice,
+# plus four for a maximum. A first operand in DATA is updated in place.
+@define CHOOSE_VALUE "((chooseCode2=0 | chooseCode2=1) | (chooseCode2=4 | chooseCode2=5) | chooseCode2>=8)"
+@define CHOOSE_KEEP "(chooseCode2=2 | chooseCode2=3 | chooseCode2=6 | chooseCode2=7)"
+@define CHOOSE_OP2 "((chooseCode2 & 1) << 4) | (((0x64257031 >> ((chooseCode2 >> 1) << 2)) & 7) << 1)"
+@define CHOOSE_LAST2 "(reservedHi<2 | (reservedHi=2 & reservedLo!=15))"
+with : phase=2 & wide=1 {
+    :^ChooseIssue is branchOp=0x30a & chooseRegister=0 & $(CHOOSE_VALUE) & $(CHOOSE_LAST2)
+        & chooseCode2 & arfFirstL & reservedHi & reservedLo & BinLayout & ChooseIssue
+        [ binD=0x86; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=$(CHOOSE_OP2); binOK=1; ] { build ChooseIssue; }
+    :^ChooseIssue is branchOp=0x30a & chooseRegister=1 & ($(CHOOSE_VALUE) & $(CHOOSE_LAST2))
+        & chooseCode2 & arfFirstL & reservedHi & reservedLo & BinLayout & ChooseIssue
+        [ binD=arfFirstL; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=$(CHOOSE_OP2); binOK=1; ] { build ChooseIssue; }
+    :^ChooseIssue is branchOp=0x30a & chooseRegister=1 & $(CHOOSE_KEEP) & reservedHi<2
+        & chooseCode2 & arfFirstL & reservedHi & reservedLo & BinLayout & ChooseIssue
+        [ binD=arfFirstL; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=$(CHOOSE_OP2); binOK=1; ] { build ChooseIssue; }
+    :^ChooseIssue is addressFull=0xc8 & (chooseCode3<2 | chooseCode3=4 | chooseCode3=5 | chooseCode3>=8)
+        & (chooseFirst!=7 | chooseFirstLow=0) & chooseLast!=15
+        & chooseCode3 & chooseDst & chooseFirst & chooseFirstLow & chooseLast & BinLayout & ChooseIssue
+        [ binD=chooseDst; binX=0x80+(chooseFirst<<1)+chooseFirstLow; binY=0x80+chooseLast;
+          binOp=((chooseCode3 & 1) << 4) | (((0x64257031 >> ((chooseCode3 >> 1) << 2)) & 7) << 1) | 1; binOK=1; ] { build ChooseIssue; }
+    :^ChooseIssue is branchOp=0x32b & reservedHi=0 & chooseKeepSrc!=15
+        & chooseCodeM & chooseKeepDst & chooseKeepSrc & BinLayout & ChooseIssue
+        [ binD=0x80+chooseKeepDst; binX=0x80+chooseKeepDst; binY=0x80+chooseKeepSrc;
+          binOp=((chooseCodeM & 1) << 4) | ((chooseCodeM >> 1) << 3) | 6; binOK=1; ] { build ChooseIssue; }
+}

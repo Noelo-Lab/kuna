@@ -1,0 +1,40 @@
+# update_sr1 moves FFTS, bit 14 of est, into ecfg.SR1 and clears it. It takes
+# the bit that the last issue found: a store, an exchange or another
+# update_sr1 directly in front is not seen yet. That is the word which a
+# move of est keeps for later, so empty clocks age it as well.
+macro updateSr1() {
+    local found:2 = estPrior;
+    if ((found & 0x8000) != 0) goto <known>;
+    found = estNow;
+  <known>
+    ecfg = (ecfg & 0x1f) | ((found >> 9) & 0x20);
+}
+@define SR1_WORD "nword=0x2bd400"
+Lane: "update_sr1" is $(SR1_WORD) & sr1Busy=0 [ sr1Busy=1; ] {
+ <<COMMIT>>
+    est = est & 0x3fff;
+ <<STATUS>>
+    updateSr1();
+}
+
+# Beside setbit, clearbit or changebit of ecfg SR1 becomes 1 whatever FFTS
+# is. The other bit of ecfg changes as usual.
+Sr1Beside: "" is epsilon { }
+Sr1Beside: "" is sr1Busy=1 & hasClear=0 & modeBusy=1 {
+ <<STATUS>>
+    ecfg = ecfg | 0x20;
+}
+# Whether a store beside it can set FFTS again, and which SR1 scales that
+# store, is not established. A push neither sets FFTS nor scales. A pop to
+# DATA is such a store.
+Sr1Store: "" is epsilon { }
+Sr1Store: "" is sr1Busy=1 & writesStack=0 & (singleStore=1 | doubleStore=1) unimpl
+Sr1Store: "" is sr1Busy=1 & stackReads!=0 & (singleStore=1 | doubleStore=1) unimpl
+# Nor is the order beside push(ecfg), pop(ecfg), pop(est) and testbit(ecfg,n),
+# or beside a bit instruction that clears or changes SR1 itself or that a
+# condition can stop.
+@define SR1_CLASH "(nword=0x302740 | nword=0x302640 | nword=0x302642 | (modeOp=0x187b0 & pred=0) | ((modeOp=0x18630 | modeOp=0x18730) & modeBit=5 & pred=0) | ((modeOp=0x18630 | modeOp=0x186b0 | modeOp=0x18730) & pred=1))"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & $(SR1_WORD) & Left ; $(SR1_CLASH) & Right unimpl
+    :^Left "||" Right is serial=0 & $(SR1_CLASH) & Left ; $(SR1_WORD) & Right unimpl
+}

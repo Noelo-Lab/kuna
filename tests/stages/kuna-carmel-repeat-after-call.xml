@@ -1,0 +1,66 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<bytechunk space="CODE" offset="0x30">
+0e80b1 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- push(lsa); return {2}, whose second slot pops lsa. -->
+<bytechunk space="CODE" offset="0x60">
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+04d82b 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- The call replaces the outer start before the inner repeat saves it. -->
+<bytechunk space="CODE" offset="0xc0">
+38032a 00ec2b
+deffbf 0382cf
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Both openers execute after the call. Neither needs an incoming start. -->
+<bytechunk space="CODE" offset="0x18c">
+8cffbf 0382cf
+00812c 00ec2b
+38032a 00ec2b
+00ec2b 00ec2b
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x30" name="leaf"/>
+<symbol space="CODE" offset="0x60" name="popping_leaf"/>
+<symbol space="CODE" offset="0xc0" name="inside"/>
+<symbol space="CODE" offset="0x18c" name="before"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>load function inside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel repeat after call: both calls remain" min="2" max="2">leaf\(</stringmatch>
+<stringmatch name="Carmel repeat after call: only the fresh outer start closes" min="1" max="1">^    lc -= 1;$
+^  \} while \(2 &lt;= v[0-9]+\);$</stringmatch>
+<stringmatch name="Carmel repeat after call: the inner setup runs in the outer loop" min="1" max="1">^    lc = 7;$</stringmatch>
+<stringmatch name="Carmel repeat after call: the clobbered start stays computed" min="1" max="1">\)lsa\)\(</stringmatch>
+</decompilertest>

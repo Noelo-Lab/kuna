@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Save the loop start and end to consecutive longs in DATA. -->
+<bytechunk space="CODE" offset="0">
+600292 e361c3
+620293 e361c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="save_range"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pstatus 0</com>
+  <com>disassemble 0 0x3</com>
+  <com>load function save_range</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel loop address store: start is a long" min="1" max="1">\*\(long\*\)0x260 *= lsa</stringmatch>
+<stringmatch name="Carmel loop address store: end is a long" min="1" max="1">\*\(long\*\)0x262 *= lea</stringmatch>
+<stringmatch name="Carmel loop address store: low halves precede zero-extended banks" min="1" max="1">^  dat_4c0 = \(int2\)lsa;$
+^  dat_4c2 = \(uint2\)\(\(uint1\)\(lsa &gt;&gt; 0x10\) &amp; 0xff\);$
+^  dat_4c4 = \(int2\)lea;$
+^  dat_4c6 = \(uint2\)\(\(uint1\)\(lea &gt;&gt; 0x10\) &amp; 0xff\);$</stringmatch>
+</decompilertest>

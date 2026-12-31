@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a1l = 7, a2l = 3. A partner sets or clears fraction mode. -->
+<bytechunk space="CODE" offset="0">
+0e82b1 068431 00d630 146141 00d82b 00ec2b
+0e82b1 068431 146141 00c630 00d82b 00ec2b
+<!-- 100 / 7 in sixteen divide steps. The quotient is in a0l. -->
+c8c0b1 0e8231 10c02b 00ec2b 022330 00ec2b 00d82b 00ec2b
+<!-- a0l = 5; a0l = 3; r0 = a0l in OF; two empty issues; a0l = r0. -->
+0a8031 00ec2b 068031 00ec2b 003431 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00a031 00ec2b 00d82b 00ec2b
+<!-- A rounded square places the assignment outside round(). -->
+16f455 00ec2b 70f157 00ec2b 00e857 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="fraction"/>
+<symbol space="CODE" offset="0x12" name="integer_product"/>
+<symbol space="CODE" offset="0x24" name="quotient"/>
+<symbol space="CODE" offset="0x3c" name="earlier_half"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x17</com>
+  <com>disassemble 0x22 0x27</com>
+  <com>load function fraction</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function integer_product</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function quotient</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function earlier_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel products: both lanes" min="2" max="2">a0 = a1l \* a2l</stringmatch>
+<stringmatch name="Carmel products: fractional" min="1" max="1">return 0x2a;</stringmatch>
+<stringmatch name="Carmel products: integer" min="1" max="1">return 0x15;</stringmatch>
+<stringmatch name="Carmel products: previous accumulator at operand fetch" min="1" max="1">return 5;</stringmatch>
+<stringmatch name="Carmel products: scaled divisor and quotient bit" min="1" max="1">SHL5\(.*MINUS5\(v[0-9]+,ZEXT45\(0x38000L\)\).*,1\),ZEXT45\(SLE5\(ZEXT45\(0\),MINUS5\(v[0-9]+,ZEXT45\(0x38000L\)\)\)\)</stringmatch>
+<stringmatch name="Carmel products: return the divide result" min="1" max="1">return \(int4\)SUB54\(v[0-9]+,0\);</stringmatch>
+<stringmatch name="Carmel products: indexed rounded square" min="1" max="1">a0 = round\(sqr\(\*\(r3\+rn3\)\)\)</stringmatch>
+<stringmatch name="Carmel products: decrement once" min="1" max="1">a1l = round\(sqr\(\*r0--\)\)</stringmatch>
+<stringmatch name="Carmel products: rounded product" min="1" max="1">round\(a0l = x \* \*\(r0\+rn0\)\)</stringmatch>
+</decompilertest>

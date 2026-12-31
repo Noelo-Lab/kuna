@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- push(0x1234); nop; pop(*0x50); return. The caller may have a
+     load of sp in flight: the word is a local unless it lands. Then the
+     pop reads the stack that was loaded, not the word above this frame. -->
+<bytechunk space="CODE" offset="0x0">
+34128f 0600cb
+00ec2b 00ec2b
+5000b8 0000cb
+00d82b 00ec2b
+</bytechunk>
+<!-- a0l = 23; push(r0); repeat (3) single; a0l = inc(a0l); pop(r0);
+     return. The loop starts with the push still in flight, so its store
+     address joins others. -->
+<bytechunk space="CODE" offset="0x30">
+2e8031 00ec2b
+002730 00ec2b
+03c02b 00ec2b
+20ac21 00ec2b
+0026b0 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="live_push"/>
+<symbol space="CODE" offset="0x30" name="push_before_loop"/>
+</binaryimage>
+<script>
+  <com>map address data [DATA,0x50] int popped</com>
+  <com>load function live_push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function push_before_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel live frame: the settled path names the local" min="3" max="3">v[0-9]+ = &amp;v[0-9]+;</stringmatch>
+<stringmatch name="Carmel live frame: a load of sp in flight still moves the word" min="2" max="2">v[0-9]+ = \(int2 \*\)pendingSp;</stringmatch>
+<stringmatch name="Carmel live frame: push stores the word" min="1" max="1">\*v[0-9]+ = (0x1234|4660);</stringmatch>
+<stringmatch name="Carmel live frame: pop reads it back" min="1" max="1">popped = \*v[0-9]+;</stringmatch>
+<stringmatch name="Carmel live frame: a held sp that nothing reads is gone" min="0" max="0">pendingSp - 1</stringmatch>
+<stringmatch name="Carmel live frame: sp is no undeclared register" min="0" max="0">Register[0-9a-f]{4}</stringmatch>
+<stringmatch name="Carmel live frame: the pop reads the stack the caller loaded" min="1" max="1">v[0-9]+ = \(int2 \*\)\(landedSp \+ 1\);</stringmatch>
+<stringmatch name="Carmel live frame: the loaded stack is not the saved link" min="0" max="0">Stack[0-9a-f]{4}|WARNING</stringmatch>
+</decompilertest>

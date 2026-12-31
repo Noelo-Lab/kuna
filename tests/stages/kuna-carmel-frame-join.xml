@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- link(r7,-5); push(a3); push(a3); call 0x80; call seven three times;
+     pop(a3); pop(a3); leave(r7); return. The first callee is unknown.
+     At the last two calls, the return words are written through the joined
+     stack pointer at offsets 1 and 2. Neither store walks the pointer. -->
+<bytechunk space="CODE" offset="0x0">
+fbffbf 9f02c6 8637b0 00ec2b 8637b0 00ec2b
+7a0080 0082cf 380080 0082cf 360080 0082cf 340080 0082cf
+8633b0 00ec2b 8633b0 00ec2b 0e582c 00ec2b 00ec2b 00d82b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">0e80b1 00d82b</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+<symbol space="CODE" offset="0xc0" name="seven"/>
+</binaryimage>
+<script>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel frame join: base and both return words share storage" min="1" max="1">^ +(u?int2|unsigned int) v[0-9]+ \[3\]; // stack - 0x16$</stringmatch>
+<stringmatch name="Carmel frame join: no overlapping scalar slots" min="0" max="0">^ +[a-z0-9 ]+ v[0-9]+; // stack - 0x1[246]$</stringmatch>
+<stringmatch name="Carmel frame join: the adjacent saved word stays separate" min="1" max="1">^ +(u?int2|unsigned int) v[0-9]+; // stack - 0x10$</stringmatch>
+<stringmatch name="Carmel frame join: both high words" min="2" max="2">^ +v[0-9]+\[2\] = 0;$</stringmatch>
+<stringmatch name="Carmel frame join: both return addresses" min="2" max="2">^ +v[0-9]+\[1\] = 0x[ce];$</stringmatch>
+</decompilertest>

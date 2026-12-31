@@ -1,0 +1,83 @@
+# Word moves of rm, rl, rf and minmax. Stores of them, and copies from DATA
+# to DATA, are in carmel-data-copies.sinc. Codes for sp,
+# astatus and ff12, and any move between two registers outside the
+# accumulators, stay without p-code.
+
+# These reads can now stand beside a frame save or a push of two registers.
+SkwBoundInput: SkwBound is rightSide=1 & leftBus=0 & frameBus=stepGroup+1 & SkwBound & SkwRefuse { build SkwRefuse; export rightInput; }
+MinInput: minmax is rightSide=1 & leftBus=0 & frameBus=1 & minmax & SkwRefuse { build SkwRefuse; export rightInput; }
+MinInput: minmax is rightSide=1 & leftBus=3 & minmax & SkwRefuse { build SkwRefuse; export rightInput; }
+
+# So can a write of rf beside a pop of two registers, in either order.
+RFPort: "" is rightSide=1 & latePorts=3 unimpl
+LatePair: "" is rightSide=1 & latePorts=1 & unknownPorts=1 & skwLowCode<12 unimpl
+LatePair: "" is rightSide=1 & latePorts=2 & unknownPorts=2 & skwHighCode<12 unimpl
+
+@define MOVE_BOUND "(skwBank=2 | stepCode=24 | stepCode=28)"
+MoveInput: SkwBoundInput is $(MOVE_BOUND) & SkwBoundInput { export SkwBoundInput; }
+MoveInput: MinInput is stepCode=26 & MinInput { export MinInput; }
+Move: HalfResult "=" MoveInput is stepOp=0xc68 & ($(MOVE_BOUND) | stepCode=26) & stepIndex & stepHigh & HalfResult & MoveInput & Result & FlagBank
+    [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<EVALUATE>>
+    Result = MoveInput;
+    moveFlags(Result, FlagBank);
+ <<COMMIT>>
+    build HalfResult;
+}
+WideSource: MoveInput is sourceBank=1 & MoveInput { export MoveInput; }
+
+# An accumulator half is read in OF, a word of DATA too. Neither sets flags.
+MoveWord: dataSrc is stepOp=0xc4d & dataSrc & singlePrior & Result {
+    export Result;
+ <<SAMPLED>>
+    ofRead(Result, dataSrc, singlePrior);
+}
+MoveWord: ReadWord is wideCopyOp=0x625 & ReadWord & Result {
+    export Result;
+ <<SAMPLED>>
+    build ReadWord;
+    Result = ReadWord;
+ <<COMMIT>>
+    build ReadWord;
+}
+MoveWord: IndexedWord is copyOp=0x189c & sourceIndex & IndexedWord & Result [ groupNumber=sourceIndex; ] {
+    export Result;
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Result, IndexedWord);
+}
+MoveBound: moveBound5 is stepOp=0xc4d & moveBound5 & arGroup5 [ lateGroup=arGroup5; ] { export moveBound5; }
+MoveBound: moveBound6 is wideCopyOp=0x625 & moveBound6 & loadGroup [ lateGroup=loadGroup; ] { export moveBound6; }
+MoveBound: moveBound4 is copyOp=0x189c & moveBound4 & word6to6 [ lateGroup=word6to6; ] { export moveBound4; }
+MoveMask: "" is epsilon { export 0xffff:2; }
+MoveMask: "" is ((stepOp=0xc4d & word6to6=1) | (wideCopyOp=0x625 & word7to7=1) | (copyOp=0x189c & word5to5=1)) { export 0xfff:2; }
+MoveOffset: rf0 is ((stepOp=0xc4d & arCode5=24) | (wideCopyOp=0x625 & loadCode=24) | (copyOp=0x189c & productCode=24)) & rf0 [ lateGroup=0; ] { export rf0; }
+MoveOffset: rf4 is ((stepOp=0xc4d & arCode5=28) | (wideCopyOp=0x625 & loadCode=28) | (copyOp=0x189c & productCode=28)) & rf4 [ lateGroup=1; ] { export rf4; }
+LoadMove: MoveBound "=" MoveWord is ((stepOp=0xc4d & word9to8=2) | (wideCopyOp=0x625 & word10to9=2) | (copyOp=0x189c & word8to7=2))
+    & MoveBound & MoveMask & MoveWord & LatePort {
+ <<COMMIT>>
+    build MoveWord;
+    d2Late(MoveBound, MoveWord & MoveMask);
+}
+LoadMove: MoveOffset "=" MoveWord is ((stepOp=0xc4d & (arCode5=24 | arCode5=28)) | (wideCopyOp=0x625 & (loadCode=24 | loadCode=28)) | (copyOp=0x189c & (productCode=24 | productCode=28)))
+    & MoveOffset & MoveWord & RFPort {
+ <<COMMIT>>
+    build MoveWord;
+    d2Late(MoveOffset, MoveWord);
+}
+LoadMove: minmax "=" MoveWord is ((wideCopyOp=0x625 & loadCode=26) | (copyOp=0x189c & productCode=26)) & MinmaxPort & minmax & MoveWord & LatePort
+    [ lateGroup=0; minmaxMoved=1; ] {
+ <<COMMIT>>
+    build MoveWord;
+    lateMinmax(MoveWord);
+}
+LoadMove: addressDst4 "=" MoveWord is copyOp=0x189c & word8to8=0 & addressDst4 & word6to6 & MoveWord & LatePort [ lateGroup=word6to6; ] {
+ <<COMMIT>>
+    build MoveWord;
+    d2Late(addressDst4, MoveWord);
+}
+@define LOAD_BOUND "(wideCopyOp=0x625 & (word10to9=2 | loadCode=24 | loadCode=26 | loadCode=28))"
+@define LOAD_INDEXED "(copyOp=0x189c & (productCode<25 | productCode=26 | productCode=28))"
+Word: LoadMove is pred=0 & ((stepOp=0xc4d & (word9to8=2 | arCode5=24 | arCode5=28) & sourceIndex<6) | $(LOAD_BOUND) | $(LOAD_INDEXED)) & LoadMove {
+    build LoadMove;
+}

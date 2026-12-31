@@ -137,6 +137,30 @@ impl FlowEnvironment for ArchFlowEnv {
     fn translate(&self) -> &dyn Translate {
         self.arch().translate()
     }
+    fn callee_flow(&self, entry: &Address, instructions: u32) -> Option<FlowInfo<'_, Self>> {
+        // Isolate a raw, bounded callee. Do not run the action pipeline,
+        // publish another flow graph, or change the caller's flow options.
+        use crate::flow::flow_flags as flags;
+        let arch = self.arch();
+        let _load = arch.load_scope();
+        let _context = arch.translate().decode_context_scope();
+        let mut marks = None;
+        loop {
+            let mut data = arch.new_funcdata("leaf", entry.clone(), 0).ok()?;
+            if arch.kuna_loop_callee_owners.contains(entry) {
+                crate::kuna_calleeoverride::seed(arch, &mut data);
+            }
+            data.kuna_late_marks = marks;
+            let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
+            let mut flow = FlowInfo::new(data, self);
+            flow.set_flags(flags::error_toomanyinstructions | flags::error_unimplemented
+                | flags::error_outofbounds | flags::error_reinterpreted);
+            flow.set_maximum_instructions(arch.max_instructions.min(instructions));
+            flow.generate_ops().ok()?;
+            if !crate::flow::kuna_latemarks::grown(&flow.data, known) { return Some(flow); }
+            marks = flow.data.kuna_late_marks.take();
+        }
+    }
     fn arm_decode_mode(&self, addr: &Address) -> Option<crate::kuna_armflowcontext::ArmDecodeMode> {
         self.arch().with_context_db(|db| {
             let var = db.get_variable(b"TMode").ok()?;
@@ -603,7 +627,7 @@ impl FlowEnvironment for ArchFlowEnv {
             return PcRead::No;
         }
         let arch = self.arch();
-        Facts::new(arch).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
+        Facts::for_pass(arch, false).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
     }
 
     fn prepare_flow_override(&self, fd: &mut Funcdata, site: &Address, kind: u32) -> KunaResult<()> {
@@ -1259,12 +1283,38 @@ pub(crate) fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaRe
     publish_flow(arch, data)
 }
 
+/// Are the loop registers known behind the Carmel function at `at`, called in a block?
+pub(crate) fn has_known_exits(arch: &Architecture, at: &Address) -> bool {
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    crate::flow::kuna_carmelloops::has_known_exits(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
+}
+
 #[allow(clippy::mutable_key_type)]
 fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
     use crate::p2_lift::kuna_ppc32lrflow::{link_register, BranchPlans, Classification};
     let comments = fd.pending_comment_count();
     let lr = link_register(arch);
     let mut data = generate_flow(arch, fd, lr, None)?;
+    if arch.archid.starts_with("Carmel:") {
+        crate::p4_calls::kuna_loopkeep::seed(arch, &mut data);
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::apply(&mut data, arch, |at, instructions| {
+            let _load = arch.load_scope();
+            let _context = arch.translate().decode_context_scope();
+            let env = ArchFlowEnv {
+                arch, ppc32_lr: None, return_discard_memo: Default::default(),
+                mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+            };
+            let mut flow = env.callee_flow(at, instructions)?;
+            flow.close_loops(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch)).ok()?;
+            flow.generate_blocks().ok()?;
+            flow.data.structure_reset();
+            Some(flow.data)
+        })?;
+        data.sort_call_specs();
+    }
     let mut automatic = BranchPlans::new();
     let mut work = 0usize;
     let mut rounds = 0usize;
@@ -1317,9 +1367,16 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
-    crate::p8_structure::kuna_outlinecall::withdraw(arch);
-    let mut data = followed?;
+    let mut data = fd;
+    loop {
+        let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
+        let followed = generate_flow_once(arch, data, ppc32_lr, lr_branches);
+        crate::p8_structure::kuna_outlinecall::withdraw(arch);
+        data = followed?;
+        if !crate::flow::kuna_latemarks::grown(&data, known) { break; }
+        data.clear();
+        data.truncate_pending_comments(comments);
+    }
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1379,6 +1436,9 @@ fn generate_flow_once(
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
+    if arch.archid.starts_with("Carmel:") {
+        flow.carmel_stops = Some(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch));
+    }
     if let Some((baddr, eaddr)) = range {
         flow.set_range(baddr, eaddr);
     }
@@ -1574,6 +1634,7 @@ fn run_jumptable_pipeline(
     partial.structure_reset();
     partial.sort_call_specs();
     partial.set_flag_raw(funcdata_flags::processing_started);
+    crate::p4_calls::kuna_loopkeep::seed(arch, partial);
     // Run the reduced "jumptable" universalAction root over the partial.
     let saved = arch.allacts.get_current_name().to_string();
     arch.allacts.set_current("jumptable")?;
@@ -1747,12 +1808,18 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
         }
         // (kuna `bejoin evidence`) A call resolved mid-pass to a proven
         // callee read it unproven: run the pass again with its verdict.
-        if !(reflow_requested && fd.has_restart_pending()) && !crate::kuna_bejoin::wide_callee_missed(arch, fd) {
+        let pending = (reflow_requested && fd.has_restart_pending()) || crate::kuna_bejoin::wide_callee_missed(arch, fd);
+        // (kuna) A target assumed for a computed call inside a hardware loop has
+        // to hold in the pass that is kept. Dropping one that does not is never
+        // left to the restart budget, and happens at most once.
+        let unsettled = (!pending || reflows >= MAX_REFLOW)
+            && crate::p4_calls::kuna_loopkeep::settle(arch, fd, !pending && reflows + 2 < MAX_REFLOW);
+        if !pending && !unsettled {
             crate::kuna_deobf::audit(arch, fd);
             drain_pipeline_comments(arch, fd);
             return Ok(total);
         }
-        if reflows >= MAX_REFLOW {
+        if reflows >= MAX_REFLOW && !unsettled {
             // Exceeded the cross-flow restart budget.  The last pass's analysis
             // is complete; re-following now would clear it and leave nothing
             // analyzed to print, so keep it and say more restarts were pending.
@@ -3695,8 +3762,12 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// for a bit reinterpretation ([`crate::kuna_compactc`]), and for AArch64
 /// `KUNA_ENTRY_SP`, the stack pointer a function was entered with
 /// ([`crate::kuna_callerstack`]).
+/// Carmel's C compiler gets a separate prelude ([`crate::kuna_wordc`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
+    if arch.tasking_c && crate::kuna_wordc::applies(arch) {
+        return crate::kuna_wordc::tasking_prelude();
+    }
     let mut out = String::new();
     out.push_str("/* kuna recompile prelude (generated): core scalar typedefs */\n");
     out.push_str("#include <stdbool.h>\n");
@@ -3790,6 +3861,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("typedef struct { unsigned char b[16]; } undefined16;\n");
     out.push_str("#endif\n");
     out.push_str("typedef struct { unsigned char b[32]; } undefined32;\n");
+    if crate::kuna_wordc::applies(arch) {
+        return crate::kuna_wordc::prelude(&out);
+    }
     out
 }
 

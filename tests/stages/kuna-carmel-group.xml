@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- r2 = 23; r2+=rn2 || a0l = r2; return. -->
+<bytechunk space="CODE" offset="0x0">
+<!-- Both functions settle incoming loads before assigning the pointers. -->
+00ec2b 00ec2b 00ec2b 00ec2b
+2e0431 00ec2b
+20902c 04a031
+00d82b 00ec2b
+7e852c 00ec2b
+00802c 00ec2b
+<!-- r2 = load(0x105, reg); rm2 = 5; rn2 = 1; r2+=rn2; a0l = r2; return. -->
+00ec2b 00ec2b 00ec2b 00ec2b
+05018f 8a6ac2
+050080 cc42c6
+021431 00ec2b
+20902c 00ec2b
+04a031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="before_step"/>
+<symbol space="CODE" offset="0x2a" name="wrapped"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>disassemble 0 0x1d</com>
+  <com>load function before_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wrapped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel group: only the second register steps" min="1" max="1">r2\+=rn2 *\|\| +a0l = r2</stringmatch>
+<stringmatch name="Carmel group: two pairs" min="1" max="1">r0\+\+, *r1--, *r4--, *r7--</stringmatch>
+<stringmatch name="Carmel group: disabled group is not a NOP" min="1" max="1">\.word +0x2c8000</stringmatch>
+<stringmatch name="Carmel group: read before the step" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel group: configure regular window" min="1" max="1">r2 += load\(0x105, reg\)</stringmatch>
+<stringmatch name="Carmel group: corrected once at the window end" min="1" max="1">return (0x100|256);</stringmatch>
+</decompilertest>

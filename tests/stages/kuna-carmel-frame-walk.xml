@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- walk: link(r1,-4); r1 -= 3; *r1++ = a0l; a0l += 3; *r1++ = a0l; a0l += 5;
+     *r1++ = a0l; a0l += 7; *r1++ = a0l; r1 -= 4; a0 = 0;
+     repeat (4) { a0l <<= 1; a0l += *r1++ }; r1 -= 1; leave(r1); return.
+     Each store names a word of the frame, and the loop reads all four through
+     one pointer. They have to be one array, in this order. -->
+<bytechunk space="CODE" offset="0x0">
+fcffbf 8702c6 00ecab 00ec2b 00ecab fa232c 00ecab 00ec2b
+00ecab 205231 03008f 212191 00ecab 205231 05008f 212191
+00ecab 205231 07008f 212191 00ecab 205231 00ecab 00ec2b
+f823ac 00ec2b 00ecab 00ec2b 0088ad 00ec2b 18042a 00ec2b
+0208bd 00ec2b 228410 00ec2b 00ec2b 00ec2b 00ecab 00ec2b
+6080ac 00ec2b 00ecab 00ec2b 02582c 00ec2b 00ecab 00d82b
+</bytechunk>
+<!-- edge: link(r1,-4); *r1++ = a0l; a0l += 3; r1 -= 1; a0l += *r1; leave(r1); return.
+     The walk goes from the last word below the entry sp to the word at sp and back.
+     No array holds both, and the word at sp, which saves r1, keeps its local. -->
+<bytechunk space="CODE" offset="0x120">
+fcffbf 8702c6 00ecab 00ec2b 00ecab 205231 03008f 212191
+00ecab 00ec2b fe23ac 00ec2b 00ecab 00ec2b 028490 00ec2b
+00ec2b 00ec2b 02582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="walk"/>
+<symbol space="CODE" offset="0x120" name="edge"/>
+</binaryimage>
+<script>
+  <com>load function walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function edge</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel frame walk: the four words are one array" min="1" max="1">^ +u?int2 v[0-9]+ \[4\]; // stack - 0x8$</stringmatch>
+<stringmatch name="Carmel frame walk: none of them is a variable of its own" min="0" max="0">^ +[a-z0-9]+ \**v[0-9]+; // stack - 0x[468]$</stringmatch>
+<stringmatch name="Carmel frame walk: the word at the entry sp is a local of both" min="2" max="2">// stack \+ 0x0$</stringmatch>
+<stringmatch name="Carmel frame walk: no walked word is without an object" min="0" max="0">Stack0000|Register0074</stringmatch>
+</decompilertest>

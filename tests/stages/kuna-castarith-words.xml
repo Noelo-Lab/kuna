@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- MOVR R1,R3; ADDI #offset,R3; MVI@ R3,R0; JR R5. RAM counts words of two bytes. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">008b02fb0003029800af</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">008b02fbfffe029800af</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">008b02fb0003029800af</bytechunk>
+<symbol space="ram" offset="0x1000" name="third"/>
+<symbol space="ram" offset="0x1010" name="before"/>
+<symbol space="ram" offset="0x1020" name="unsigned_base"/>
+</binaryimage>
+<script>
+  <com>map param third::0 %R1 int2 p</com>
+  <com>map return third::%R0 uint2</com>
+  <com>map param before::0 %R1 int2 p</com>
+  <com>map return before::%R0 uint2</com>
+  <com>map param unsigned_base::0 %R1 uint2 p</com>
+  <com>map return unsigned_base::%R0 uint2</com>
+  <com>lo fu third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unsigned_base</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option castarith off</com>
+  <com>lo fu third</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="castarith words: element 3" min="1" max="1">\(\([a-z0-9 ]+ \*\)p\)\[3\]</stringmatch>
+<stringmatch name="castarith words: element -2" min="1" max="1">\(\([a-z0-9 ]+ \*\)p\)\[-2\]</stringmatch>
+<stringmatch name="castarith words: unsigned base and option off" min="2" max="2">\*\([a-z0-9 ]+ \*\)\(p \+ 3\)</stringmatch>
+</decompilertest>

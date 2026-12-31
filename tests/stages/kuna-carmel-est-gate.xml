@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ce1 is true and full. fifth and sixth: clearbit(est, 12), then
+     ifexe(ce1) a3l = *r0++ stands five or six issues behind it. A pointer
+     step follows the changed bit from the sixth issue on. -->
+<bytechunk space="CODE" offset="0x0">
+58c630 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+58c630 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e1a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="fifth"/>
+<symbol space="CODE" offset="0x36" name="sixth"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track est 0x1000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>load function fifth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sixth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel condition bit: the fifth issue still steps" min="1" max="1">return \(void \*\)\(\(uint2\)a0 \+ 1\);</stringmatch>
+<stringmatch name="Carmel condition bit: the sixth issue does not" min="1" max="1">return a0;</stringmatch>
+</decompilertest>

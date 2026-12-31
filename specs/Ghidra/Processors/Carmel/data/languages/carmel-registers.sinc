@@ -1,0 +1,57 @@
+# Architectural registers. Offsets from 0x1000 up are reserved for decode context
+# and pipeline state.
+
+# Accumulators, one every 8 bytes: aNl is bits 0-15, aNh bits 16-31, gbN bits 32-39.
+define register offset=0x00 size=5 [ a0 ];
+define register offset=0x08 size=5 [ a1 ];
+define register offset=0x10 size=5 [ a2 ];
+define register offset=0x18 size=5 [ a3 ];
+define register offset=0x20 size=5 [ a4 ];
+define register offset=0x28 size=5 [ a5 ];
+define register offset=0x00 size=2 [
+	a0l a0h _ _  a1l a1h _ _  a2l a2h _ _
+	a3l a3h _ _  a4l a4h _ _  a5l a5h _ _
+];
+define register offset=0x04 size=1 [
+	gb0 _ _ _ _ _ _ _  gb1 _ _ _ _ _ _ _  gb2 _ _ _ _ _ _ _
+	gb3 _ _ _ _ _ _ _  gb4 _ _ _ _ _ _ _  gb5
+];
+
+# Address registers. rmN and rlN serve rN and rN+1. rmN holds 12 bits.
+define register offset=0x40 size=2 [ r0 r1 r2 r3 r4 r5 r6 r7 ];
+define register offset=0x50 size=2 [ rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7 ];
+define register offset=0x60 size=2 [ rm0 rm2 rm4 rm6 ];
+define register offset=0x68 size=2 [ rl0 rl2 rl4 rl6 ];
+define register offset=0x70 size=2 [ rf0 rf4 sp pacfg minmax ];
+
+# ff12 has ff1 as its high half.
+define register offset=0x80 size=2 [ ff2 ff1 x1 x2 btr1 btr2 ];
+define register offset=0x80 size=4 [ ff12 ];
+
+# est, from bit 0: c1 v1 l1 z1 m1 e1 c2 v2 l2 z2 m2 e2 ce1 ce2 ffts.
+# ecfg, from bit 0: ms r alim s fftc sr1.
+define register offset=0x90 size=2 [ est ecfg ccfg1 ccfg2 ctbl fftv ];
+
+# pstatus: nl is bits 0-2, then lp, vecm and vecp.
+define register offset=0xa0 size=2 [ pstatus intbase user_io astatus ];
+
+define register offset=0xb0 size=3 [ pc ];
+
+# lc, lsa and lea name the loop level that pstatus.nl selects, and level 1 at nl = 0.
+# The numbered registers are the storage of the four levels.
+define register offset=0xc0 size=2 [ lc ];
+define register offset=0xc4 size=3 [ lsa ];
+define register offset=0xc8 size=3 [ lea ];
+define register offset=0xd0 size=2 [ lc1 lc2 lc3 lc4 ];
+define register offset=0xe0 size=3 [ lsa1 lsa2 lsa3 lsa4 ];
+define register offset=0xf0 size=3 [ lea1 lea2 lea3 lea4 ];
+
+# Second bank, reached only by bankxchg. pacfgs holds the modes of r0 and r1 (bits 0-3).
+define register offset=0x110 size=5 [ a2s ];
+define register offset=0x118 size=5 [ a3s ];
+define register offset=0x140 size=2 [ r0s r1s ];
+define register offset=0x150 size=2 [ rn0s rn1s ];
+define register offset=0x160 size=2 [ rm0s ];
+define register offset=0x168 size=2 [ rl0s ];
+define register offset=0x176 size=2 [ pacfgs ];
+define register offset=0x190 size=2 [ ests ecfgs ];

@@ -1,0 +1,112 @@
+# A divide step uses two signs. The exact difference selects the
+# remainder; bit 39 of the wrapped difference supplies the quotient bit.
+macro divideStep(value, divisor, decision) {
+    local diff:5 = value - divisor;
+    decision = diff s>= 0;
+    local fits:5 = -zext(divisor s<= value);
+    value = (value ^ ((value ^ diff) & fits)) << 1;
+}
+macro divideLow(value, word) {
+    local divisor:5 = sext(word) << 15;
+    local decision:1;
+    divideStep(value, divisor, decision);
+    value = value | zext(decision);
+}
+macro divideHigh(value, divisor, history) {
+    local decision:1;
+    divideStep(value, divisor, decision);
+    history = (history << 1) | zext(decision);
+}
+
+Whole: arAcc4 is (arUnary7=0x6044 | arUnary7=0x6048) & arAcc4 { export arAcc4; }
+Whole: shiftAcc5 is (arUnary8=0x3023 | arUnary8=0x3025) & shiftAcc5 { export shiftAcc5; }
+Whole: arAcc6 is arUnary9=0x1810 & arAcc6 { export arAcc6; }
+
+# Both forms have the timing of a wide move. The early gate controls the
+# address, the EX gate the divide step (including history) and its result.
+@define DIVIDE_STEPS "(arUnary9=0x1810 | arUnary7=0x6044 | arUnary8=0x3023 | arUnary7=0x6048 | arUnary8=0x3025)"
+Move:MoveWideResult "/=" DataInput is arUnary8=0x3023 & shiftIndex5<6 & shiftAcc5 & dataCode<14 & DataInput & MoveWideResult & Wide
+    [ halfIndex=shiftIndex5; ] {
+ <<SAMPLED>>
+    Wide = shiftAcc5;
+ <<EVALUATE>>
+    divideLow(Wide, DataInput);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+Move:MoveWideResult "/=" IndexedWord is arUnary7=0x6044 & arLow4<6 & arAcc4 & sourceIndex & IndexedWord & MoveWideResult & Wide & Input
+    [ halfIndex=arLow4; groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+    Wide = arAcc4;
+ <<EVALUATE>>
+    divideLow(Wide, Input);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+Move:MoveWideResult "/=" ReadWord is arUnary9=0x1810 & stepIndex<6 & arAcc6 & ReadWord & MoveWideResult & Wide
+    [ halfIndex=stepIndex; ] {
+ <<SAMPLED>>
+    Wide = arAcc6;
+ <<EVALUATE>>
+    divideLow(Wide, ReadWord);
+ <<COMMIT>>
+    build ReadWord;
+    build MoveWideResult;
+}
+Move:DivideHistory "=" MoveWideResult "/" sourceAcc is arUnary7=0x6048 & arLow4<6 & arAcc4 & sourceIndex<6 & sourceAcc
+    & MoveWideResult & Wide & Addend & DivideHistory [ halfIndex=arLow4; ] {
+ <<SAMPLED>>
+    Wide = arAcc4;
+    Addend = sourceAcc;
+ <<EVALUATE>>
+    divideHigh(Wide, Addend, DivideHistory);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+Move:DivideHistory "=" MoveWideResult "/" LongRead is arUnary8=0x3025 & shiftIndex5<6 & shiftAcc5 & LongRead
+    & MoveWideResult & Wide & DivideHistory [ halfIndex=shiftIndex5; ] {
+ <<SAMPLED>>
+    Wide = shiftAcc5;
+ <<EVALUATE>>
+    divideHigh(Wide, LongRead, DivideHistory);
+ <<COMMIT>>
+    build LongRead;
+    build MoveWideResult;
+}
+
+# The full form that keeps the quotient in the dividend also divides by a
+# pointer or by any word of DATA. Measured with rn and a fixed address.
+@define DIVISOR "(fdValueKind=0 | $(HALF_SOURCE) | $(FROM_FF) | (fdValueKind=2 & (fdValueMode=4 | fdValueMode=5)))"
+with : phase=2 & wide=1 & halfFull=0x618 & ceReserved=0 & fullUnsigned=0 & $(FULL_ACC) & $(DIVISOR) {
+    :^facc "/=" MoveIn is always=1 & facc & MoveIn {
+        build MoveIn;
+        divideLow(facc, MoveIn);
+    }
+    :^FullGate facc "/=" MoveIn is always=0 & FullGate & facc & MoveIn {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build MoveIn;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        divideLow(facc, MoveIn);
+      <done>
+    }
+}
+
+# In a full divide the quotient bank is independent of the condition.
+# The dividend is written without the flag effects of a wide move.
+FullHistory: btr1 is fullUnsigned=0 & btr1 { export btr1; }
+FullHistory: btr2 is fullUnsigned=1 & btr2 { export btr2; }
+with : phase=2 & wide=1 & halfFull=0x619 & ceReserved=0 & $(FULL_ACC) & (fdValueKind=1 | $(FROM_ACC)) {
+    :^FullHistory "=" facc "/" WideIn is always=1 & FullHistory & facc & WideIn {
+        build WideIn;
+        divideHigh(facc, WideIn, FullHistory);
+    }
+    :^FullGate FullHistory "=" facc "/" WideIn is always=0 & FullGate & FullHistory & facc & WideIn {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build WideIn;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        divideHigh(facc, WideIn, FullHistory);
+      <done>
+    }
+}

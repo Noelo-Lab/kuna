@@ -1855,6 +1855,8 @@ impl Funcdata {
             self.clone_op_from(src, op, seq)?;
         }
         self.obank_mut().set_uniq_id(src.obank().get_uniq_id());
+        self.kuna_loop_targets = src.kuna_loop_targets.clone();
+        self.kuna_loopkeep.direct = src.kuna_loopkeep.direct;
 
         // Clone callspecs (C++ `Funcdata::truncatedFlow`, funcdata_op.cc:803-815):
         // re-attach each discovered FuncCallSpecs to the partial's matching op
@@ -3807,6 +3809,14 @@ impl Funcdata {
             self.bblocks_mut().block_mut(old).set_flag(block_flags::f_stack_scope_boundary);
             return old;
         }
+        let new = self.split_basic_block(old, first);
+        self.bblocks_mut().block_mut(new).set_flag(block_flags::f_stack_scope_boundary);
+        new
+    }
+
+    /// Move `first` and what follows it, or nothing, to a new block that takes
+    /// over the edges out of `old` and is entered from `old` alone.
+    pub(crate) fn split_basic_block(&mut self, old: BlockId, first: Option<OpId>) -> BlockId {
         let root = self.bblocks_root_pub();
         let new = self.bblocks_mut().new_block_basic(root);
         self.copy_basic_range(old, new);

@@ -1,0 +1,133 @@
+# Jumps and calls to a 24-bit CODE word address. The target is an operand of
+# OF: an accumulator written by the last issue still supplies its old value,
+# while a pointer and the DATA words behind it are read like those of a load.
+# The upper byte of the long has no effect.
+attach variables [ targetHigh ] [ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ targetPriorLow ] [ ofA0l ofA1l ofA2l ofA3l ofA4l ofA5l _ _ ];
+attach variables [ targetPriorHigh ] [ ofA0h ofA1h ofA2h ofA3h ofA4h ofA5h _ _ ];
+
+macro sampleTarget(dst, low, high, priorLow, priorHigh) {
+    local lo:2;
+    local hi:2;
+    ofRead(lo, low, priorLow);
+    ofRead(hi, high, priorHigh);
+    dst = (zext(hi) << 16) | zext(lo);
+}
+
+JumpTarget: arAcc4 is word8to8=1 & arAcc4 & arHalf4 & targetHigh & targetPriorLow & targetPriorHigh & Wide {
+ <<SAMPLED>>
+    sampleTarget(Wide, arHalf4, targetHigh, targetPriorLow, targetPriorHigh);
+}
+JumpTarget: LongRead is word8to8=0 & LongRead & Wide {
+ <<SAMPLED>>
+    build LongRead;
+    Wide = LongRead;
+}
+
+# Six clocks pass from the transfer to its target. A guard that fails in D1
+# leaves an ordinary issue: the slots just run and no clock is lost.
+macro jumpGap(count) {
+    if (takeBranch == 0) goto <done>;
+    pipeGap(count);
+  <done>
+}
+JumpSlots: "" is retCount=0 { jumpGap(5:1); }
+JumpSlots: " {1}" is retCount=1 { delayslot_issues(1); jumpGap(4:1); }
+JumpSlots: " {2}" is retCount=2 { delayslot_issues(2); jumpGap(3:1); }
+JumpSlots: " {3}" is retCount=3 { delayslot_issues(3); jumpGap(2:1); }
+JumpSlots: " {4}" is retCount=4 { delayslot_issues(4); jumpGap(1:1); }
+JumpSlots: " {5}" is retCount=5 { delayslot_issues(5); }
+JumpSlots: " {6}" is retCount=6 { delayslot_issues(5); }
+JumpSlots: " {7}" is retCount=7 { delayslot_issues(5); }
+# The first of two sequential words runs at most three slots.
+JumpSlots: " {4}" is serial=1 & oddPC=0 & retCount=4 { delayslot_issues(3); jumpGap(2:1); }
+JumpSlots: " {5}" is serial=1 & oddPC=0 & retCount=5 { delayslot_issues(3); jumpGap(2:1); }
+JumpSlots: " {6}" is serial=1 & oddPC=0 & retCount=6 { delayslot_issues(3); jumpGap(2:1); }
+JumpSlots: " {7}" is serial=1 & oddPC=0 & retCount=7 { delayslot_issues(3); jumpGap(2:1); }
+
+FarJumpSlots: "" is farCount=0 { jumpGap(5:1); }
+FarJumpSlots: " {1}" is farCount=1 { delayslot_issues(1); jumpGap(4:1); }
+FarJumpSlots: " {2}" is farCount=2 { delayslot_issues(2); jumpGap(3:1); }
+FarJumpSlots: " {3}" is farCount=3 { delayslot_issues(3); jumpGap(2:1); }
+FarJumpSlots: " {4}" is farCount=4 { delayslot_issues(4); jumpGap(1:1); }
+FarJumpSlots: " {5}" is farCount=5 { delayslot_issues(5); }
+FarJumpSlots: " {6}" is farCount=6 { delayslot_issues(5); }
+FarJumpSlots: " {7}" is farCount=7 { delayslot_issues(5); }
+
+# The saved address counts every encoded slot, even one that cannot run.
+JumpResume: dest is retCount [ dest=((inst_start & 0xfffffe) + 2 + (retCount << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+JumpGate: "ifexe(ce1)" is rightSide=0 { export 0x100:2; }
+JumpGate: "ifexe(ce2)" is rightSide=1 { export 0x200:2; }
+
+with Lane : hasTransfer=0 & stepOp=0xaf2 & (word8to8=0 | (word8to7=2 & arLow4<6)) {
+    :"goabs("^JumpTarget^")"^JumpSlots is word9to9=0 & pred=0 & JumpTarget & JumpSlots & Wide [ hasTransfer=1; ] {
+        local target:3 = Wide:3;
+        takeBranch = 1;
+        build JumpSlots;
+        goto [target];
+    }
+    # Only full mode stops a jump, together with the step of its pointer.
+    :JumpGate "goabs("^JumpTarget^")"^JumpSlots is word9to9=0 & pred=1 & JumpGate & JumpTarget & JumpSlots & Wide [ hasTransfer=1; ] {
+        local target:3 = Wide:3;
+        build JumpSlots;
+        if (takeBranch == 0) goto inst_next;
+        goto [target];
+     <<SAMPLED>>
+        takeBranch = (gateHistory & JumpGate) != 0;
+        Wide = 0;
+        if (takeBranch == 0) goto <done>;
+        build JumpTarget;
+      <done>
+     <<COMMIT>>
+        if (takeBranch == 0) goto <done>;
+        build JumpTarget;
+      <done>
+    }
+    :"callabs("^JumpTarget^")"^JumpSlots is word9to9=1 & pred=0 & writesStack=0 & JumpTarget & JumpSlots & JumpResume & Wide
+        [ hasTransfer=1; writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+        local target:3 = Wide:3;
+        takeBranch = 1;
+        pushReturn(JumpResume);
+        build JumpSlots;
+        call [target];
+        goto JumpResume;
+    }
+}
+
+# A full word always jumps through a0, whichever accumulator it names.
+FarJump: fullAccB is fdValueKind=2 & fullAccB {
+ <<SAMPLED>>
+    sampleTarget(leftWide, a0l, a0h, ofA0l, ofA0h);
+}
+FarJump: FullLong is fdValueKind=1 & FullLong { leftWide = zext(FullLong); }
+
+with : phase=2 & wide=1 & hasTransfer=0 & branchOp=0x33d & addressPlace=0
+    & (fdValueKind=1 | (fdValueKind=2 & fdValueMode=1 & fdValueNumber<6)) {
+    :^"goabs("^FarJump^")"^FarJumpSlots is absoluteCall=0 & always=1 & FarJump & FarJumpSlots {
+        local target:3 = leftWide:3;
+        takeBranch = 1;
+        build FarJumpSlots;
+        goto [target];
+    }
+    :^FullGate "goabs("^FarJump^")"^FarJumpSlots is absoluteCall=0 & always=0 & FullGate & FarJump & FarJumpSlots {
+        local target:3 = 0;
+        takeBranch = (gateHistory & FullGate) != 0;
+        if (takeBranch == 0) goto <slots>;
+        build FarJump;
+        target = leftWide:3;
+      <slots>
+        build FarJumpSlots;
+        if (takeBranch == 0) goto inst_next;
+        goto [target];
+    }
+    :^"callabs("^FarJump^")"^FarJumpSlots is absoluteCall=1 & always=1 & FarJump & FarJumpSlots & farResume {
+        local target:3 = leftWide:3;
+        takeBranch = 1;
+        pushReturn(farResume);
+        build FarJumpSlots;
+        call [target];
+        goto farResume;
+    }
+}

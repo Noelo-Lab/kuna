@@ -103,7 +103,7 @@ use kuna_base::space::AddrSpace;
 use kuna_console::disasm::{
     self, hex, mapped_run_end, read_upto, CodeWalk, Row, Skip, Window, DERIVED_INSTRUCTION_CAP,
 };
-use kuna_console::engine::ConsoleProgram;
+use kuna_console::engine::{ConsoleProgram, EntryLookupError, EntrySelector};
 use kuna_sleigh::loadimage::section_flags;
 
 use crate::args::take_value as take;
@@ -354,7 +354,7 @@ fn resolve_from<P: std::borrow::Borrow<ConsoleProgram>>(
         let prog = load(true)?;
         if let Ok(region) = resolve_region(prog.borrow(), args) {
             let section = section_flags_at(prog.borrow(), region.start);
-            if windowed_answer_is_final(&region, section, want) {
+            if region.memory.is_some() || windowed_answer_is_final(&region, section, want) {
                 return Ok((prog, region));
             }
         }
@@ -445,7 +445,13 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
         View::Data => {
             let (rows, truncated) = walk_data(prog, &region, args.count);
             let end = rows.last().map_or(region.start, |r| r.addr + r.bytes.len() as u64);
-            if cut_short_by_image(&region, args.count, rows.len(), end) {
+            if let Some(space) = &region.memory {
+                let unmet = region.end.is_none_or(|stop| end < stop)
+                    && args.count.is_none_or(|n| rows.len() < n);
+                if unmet && !truncated {
+                    notes.push(data_bound_note(space, &region, end));
+                }
+            } else if cut_short_by_image(&region, args.count, rows.len(), end) {
                 notes.push(image_bound_note(prog, &region));
             }
             let source = raw_file(args, prog, region.start);
@@ -454,8 +460,13 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
                     fixups::overlapping(None, prog, region.start, end),
                     provenance::raw(base, region.start, end),
                 )
-            } else if prog.image_view().is_some() {
+            } else if prog.is_intel_hex() {
                 (fixups::overlapping(None, prog, region.start, end), provenance::intel_hex(region.start, end))
+            } else if region.memory.is_some() || prog.code_unit_bytes() > 1 {
+                (
+                    fixups::overlapping(None, prog, region.start, end),
+                    provenance::of(None, 0, &[], prog, region.start, end),
+                )
             } else {
                 let pref = kuna_analysis::loader::macho_fat::slice_pref(args.slice.as_deref(), args.target.as_deref());
                 let (image, repairs) = crate::image::image_bytes_and_repairs(&args.binary, pref)
@@ -499,7 +510,7 @@ fn require_mapped(args: &DisArgs, prog: &ConsoleProgram, region: &Region) -> Res
     if prog.vma_bytes_mapped(region.start) {
         return Ok(());
     }
-    if prog.image_view().is_some() {
+    if prog.is_intel_hex() {
         return Err(format!("no bytes mapped at flash word 0x{:x} in {}", region.address(region.start), args.binary));
     }
     let decimal = prog.decimal_address_hint(region.start).unwrap_or_default();
@@ -606,6 +617,9 @@ fn section_flags_at(prog: &ConsoleProgram, vma: u64) -> Option<u32> {
 /// carries `CODE` — or in no section the loader knows about — keeps the
 /// instruction listing it has always had.
 fn choose_view(prog: &ConsoleProgram, region: &Region, want: ViewRequest) -> (View, Vec<String>) {
+    if region.memory.is_some() {
+        return (View::Data, Vec::new());
+    }
     let section = section_flags_at(prog, region.start);
     let view = decide_view(want, region.from_entry, section);
     let inferred = want == ViewRequest::Auto && view == View::Data;
@@ -701,6 +715,99 @@ fn walk_data(prog: &ConsoleProgram, region: &Region, count: Option<usize>) -> (V
 
 // --- target resolution -------------------------------------------------------
 
+/// The address part of `SPACE:address` when SPACE is the default code space.
+fn code_qualified<'a>(prog: &ConsoleProgram, spec: &'a str) -> Option<&'a str> {
+    let (key, value) = spec.split_once(':')?;
+    let manage = prog.arch().manage();
+    let space = manage.get_space_by_name(key)?;
+    manage.get_default_code_space().is_some_and(|code| Rc::ptr_eq(space, code)).then_some(value)
+}
+
+/// Every CODE address `name` selects, without choosing between them.
+fn code_addresses(prog: &ConsoleProgram, name: &str) -> Vec<Address> {
+    match prog.resolve_entry(&EntrySelector::Name(name.to_string())) {
+        Ok(entry) => vec![entry.addr],
+        Err(EntryLookupError::Ambiguous { candidates, .. }) => {
+            candidates.into_iter().map(|entry| entry.addr).collect()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Secondary memories have no code extent, instruction mode bit or
+/// object-file segments. Bound the walk by the request and exact data reads.
+/// `None` leaves the operand to the CODE lookup; a name in several places is
+/// an error, except that only its CODE addresses count under `--as code`.
+fn mapped_data_region(
+    prog: &ConsoleProgram,
+    args: &DisArgs,
+    spec: &str,
+    addressy: bool,
+) -> Result<Option<Region>, String> {
+    let (space, start, limit, name) = if let Some((key, value)) = spec.split_once(':') {
+        let Some(space) = prog.arch().manage().get_space_by_name(key) else { return Ok(None) };
+        if space.get_type() != kuna_base::space::spacetype::IPTR_PROCESSOR {
+            return Ok(None);
+        }
+        let offset = |s: &str| {
+            parse_addr(s)?.checked_mul(u64::from(space.get_word_size()))
+                .ok_or_else(|| format!("address {s} overflows {key}"))
+        };
+        let (start, limit) = match split_range(value) {
+            Some((lo, hi)) => (offset(lo)?, Some(offset(hi)?)),
+            None => (offset(value)?, None),
+        };
+        if limit.is_some_and(|end| end <= start) {
+            return Err(format!("empty range {spec:?}: the end must be above the start"));
+        }
+        (Rc::clone(space), start, limit, None)
+    } else if !addressy {
+        let code = code_addresses(prog, spec);
+        let code_only = args.view == Some(ViewRequest::Code) && !code.is_empty();
+        let data: &[Address] = if code_only { &[] } else { prog.mapped_data_addresses(spec) };
+        match (code.as_slice(), data) {
+            ([] | [_], []) => return Ok(None),
+            ([], [at]) => (
+                Rc::clone(at.get_space().expect("mapped address")),
+                at.get_offset(),
+                None,
+                Some(spec.to_string()),
+            ),
+            _ => {
+                let places: Vec<String> = code
+                    .iter()
+                    .chain(data)
+                    .map(|at| {
+                        let space = at.get_space().expect("mapped address").get_name();
+                        format!("{space}:0x{:x}", prog.output_address_offset(at))
+                    })
+                    .collect();
+                return Err(format!("ambiguous name {spec:?}; specify {}", places.join(" or ")));
+            }
+        }
+    } else {
+        return Ok(None);
+    };
+    if args.view == Some(ViewRequest::Code) {
+        return Err(format!("{} is not executable memory", space.get_name()));
+    }
+    let derived = limit.is_none() && args.count.is_none() && args.bytes.is_none();
+    let end = match (limit, args.bytes.map(|n| start.saturating_add(n))) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b).or_else(|| derived.then(|| start.saturating_add(DEFAULT_WINDOW_BYTES))),
+    };
+    Ok(Some(Region {
+        start,
+        end,
+        name,
+        derived,
+        from_entry: false,
+        mapped_end: None,
+        word_size: u64::from(space.get_word_size()),
+        memory: Some(space),
+    }))
+}
+
 /// Resolve the target operand into a start, a stop, and a display name.
 ///
 /// A `0x`-prefixed operand (or any operand under `--addr`) is an address; a
@@ -716,7 +823,7 @@ fn walk_data(prog: &ConsoleProgram, region: &Region, count: Option<usize>) -> (V
 /// [`DEFAULT_WINDOW_BYTES`] for an address no CODE-section function owns.
 fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, String> {
     let mut spec = args.spec.trim();
-    if let Some((name, rest)) = spec.split_once(':').filter(|_| prog.image_view().is_some()) {
+    if let Some((name, rest)) = spec.split_once(':').filter(|_| prog.is_intel_hex()) {
         let range = split_range(rest);
         let start = parse_addr(range.map_or(rest, |(lo, _)| lo))?;
         let at = prog.input_memory_address(name, start)?;
@@ -750,6 +857,16 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
     let raw = args.raw_base.is_some();
     let input_offset = |value| prog.input_address_offset(value).map_err(|e| e.explain().to_string());
     let word_size = prog.code_unit_bytes();
+
+    let (spec, addressy) = if raw || word_size == 1 {
+        (spec, addressy)
+    } else if let Some(address) = code_qualified(prog, spec) {
+        (address, true)
+    } else if let Some(region) = mapped_data_region(prog, args, spec, addressy)? {
+        return Ok(region);
+    } else {
+        (spec, addressy)
+    };
 
     if let Some((lo, hi)) = split_range(spec) {
         let (start, end) = (input_offset(parse_addr(lo)?)?, input_offset(parse_addr(hi)?)?);
@@ -898,6 +1015,18 @@ fn image_bound_note(prog: &ConsoleProgram, region: &Region) -> String {
     )
 }
 
+/// [`image_bound_note`] for a secondary memory, which has no segment map: the
+/// exact reads themselves found the end.
+fn data_bound_note(space: &AddrSpace, region: &Region, end: u64) -> String {
+    let name = space.get_name();
+    format!(
+        "the listing stops at {name}:0x{:x}, where the mapped memory holding {name}:0x{:x} ends \
+         -- the words above it are not in the image",
+        region.end_address(end),
+        region.address(region.start)
+    )
+}
+
 /// (kuna #1288) Say that the function's flow, not the next entry, ended a
 /// listing whose length came from the extent, and name the range that lists
 /// the bytes it left out (`ConsoleProgram::extent_cut_by_flow`). A listing
@@ -1025,6 +1154,9 @@ fn data_result_json(
             })
             .collect(),
     );
+    if let Some(space) = &region.memory {
+        doc.push(("space".into(), Json::Str(space.get_name().into())));
+    }
     doc.push(("hex".into(), Json::Str(hex)));
     doc.push(("rows".into(), listed));
     doc.extend(fixups.json_fields());
@@ -1303,7 +1435,11 @@ fn overlap_note(overlapping: &[u64], region: &Region) -> String {
 fn label(region: &Region) -> String {
     let start = region.address(region.start);
     if let Some(space) = &region.memory {
-        return format!("{}:0x{start:x}", space.get_name());
+        let at = format!("{}:0x{start:x}", space.get_name());
+        return match &region.name {
+            Some(name) => format!("{name} @ {at}"),
+            None => at,
+        };
     }
     match &region.name {
         Some(name) => format!("{name} @ 0x{start:x}"),

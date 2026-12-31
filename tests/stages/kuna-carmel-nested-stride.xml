@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Save a0l in rn5 across a call to nested blocks. The second helper
+     writes rn5, the third pops the loop start. Offsets are bytes. -->
+<bytechunk space="CODE" offset="0x0">
+a03531 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+180080 009acf 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+1aa031 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+38032a 00ec2b 00ec2b 00ec2b 22072a 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 20ac21 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="keep"/>
+<bytechunk space="CODE" offset="0xc0">
+a03531 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+180080 009acf 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+1aa031 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+38032a 00ec2b 00ec2b 00ec2b 22072a 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b a03531 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="overwrite"/>
+<bytechunk space="CODE" offset="0x180">
+a03531 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+180080 009acf 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+1aa031 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+38032a 00ec2b 00ec2b 043230 22072a 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 20ac21 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x180" name="redirect"/>
+</binaryimage>
+<script>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function overwrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function redirect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel nested call: only the unchanged stride survives" min="1" max="1">^ +return a0;$</stringmatch>
+<stringmatch name="Carmel nested call: all callers return a value" min="3" max="3">^ +return .+;$</stringmatch>
+</decompilertest>

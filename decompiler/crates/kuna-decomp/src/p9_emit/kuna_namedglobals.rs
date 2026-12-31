@@ -12,6 +12,8 @@ use crate::funcdata::Funcdata;
 
 #[derive(Debug, Default)]
 struct Accesses {
+    /// A definition at a fixed address must use the same type as its extern.
+    fixed_declaration: bool,
     exact: Vec<Rc<Datatype>>,
     agnostic: bool,
     writes: Vec<Rc<Datatype>>,
@@ -176,6 +178,9 @@ impl References {
         let (Some(a), Some(whole)) = (self.accesses.get(key), self.objects.get(key)) else {
             return Vec::new();
         };
+        if a.fixed_declaration {
+            return Vec::new();
+        }
         let float = a.exact.iter().chain(&a.writes).any(|t| t.get_metatype() == type_metatype::TYPE_FLOAT);
         let mut out: Vec<&Rc<Datatype>> = a.exact.iter().collect();
         if float {
@@ -212,9 +217,16 @@ impl References {
         if container.symbol_offset != 0 {
             return;
         }
-        let Some(ty) = container.symbol_type else {
+        let mut fixed = crate::kuna_wordc::applies(arch) && container.is_type_locked();
+        let Some(mut ty) = container.symbol_type else {
             return;
         };
+        // Direct accesses declare a labelled word this way too.
+        if crate::kuna_wordc::applies(arch) && crate::kuna_worddata::label(fd, address).is_some() {
+            if let Some(word) = crate::kuna_worddata::object_type(arch) {
+                (fixed, ty) = (true, word);
+            }
+        }
         if ty.get_size() <= 0 || ty.get_metatype() == type_metatype::TYPE_CODE {
             return;
         }
@@ -234,7 +246,19 @@ impl References {
         if name != mapped_name || !scopes.is_empty() {
             return;
         }
-        self.objects.entry((space, base, name.to_string())).or_insert(ty);
+        let key = (space, base, name.to_string());
+        if fixed {
+            self.accesses.entry(key.clone()).or_default().fixed_declaration = true;
+        }
+        self.objects.entry(key).or_insert(ty);
+    }
+
+    /// The word `name` at byte `offset` of the data space is declared as a `ty`,
+    /// whatever types it is accessed at.
+    pub(crate) fn record_word(&mut self, space: i32, offset: u64, name: &str, ty: Rc<Datatype>) {
+        let key = (space, offset, name.to_string());
+        self.accesses.entry(key.clone()).or_default().fixed_declaration = true;
+        self.objects.insert(key, ty);
     }
 
     /// A pointer into a complete named object stays relative to that object.
@@ -251,18 +275,39 @@ impl References {
         {
             return None;
         }
-        let address = Address::new(data.clone(), offset);
+        let (name, delta) = self.containing(fd, arch, &Address::new(data.clone(), offset), 1, false)?;
+        Some(if delta == 0 {
+            format!("(&{name})")
+        } else {
+            format!("((unsigned char *)&{name} + 0x{delta:x})")
+        })
+    }
+
+    /// The complete named object that holds all `size` bytes at `address`,
+    /// recorded as used: its name and the bytes in front of `address`. With
+    /// `declared`, only an object that has a type of its own.
+    pub(super) fn containing(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        address: &Address,
+        size: i32,
+        declared: bool,
+    ) -> Option<(String, u64)> {
+        let space = address.get_space()?.clone();
+        let offset = address.get_offset();
         let context = fd.get_arch();
-        let container = context.query_container_global(&address, 1, &Address::new_invalid())?;
-        let (base, extent) = context.global_symbol_extent(&address)?;
+        let container = context.query_container_global(address, 1, &Address::new_invalid())?;
+        let (base, extent) = context.global_symbol_extent(address)?;
         if container.symbol_offset != 0
+            || declared && !container.is_type_locked()
             || base != container.entry_addr.get_offset()
             || extent <= 0
-            || base.checked_add(extent as u64)? <= offset
+            || base.checked_add(extent as u64)? < offset.checked_add(size as u64)?
         {
             return None;
         }
-        let base_address = Address::new(data.clone(), base);
+        let base_address = Address::new(space.clone(), base);
         let (name, _, _, scopes) =
             context.name_for_global_varnode_scoped(&base_address, 1, &Address::new_invalid())?;
         if !scopes.is_empty()
@@ -274,15 +319,10 @@ impl References {
             return None;
         }
         self.record(fd, arch, &base_address, &name);
-        if !self.objects.contains_key(&(data.get_index(), base, name.clone())) {
+        if !self.objects.contains_key(&(space.get_index(), base, name.clone())) {
             return None;
         }
-        let delta = offset.checked_sub(base)?;
-        Some(if delta == 0 {
-            format!("(&{name})")
-        } else {
-            format!("((unsigned char *)&{name} + 0x{delta:x})")
-        })
+        Some((name, offset.checked_sub(base)?))
     }
 
     /// Each object the function names, by space and address.

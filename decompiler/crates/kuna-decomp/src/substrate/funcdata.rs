@@ -235,6 +235,8 @@ pub struct Funcdata {
     /// a float struct in, where the next call takes them: written by the call,
     /// though its convention's effect list does not say so.
     kuna_returned_members: Vec<(crate::context::OpId, Address, int4)>,
+    /// The single positional result entry, before copies change the RETURN operand.
+    pub(crate) kuna_result_entry: Option<usize>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -319,6 +321,8 @@ pub struct Funcdata {
     pub(crate) kuna_fpu_trunc_views: Vec<OpId>,
     /// Materialized allocation operations and their native lifetime-end blocks.
     pub(crate) kuna_stack_scopes: Vec<(OpId, BlockId)>,
+    /// Entry stores read through a post-call join, not a direct SSA use.
+    pub(crate) joined_frame_stores: Vec<VarnodeId>,
     /// Native restore values retained while call-input recovery is incomplete.
     pub(crate) kuna_stack_scope_holds: Vec<VarnodeId>,
     /// Native call-SP values retained only during dynamic stack recovery.
@@ -566,6 +570,16 @@ pub struct Funcdata {
     qlst: Vec<FuncCallSpecs>,
     /// Proofs belong to this entry's flow only, and are rebuilt after clear/restart.
     pub(crate) ppc32_pic_calls: std::collections::BTreeMap<u64, crate::kuna_ppc32piccalls::CallBinding>,
+    /// Calls whose stack arguments the caller is proven to count (Carmel).
+    pub(crate) kuna_reclaimed_args: std::collections::BTreeMap<
+        OpId,
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_reclaimedargs::Reclaimed,
+    >,
+    /// The registers each call is proven to leave as they were (Carmel).
+    pub(crate) kuna_kept_registers: std::collections::BTreeMap<
+        OpId,
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::Held,
+    >,
     /// (kuna tailform) Where flow warned that a call does not return.
     kuna_noreturn_notes: Vec<Address>,
     /// HighVariable merging engine (C++ `Merge covermerge`, `funcdata.hh:91`).
@@ -620,6 +634,12 @@ pub struct Funcdata {
     /// (kuna `slotbarrier`) The instructions that read memory atomically
     /// (`kuna_slotbarrier::seed`).
     pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
+    pub(crate) kuna_loopkeep: crate::p4_calls::kuna_loopkeep::Kept,
+    /// (kuna) The constant targets assumed for this function's computed calls
+    /// ([`crate::p4_calls::kuna_loopkeep::settle`]). `clear` keeps them.
+    pub(crate) kuna_loop_targets: crate::p4_calls::kuna_loopkeep::Assumed,
+    /// (kuna) Marks that flow found too late ([`crate::flow::kuna_latemarks`]).
+    pub(crate) kuna_late_marks: crate::flow::kuna_latemarks::LateMarks,
     pub(crate) callee_memory: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -1124,6 +1144,7 @@ impl Funcdata {
             kuna_thumb_links: Vec::new(),
             kuna_x87_empty_returns: Vec::new(),
             kuna_stack_scopes: Vec::new(),
+            joined_frame_stores: Vec::new(),
             kuna_stack_scope_holds: Vec::new(),
             kuna_stack_call_sp: std::collections::BTreeMap::new(),
             kuna_stack_alloc_withdrawn: false,
@@ -1142,6 +1163,7 @@ impl Funcdata {
             kuna_unbound_calls: Vec::new(),
             kuna_bound_arguments: Vec::new(),
             kuna_returned_members: Vec::new(),
+            kuna_result_entry: None,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1249,6 +1271,8 @@ impl Funcdata {
             heritage: crate::heritage::Heritage::new(),
             qlst: Vec::new(),
             ppc32_pic_calls: Default::default(),
+            kuna_reclaimed_args: Default::default(),
+            kuna_kept_registers: Default::default(),
             kuna_noreturn_notes: Vec::new(),
             covermerge: None,
             cover_blocks: None,
@@ -1265,6 +1289,9 @@ impl Funcdata {
             stack_frame_published: None,
             spontaneous_indirects: false,
             atomic_reads: Default::default(),
+            kuna_loopkeep: Default::default(),
+            kuna_loop_targets: Default::default(),
+            kuna_late_marks: None,
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_tailmerge_dropped: Vec::new(),
@@ -5770,6 +5797,8 @@ impl Funcdata {
         self.kuna_tailmerge_dropped.clear();
         self.kuna_tailmerge_calls.clear();
         self.ppc32_pic_calls.clear();
+        self.kuna_reclaimed_args.clear();
+        self.kuna_kept_registers.clear();
         self.kuna_noreturn_notes.clear();
         self.kuna_regnarrow_runs = 0;
         self.kuna_regnarrow_values.clear();
@@ -5783,6 +5812,7 @@ impl Funcdata {
         self.kuna_thumb_links.clear();
         self.kuna_x87_empty_returns.clear();
         self.kuna_stack_scopes.clear();
+        self.joined_frame_stores.clear();
         self.kuna_stack_scope_holds.clear();
         self.kuna_stack_call_sp.clear();
         self.kuna_stack_alloc_spoiled = None;
@@ -5799,6 +5829,7 @@ impl Funcdata {
         self.kuna_unbound_calls.clear();
         self.kuna_bound_arguments.clear();
         self.kuna_returned_members.clear();
+        self.kuna_result_entry = None;
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
@@ -5892,6 +5923,7 @@ impl Funcdata {
         self.stack_alias_holds = None;
         self.stack_frame_published = None;
         self.spontaneous_indirects = false;
+        self.kuna_loopkeep = Default::default();
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();

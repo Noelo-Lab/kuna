@@ -1,0 +1,62 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a1 = *(long*)r0++ || r1 == r4: the long takes both address units of r0 to
+     r3, the copy one of r4 to r7. The next issue stores through the new r1. -->
+<bytechunk space="CODE" offset="0x0">
+a0d831 48382c
+12e831 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- *(long*)(r4+rn4) = a0 || rn4 == r0 stores at the old index. -->
+<bytechunk space="CODE" offset="0x12">
+c0ea31 003b2c
+00d82b 00ec2b
+</bytechunk>
+<!-- r1 == r2 would be a third use of the units of r0 to r3. -->
+<bytechunk space="CODE" offset="0x1e">
+a0d831 44382c
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="move_long"/>
+<symbol space="CODE" offset="0x12" name="old_index"/>
+<symbol space="CODE" offset="0x1e" name="third_unit"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x1</com>
+  <com>disassemble 0x6 0x7</com>
+  <com>load function move_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function old_index</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function third_unit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel long copy: both sides have their text" min="1" max="1">a1 = \*\(long\*\)r0\+\+ *\|\| +r1 == r4</stringmatch>
+<stringmatch name="Carmel long copy: the store goes through the copied pointer" min="1" max="1">\*a1 = \*a0;</stringmatch>
+<stringmatch name="Carmel long copy: the high word follows it" min="1" max="1">a1\[1\] = v1;</stringmatch>
+<stringmatch name="Carmel long copy: a store uses the index from before the copy" min="1" max="1">\*\(unsigned int \*\)\(\(uint2\)a1 \+ v1\) = a2;</stringmatch>
+<stringmatch name="Carmel long copy: a third address unit has no result" min="1" max="1">halt_unimplemented\(\)</stringmatch>
+</decompilertest>

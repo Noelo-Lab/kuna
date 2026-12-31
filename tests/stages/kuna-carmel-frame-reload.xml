@@ -1,0 +1,127 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- reload: link(r7,-5); r5 = r7-3; *r7 = r5; r4 = load(*r7, lin); *r4++ = a0l;
+     a0l += 3; *r4++ = a0l; a0l += 5; *r4++ = a0l; a0l = *(r7-3); a0l <<= 1;
+     a0l += *(r7-2); a0l <<= 1; a0l += *(r7-1); leave(r7); return.
+     The address of the word at r7-3 goes through memory. The three stores
+     through the pointer read back need one array. -->
+<bytechunk space="CODE" offset="0x138">
+fbffbf 9f02c6 00ecab 00ec2b 00ec2b 00ec2b fdff80 944ec0
+00ecab 00ec2b 00ecab ca4131 00ecab 00ec2b 00ecab 00ec2b
+380cac 00ec2b 00ecab 00ec2b 00ecab 805231 03008f 212191
+00ecab 805231 05008f 212191 00ecab 805231 00ecab 00ec2b
+00ecab 00ec2b fd00a7 4062c3 00ecab 02083d 00ec2b 00ec2b
+fe00a7 202191 00ecab 02083d 00ec2b 00ec2b ff00a7 202191
+00ec2b 00ec2b 0e582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- single: the same, but only the first word is written through that pointer, and
+     *(r7-2) = a0h directly. Two locals. -->
+<bytechunk space="CODE" offset="0x0">
+fbffbf 9f02c6 00ecab 00ec2b 00ec2b 00ec2b fdff80 944ec0
+00ecab 00ec2b 00ecab ca4131 00ecab 00ec2b 00ecab 00ec2b
+380cac 00ec2b 00ecab 00ec2b 00ec2b 00ec2b fe0098 9e60c3
+00ecab 00ec2b 8050b1 00ec2b 00ecab 00ec2b 00ec2b 00ec2b
+fd00a7 4062c3 00ecab 02083d 00ec2b 00ec2b fe00a7 202191
+00ec2b 00ec2b 0e582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- other: *r7 = r7-3 again, but the pointer comes from the caller, r4 = load(*r0).
+     *(r4+2) = a0l is no access of the frame. Two locals. -->
+<bytechunk space="CODE" offset="0x90">
+fbffbf 9f02c6 00ecab 00ec2b 00ecab 00ec2b 00ec2b 00ec2b
+fdff80 944ec0 00ecab 00ec2b 00ecab 00ec2b ca41b1 00ec2b
+00ecab 00ec2b 00ecab 000c2c 00ecab 00ec2b 00ecab 00ec2b
+fd0090 9e60c3 00ec2b 00ec2b fe0098 9e60c3 00ecab 00ec2b
+00ecab 00ec2b 020090 9260c3 00ecab 00ec2b 00ecab 00ec2b
+fd00a7 4062c3 00ecab 02083d 00ec2b 00ec2b fe00a7 202191
+00ec2b 00ec2b 0e582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- gather: five words are written one by one from r7-5 on, and read through the
+     reloaded pointer. -->
+<bytechunk space="CODE" offset="0x1e0">
+f9ffbf 9f02c6 00ecab 00ec2b 00ecab 00ec2b 00ec2b 00ec2b
+fb0090 9e60c3 00ec2b 00ec2b 03008f 212191 00ec2b 00ec2b
+fc0090 9e60c3 00ec2b 00ec2b 04008f 212191 00ec2b 00ec2b
+fd0090 9e60c3 00ec2b 00ec2b 05008f 212191 00ec2b 00ec2b
+fe0090 9e60c3 00ec2b 00ec2b 06008f 212191 00ec2b 00ec2b
+ff0090 9e60c3 00ec2b 00ec2b fbff80 944ec0 00ecab 00ec2b
+00ecab 00ec2b ca41b1 00ec2b 00ecab 00ec2b 00ecab 380c2c
+00ecab 00ec2b 00ecab 00ec2b 28a4b1 00ec2b 0208bd 00ec2b
+288490 00ec2b 0208bd 00ec2b 288490 00ec2b 0208bd 00ec2b
+288490 00ec2b 0208bd 00ec2b 288490 00ec2b 0e582c 00ec2b
+00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- early: words are written at r7, r7-3 and r7-2; r4 = load(*r0); *r0 = r7-3;
+     *(r4+2) = a0l. The pointer was read before the frame address went there. -->
+<bytechunk space="CODE" offset="0x300">
+fbffbf 9f02c6 00ecab 00ec2b 00ecab 00ec2b 00ecab e05031
+02008f 212191 00ec2b 00ec2b fd0090 9e60c3 00ec2b 00ec2b
+03008f 212191 00ec2b 00ec2b fe0090 9e60c3 fdff80 944ec0
+00ecab 00ec2b 00ecab 00ec2b 000cac 00ec2b 00ecab 00ec2b
+00ecab 0a4031 00ecab 00ec2b 00ecab 00ec2b 020090 9260c3
+00ecab 00ec2b 00ecab 00ec2b fd00a7 4062c3 00ecab 02083d
+00ec2b 00ec2b fe00a7 202191 00ecab 0e8410 00ec2b 00ec2b
+0e582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- replaced: *r0 = r7-3; *r0 = r4; r1 = load(*r0); *(r1+2) = a0l. The second store
+     leaves nothing of the frame address. -->
+<bytechunk space="CODE" offset="0x3c0">
+fbffbf 9f02c6 00ecab 00ec2b 00ecab 00ec2b 00ecab e05031
+02008f 212191 00ec2b 00ec2b fd0090 9e60c3 00ec2b 00ec2b
+03008f 212191 00ec2b 00ec2b fe0090 9e60c3 fdff80 944ec0
+00ecab 00ec2b 00ecab 00ec2b 0a40b1 00ec2b 00ecab 00ec2b
+00ecab 084031 00ecab 00ec2b 00ecab 00ec2b 0009ac 00ec2b
+00ecab 00ec2b 00ec2b 00ec2b 020090 8660c3 00ecab 00ec2b
+00ecab 00ec2b fd00a7 4062c3 00ecab 02083d 00ec2b 00ec2b
+fe00a7 202191 00ecab 0e8410 00ec2b 00ec2b 0e582c 00ec2b
+00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<!-- kept: *r0 = r7-3; r1 = load(*r0); a0l += *(r1+1); *(r1+2) = a0l;
+     a0l += *(r7-1). Here the pointer read back is the frame address. -->
+<bytechunk space="CODE" offset="0x4b0">
+fbffbf 9f02c6 00ecab 00ec2b 00ecab 00ec2b 00ecab e05031
+02008f 212191 00ec2b 00ec2b fd0090 9e60c3 00ec2b 00ec2b
+03008f 212191 00ec2b 00ec2b fe0090 9e60c3 fdff80 944ec0
+00ecab 00ec2b 00ecab 00ec2b 0a40b1 00ec2b 00ecab 00ec2b
+00ecab 00092c 00ecab 00ec2b 00ecab 00ec2b 0100a1 202191
+00ec2b 00ec2b 020090 8660c3 00ecab 00ec2b 00ecab 00ec2b
+ff00a7 202191 00ecab 00ec2b 00ecab 00ec2b fd00a7 4062c3
+00ecab 02083d 00ec2b 00ec2b fe00a7 202191 00ecab 0e8410
+00ec2b 00ec2b 0e582c 00ec2b 00ecab 00d82b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x138" name="reload"/>
+<symbol space="CODE" offset="0x0" name="single"/>
+<symbol space="CODE" offset="0x90" name="other"/>
+<symbol space="CODE" offset="0x1e0" name="gather"/>
+<symbol space="CODE" offset="0x300" name="early"/>
+<symbol space="CODE" offset="0x3c0" name="replaced"/>
+<symbol space="CODE" offset="0x4b0" name="kept"/>
+</binaryimage>
+<script>
+  <com>load function reload</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function gather</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function replaced</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel frame reload: three words behind the reloaded pointer are one array" min="2" max="2">^ +u?int2 v[0-9]+ \[3\]; // stack - 0x8$</stringmatch>
+<stringmatch name="Carmel frame reload: five loads through it need one of that length" min="1" max="1">^ +u?int2 v[0-9]+ \[5\]; // stack - 0xc$</stringmatch>
+<stringmatch name="Carmel frame reload: one access, or a pointer that is not the stored address, makes no array" min="4" max="4">^ +[a-z0-9]+ v[0-9]+; // stack - 0x8$</stringmatch>
+<stringmatch name="Carmel frame reload: the next word is another local there" min="4" max="4">^ +[a-z0-9]+ v[0-9]+( \[2\])?; // stack - 0x6$</stringmatch>
+</decompilertest>

@@ -45,7 +45,10 @@ pub struct RegisterDecl {
 
 /// The registers one function's C names.
 #[derive(Default)]
-pub struct Registers(BTreeSet<RegisterDecl>);
+pub struct Registers {
+    entries: BTreeSet<RegisterDecl>,
+    checked: BTreeSet<crate::context::HighVariableId>,
+}
 
 impl Registers {
     /// Record that the C names the register `name` of `size` bytes, printed at
@@ -62,12 +65,40 @@ impl Registers {
         } else {
             return;
         };
-        self.0.insert(RegisterDecl { name: name.to_owned(), size, declaration });
+        self.entries.insert(RegisterDecl { name: name.to_owned(), size, declaration });
+    }
+
+    /// Copies can share the mapped register's printed name. Match the
+    /// storage on the whole variable and use the declared type, not the
+    /// type of the particular copy.
+    pub(super) fn record_mapped(
+        &mut self,
+        fd: &crate::funcdata::Funcdata,
+        arch: &crate::architecture::Architecture,
+        high: crate::context::HighVariableId,
+        name: &str,
+        ty: &Rc<Datatype>,
+        rt: &RealTypeCtx,
+    ) {
+        let Some(h) = fd.high_bank().get(high) else { return };
+        if h.num_instances() >= 8 && !self.checked.insert(high) { return; }
+        let size = ty.get_size();
+        for i in 0..h.num_instances() {
+            let Some(v) = fd.vbank().get(h.get_instance(i)) else { continue };
+            if !v.is_persist() || v.get_size() != size { continue; }
+            let addr = v.get_addr();
+            if addr.get_space().is_some_and(|space| {
+                arch.translate().get_register_name(space, addr.get_offset(), size) == name
+            }) {
+                self.record(name, size, ty, rt.clone());
+                break;
+            }
+        }
     }
 
     /// The registers recorded, by name.
     pub fn declarations(&self) -> Vec<RegisterDecl> {
-        self.0.iter().cloned().collect()
+        self.entries.iter().cloned().collect()
     }
 }
 

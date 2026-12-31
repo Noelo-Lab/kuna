@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- clr(a0); return. -->
+<bytechunk space="CODE" offset="0x0">
+00882d 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- ce1 = dynamic(z1); four empty issues; a2l = a1l; ifexe(ce1) clr(a0);
+     *r4 = a0l; return. The clear asks for the flags of the move before it. -->
+<bytechunk space="CODE" offset="0xc">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+42aa31 00ec2b
+01882d 00ec2b
+805031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- a0 = (unsigned)*r4; return. -->
+<bytechunk space="CODE" offset="0x42">
+08a830 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Both sides with ifexe, two clears in one issue, a window register as
+     source and as destination, and two clears of a0, without p-code. -->
+<bytechunk space="CODE" offset="0x4e">
+41882d 01b82d
+00882d 08812d
+22a130 13a830
+f38630 25ac30
+00882d 00902d
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="zero"/>
+<symbol space="CODE" offset="0xc" name="clear_if"/>
+<symbol space="CODE" offset="0x42" name="widen"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0x1a 0x23</com>
+  <com>load function zero</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function clear_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function widen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel clears: both sides with ifexe" min="1" max="1">ifexe\(ce1\) clr\(a0\), clrr\(a3\) *\|\| +ifexe\(ce2\) clr\(btr\)</stringmatch>
+<stringmatch name="Carmel clears: two in one issue" min="1" max="1">clr\(a0\) *\|\| +clrr\(a2\), clr\(a4\)</stringmatch>
+<stringmatch name="Carmel clears: a second clear of a0 is not an instruction" min="1" max="1">clr\(a0\) *\|\| +\.word 0x2d9000</stringmatch>
+<stringmatch name="Carmel unsigned moves: a register and a word" min="1" max="1">a1 = \(unsigned\)rl2 *\|\| +ifexe\(ce2\) a0 = \(unsigned\)\*\(r1\+=rn1\)</stringmatch>
+<stringmatch name="Carmel unsigned moves: a literal and an indexed word" min="1" max="1">ifexe\(ce1\) rm2 = \(unsigned\)0x79 *\|\| +ifexe\(ce2\) a2 = \(unsigned\)\*\(r2\+rn2\)</stringmatch>
+<stringmatch name="Carmel clears: the clear is the return value" min="1" max="1">^  return 0;</stringmatch>
+<stringmatch name="Carmel clears: the condition follows the move before it" min="1" max="1">^  v1 = a4 == 0;</stringmatch>
+<stringmatch name="Carmel clears: the clear stands under the condition" min="1" max="1">^    a2 = 0;</stringmatch>
+<stringmatch name="Carmel unsigned moves: the word is the return value" min="1" max="1">^  v1 = \*a1;</stringmatch>
+</decompilertest>

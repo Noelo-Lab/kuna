@@ -1,0 +1,231 @@
+# Sums and logic of registers. est holds C V L Z M E from bit 0 for the left
+# side and from bit 6 for the right one. L is sticky. ecfg: ALIM is bit 2,
+# S bit 3, SR1 bit 5.
+attach names [ arSign ] [ "-" "-" "-" "-" "+" "+" "+" "+" _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ "&" _ "|" "^" _ _ _ _ ];
+attach names [ arfLogic ] [ "|" "&" "^" _ ];
+
+macro arFlags(c, v, l, z, m, e, written, shift) {
+    local flags:2 = zext(c) | (zext(v) << 1) | (zext(l) << 2) | (zext(z) << 3) | (zext(m) << 4) | (zext(e) << 5);
+    est = (est & 0x7fff & ~(written << shift)) | (flags << shift);
+}
+
+# The limiter selects data, not control flow. A branch on the running
+# value of a loop would look like a second use of its return register.
+macro limitHalf(dst, raw, limited, negative) {
+    local mask:2 = -zext(limited);
+    local bound:2 = 0x7fff + zext(negative);
+    dst = (raw & ~mask) | (bound & mask);
+}
+
+macro limitWide(dst, raw, limited) {
+    local mask:5 = -zext(limited);
+    local bound:5 = 0x7fffffff ^ (raw s>> 39);
+    dst = (raw & ~mask) | (bound & mask);
+}
+
+# A sum of two words into a half. Z and M describe the 17-bit sum, before the limit.
+# After an overflow the 16-bit sum has the wrong sign.
+macro arWord(dst, sum, c, overflow, shift) {
+    local value:2 = sum;
+    local over:1 = overflow;
+    local minus:1 = (value s< 0) != over;
+    arFlags(c, 0:1, over && ((ecfg & 0x2c) != 8), (value == 0) && !over, minus, over, 0x3b:2, shift);
+    limitHalf(dst, value, over && ((ecfg & 4) != 0), minus);
+}
+
+# A sum of two words always fits an accumulator.
+macro arExact(dst, sum, c, shift) {
+    local value:5 = sum;
+    arFlags(c, 0:1, 0:1, value == 0, value s< 0, 0:1, 0x3b:2, shift);
+    dst = value;
+}
+
+# ALIM compares bits 31 and 32 only. Without a limiting mode L records a lost
+# result: beyond 40 bits here, beyond 32 bits as well in arHigh.
+macro arWide(dst, sum, c, overflow, shift) {
+    local value:5 = sum;
+    local over:1 = overflow;
+    local low:4 = value:4;
+    local limited:1 = ((ecfg & 4) != 0) && (((value ^ (value >> 1)) & 0x80000000) != 0);
+    arFlags(c, over, limited || (over && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8)),
+        value == 0, value s< 0, sext(low) != value, 0x3b:2, shift);
+    limitWide(dst, value, limited);
+}
+
+# A half takes bits 31-16 of a wide sum.
+macro arHigh(dst, sum, c, overflow, shift) {
+    local value:5 = sum;
+    local over:1 = overflow;
+    local low:4 = value:4;
+    local high:3 = value(2);
+    local extension:1 = sext(low) != value;
+    local limited:1 = ((ecfg & 4) != 0) && (((value ^ (value >> 1)) & 0x80000000) != 0);
+    arFlags(c, over, limited || ((over || extension) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8)),
+        high == 0, value s< 0, extension, 0x3b:2, shift);
+    limitHalf(dst, high:2, limited, value s< 0);
+}
+
+# Logic keeps C, V and L. Words enter an accumulator without their sign.
+macro arLogicWord(dst, result, minus, shift) {
+    local value:2 = result;
+    arFlags(0:1, 0:1, 0:1, value == 0, minus, 0:1, 0x38:2, shift);
+    dst = value;
+}
+macro arLogicWide(dst, result, shift) {
+    local value:5 = result;
+    local low:4 = value:4;
+    arFlags(0:1, 0:1, 0:1, value == 0, value s< 0, sext(low) != value, 0x38:2, shift);
+    dst = value;
+}
+macro arLogicHigh(dst, result, shift) {
+    local value:5 = result;
+    local high:3 = value(2);
+    arFlags(0:1, 0:1, 0:1, high == 0, value s< 0, 0:1, 0x38:2, shift);
+    dst = high:2;
+}
+
+macro arAbs(value, src, top) {
+    value = src;
+    local mask = value s>> top;
+    value = (value ^ mask) - mask;
+}
+
+# aluOp: 0 a-b, 1 b-a, 2 neg, 3 abs, 4 a+b, 8 and, 9 not, 10 or, 11 xor.
+# WideOp and HighOp take a from Wide and b from Addend, LongOp takes a from
+# Other and b from Input, WordOp the reverse.
+WideOp: "" is aluOp=0 & Wide & Addend & FlagBank { <<EVALUATE>> arWide(Wide, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), FlagBank); }
+WideOp: "" is aluOp=1 & Wide & Addend & FlagBank { <<EVALUATE>> arWide(Wide, Addend - Wide, Wide <= Addend, sborrow(Addend, Wide), FlagBank); }
+WideOp: "" is aluOp=2 & Wide & Addend & FlagBank { <<EVALUATE>> arWide(Wide, -Wide, Wide == 0, Wide == 0x8000000000, FlagBank); }
+WideOp: "" is aluOp=3 & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    local magnitude:5; arAbs(magnitude, Wide, 39);
+    arWide(Wide, magnitude, 0:1, Wide == 0x8000000000, FlagBank);
+}
+WideOp: "" is aluOp=4 & Wide & Addend & FlagBank { <<EVALUATE>> arWide(Wide, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), FlagBank); }
+WideOp: "" is aluOp=8 & Wide & Addend & FlagBank { <<EVALUATE>> arLogicWide(Wide, Wide & Addend, FlagBank); }
+WideOp: "" is aluOp=9 & Wide & Addend & FlagBank { <<EVALUATE>> arLogicWide(Wide, ~Wide, FlagBank); }
+WideOp: "" is aluOp=10 & Wide & Addend & FlagBank { <<EVALUATE>> arLogicWide(Wide, Wide | Addend, FlagBank); }
+WideOp: "" is aluOp=11 & Wide & Addend & FlagBank { <<EVALUATE>> arLogicWide(Wide, Wide ^ Addend, FlagBank); }
+HighOp: "" is aluOp=0 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arHigh(Result, Wide - Addend, Addend <= Wide, sborrow(Wide, Addend), FlagBank); }
+HighOp: "" is aluOp=1 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arHigh(Result, Addend - Wide, Wide <= Addend, sborrow(Addend, Wide), FlagBank); }
+HighOp: "" is aluOp=2 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arHigh(Result, -Wide, Wide == 0, Wide == 0x8000000000, FlagBank); }
+HighOp: "" is aluOp=3 & Result & Wide & Addend & FlagBank {
+ <<EVALUATE>>
+    local magnitude:5; arAbs(magnitude, Wide, 39);
+    arHigh(Result, magnitude, 0:1, Wide == 0x8000000000, FlagBank);
+}
+HighOp: "" is aluOp=4 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arHigh(Result, Wide + Addend, carry(Wide, Addend), scarry(Wide, Addend), FlagBank); }
+HighOp: "" is aluOp=8 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arLogicHigh(Result, Wide & Addend, FlagBank); }
+HighOp: "" is aluOp=10 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arLogicHigh(Result, Wide | Addend, FlagBank); }
+HighOp: "" is aluOp=11 & Result & Wide & Addend & FlagBank { <<EVALUATE>> arLogicHigh(Result, Wide ^ Addend, FlagBank); }
+LongOp: "" is aluOp=0 & Wide & Input & Other & FlagBank { <<EVALUATE>> arExact(Wide, sext(Other) - sext(Input), Input <= Other, FlagBank); }
+LongOp: "" is aluOp=1 & Wide & Input & Other & FlagBank { <<EVALUATE>> arExact(Wide, sext(Input) - sext(Other), Other <= Input, FlagBank); }
+LongOp: "" is aluOp=2 & Wide & Input & Other & FlagBank { <<EVALUATE>> arExact(Wide, -sext(Input), Input == 0, FlagBank); }
+LongOp: "" is aluOp=3 & Wide & Input & Other & FlagBank {
+ <<EVALUATE>>
+    local magnitude:5; arAbs(magnitude, sext(Input), 39);
+    arExact(Wide, magnitude, 0:1, FlagBank);
+}
+LongOp: "" is aluOp=4 & Wide & Input & Other & FlagBank { <<EVALUATE>> arExact(Wide, sext(Other) + sext(Input), carry(Other, Input), FlagBank); }
+LongOp: "" is aluOp=8 & Wide & Input & Other & FlagBank { <<EVALUATE>> arLogicWide(Wide, zext(Other & Input), FlagBank); }
+LongOp: "" is aluOp=10 & Wide & Input & Other & FlagBank { <<EVALUATE>> arLogicWide(Wide, zext(Other | Input), FlagBank); }
+LongOp: "" is aluOp=11 & Wide & Input & Other & FlagBank { <<EVALUATE>> arLogicWide(Wide, zext(Other ^ Input), FlagBank); }
+WordOp: "" is aluOp=0 & Result & Input & Other & FlagBank { <<EVALUATE>> arWord(Result, Input - Other, Other <= Input, sborrow(Input, Other), FlagBank); }
+WordOp: "" is aluOp=1 & Result & Input & Other & FlagBank { <<EVALUATE>> arWord(Result, Other - Input, Input <= Other, sborrow(Other, Input), FlagBank); }
+WordOp: "" is aluOp=2 & Result & Input & Other & FlagBank { <<EVALUATE>> arWord(Result, -Input, Input == 0, Input == 0x8000, FlagBank); }
+WordOp: "" is aluOp=3 & Result & Input & Other & FlagBank {
+ <<EVALUATE>>
+    local magnitude:2; arAbs(magnitude, Input, 15);
+    arWord(Result, magnitude, 0:1, Input == 0x8000, FlagBank);
+}
+WordOp: "" is aluOp=4 & Result & Input & Other & FlagBank { <<EVALUATE>> arWord(Result, Input + Other, carry(Input, Other), scarry(Input, Other), FlagBank); }
+WordOp: "" is aluOp=8 & Result & Input & Other & FlagBank { <<EVALUATE>> arLogicWord(Result, Input & Other, 0:1, FlagBank); }
+WordOp: "" is aluOp=9 & Result & Input & Other & FlagBank { <<EVALUATE>> arLogicWord(Result, ~Input, Input s>= 0, FlagBank); }
+WordOp: "" is aluOp=10 & Result & Input & Other & FlagBank { <<EVALUATE>> arLogicWord(Result, Input | Other, 0:1, FlagBank); }
+WordOp: "" is aluOp=11 & Result & Input & Other & FlagBank { <<EVALUATE>> arLogicWord(Result, Input ^ Other, 0:1, FlagBank); }
+
+@define AR_SUM "(arTop=0)"
+@define AR_ANY "($(AR_SUM) | arOp=0x18 | arOp=0x1a | arOp=0x1b)"
+Half: arHalf4 is (arUnary8=0x20c6 | arUnary8=0x20e6) & arHalf4 { export arHalf4; }
+Half: stepDst is (stepOp=0x832 | stepOp=0x83a | stepOp=0x85b) & stepDst { export stepDst; }
+Whole: arAcc4 is (arUnary7=0x4184 | arUnary7=0x41c4 | arUnary7=0x42f8 | arUnary7=0x4378 | arUnary7=0x4278)
+    & arAcc4 { export arAcc4; }
+Whole: arAcc6 is (arUnary9=0x1062 | arUnary9=0x1072) & arAcc6 { export arAcc6; }
+
+# When both sides write one accumulator, both take the bits of the right side
+# result. The bits beside the half of a wide sum are not known there.
+AloneHigh: "" is rightSide { }
+AloneHigh: "" is rightSide=1 & leftAcc=halfIndex+1 unimpl
+AloneHigh: "" is rightSide=1 & leftAcc=halfIndex+1 & leftPart=halfHigh+1 { }
+
+# neg and abs differ in bit 13. Both take the source alone.
+ArUnary: "neg" is arAbsolute=0 { }
+ArUnary: "abs" is arAbsolute=1 { }
+ArStep: "inc" is arUnary7=0x4378 [ aluOp=4; ] { }
+ArStep: "dec" is arUnary7=0x4278 [ aluOp=0; ] { }
+RegisterUnary: WideTarget "=" ArStep^"("^sourceAcc^")" is ArStep & (word6to6=0 | word6to5=2) & (word3to3=0 | word3to2=2)
+    & WideTarget & sourceAcc & Wide & Addend & WideOp [ halfIndex=arLow4; ] {
+ <<SAMPLED>>
+    Wide = sourceAcc;
+    Addend = 1;
+ <<EVALUATE>>
+    build WideOp;
+ <<COMMIT>>
+    build WideTarget;
+}
+with RegisterUnary : {
+    :WideTarget "=" ArUnary^"("^sourceAcc^")" is (arUnary7=0x4184 | arUnary7=0x41c4) & arAbsolute & (word6to6=0 | word6to5=2) & (word3to3=0 | word3to2=2) & sourceAcc & Wide & ArUnary & WideTarget & WideOp
+        [ aluOp=2+arAbsolute; halfIndex=arLow4; ] {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        build WideOp;
+     <<COMMIT>>
+        build WideTarget;
+    }
+    :WideTarget "=" "not("^sourceAcc^")" is arUnary7=0x42f8 & (word6to6=0 | word6to5=2) & (word3to3=0 | word3to2=2) & sourceAcc & Wide & WideTarget & WideOp
+        [ aluOp=9; halfIndex=arLow4; ] {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        build WideOp;
+     <<COMMIT>>
+        build WideTarget;
+    }
+    :HalfTarget "=" ArUnary^"("^sourceAcc^")" is (arUnary8=0x20c6 | arUnary8=0x20e6) & arAbsolute & arHigh4 & (word6to6=0 | word6to5=2) & (word3to3=0 | word3to2=2) & sourceAcc & Wide & ArUnary & AloneHigh & HalfTarget & HighOp
+        [ aluOp=2+arAbsolute; halfIndex=arLow4; halfHigh=arHigh4; ] {
+     <<SAMPLED>>
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        build HighOp;
+     <<COMMIT>>
+        build HalfTarget;
+    }
+    :WideTarget "=" ArUnary^"("^WordInput^")" is (arUnary9=0x1062 | arUnary9=0x1072) & arAbsolute & (word8to8=0 | word8to7=2) & (word5to5=0 | word5to4=2 | word5to3=6 | word5to2=14) & ArUnary & WordInput & WideTarget & LongOp
+        [ aluOp=2+arAbsolute; halfIndex=stepIndex; ] {
+     <<SAMPLED>>
+        build WordInput;
+     <<EVALUATE>>
+        build LongOp;
+     <<COMMIT>>
+        build WideTarget;
+    }
+    :HalfTarget "=" ArUnary^"("^WordInput^")" is (stepOp=0x832 | stepOp=0x83a) & arAbsolute & stepHigh & (word8to8=0 | word8to7=2) & (word5to5=0 | word5to4=2 | word5to3=6 | word5to2=14) & ArUnary & WordInput & HalfTarget & WordOp
+        [ aluOp=2+arAbsolute; halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<SAMPLED>>
+        build WordInput;
+     <<EVALUATE>>
+        build WordOp;
+     <<COMMIT>>
+        build HalfTarget;
+    }
+    :HalfTarget "=" "not("^WordInput^")" is stepOp=0x85b & stepHigh & (word8to8=0 | word8to7=2) & (word5to5=0 | word5to4=2 | word5to3=6 | word5to2=14) & WordInput & HalfTarget & WordOp
+        [ aluOp=9; halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<SAMPLED>>
+        build WordInput;
+     <<EVALUATE>>
+        build WordOp;
+     <<COMMIT>>
+        build HalfTarget;
+    }
+}

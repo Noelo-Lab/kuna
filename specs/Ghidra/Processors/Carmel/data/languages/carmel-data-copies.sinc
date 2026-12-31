@@ -1,0 +1,63 @@
+# Stores that take their word from DATA or from an address register, and
+# conditional ones. The address goes to Other, the word to Input. A copy from
+# DATA bypasses the store scaler and the FFT detector.
+StoreAddress: "" is (wideCopyOp=0x629 & stepIndex & pointerStoreMode)
+    [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+StoreAddress: "" is copyOp=0x18ac & arLow4 & word8to7 [ groupNumber=arLow4; groupAction=word8to7; ] { }
+MovePlace: WriteWord is (copyOp=0x18ac | wideCopyOp=0x628 | wideCopyOp=0x629) & WriteWord { }
+MovePlace: IndexedPlace is arUnary7=0x62cc & arLow4 & IndexedPlace [ groupNumber=arLow4; singleStore=1; ] { }
+MovePlace: IndexedPlace is (copyOp=0x18b0 | copyOp=0x18b1) & stepIndex & IndexedPlace [ groupNumber=stepIndex; singleStore=1; ] { }
+CopyData: ReadWord is (copyOp=0x18b1 | wideCopyOp=0x629) & ReadWord { }
+CopyData: IndexedSecond is (arUnary7=0x62cc | copyOp=0x18ac) & IndexedSecond { }
+CopyInput: WordInput is stepCode<16 & WordInput { }
+CopyInput: MoveInput is ($(MOVE_BOUND) | stepCode=26) & MoveInput { }
+
+@define COPY_DATA "(arUnary7=0x62cc | copyOp=0x18ac | copyOp=0x18b1 | wideCopyOp=0x629)"
+@define COPY_REGISTER "((copyOp=0x18b0 & (stepCode<25 | stepCode=26 | stepCode=28)) | (wideCopyOp=0x628 & ($(MOVE_BOUND) | stepCode=26)))"
+# An indexed source computes its address in Other, too.
+CopyMove: MovePlace "=" CopyData is $(COPY_DATA) & MovePlace & CopyData {
+ <<SAMPLED>>
+    build CopyData;
+    build MovePlace;
+}
+CopyMove: MovePlace "=" CopyInput is $(COPY_REGISTER) & MovePlace & CopyInput { }
+CopyPut: "" is $(COPY_DATA) & Other & Input { <<COMMIT>> wbStore(Other, Input); }
+CopyPut: "" is $(COPY_REGISTER) & Other & Input { <<COMMIT>> storeRegister(Other, Input); }
+
+with Word : ($(COPY_DATA) | $(COPY_REGISTER)) {
+    :CopyMove is pred=0 & CopyMove & CopyPut {
+     <<COMMIT>>
+        build CopyMove;
+        build CopyPut;
+    }
+    :MoveGate CopyMove is pred=1 & MoveGate & CopyMove & CopyPut {
+        build MoveGate;
+     <<SAMPLED>>
+        build MoveGate;
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build CopyMove;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build CopyMove;
+        if ((est & (MoveGate << 4)) == 0) goto <done>;
+        build CopyPut;
+      <done>
+    }
+}
+Word: MoveGate LoadMove is pred=1 & ($(LOAD_BOUND) | $(LOAD_INDEXED)) & MoveGate & LoadMove {
+    build MoveGate;
+ <<SAMPLED>>
+    build MoveGate;
+    if ((gateHistory & MoveGate) == 0) goto <done>;
+    build LoadMove;
+  <done>
+ <<EVALUATE>>
+    if ((gateHistory & MoveGate) == 0) goto <done>;
+    build LoadMove;
+  <done>
+ <<COMMIT>>
+    if ((gateHistory & MoveGate) == 0) goto <done>;
+    build LoadMove;
+  <done>
+}

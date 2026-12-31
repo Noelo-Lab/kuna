@@ -1,0 +1,55 @@
+# The middle selector straddles the two words. Keep the truth table
+# literal: reducing it to a boolean expression can lose input order.
+ConditionMode: "dynamic" is ceMode=1 { }
+ConditionMode: "full" is ceMode=2 { }
+ConditionMode: "static" is ceMode=3 { }
+MiddleFlag: middleFlag is middleFlag { }
+ConditionSetting: ConditionMode^"("^firstFlag^"," MiddleFlag^"," thirdFlag^"," ceTable^")"
+    is ConditionMode & firstFlag & MiddleFlag & thirdFlag & ceTable & middleHi & middleLo & ceHigh & ceLow
+    [ middleSelector=(middleHi << 2) | middleLo; ] {
+    local cfg:2 = (ceHigh:2 << 6) | ceLow:2;
+    export cfg;
+}
+
+macro setChannels(config, table, mask, bits, invert) {
+    ctbl = (ctbl & ~mask) | (((table * 0x101) ^ invert) & mask);
+    if ((config & 0x2000) == 0) goto <done>;
+    local value:2;
+    sampleCondition(value, config, table);
+    est = (est & ~bits) | (((value * 0x3000) ^ (invert & 0x2000)) & bits);
+    ceNext = est;
+  <done>
+}
+
+with : phase=2 & wide=1 & always=1 & conditionOp=0x66f & ceReserved=0 & cePad=0 & ceUnused=0
+    & ceMode!=0 & (firstTop!=3 | firstThird=0) & (middleHi!=3 | middleThird=0) & (thirdTop!=3 | thirdThird=0) {
+    :"ce1" "=" ConditionSetting is ceChannels=0 & ConditionSetting & ceTable {
+        ccfg1 = ConditionSetting;
+        setChannels(ConditionSetting, ceTable:2, 0xff:2, 0x1000:2, 0:2);
+    }
+    :"ce2" "=" ConditionSetting is ceChannels=1 & ConditionSetting & ceTable {
+        ccfg2 = ConditionSetting;
+        setChannels(ConditionSetting, ceTable:2, 0xff00:2, 0x2000:2, 0:2);
+    }
+    :"ce12" "=" ConditionSetting is ceChannels=2 & ConditionSetting & ceTable {
+        ccfg1 = ConditionSetting;
+        ccfg2 = ConditionSetting;
+        setChannels(ConditionSetting, ceTable:2, 0xffff:2, 0x3000:2, 0:2);
+    }
+    :"ce2n1" "=" ConditionSetting is ceChannels=3 & ConditionSetting & ceTable {
+        ccfg1 = ConditionSetting;
+        ccfg2 = ConditionSetting;
+        setChannels(ConditionSetting, ceTable:2, 0xffff:2, 0x3000:2, 0xff00:2);
+    }
+}
+
+# Nothing shows whether a condition that fails also keeps the mode and the
+# table, which land with the new bit of est at the end of EX.
+ConditionName: "ce1" is ceChannels=0 { }
+ConditionName: "ce2" is ceChannels=1 { }
+ConditionName: "ce12" is ceChannels=2 { }
+ConditionName: "ce2n1" is ceChannels=3 { }
+with : phase=2 & wide=1 & always=0 & conditionOp=0x66f & ceReserved=0 & cePad=0 & ceUnused=0
+    & ceMode!=0 & (firstTop!=3 | firstThird=0) & (middleHi!=3 | middleThird=0) & (thirdTop!=3 | thirdThird=0) {
+    :^FullGate ConditionName "=" ConditionSetting is FullGate & ConditionName & ConditionSetting unimpl
+}

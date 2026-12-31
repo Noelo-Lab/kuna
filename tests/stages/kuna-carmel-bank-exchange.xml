@@ -1,0 +1,70 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- spare: bankxchg(r1); *r1 = a0l; return.
+     twice: bankxchg(r1) two times; *r1 = a0l; return.
+     The rest is only listed. -->
+<bytechunk space="CODE" offset="0x0">
+08802b 00ec2b
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+08802b 00ec2b
+00ec2b 08802b
+205031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+04842b 00ec2b
+324630 0a802b
+02802b febf2b
+48a680 0040cb
+00408f 0040cb
+00802b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="spare"/>
+<symbol space="CODE" offset="0x30" name="twice"/>
+</binaryimage>
+<script>
+  <com>set track rn1 0x1234</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pacfgs 0</com>
+  <com>disassemble 0x22 0x2d</com>
+  <com>load function spare</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel bank exchange: two addresses" min="1" max="1">bankxchg\(r0,rm0\) *\|\| *nop</stringmatch>
+<stringmatch name="Carmel bank exchange: beside a result" min="1" max="1">a3l = exp\(a1\) *\|\| *bankxchg\(r1,a3,est\)</stringmatch>
+<stringmatch name="Carmel bank exchange: an accumulator belongs to a side" min="1" max="1">bankxchg\(a2,est\) *\|\| *bankxchg\(r0,r1,r2,r3,r4,r5,r6,r7,rm0,rm2,rm4,rm6,a3,est\)</stringmatch>
+<stringmatch name="Carmel bank exchange: full word" min="1" max="1">bankxchg\(r3,r6,rm2,rm4,a3,ecfg\)</stringmatch>
+<stringmatch name="Carmel bank exchange: names without a shadow" min="1" max="1">bankxchg\(est,a0,a1,a4,a5\)</stringmatch>
+<stringmatch name="Carmel bank exchange: no register" min="1" max="1">bankxchg\(\) *\|\| *nop</stringmatch>
+<stringmatch name="Carmel bank exchange: the next issue has the other pointer" min="1" max="1">^  v1 = r1s;$
+^  r1s = \(uint2\)a2;$
+^  rn1s = 0x1234;$
+^  pacfgs = 0;$
+^  \*\(int2 \*\)v1 = a3 &gt;&gt; </stringmatch>
+<stringmatch name="Carmel bank exchange: two exchanges give the first pointer back" min="1" max="1">\*a2 = a3 &gt;&gt; </stringmatch>
+</decompilertest>

@@ -1,0 +1,452 @@
+# Narrow sums and logic. Every form has a destination and two sources, each
+# an accumulator, a register or a place in DATA. ArTo, ArB and ArC name them
+# in the order of the fields, which is also the order of their pointer steps.
+@define AL_ACCS "(arForm10=0xc3)"
+@define AL_INDEX_ACC "(arForm10=0xc2)"
+@define AL_STEP_ACC "(arForm12=0x31)"
+@define AL_LONG_ACC "(arForm11=0x60)"
+@define AL_ACC_REG "(arForm12=0x2b)"
+@define AL_WIDES "($(AL_ACCS) | $(AL_INDEX_ACC) | $(AL_STEP_ACC) | $(AL_LONG_ACC) | $(AL_ACC_REG))"
+@define AL_W_INDEXES "(arForm10=0xfc)"
+@define AL_W_INDEX_REG "(arForm12=0x2a)"
+@define AL_W_STEP_INDEX "(arForm12=0x3c)"
+@define AL_W_REGS "(arForm13=0x14)"
+@define AL_W_STEP_REG "(arForm14=0xb)"
+@define AL_W_STEPS "(arForm14=4)"
+@define AL_W_WORDS "($(AL_W_INDEXES) | $(AL_W_INDEX_REG) | $(AL_W_STEP_INDEX) | $(AL_W_REGS) | $(AL_W_STEP_REG) | $(AL_W_STEPS))"
+@define AL_H_ACCS "(arForm11=0x65)"
+@define AL_H_INDEXES "(arForm11=0x7d)"
+@define AL_H_STEP_INDEX "(arForm13=0x1c)"
+@define AL_H_REG_INDEX "(arForm13=0x1b)"
+@define AL_H_REGS "(arForm14=8)"
+@define AL_H_REG_STEP "(arForm15=1)"
+@define AL_H_STEPS "(arForm15=3)"
+@define AL_M_ACCS "(arForm11=0x64)"
+@define AL_M_INDEXES "(arForm11=0x7c)"
+@define AL_M_STEP_INDEX "(arForm13=0x1d)"
+@define AL_M_REG_INDEX "(arForm13=0x1a)"
+@define AL_M_REGS "(arForm14=9)"
+@define AL_M_REG_STEP "(arForm15=0)"
+@define AL_M_STEPS "(arForm14=5)"
+@define AL_L_ACCS "(arForm11=0x66)"
+
+# Two codes beside the halves put the result back into the place of the
+# first or the second source.
+@define AL_CHANGE1 "(($(AL_H_INDEXES) & word9to7=6 & word10to10=0) | ($(AL_H_STEP_INDEX) & word12to9=6) | ($(AL_H_STEPS) & arCode11=6))"
+@define AL_CHANGE2 "((($(AL_H_STEP_INDEX) | $(AL_H_REG_INDEX)) & word12to9=7) | ($(AL_H_REG_STEP) & arCode11=7))"
+
+# Valid accumulator numbers, by the lowest bit of the field.
+@define AL_AT1 "(word3to3=0 | word3to2=2)"
+@define AL_AT4 "(word6to6=0 | word6to5=2)"
+@define AL_AT6 "(word8to8=0 | word8to7=2)"
+@define AL_AT7 "(word9to9=0 | word9to8=2)"
+@define AL_AT8 "(word10to10=0 | word10to9=2)"
+@define AL_AT9 "(word11to11=0 | word11to10=2)"
+@define AL_AT10 "(word12to12=0 | word12to11=2)"
+@define AL_AT11 "(word13to13=0 | word13to12=2)"
+@define AL_TO_HALF "(($(AL_H_ACCS) & $(AL_AT7)) | ($(AL_H_INDEXES) & $(AL_AT7)) | (($(AL_H_STEP_INDEX) | $(AL_H_REG_INDEX)) & $(AL_AT9)) | ($(AL_H_REGS) & $(AL_AT10)) | (($(AL_H_REG_STEP) | $(AL_H_STEPS)) & $(AL_AT11)))"
+@define AL_TO_WORD "($(AL_M_ACCS) | $(AL_M_INDEXES) | $(AL_M_STEP_INDEX) | $(AL_M_REG_INDEX) | $(AL_M_REGS) | $(AL_M_REG_STEP) | $(AL_M_STEPS))"
+@define AL_REGISTER "($(AL_WIDES) | $(AL_W_WORDS) | $(AL_TO_HALF))"
+@define AL_FROM_ACCS "($(AL_ACCS) | $(AL_H_ACCS) | $(AL_M_ACCS) | $(AL_L_ACCS))"
+
+# Anything else keeps its raw word, also the two operands which the right
+# side could take from the left one.
+@define AL_OF_ACC "(($(AL_ACCS) & $(AL_AT7) & $(AL_AT4) & $(AL_AT1)) | ($(AL_LONG_ACC) & $(AL_AT8) & $(AL_AT1)) | ($(AL_H_ACCS) & $(AL_AT7) & $(AL_AT4) & $(AL_AT1)) | (($(AL_M_ACCS) | $(AL_L_ACCS)) & $(AL_AT4) & $(AL_AT1)))"
+@define AL_SUM_ACC "(($(AL_INDEX_ACC) & $(AL_AT7) & $(AL_AT1)) | ($(AL_STEP_ACC) & $(AL_AT9) & $(AL_AT1)) | ($(AL_ACC_REG) & $(AL_AT9) & $(AL_AT6) & stepCode<30))"
+@define AL_INTO_ACC "(($(AL_W_INDEXES) & $(AL_AT7)) | ($(AL_W_INDEX_REG) & $(AL_AT9) & stepCode<30) | ($(AL_W_STEP_INDEX) & $(AL_AT9)) | ($(AL_W_REGS) & $(AL_AT10) & (word9to9=0 | word9to8=2 | word9to7=6) & stepCode<30) | ($(AL_W_STEP_REG) & $(AL_AT11) & stepCode<30) | ($(AL_W_STEPS) & $(AL_AT11)))"
+@define AL_INTO_HALF "(($(AL_H_INDEXES) & $(AL_AT7)) | ($(AL_H_STEP_INDEX) & $(AL_AT9)) | ($(AL_H_REG_INDEX) & $(AL_AT9) & productCode<30) | ($(AL_H_REGS) & $(AL_AT10) & arCode5<30 & dataCode<14) | ($(AL_H_REG_STEP) & $(AL_AT11) & loadCode<30) | ($(AL_H_STEPS) & $(AL_AT11)))"
+@define AL_INTO_DATA "($(AL_CHANGE1) | ($(AL_H_STEP_INDEX) & word12to9=7) | ($(AL_H_REG_INDEX) & word12to9=7 & productCode<30) | ($(AL_H_REG_STEP) & arCode11=7 & loadCode<30) | $(AL_M_INDEXES) | $(AL_M_STEP_INDEX) | $(AL_M_STEPS) | ($(AL_M_REG_INDEX) & productCode<30) | ($(AL_M_REGS) & arCode5<30 & dataCode<14) | ($(AL_M_REG_STEP) & loadCode<30))"
+@define AL_WORD "(($(AR_ANY) & ($(AL_OF_ACC) | $(AL_INTO_ACC) | $(AL_INTO_HALF) | $(AL_INTO_DATA))) | ($(AR_SUM) & $(AL_SUM_ACC)))"
+
+Whole: arAcc7 is $(AR_ANY) & ($(AL_ACCS) | $(AL_W_INDEXES)) & arAcc7 { export arAcc7; }
+Whole: arAcc7 is $(AR_SUM) & $(AL_INDEX_ACC) & arAcc7 { export arAcc7; }
+Whole: wideDst is $(AR_ANY) & $(AL_LONG_ACC) & wideDst { export wideDst; }
+Whole: nacc is $(AR_ANY) & ($(AL_W_INDEX_REG) | $(AL_W_STEP_INDEX)) & nacc { export nacc; }
+Whole: nacc is $(AR_SUM) & ($(AL_STEP_ACC) | $(AL_ACC_REG)) & nacc { export nacc; }
+Whole: arAcc10 is $(AR_ANY) & $(AL_W_REGS) & arAcc10 { export arAcc10; }
+Whole: shiftAcc11 is $(AR_ANY) & ($(AL_W_STEP_REG) | $(AL_W_STEPS)) & shiftAcc11 { export shiftAcc11; }
+Half: arHalf7 is $(AR_ANY) & ($(AL_H_ACCS) | $(AL_H_INDEXES)) & arHalf7 { export arHalf7; }
+Half: nhalf is $(AR_ANY) & ($(AL_H_STEP_INDEX) | $(AL_H_REG_INDEX)) & nhalf { export nhalf; }
+Half: arHalf10 is $(AR_ANY) & $(AL_H_REGS) & arHalf10 { export arHalf10; }
+Half: arHalf11 is $(AR_ANY) & ($(AL_H_REG_STEP) | $(AL_H_STEPS)) & arHalf11 { export arHalf11; }
+StoreAddress: "" is $(AR_ANY) & ($(AL_M_ACCS) | $(AL_M_INDEXES)) & arLow7 & word10to10 [ groupNumber=arLow7; groupAction=word10to10; ] { }
+StoreAddress: "" is $(AR_ANY) & ($(AL_M_STEP_INDEX) | $(AL_M_REG_INDEX)) & accIndex & word12to12 [ groupNumber=accIndex; groupAction=word12to12; ] { }
+StoreAddress: "" is $(AR_ANY) & $(AL_M_REGS) & arLow10 & word13to13 [ groupNumber=arLow10; groupAction=word13to13; ] { }
+StoreAddress: "" is $(AR_ANY) & $(AL_M_REG_STEP) & shiftIndex11 & word14to14 [ groupNumber=shiftIndex11; groupAction=word14to14; ] { }
+# With three pointers the destination is in the bank which the second
+# source leaves free.
+StoreAddress: "" is $(AR_ANY) & $(AL_M_STEPS) & word12to12 & word11to11 & word10to9
+    [ groupNumber=((1-word12to12)<<2) | word10to9; groupAction=word11to11; ] { }
+LongPlace: "*(long*)"^LongUnits is $(AR_ANY) & $(AL_LONG_ACC) & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(AR_ANY) & $(AL_L_ACCS) & arLow7 & word10to10 & LongUnits
+    [ groupNumber=arLow7; groupAction=word10to10; groupComma=0; ] { build LongUnits; }
+
+# aluOp keeps 2, 3 and 9 for operations of one operand, so subb and its
+# reverse are 14 and 15. WordOp takes its first operand from Input, where two
+# words of DATA have the second one: turn those operations around.
+@define AL_OP "(arOpLow | (((arOpLow>>1) & ~((arOpLow>>2) | (arOpLow>>3)) & 1) * 12))"
+@define AL_TURNED "($(AL_OP) ^ (((1-((arOpLow>>2) & 1)) | ((arOpLow>>1) & 1)) & (1-(arOpLow>>3))))"
+ArLayout: "" is ($(AL_ACCS) | $(AL_INDEX_ACC) | $(AL_W_INDEXES) | $(AL_H_ACCS) | $(AL_M_ACCS) | $(AL_L_ACCS)) & arOpLow & arLow7 & arHigh7
+    [ aluOp=$(AL_OP); halfIndex=arLow7; halfHigh=arHigh7; ] { }
+ArLayout: "" is ($(AL_H_INDEXES) | $(AL_M_INDEXES)) & arOpLow & arLow7 & arHigh7
+    [ aluOp=$(AL_TURNED); halfIndex=arLow7; halfHigh=arHigh7; ] { }
+ArLayout: "" is $(AL_LONG_ACC) & arOpLow & wideIndex [ aluOp=$(AL_OP); halfIndex=wideIndex; ] { }
+ArLayout: "" is ($(AL_STEP_ACC) | $(AL_ACC_REG) | $(AL_W_INDEX_REG) | $(AL_W_STEP_INDEX) | $(AL_H_REG_INDEX) | $(AL_M_REG_INDEX)) & arOpLow & accIndex & accHigh
+    [ aluOp=$(AL_OP); halfIndex=accIndex; halfHigh=accHigh; ] { }
+ArLayout: "" is ($(AL_H_STEP_INDEX) | $(AL_M_STEP_INDEX) | $(AL_M_STEPS)) & arOpLow & accIndex & accHigh
+    [ aluOp=$(AL_TURNED); halfIndex=accIndex; halfHigh=accHigh; ] { }
+ArLayout: "" is ($(AL_W_REGS) | $(AL_H_REGS) | $(AL_M_REGS)) & arOpLow & arLow10 & arHigh10
+    [ aluOp=$(AL_OP); halfIndex=arLow10; halfHigh=arHigh10; ] { }
+ArLayout: "" is ($(AL_W_STEP_REG) | $(AL_W_STEPS) | $(AL_H_REG_STEP) | $(AL_M_REG_STEP)) & arOpLow & shiftIndex11 & word14to14
+    [ aluOp=$(AL_OP); halfIndex=shiftIndex11; halfHigh=word14to14; ] { }
+ArLayout: "" is $(AL_H_STEPS) & arOpLow & shiftIndex11 & word14to14
+    [ aluOp=$(AL_TURNED); halfIndex=shiftIndex11; halfHigh=word14to14; ] { }
+
+# A destination that repeats a source. A zero XOR borrows on subtracting
+# one. Test that bit instead of listing every pair of unequal registers.
+ArRepeat: "" is arOp [ repeatsFirst=0; repeatsSecond=0; ] { }
+ArRepeat: "" is $(AL_CHANGE1) [ repeatsFirst=1; repeatsSecond=0; ] { }
+ArRepeat: "" is $(AL_CHANGE2) [ repeatsFirst=0; repeatsSecond=1; ] { }
+ArRepeat: "" is $(AL_ACCS) & arLow7 & arLow4 & sourceIndex
+    [ repeatsFirst=((arLow7 ^ arLow4)-1)>>3; repeatsSecond=((arLow7 ^ sourceIndex)-1)>>3; ] { }
+ArRepeat: "" is $(AL_INDEX_ACC) & arLow7 & sourceIndex [ repeatsFirst=0; repeatsSecond=((arLow7 ^ sourceIndex)-1)>>3; ] { }
+ArRepeat: "" is $(AL_LONG_ACC) & wideIndex & sourceIndex [ repeatsFirst=0; repeatsSecond=((wideIndex ^ sourceIndex)-1)>>3; ] { }
+ArRepeat: "" is $(AL_STEP_ACC) & accIndex & sourceIndex [ repeatsFirst=0; repeatsSecond=((accIndex ^ sourceIndex)-1)>>3; ] { }
+ArRepeat: "" is $(AL_ACC_REG) & accIndex & stepIndex [ repeatsFirst=((accIndex ^ stepIndex)-1)>>3; repeatsSecond=0; ] { }
+ArRepeat: "" is $(AL_H_REGS) & arCode5 & arCode10 & dataCode
+    [ repeatsFirst=((arCode5 ^ (arCode10+16))-1)>>5; repeatsSecond=((arCode10 ^ dataCode)-1)>>4; ] { }
+ArRepeat: "" is $(AL_H_REG_INDEX) & $(AL_AT9) & productCode & pointerNum [ repeatsFirst=((productCode ^ (pointerNum+16))-1)>>5; repeatsSecond=0; ] { }
+ArRepeat: "" is $(AL_H_REG_STEP) & $(AL_AT11) & loadCode & arCode11 [ repeatsFirst=((loadCode ^ (arCode11+16))-1)>>5; repeatsSecond=0; ] { }
+
+# The address of a store waits in Result.
+ArTo: Whole is ($(AL_WIDES) | $(AL_W_WORDS)) & Whole { }
+ArTo: Half is $(AL_TO_HALF) & Half { }
+ArTo: WriteWord is $(AL_TO_WORD) & WriteWord & Result {
+ <<SAMPLED>>
+    build WriteWord;
+    Result = WriteWord;
+}
+ArTo: LongAddress is $(AL_L_ACCS) & LongAddress & Result [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongAddress;
+    Result = LongAddress;
+}
+ArTo: "rmw1" is $(AL_CHANGE1) { }
+ArTo: "rmw2" is $(AL_CHANGE1) & (arOp=1 | arOp=3) { }
+ArTo: "rmw2" is $(AL_CHANGE2) { }
+
+ArAtB: "" is stepIndex & pointerStoreMode [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+ArAtB: "" is ($(AL_INDEX_ACC) | $(AL_W_INDEXES) | $(AL_H_INDEXES) | $(AL_M_INDEXES) | $(AL_STEP_ACC) | $(AL_W_STEP_INDEX) | $(AL_H_STEP_INDEX) | $(AL_M_STEP_INDEX))
+    & arLow4 & word8to7 [ groupNumber=arLow4; groupAction=word8to7; ] { }
+ArAtB: "" is $(AL_M_STEPS) & word13to13 & word6to5 & word8to7 [ groupNumber=(word13to13<<2) | word6to5; groupAction=word8to7; ] { }
+ArAtC: "" is sourceIndex & addressMode [ groupNumber=sourceIndex; groupAction=addressMode; ] { }
+ArAtC: "" is $(AL_M_STEPS) & word12to12 & sourceIndex & word4to3 [ groupNumber=(word12to12<<2) | (sourceIndex & 3); groupAction=word4to3; ] { }
+
+# IndexedWord forms its address in Other, which can hold the first word.
+ArIndexed: "*("^Member^"+"^MemberIndex^")" is groupNumber & Member & MemberIndex & Input
+    [ dataReads=dataReads+1; lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+    export Input;
+ <<SAMPLED>>
+    local index:2;
+    d2Read(Input, Member);
+    d2Read(index, MemberIndex);
+    Input = Input + index;
+}
+# A word changed in place takes one address, and steps like a store.
+ArChange: "*"^StoreStep is ($(AL_H_REG_STEP) | $(AL_H_STEPS) | ($(AL_H_STEP_INDEX) & word12to9=6)) & StoreStep & Member & WordOffset & Result
+    [ dataReads=dataReads+1; ] {
+    export Result;
+ <<SAMPLED>>
+    d2Read(Result, Member);
+    Result = Result + WordOffset;
+}
+ArChange: IndexedWord is ($(AL_H_INDEXES) | $(AL_H_REG_INDEX)) & IndexedWord & Result [ singleStore=1; ] {
+    export Result;
+ <<SAMPLED>>
+    build IndexedWord;
+    Result = IndexedWord;
+}
+ArChange: ArIndexed is $(AL_H_STEP_INDEX) & word12to9=7 & ArIndexed & Result [ singleStore=1; ] {
+    export Result;
+ <<SAMPLED>>
+    build ArIndexed;
+    Result = ArIndexed;
+}
+
+ArFetch: FirstRead is ($(AL_W_STEP_REG) | $(AL_W_STEPS) | $(AL_H_STEPS)) & FirstRead { }
+ArFetch: "*"^ReadStep is ($(AL_STEP_ACC) | $(AL_W_STEP_INDEX) | $(AL_H_STEP_INDEX) | $(AL_M_STEP_INDEX) | $(AL_M_STEPS))
+    & ArAtB & ReadStep & Member & WordOffset & Other {
+ <<SAMPLED>>
+    d2Read(Other, Member);
+    sampleData(Other, (Other + WordOffset));
+}
+ArFetch: IndexedWord is ($(AL_INDEX_ACC) | $(AL_W_INDEXES) | $(AL_W_INDEX_REG) | $(AL_H_INDEXES) | $(AL_M_INDEXES)) & ArAtB & IndexedWord & Other {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Other, IndexedWord);
+}
+
+ArB: arAcc4 is $(AL_FROM_ACCS) & arAcc4 & Wide { <<SAMPLED>> Wide = arAcc4; }
+ArB: arAcc6 is $(AL_ACC_REG) & arAcc6 & Wide { <<SAMPLED>> Wide = arAcc6; }
+ArB: LongRead is $(AL_LONG_ACC) & arTop=0 & LongRead & Wide {
+ <<SAMPLED>>
+    build LongRead;
+    Wide = LongRead;
+}
+ArB: LongRead is $(AL_LONG_ACC) & arTop=3 & LongRead & Wide {
+ <<SAMPLED>>
+    build LongRead;
+    Wide = LongRead & 0xffffffff;
+}
+ArB: ArFetch is ($(AL_INDEX_ACC) | $(AL_STEP_ACC)) & ArFetch & Wide & Other {
+ <<SAMPLED>>
+    build ArFetch;
+    Wide = sext(Other);
+}
+ArB: arData6 is $(AL_W_REGS) & arData6 & Other { <<SAMPLED>> Other = arData6; }
+ArB: UpperInput is ($(AL_H_REGS) | $(AL_M_REGS)) & UpperInput { }
+ArB: SumInput is ($(AL_H_REG_STEP) | $(AL_M_REG_STEP)) & SumInput { }
+ArB: ProductSource is ($(AL_H_REG_INDEX) | $(AL_M_REG_INDEX)) & productCode<16 & ProductSource { }
+ArB: arData4 is ($(AL_H_REG_INDEX) | $(AL_M_REG_INDEX)) & productCode>=16 & arData4 & Input { <<SAMPLED>> Input = arData4; }
+ArB: ArFetch is ($(AL_W_INDEXES) | $(AL_W_INDEX_REG) | $(AL_W_STEP_INDEX) | $(AL_W_STEP_REG) | $(AL_W_STEPS) | $(AL_H_INDEXES) | $(AL_H_STEP_INDEX) | $(AL_H_STEPS) | $(AL_M_INDEXES) | $(AL_M_STEP_INDEX) | $(AL_M_STEPS))
+    & ArFetch { }
+ArB: ArChange is $(AL_CHANGE1) & ArAtB & ArChange & Other {
+ <<SAMPLED>>
+    build ArChange;
+    sampleData(Other, ArChange);
+}
+
+ArC: sourceAcc is ($(AL_FROM_ACCS) | $(AL_INDEX_ACC) | $(AL_STEP_ACC) | $(AL_LONG_ACC)) & sourceAcc & Addend { <<SAMPLED>> Addend = sourceAcc; }
+ArC: WordInput is ($(AL_ACC_REG) | $(AL_W_INDEX_REG) | $(AL_W_REGS) | $(AL_W_STEP_REG)) & WordInput { }
+ArC: OtherHalf is ($(AL_H_REGS) | $(AL_M_REGS)) & OtherHalf { }
+ArC: "*"^ReadStep is ($(AL_H_REG_STEP) | $(AL_M_REG_STEP)) & ArAtC & ReadStep & Member & WordOffset & Other {
+ <<SAMPLED>>
+    d2Read(Other, Member);
+    sampleData(Other, (Other + WordOffset));
+}
+ArC: "*"^ReadStep is ($(AL_W_STEPS) | $(AL_H_STEPS) | $(AL_M_STEPS)) & ArAtC & ReadStep & Member & WordOffset & Input {
+ <<SAMPLED>>
+    d2Read(Input, Member);
+    sampleData(Input, (Input + WordOffset));
+}
+ArC: IndexedWord is ($(AL_H_REG_INDEX) | $(AL_M_REG_INDEX)) & ArAtC & IndexedWord & Other {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Other, IndexedWord);
+}
+ArC: ArIndexed is ($(AL_W_INDEXES) | $(AL_W_STEP_INDEX) | $(AL_H_INDEXES) | $(AL_H_STEP_INDEX) | $(AL_M_INDEXES) | $(AL_M_STEP_INDEX)) & ArAtC & ArIndexed & Input {
+ <<SAMPLED>>
+    build ArIndexed;
+    sampleData(Input, ArIndexed);
+}
+ArC: ArChange is ($(AL_H_REG_INDEX) | $(AL_H_REG_STEP)) & $(AL_CHANGE2) & ArAtC & ArChange & Other {
+ <<SAMPLED>>
+    build ArChange;
+    sampleData(Other, ArChange);
+}
+ArC: ArChange is $(AL_H_STEP_INDEX) & word12to9=7 & ArAtC & ArChange & Input {
+ <<SAMPLED>>
+    build ArChange;
+    sampleData(Input, ArChange);
+}
+
+# Only a compound assignment adds the borrow to what it subtracts.
+ArTail: "" is arOp { }
+ArTail: " - borrow" is (arOp=2 | arOp=3) { }
+ArTail: " + carry" is arOp=5 { }
+ArMore: "" is arOp { }
+ArMore: " + borrow" is (arOp=2 | arOp=3) { }
+ArMore: " + carry" is arOp=5 { }
+@define AL_COMMUTES "(arOp=4 | arOp=5 | arTop=3)"
+@define AL_FORWARD "(arOp=0 | arOp=2 | $(AL_COMMUTES))"
+ArText: ArTo "=" ArB arSign ArC^ArTail is $(AL_FORWARD) & ArTo & ArB & ArC & arSign & ArTail { }
+ArText: ArTo "=" ArC "-" ArB^ArTail is (arOp=1 | arOp=3) & ArTo & ArB & ArC & ArTail { }
+ArText: ArTo "=" ArB "+" "abs("^ArC^")" is arOp=6 & ArTo & ArB & ArC { }
+ArText: ArTo "=" "abs("^ArB^")" "+" ArC is arOp=7 & ArTo & ArB & ArC { }
+ArText: ArB arSign^"=" ArC^ArMore is $(AL_FORWARD) & repeatsFirst=1 & repeatsSecond=0 & ArTo & ArB & ArC & arSign & ArMore { }
+ArText: ArB "+=" "abs("^ArC^")" is arOp=6 & repeatsFirst=1 & repeatsSecond=0 & ArTo & ArB & ArC { }
+ArText: ArC arSign^"=" ArB^ArMore is $(AL_COMMUTES) & repeatsSecond=1 & ArTo & ArB & ArC & arSign & ArMore { }
+ArText: ArC "-=" ArB^ArMore is (arOp=1 | arOp=3) & repeatsSecond=1 & ArTo & ArB & ArC & ArMore { }
+ArText: ArC "+=" "abs("^ArB^")" is arOp=7 & repeatsSecond=1 & ArTo & ArB & ArC { }
+
+# The sum of 40 bits in Wide, its carry in Input and its overflow in Other.
+# With a borrow the carry stands for its absence: a - b - 1 + C is a + ~b + C.
+macro sumCarry(total, b, c, over, shift) {
+    local in:5 = zext((est >> shift) & 1);
+    local part:5 = total + b;
+    local once:1 = carry(total, b);
+    local wrapped:1 = scarry(total, b);
+    total = part + in;
+    c = zext(once || carry(part, in));
+    over = zext(wrapped != scarry(part, in));
+}
+# The magnitude of the least number overflows, and a negative term undoes it.
+macro sumMagnitude(total, magnitude, b, c, over) {
+    local least:1 = magnitude == 0x8000000000;
+    local size:5;
+    arAbs(size, magnitude, 39);
+    c = zext(carry(size, b));
+    over = zext(scarry(size, b) != least);
+    total = size + b;
+}
+ArTotal: "" is aluOp=0 & Wide & Addend & Input & Other {
+ <<EVALUATE>>
+    Input = zext(Addend <= Wide);
+    Other = zext(sborrow(Wide, Addend));
+    Wide = Wide - Addend;
+}
+ArTotal: "" is aluOp=1 & Wide & Addend & Input & Other {
+ <<EVALUATE>>
+    Input = zext(Wide <= Addend);
+    Other = zext(sborrow(Addend, Wide));
+    Wide = Addend - Wide;
+}
+ArTotal: "" is aluOp=4 & Wide & Addend & Input & Other {
+ <<EVALUATE>>
+    Input = zext(carry(Wide, Addend));
+    Other = zext(scarry(Wide, Addend));
+    Wide = Wide + Addend;
+}
+ArTotal: "" is aluOp=5 & Wide & Addend & Input & Other & FlagBank { <<EVALUATE>> sumCarry(Wide, Addend, Input, Other, FlagBank); }
+ArTotal: "" is aluOp=6 & Wide & Addend & Input & Other { <<EVALUATE>> sumMagnitude(Wide, Addend, Wide, Input, Other); }
+ArTotal: "" is aluOp=7 & Wide & Addend & Input & Other { <<EVALUATE>> sumMagnitude(Wide, Wide, Addend, Input, Other); }
+ArTotal: "" is aluOp=14 & Wide & Addend & Input & Other & FlagBank { <<EVALUATE>> Addend = ~Addend; sumCarry(Wide, Addend, Input, Other, FlagBank); }
+ArTotal: "" is aluOp=15 & Wide & Addend & Input & Other & FlagBank { <<EVALUATE>> Wide = ~Wide; sumCarry(Wide, Addend, Input, Other, FlagBank); }
+ArTotal: "" is aluOp=8 & Wide & Addend { <<EVALUATE>> Wide = Wide & Addend; }
+ArTotal: "" is aluOp=10 & Wide & Addend { <<EVALUATE>> Wide = Wide | Addend; }
+ArTotal: "" is aluOp=11 & Wide & Addend { <<EVALUATE>> Wide = Wide ^ Addend; }
+
+@define AL_NEW "(aluOp=5 | aluOp=6 | aluOp=7 | aluOp=14 | aluOp=15)"
+WideOp: "" is $(AL_NEW) & ArTotal & Wide & Input & Other & FlagBank {
+ <<EVALUATE>>
+    build ArTotal;
+    arWide(Wide, Wide, Input:1, Other:1, FlagBank);
+}
+HighOp: "" is $(AL_NEW) & ArTotal & Result & Wide & Input & Other & FlagBank {
+ <<EVALUATE>>
+    build ArTotal;
+    arHigh(Result, Wide, Input:1, Other:1, FlagBank);
+}
+LongOp: "" is $(AL_NEW) & ArTotal & Wide & Addend & Input & Other & FlagBank {
+ <<EVALUATE>>
+    Wide = sext(Other);
+    Addend = sext(Input);
+    build ArTotal;
+    arExact(Wide, Wide, Input:1, FlagBank);
+}
+WordOp: "" is $(AL_NEW) & ArTotal & Result & Wide & Addend & Input & Other & FlagBank {
+ <<EVALUATE>>
+    Wide = sext(Input);
+    Addend = sext(Other);
+    build ArTotal;
+    arHigh(Result, Wide << 16, Input:1, 0:1, FlagBank);
+}
+
+# Logic extends a word with zeros.
+ArLift: "" is arTop=0 & Input & Other & Wide & Addend {
+ <<EVALUATE>>
+    Wide = sext(Input);
+    Addend = sext(Other);
+}
+ArLift: "" is arTop=3 & Input & Other & Wide & Addend {
+ <<EVALUATE>>
+    Wide = zext(Input);
+    Addend = zext(Other);
+}
+ArLift: "" is $(AL_FROM_ACCS) & (arTop=0 | arTop=3) { }
+ArFinish: "" is arTop=0 & Wide & Input & FlagBank {
+ <<EVALUATE>>
+    local word:2;
+    local ext:1 = sext(Wide:2) != Wide;
+    arMemoryWord(word, Wide:2, Input:1, ext, FlagBank);
+    Wide = zext(word);
+}
+ArFinish: "" is $(AL_M_ACCS) & arTop=0 & Wide & Input & Other & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    arMemory(out, Wide, Input:1, Other:1, 1:1, FlagBank);
+    local high:2 = out(2);
+    Wide = zext(high);
+}
+ArFinish: "" is $(AL_L_ACCS) & arTop=0 & Wide & Input & Other & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    arMemory(out, Wide, Input:1, Other:1, 0:1, FlagBank);
+    Wide = zext(out);
+}
+# The store path neither limits nor scales a logical result.
+ArFinish: "" is arTop=3 & Wide & FlagBank {
+ <<EVALUATE>>
+    local word:2;
+    arLogicWord(word, Wide:2, 0:1, FlagBank);
+    watchStore(word);
+    Wide = zext(word);
+}
+ArFinish: "" is $(AL_M_ACCS) & arTop=3 & Wide & FlagBank {
+ <<EVALUATE>>
+    local word:2;
+    arLogicHigh(word, Wide, FlagBank);
+    watchStore(word);
+    Wide = zext(word);
+}
+ArFinish: "" is $(AL_L_ACCS) & arTop=3 & Wide & FlagBank {
+ <<EVALUATE>>
+    arLogicWide(Wide, Wide, FlagBank);
+    local high:3 = Wide(2);
+    local word:2 = high:2;
+    watchStore(word);
+}
+
+ArWork: "" is ($(AL_ACCS) | $(AL_INDEX_ACC) | $(AL_STEP_ACC) | $(AL_LONG_ACC)) & WideOp { }
+ArWork: "" is $(AL_ACC_REG) & Input & Addend & WideOp {
+ <<EVALUATE>>
+    Addend = sext(Input);
+    build WideOp;
+}
+ArWork: "" is $(AL_H_ACCS) & AloneHigh & HighOp { }
+ArWork: "" is $(AL_W_WORDS) & LongOp { }
+ArWork: "" is $(AL_INTO_HALF) & WordOp { }
+ArWork: "" is ($(AL_TO_WORD) | $(AL_L_ACCS) | $(AL_CHANGE1) | $(AL_CHANGE2)) & ArLift & ArTotal & ArFinish { }
+
+ArPut: "" is ($(AL_WIDES) | $(AL_W_WORDS)) & WideTarget { }
+ArPut: "" is $(AL_TO_HALF) & HalfTarget { }
+ArPut: "" is ($(AL_TO_WORD) | $(AL_CHANGE1) | $(AL_CHANGE2)) & Wide & Result {
+ <<COMMIT>>
+    wbStore(Result, Wide:2);
+}
+ArPut: "" is $(AL_L_ACCS) & Wide & Result {
+ <<COMMIT>>
+    local both:4 = Wide:4;
+    storeLong(Result, both);
+}
+ArIssue: ArText is pred=0 & ArLayout & ArRepeat & ArText & ArWork & ArPut { }
+
+# D1 admits the reads and steps, EX the flags and the result. Refuse a
+# competing write to a conditional accumulator result.
+ArClaim: "" is rightSide=0 [ leftPart=3; ] { }
+ArClaim: "" is rightSide=1 { }
+ArClaim: "" is rightSide=1 & $(AL_REGISTER) & leftAcc=halfIndex+1 unimpl
+ArIssue: StepGate ArText is pred=1 & StepGate & ArLayout & ArRepeat & ArText & ArWork & ArPut & ArClaim {
+    build ArText;
+    build ArWork;
+    build ArPut;
+    build ArClaim;
+ <<SAMPLED>>
+    build StepGate;
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build ArText;
+  <done>
+ <<EVALUATE>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build ArWork;
+  <done>
+ <<COMMIT>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build ArText;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build ArPut;
+  <done>
+}
+Word: ArIssue is $(AL_WORD) & ArIssue { }

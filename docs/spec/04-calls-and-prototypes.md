@@ -618,7 +618,7 @@ code addresses the stack through `sp`: an outgoing store such as
 compiler is O32 too, so `narrowext` applies the same type-aware argument rules
 as the explicit `o32` compiler name.
 
-`registerextension="sign|zero"` can state just the slot-to-register extension,
+`registerextension="sign|zero|none"` can state just the slot-to-register extension,
 separately from how a smaller C type fills the slot. It requires a named register
 wider than a single exclusion slot. Wide O32 return entries use this declaration:
 a four-byte scalar result uses the existing assumed-extension query; a joined
@@ -1129,6 +1129,257 @@ three parameters its VMProtect build does not print. A parameter the code never
 reads is still dropped by step 4. A read that the default rules would also have
 removed is counted, so with `mba` on a function can list a
 parameter the default omits.
+
+**Pointer registers that position alone fills (kuna `kuna_pointerslots.rs`,
+Carmel).** A list with `strategy="register"` keeps the trials it has and fills
+no gap. ccarm hands out `r0`, `r4`, `r1`, `r5` in that order, to DATA pointers
+only, so a body that reads `r4` has a pointer parameter there and another in
+`r0`. In `carmel.cspec`, `positional="all"` on `<input>` says that each
+register class is taken in order. After the input map is derived, every
+pointer register before a used one becomes a
+parameter (`fill_own`). At a call the last one is the last the caller passes or
+the callee's recovered prototype names (`fill_call`), and
+`bind_to_statement` keeps them. A recovered prototype that binds the call also ends
+the list (`drop_left_out`): a pointer register past the last one it names is no
+argument where the callee's finished body has no use for it
+(`kuna_cycleargs.rs (left_out)`). A caller that keeps a cursor in `r0` around a call
+which takes three words printed `f(a,b,10,(void *)p)` beside
+`f(unsigned int,unsigned int,unsigned int)`. Without such a prototype (none, a `cut_short`
+body, a variadic list, a function's call to itself) the register stays, and a
+declared one is not touched. With the attribute, a body that stops at an instruction
+without semantics or outside the image is `cut_short` as well
+(`kuna_entryreads.rs (stopped_unread)`). Dropping the argument does not
+recover a value that the caller keeps in the register across the call: `killedbycall`
+still says that the call overwrites it. A register without a trial is read, so it is
+the caller's own incoming value. An input there that nothing else types is a
+`void *` (`input_vote`): `void store(int *a0, void *a1)` for `*r0 = r4`, where
+an integer `a1` would be compiled to arrive in `a0l`. The reverse holds for the
+accumulators, which take no DATA pointer. An input there that the body uses as an
+address is an `unsigned int`, cast where memory is read (`word_type`, applied when
+type inference writes its types back): `int f(unsigned int a0)` with `*(int *)a0`
+for `a0l = *(a0l)`, where `f(int *a0)` would be compiled to read `r0`. The input is
+type-locked, so a variable it is merged with stays a number too. A call follows the
+same rule (`argument_type`). An address that the caller passed in an accumulator is
+cast to `unsigned int`, a number in a pointer register to `void *` (or to the type
+the callee states for that register), and the type
+built for the target of an indirect call has the same parameters
+(`kuna_calltargettype.rs (call_type)`). A declared prototype is left as it is, and a
+code pointer is a long, which an accumulator does take. This rule does not
+recover the types of stack arguments. Gaps in the accumulators
+are the next rule's. On `<output>` the same
+attribute keeps the result in its register class. `result_entry` remembers the
+entry chosen for the RETURN before copies replace the operand. For example,
+`a2l = r0` followed by `r0 = load(a2l, lin)` returns a pointer, even if what
+remains at the RETURN is the earlier value in `a2l`. A word returned in
+`r0` is a DATA pointer, `void *` unless a pointee is known. An
+address returned in `a0l` is an integer. Thus the same `0x20` returns through
+different registers on recompilation. A code pointer is a long, outside this
+class. A caller holds the result of a callee recovered returning in `r0` as a
+pointer for the same reason (`call_result`). `callrettype` alone does not make it
+one: it takes no statement for a value that is also shifted or merged with a global
+number, and the caller kept `unsigned int v = malloc(..)` beside `int *malloc(int)`,
+which ccarm rejects. The variable is now a `void *`, unless the callee's statement
+or a use names a pointee, and is converted where the caller computes with the
+number. A caller decompiled while the callee still returned nothing is decompiled
+again, whatever its size (`stale_readers`). What a callee that returns in `a0l`, or
+nothing, leaves in `r0` is no result and is not made a pointer.
+No other compiler spec has the attribute.
+
+**Accumulators that hold one long or two words (kuna `kuna_sharedslots.rs`,
+Carmel).** ccarm passes words in the halves of `a0`, `a1` and `a2`, and longs in
+32 bits of the same 40-bit registers. A body that reads all 40 has an input that
+fits no slot, so `a0 <<= 1` lost its parameter. With `positional="all"` and
+`registerextension="none"` on the long entries, `split_inputs` replaces such an
+input after dead code has marked the bits it consumes: bits of the low word alone
+are a word, halves read apart are two words, and anything else, the guard bits
+included, is a long. The eight guard bits stay an input of their own, which the C
+takes from state that the caller sets (`entryGuard0`, §9). ccarm sign-extends a long that it passes, but a `double`
+is two of these registers and `_ltod` passes its halves as they were computed, so
+no value is right for every caller. ccarm orders longs with `cmp`, which is signed
+over all 40 bits, and unsigned longs with `cmpu`. An ordered signed comparison that
+includes the guard bits therefore makes the argument a `long`, and so the result
+where some path returns that argument, unless another use already gives a type
+(`sign_vote`). An equality test does not: an unsigned `switch` uses `cmp` too. Nor
+does the limit of a stored long, which tests the sign of the guard bits in a mode,
+or a sign test in code that also combines the register's bits with another's
+(`a0 ^ a2`), as the comparison of floating point numbers does.
+A register that is
+only stored, guard bits and all (`push(gb0); push(a0)`), is the caller's and no
+argument (`saved`).
+A live low word and a later live accumulator argument may enclose a high word
+that is there only to place the next argument (`unread_slot`). Pass zero there
+only when a complete walk and the finished function agree on a returning leaf,
+no live input overlaps the high word, and nobody placed its value. At a join,
+every source must be the same register on entry or left by a call. Keep an
+explicit value, a move from another register, and any value passed on to a
+callee. Otherwise an untouched `a0h` passed to a division helper could turn
+into a caller parameter or take an earlier pointer result from the wrong register.
+A call gets one trial per half (`call_slots`), scored apart, so a stale upper half
+is no argument. `arrange_call` puts two halves of one value or a sign-extended word
+back together as a long. Constants look the same as two words once they are folded,
+so `note_whole_values` marks, while the trials are scored, the halves that one
+instruction wrote; `f(0,0)` and `f(0L)` stay apart. Where the callee has stated
+its list, that list decides which slots are passed. `narrowargs` can state only the
+low byte of a word, which still names the whole half (`states_word`), and never the
+long that starts at the same address. The result of a call that the
+caller reads at 40 bits is the 32-bit result with undefined guard bits
+(`output_extension`), unless the callee states that it returns nothing.
+A used slot also means that the ones before it are taken, as for the pointers. A
+half before a word is a word. A whole accumulator before one is stated as one long,
+which takes the same register as two words would. A `double` takes two of these registers.
+An upper half is filled only after the lower one, so at a call whose callee has
+stated no list, an upper half is scratch and no argument when its lower half holds
+only what earlier calls left there (`drop_scratch`). In `p = g(); if (!p) h(q);`
+ccarm tests `p` with `a2h = r0`. Taking `a2h` as an argument of `h` would add the
+five words before it, and reading `a0` there would make it the result of `g`
+instead of `r0`. Every path to the call must overwrite the lower half: the
+function's own incoming value on one of them keeps the word. So does a lower half
+in which one of those calls can return a result, since `f(g(), x)` leaves the first
+word in `a0l`, and a value moved there from another register. In `carmel.cspec`
+that leaves the rule to `a2`. A long after a word skips an upper half, which proves
+nothing either way.
+
+**An argument in memory behind a joined frame pointer (kuna `kuna_joinedparams.rs`,
+Carmel).** An argument that finds no free register goes to the words above the return
+address: `y` of `copysign(double x, double y)`, where `x` has `a0` and `a1`, and `a2`
+alone cannot hold 64 bits. The body reads it as `*(r7 + 4)`, and since `sp` and `r7`
+can still be in flight at entry, that address joins others (chapter 06). No Varnode of
+the stack space reads the words, so input recovery had no trial for them, and the C
+took the address of an undeclared `Stack0006`. `fill_own` adds the trial when the loads cover one
+block of at most eight bytes without a gap, nothing writes there, and the model puts a
+value of that size at that place after the register parameters already found. Otherwise
+nothing changes. A long there proves no parameter while `a2` is free. The address of the
+first word can also be passed on, as `atan2` does with `&y`. One of a later word that is
+stored, passed or stepped can be `va_start`, which is `&last + 1`: ccarm passes the last
+named argument of a variadic function in memory whatever registers are free, and the
+unnamed ones behind it. A value in the first stack slot that belongs in a register, with an
+address right behind it that is used and never loaded, is therefore the last named argument.
+The model has to give the parameters in front the storage they were found in and this value
+a register, or both registers of a pair (`next_storage`); a list it lays out otherwise proves nothing.
+Its list ends in `...`, and the address is `&a1 + 1` (`unnamed_start`), as in
+`_fscanf(unsigned int *a0,unsigned int a1,...)`. If no register could hold the value, the address can
+also be that of another argument, and nothing is recovered. The return address is no argument
+slot. The type stays unknown, as a structure of four words travels like a `double`.
+The caller pushes through joined addresses too, so its call had no trial either.
+`link_call` reads each word that the callee was recovered with from the stack pointer
+at the call, one load per word, because each can be a local of its own:
+`copysign(a0,a1,CONCAT44(CONCAT22(*v4,*v3),CONCAT22(*v2,*v1)))`. It reads them where the
+call is, so a push that is still in flight there is not covered. A call to a variadic
+function gets the unnamed words too if the caller is proven to count them
+(`kuna_reclaimedargs.rs`). ccarm moves `sp` over all stack arguments at once, directly after
+the call. The proof follows the raw p-code with a made-up `sp`: the first change of `sp`
+behind the call is a rise over words that nothing loaded, which a `pop` would, and on every way
+to the call, which must agree on `sp` where they join, the same words were pushed, and landed, with no other call between that may have left
+its own there. Room made for locals is no push. Without the proof the call gets the
+named words, and a warning that the unnamed ones are not recovered. Each unnamed word is passed
+as an argument of its own, which rebuilds the same stack. Pushes don't tell which words made up a
+`long`, a `double` or a structure in the source, and the C doesn't claim it. A constant there
+gets the suffix `U` where its decimal would be a `long`, and push two words. A later word of the
+parameter is `&((char *)&a2)[1]`, where a `char` is a word. `ActionSetCasts` keeps that
+`PTRSUB` (`inside_parameter`): the sum upstream makes of an address inside a scalar
+starts from the entry stack pointer, which has no value in the C.
+
+**One value in two accumulators (kuna `kuna_pairslots.rs`, Carmel).**
+A six-byte result uses `a0` and `a1l`, an eight-byte one all of `a0` and `a1`.
+Both are structures in C, which no cast turns into a number. A caller that reads
+only the long, or a word of it, still slices it from the declared result
+(`is_recovered_pair`): `SUB84(f(),0)`. The remaining bytes of `a1` beside a six-byte
+result are clobbers, not a sign extension. At a join every path must write the same slice before a
+short call result can establish its width. The same call must supply both parts
+on a path that forwards the result. A common load of `a1l` can also leave a
+clobber above it from an earlier short call. A separate write of `a1h` or a
+whole value used only in moves and merges prevents narrowing. An early exit that hands back both inputs unchanged keeps
+the pair when another exit computes both parts in the same locations.
+
+When the whole callee has been read and its result is a long in `a0`, a caller
+can use `a0h` alone. `build_result` cuts this word from the call result, not
+from an unassigned local. A result in `a0l` alone does not supply `a0h`.
+
+A result also has to be found behind the epilogue. A popped `rn` lands late. While it
+is in flight, p-code moves the older value to a history slot, through a register address, and heritage guards
+`a0` and `a1` against each of these stores. The guarded value and the plain one meet in a phi. With
+two pops before `leave`, as in `__mul_dpf`, five of these phis took all of `trim_recurse_max`, and
+the `double` was lost. While a RETURN is scored, `kuna_registerstores.rs` goes
+straight to the write where every way through such phis and guards leads to the same one. The
+store has to be at a known address beside the register, as in the rule for pointers
+below (`kuna_writtenreturn.rs (store_misses)`). A phi that
+chooses between values still costs a level, and so does the guard of a call: the walk accepts a phi
+for one of its inputs, so more levels there would return what another path leaves in the register.
+A write of `a0l` alone does not count either where `a0` is kept whole, as `a0h` is left over.
+After such a write of `a1l`, `a0` is not taken alone, as the result can be 48 bits wide. A value loaded
+through the stack pointer is a restored register (`popped`). A result is loaded through `r7`.
+The other uses of the value then decide as before. A pointer register is left out, since
+the function also steps, saves and restores it for itself.
+
+The output model takes no second register that a call may only have clobbered on some path. That
+doubt is cleared (`trust_forwarded_pair`) where one call supplies the whole 64-bit result on some path,
+and on every path such a call or the function itself sets `a1`. `asin`, which negates
+the result of `atan` on one path only, returned half of its `double` as a `long` otherwise.
+
+Hand-written Carmel code can keep a value in a register that the convention lets a
+callee change, because the callee never touches it or saves it. Before SSA,
+`kuna_keptregisters.rs (find)` follows the raw p-code of each direct callee, and of its
+direct calls, to every return: 16 bodies of at most 128 instructions. It keeps symbolic
+bytes. Each byte, including a guard byte, is kept only if every path restores it. A pop has to read the very words pushed after they landed. A store through a
+pointer that is not relative to `sp` forgets every saved word, as does a nested call. An unknown
+operation, an unresolved transfer or a body of one instruction proves nothing.
+A helper declared to return a status in `a0l` can also give the caller a
+DATA address in `r0`. When the caller reads both, the same settled word must
+reach `r0` at every return. Only then does the caller use that constant
+address alongside the call. A declared effect override rules this out
+(`tests/stages/kuna-carmel-status-pointer.xml`).
+
+A helper can contain nested hardware loops. For each computed block end,
+`kuna_carmelloops.rs (close_loops)` must prove the start before the callee's
+graph can establish register preservation on return. A block
+end belonging to another routine leaves all of them open. A late pointer write
+must have landed before the call. An operand copy can still be valid if it
+holds the current value. The call guard leaves a fully preserved register alone
+when the caller reads it before the next write, also behind further calls that keep it.
+A return in part of a register keeps the bytes on either side only where
+the same proof covers every byte of that piece. Even without a return value,
+a write to one word need not kill the entire accumulator. For example, if a
+helper writes only `a1h`, a caller can still increment its previous `a1l`.
+The call guard extracts the unchanged bytes before the call and joins them
+with fresh unknown bytes for the clobbered parts. It never replaces a
+possible return value or an explicit effect override. While argument recovery
+is active, the helper must itself read a kept byte. Otherwise the extraction
+can hide later arguments by making an unrelated register look used.
+Where the callee reads the register too, uses behind the call do not count against the value as an argument
+of that call, or of another call of that callee on another path (`used_behind`). A function that
+calls a helper which saves `a1`, and then adds 1 to `a1` on one path, returns both `a0` and `a1`.
+
+ccarm passes a `double` in `a1:a0`, or in `a2:a1` where `a0` is taken, and returns
+it in `a1:a0`. Two longs take the same registers, so a pair is one value only where
+something takes it whole. `join_inputs` makes an input pair one parameter when
+every reader puts the two together (`PIECE`, also through moves and phis), which a
+call with a 64-bit parameter does. The same test joins the words of a long. Merely
+rebuilding the register to read the words separately is not such a use, even
+with a sign extension. Two halves stored side by side stay two longs. A recovered list states a pair as its
+two longs in `RecoveredTypes::inputs`, so that the rules which bind registers read
+it as before, and the list as recovered in `arguments`; `join_arguments` puts the
+two together at a call once it has its arguments.
+A result is the pair when a RETURN hands on both registers of a call that returns
+one and nothing else uses them (`returns_result`), or when the body sets `a1` and
+only the RETURN reads it. The bytes forwarded from a call must reach their original
+positions. Moving `a1` into `a0` picks out a half. Two words from different calls
+or mutually exclusive paths do not establish a forwarded long. Both a `PIECE`
+and separate return trials check the words on the same incoming edge of the same
+block. At two successive joins, the earlier choice still holds on each incoming
+edge of the later one. An unknown call on one path does not make an untouched
+`a1` part of the result. A loop can carry a pair but is not a source of one. A word the body
+changes is not a word left over from entry. A conflict excludes the upper
+register, not the primary result. Reaching the search limit alone does not
+cancel an active trial. For `a1 |= a1` or `a1 &= a1`, `trial_source` scores the
+value before the flag test. It is the same value, and the body may already
+have used it in the calculation of `a0`. A caller that reads `a1` after a call
+takes it from the result unless the callee was
+recovered without one, and `build_result` gives the call the whole value where
+heritage has cut the registers into words or the caller reads one half. An upper
+register that is zero stays part of the pair: `RuleConcatZext` would leave an
+integer of 48 bits, which the compiler lacks. The rules
+do not say that the 64 bits are a `double`: a structure of four words travels in the
+same way.
 
 ### `build_input_from_trials` — writing the argument list
 
@@ -8407,6 +8658,13 @@ recovery found is recorded for the callers still ahead of it
 buffered and emitted in address order, so the ORDER of the run changes and the
 order of the output does not.
 
+The graph is walked over an object file's sections, a raw image's bytes, or the
+memory map of a program that has neither, such as a located Carmel image in
+either format (`decompiler/crates/kuna-cli/src/callgraph.rs (load)`). Only an
+edge into the default code space is a call: on Carmel a DATA address equal to a
+function's CODE address is not one. A computed call states no callee, so the
+order adds nothing to it. Without a graph the run keeps address order.
+
 Ordering is Tarjan's strongly-connected components over the direct-call edges,
 whose output order is already reverse-topological. A component with more than one
 member — and a function that calls itself — is recursion, where "callees first"
@@ -8809,6 +9067,45 @@ taken: over the 444-slice corpus it adds 0.39 to the aggregate `type_match` (5
 more functions improve, no more reach a perfect score), and on bash -O2 it costs
 about +35%, because the parser and the command executor are the two largest members of
 one component and each is decompiled twice.
+
+One member is decompiled again: a caller whose printed call its partner's list
+contradicts (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_cycleargs.rs`,
+Carmel). With `positional="all"` in the compiler spec, a stated list decides which
+accumulator slots and pointer registers a call passes (`arrange_call` and
+`fill_call`, above). A member decompiled before
+its partner has no list to go by, so a half that still holds its own parameter, or
+what an earlier call left there, is passed as well: `f(p,0,a1)` beside
+`int f(void *a0,int a1)`, which a C compiler rejects. `record` files the
+slots of both kinds that each function passes, except those the callee's statement had already
+left out. When a callee finishes, `due` names the callers that passed a slot its
+list leaves out, and `VoidReads::settle` decompiles them with its other redos. The
+callee's list has to bind (no `cut_short` body, no variadic or declared
+prototype), and its finished body must have no other use of the register
+(`RecoveredTypes::live`), so an argument it reads or hands on stays. A slot the
+callee takes and the caller did not pass is no reason for a redo. A (caller,
+callee) pair is redone again only for a list with fewer parameters than the last
+time, so the redos end. A slot the callee's list names is filed as well, since a
+member redone this way can state a shorter list than its partner read. A callee
+recovered as `void f(void)` states no list, so its callers stay as they are. Without the
+attribute on the default prototype `record` returns at once.
+
+For a callee that never returns, the callers decide instead
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_terminalargs.rs`, Carmel). An
+exit routine can be a bare endless loop, which names no parameter, while its
+callers put a status in `a0l` for it: `f(a0)` beside `void f(void)`, which is
+not C. The value stays in the register while the loop runs, so the call keeps it,
+and the callee is decompiled once more with the slots its calls pass, here
+`void f(unsigned int a0)`. The body must have no return, call or computed
+jump and no use of those slots. Every decompiled call must pass the same slots, as
+integers or DATA pointers, and the convention must put parameters of these types
+in them. Some caller must have placed the value in the last slot of each register
+file: a constant, a computed value, or its own entry value after a call that
+overwrites the register. The slots before it are then taken too. A value left
+over from the caller's entry or from an earlier call is no
+evidence. The types state the storage alone (`unsigned int`, `unsigned long`,
+`void *`). A callee that returns is left as it is, and so is a call that
+passes a float. A run without the callee-first order (`--jobs`, `--stream`) does
+not do this.
 
 `lock` keeps declining a recursive component: a parked prototype is declared, so
 a member decompiled first would lock its partners' calls to a list recovered
@@ -13778,8 +14075,11 @@ explicitly (`callrettype`'s refused statements, below). A reader over
 `AUDIT_MAX_OPS` (1,000 live ops) is redone only where its stale text computes a
 wrong value: an offset taken in place from a result the callee now declares a
 pointer to something wider than a byte, a float result held as something
-else, or a float held from a callee whose float return was withdrawn. Its other stale text is an assignment between a pointer and an integer of
-the same width, which the listing leaves unconverted: redoing every such reader
+else, or a float held from a callee whose float return was withdrawn. On a
+convention with a result register for pointers alone (Carmel), it is also redone
+where it holds such a result as a number. Its other stale text is an assignment
+between a pointer and an integer of the same width, which the listing leaves
+unconverted: redoing every such reader
 cost bash -O2 30 seconds, one `execute_command_internal` alone ten.
 
 Where `armfloatreturn` applies, the widened model gives many more callees a
@@ -13996,6 +14296,42 @@ global; e2fsck's `ext2fs_iblk_set` and `set_undo_io_backup_file`
 goes from `char` to `unsigned long`, its reader only renumbered; and dash's
 `hashvar` and bash -O0's `pshash_getbucket`, which compute a pointer in 32 bits,
 return 64-bit values (a `char *` for bash).
+
+### (kuna) A pointer result every path writes only for the return (`kuna_writtenreturn.rs`)
+
+`ancestor_op_use` spends one of its `trim_recurse_max` levels on each merge and
+store guard above a RETURN. On a target whose registers are written through a
+modelled pipeline, every instruction after the write adds some of its own, so an
+epilogue of a few pops used up all five before the walk reached
+`r0 = p`. TASKING's `bsearch`, `realloc`, `fgets` and `getcwd` were recovered
+`void`, although each sets `r0` just before its epilogue.
+
+Once the ordinary scoring is done and has found no result, `kuna_writtenreturn.rs
+(score)` tests the trial on the model's DATA pointer result without that bound.
+It is active when, at every live RETURN, each value that arrives is written by
+the function and `only_op_use` finds it used only on its way there. A call of
+the function itself counts as one of its own paths, but not as the only
+evidence. Its result is then held as a pointer
+(`kuna_pointerslots.rs (returns_pointer)`), although the function has no record
+yet. The trial is refused where any value is
+
+- the register's value at entry, a piece of it, or what another call leaves;
+- past a store that may write the register: only a store into another space, or
+  at a known address beside the register, is passed over;
+- made from the register's previous value (`*r0++` leaves such a step), up to
+  the next register that the convention names (`independent`);
+- loaded through the stack pointer, as an epilogue pop is.
+
+It is also refused when another trial could hold the result, found by the
+ordinary walk with more levels (`rival`), when the callers read other storage
+(`kuna_forced_return`), and when the output is declared.
+
+This is an inference: a write that nothing else reads is dead unless the
+function returns it. Code that keeps dead writes can defeat it. It applies only
+to a target with a modelled pipeline (`ArchContext::private_registers`), and
+`option passthrough off` turns it off. A function that only hands on what a call
+returned, or returns an argument still in its register, shows nothing of its own
+and stays `void` unless a caller reads the result.
 
 ### A return register one path leaves as it was (`kuna_leftover.rs`)
 

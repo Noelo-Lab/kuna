@@ -1,0 +1,103 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- *r0 = r4; return. The word stored is the second DATA pointer.
+     *r4 = a0l; return. r0 is a parameter that the body ignores.
+     a0l = 3; a0l += *r5; return. The fourth DATA pointer alone.
+     a0l = inc(a1l); return. Reserve the whole of a0 before a1l. -->
+<bytechunk space="CODE" offset="0x0">
+0840b1 00d82b
+8050b1 00d82b
+0680b1 0a8410 00d82b 00ec2b
+22aca1 00d82b
+</bytechunk>
+<!-- a0l = r4; return. An address returned as an integer. -->
+<bytechunk space="CODE" offset="0x1e">
+08a0b1 00d82b
+</bytechunk>
+<!-- r4 = load(a0l, lin); three empty issues; call store; return. r0 goes
+     through untouched. -->
+<bytechunk space="CODE" offset="0x30">
+0002ac 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+080080 0082cf
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0840b1 00d82b
+</bytechunk>
+<!-- The same literal, first as a DATA address and then as a word. -->
+<bytechunk space="CODE" offset="0x90">
+00ec2b 00ec2b 00ec2b 00ec2b 4000b1 00d82b
+00ec2b 00ec2b 00ec2b 00ec2b 4080b1 00d82b
+</bytechunk>
+<!-- r0 = load(a0l, lin); return after the address has arrived. -->
+<bytechunk space="CODE" offset="0xc0">
+0000ac 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- a2l = r0; nop; r0 = load(a2l, lin); return. The register chosen
+     for the result is r0, even when the last copy goes away. -->
+<bytechunk space="CODE" offset="0xf0">
+80a0b1 00ec2b 1000ac 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0xf0" name="round_pointer"/>
+<symbol space="CODE" offset="0x90" name="address_of_data"/>
+<symbol space="CODE" offset="0xa2" name="a_word"/>
+<symbol space="CODE" offset="0xc0" name="to_address"/>
+<symbol space="CODE" offset="0x0" name="keep"/>
+<symbol space="CODE" offset="0x6" name="word_at"/>
+<symbol space="CODE" offset="0xc" name="fourth"/>
+<symbol space="CODE" offset="0x18" name="second"/>
+<symbol space="CODE" offset="0x1e" name="as_word"/>
+<symbol space="CODE" offset="0x30" name="pass"/>
+<symbol space="CODE" offset="0x60" name="store"/>
+</binaryimage>
+<script>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function word_at</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fourth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function as_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pass</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function address_of_data</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function a_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function to_address</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function round_pointer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel pointer slots: a stored r4 is a pointer" min="1" max="1">keep\(int2 \*a0,void \*a1\)</stringmatch>
+<stringmatch name="Carmel pointer slots: the store keeps r4" min="1" max="1">\*a0 = \(int2\)a1 &gt;&gt;</stringmatch>
+<stringmatch name="Carmel pointer slots: r4 alone is the second parameter" min="1" max="1">word_at\(void \*a0,int2 \*a1,int2 a2\)</stringmatch>
+<stringmatch name="Carmel pointer slots: r5 alone is the fourth" min="1" max="1">fourth\(void \*a0,void \*a1,void \*a2,int2 \*a3\)</stringmatch>
+<stringmatch name="Carmel pointer slots: the next accumulator comes after one long" min="1" max="1">second\(unsigned long a0,int2 a1\)</stringmatch>
+<stringmatch name="Carmel pointer slots: a result in a0l is no pointer" min="1" max="1">^u?int2 as_word\(void \*a0,void \*a1\)</stringmatch>
+<stringmatch name="Carmel pointer slots: a call passes r0 before r4" min="1" max="1">store\(a0,\(void \*\)a1\);</stringmatch>
+<stringmatch name="Carmel pointer slots: an address returned in r0" min="1" max="1">^void \* *address_of_data\(void\)</stringmatch>
+<stringmatch name="Carmel pointer slots: the same constant returned in a0l" min="1" max="1">^(u?int2|unsigned int) a_word\(void\)</stringmatch>
+<stringmatch name="Carmel pointer slots: an integer moved into r0" min="1" max="1">^void \* *to_address\(u?int2 a0\)</stringmatch>
+<stringmatch name="Carmel pointer slots: keep the literal DATA address" min="1" max="1">return \(void \*\)0x20;</stringmatch>
+<stringmatch name="Carmel pointer slots: keep the incoming integer as a DATA address" min="1" max="1">return \(void \*\)a0;</stringmatch>
+<stringmatch name="Carmel pointer slots: use the argument in a1l" min="1" max="1">return a1 \+ \(uint2\)\(a1 != 0x7fff</stringmatch>
+<stringmatch name="Carmel pointer slots: a copy back to r0 returns a pointer" min="1" max="1">^void \* *round_pointer\(void \*a0\)</stringmatch>
+</decompilertest>

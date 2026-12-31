@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0 <<= 1; return. The shift reads all 40 bits: one long, and
+     guard bits above it that no caller is known to set.
+     a0l = inc(a0h); return. The second word, so the first is taken too.
+     a0l = inc(a1l); return. A word after a whole accumulator. -->
+<bytechunk space="CODE" offset="0x0">
+02003e 00d82b
+30aca1 00d82b
+22aca1 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="shift"/>
+<symbol space="CODE" offset="0x6" name="high_word"/>
+<symbol space="CODE" offset="0xc" name="third_word"/>
+</binaryimage>
+<script>
+  <com>load function shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function third_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel accumulator slots: a value read whole is a long" min="1" max="1">shift\(unsigned long a0\)</stringmatch>
+<stringmatch name="Carmel accumulator slots: the shift uses it" min="1" max="1">SHL5\(CONCAT14\(v[0-9]+,a0\),1\);</stringmatch>
+<stringmatch name="Carmel accumulator slots: the high half is the second word" min="1" max="1">high_word\([\w ]+ a0,int2 a1\)</stringmatch>
+<stringmatch name="Carmel accumulator slots: a whole accumulator comes first" min="1" max="1">third_word\([\w ]+ a0,int2 a1\)</stringmatch>
+</decompilertest>

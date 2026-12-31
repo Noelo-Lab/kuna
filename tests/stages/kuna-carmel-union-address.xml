@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- r3 = load(0x21,lin); two empty issues; *r3 = a4h; nop; return.
+     The address is the union inside item. A pointer write already due
+     on the same clock can leave r3 with the address 0xffff instead. -->
+<bytechunk space="CODE" offset="0x0">
+21008f8e62c200ec2b00ec2b00ec2b00ec2b78503100ec2b00ec2b00ec2b00d82b00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="sample"/>
+</binaryimage>
+<script>
+  <com>parse line typedef union Pair { int current; int other; } Pair;</com>
+  <com>parse line typedef struct Box { int count; Pair value; } Box;</com>
+  <com>map address data [DATA,0x20] Box item</com>
+  <com>parse line extern void sample(int x);</com>
+  <com>load function sample</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Carmel union address: ordinary DATA pointer" min="1" max="1">= &amp;item\.value;</stringmatch>
+<stringmatch name="Carmel union address: conflicting write" min="1" max="1">= \(Pair \*\)0xffff;</stringmatch>
+<stringmatch name="Carmel union address: a store through the selected member" min="1" max="1">-&gt;current = </stringmatch>
+<stringmatch name="Carmel union address: no unresolved field operation" min="0" max="0">PTRSUB</stringmatch>
+</decompilertest>

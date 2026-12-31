@@ -1,0 +1,20 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Selectors 6 and 7 are not accumulators. Keep the right word, then
+     continue past an unsupported full destination to the last legal one. -->
+<bytechunk space="CODE" offset="0x0">
+00bc30 00ec2b
+00ce31 00ec2b
+009c31 00ec2b
+010080 3c42c6
+010080 3442c6
+</bytechunk>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x9</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel literal: preserve the other lane" min="3" max="3">\.word +0x(30bc00|31ce00|319c00) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel literal: unsupported full target" min="1" max="1">\.pair +0x800001, *0xc6423c</stringmatch>
+<stringmatch name="Carmel literal: last accumulator" min="1" max="1">a5 += 0x1</stringmatch>
+</decompilertest>

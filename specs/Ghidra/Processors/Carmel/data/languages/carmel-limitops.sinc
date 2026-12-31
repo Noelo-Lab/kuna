@@ -1,0 +1,261 @@
+# round and lim take a whole accumulator, or for a full round a long word.
+# round adds half a unit and clears what lies below. With ecfg.R a tie goes
+# to the even unit. scaled doubles the unit. C, V, Z, M and E describe the
+# rounded sum before ALIM. high marks a result of less than 40 bits.
+macro roundNumber(value, scaled, high, shift) {
+    local src:5 = value;
+    local half:5 = 0x8000 << scaled;
+    local tie:1 = ((ecfg & 2) != 0) && ((src & ((half << 2) - 1)) == half);
+    local add:5 = half & -zext(!tie);
+    productFlags(value, (src + add) & -(half << 1), carry(src, add), scarry(src, add), 0:1, high, shift);
+    value = value & 0xffffff0000;
+}
+
+# SR1 rounds at bit 17 and halves all 40 bits, so bit 32 becomes the sign.
+# S instead limits by the exact sum: with V set, that sum was positive.
+macro roundStore(value, shift) {
+    local scaled:2 = (ecfg >> 5) & 1;
+    roundNumber(value, scaled, 1:1, shift);
+    value = (value s>> scaled) & 0xffffff0000;
+    watchHigh(value);
+    local flags:2 = est >> shift;
+    if ((ecfg & 0x28) != 8 || (flags & 0x20) == 0) goto <done>;
+    value = 0x7fff0000 + (zext((flags & 0x32) == 0x30) << 16);
+    est = est | (4 << shift);
+  <done>
+}
+
+# lim compares bits 31 to 39 in every mode. L and E mark a changed number.
+macro limitNumber(value, high, shift) {
+    local src:5 = value;
+    local limited:1 = sext(src:4) != src;
+    limitWide(value, src, limited);
+    arFlags(0:1, 0:1, limited, (value >> (high << 4)) == 0, value s< 0, limited, 0x3b:2, shift);
+}
+
+# A limited number fits its place. Neither S nor SR1 changes it.
+macro limitStore(value, high, shift) {
+    limitNumber(value, high, shift);
+    watchHigh(value);
+}
+
+# The narrow form selects a DATA word, a long, a half or an accumulator.
+@define LIMIT "(wideCopyOp=0x607)"
+LimitHigh: "" is (word9to8=0 | word9to8=2) { export 1:1; }
+LimitHigh: "" is (word9to8=1 | word9to8=3) { export 0:1; }
+LimitOp: "round" is word10to10=0 & word9to9=1 & LimitHigh & Wide & FlagBank { <<EVALUATE>> roundNumber(Wide, 0:2, LimitHigh, FlagBank); }
+LimitOp: "round" is word10to10=0 & word9to9=0 & Wide & FlagBank { <<EVALUATE>> roundStore(Wide, FlagBank); }
+LimitOp: "lim" is word10to10=1 & word9to9=1 & LimitHigh & Wide & FlagBank { <<EVALUATE>> limitNumber(Wide, LimitHigh, FlagBank); }
+LimitOp: "lim" is word10to10=1 & word9to9=0 & LimitHigh & Wide & FlagBank { <<EVALUATE>> limitStore(Wide, LimitHigh, FlagBank); }
+
+Whole: arAcc4 is $(LIMIT) & word9to8=3 & word7to7=0 & arAcc4 { export arAcc4; }
+Half: arHalf4 is $(LIMIT) & word9to8=2 & arHalf4 { export arHalf4; }
+StoreAddress: "" is $(LIMIT) & word9to8=0 & arLow4 & word7to7
+    [ groupNumber=arLow4; groupAction=word7to7; ] { }
+LongPlace: "*(long*)"^LongUnits is $(LIMIT) & word9to8=1 & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+
+# The destination: its text, its address and the pointer step.
+LimitPlace: arAcc4 is word9to8=3 & arAcc4 { }
+LimitPlace: arHalf4 is word9to8=2 & arHalf4 { }
+LimitPlace: LongAddress is word9to8=1 & LongAddress [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongAddress;
+ <<COMMIT>>
+    build LongAddress;
+}
+LimitPlace: WriteWord is word9to8=0 & WriteWord {
+ <<SAMPLED>>
+    build WriteWord;
+ <<COMMIT>>
+    build WriteWord;
+}
+# The write of the result. The address is in Other.
+LimitPut: "" is word9to8=3 & arLow4 & WideTarget [ halfIndex=arLow4; ] {
+ <<COMMIT>>
+    build WideTarget;
+}
+LimitPut: "" is word9to8=2 & arLow4 & arHigh4 & AloneHigh & HalfTarget & Wide & Result [ halfIndex=arLow4; halfHigh=arHigh4; ] {
+ <<EVALUATE>>
+    local word:3 = Wide(2);
+    Result = word:2;
+ <<COMMIT>>
+    build HalfTarget;
+}
+LimitPut: "" is word9to8=1 & Other & Wide {
+ <<COMMIT>>
+    local both:4 = Wide:4;
+    storeLong(Other, both);
+}
+LimitPut: "" is word9to8=0 & Other & Wide {
+ <<COMMIT>>
+    local word:3 = Wide(2);
+    wbStore(Other, word:2);
+}
+
+# Keep a conditional accumulator result apart from the other side's write.
+LimitClaim: "" is epsilon { }
+LimitClaim: "" is rightSide=0 [ leftPart=3; ] { }
+
+with Word : $(LIMIT) & sourceIndex<6 & (word9to9=0 | (arLow4<6 & (word9to8=2 | word7to7=0))) {
+    :LimitPlace "=" LimitOp^"("^sourceAcc^")" is pred=0 & LimitPlace & LimitOp & sourceAcc & Wide & LimitPut {
+     <<SAMPLED>>
+        build LimitPlace;
+        Wide = sourceAcc;
+     <<EVALUATE>>
+        build LimitOp;
+        build LimitPut;
+     <<COMMIT>>
+        build LimitPlace;
+        build LimitPut;
+    }
+    # D1 admits the step, EX the result and the flags. Input holds both, as
+    # the other side can write CE before this one commits.
+    :StepGate LimitPlace "=" LimitOp^"("^sourceAcc^")" is pred=1 & StepGate & LimitPlace & LimitOp & sourceAcc & Wide & LimitPut & LimitClaim & Input {
+     <<SAMPLED>>
+        build StepGate;
+        Input = 0;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build LimitPlace;
+        Wide = sourceAcc;
+        Input = 1 + zext((est & (StepGate << 4)) != 0);
+      <done>
+     <<EVALUATE>>
+        if (Input != 2) goto <done>;
+        build LimitOp;
+        build LimitPut;
+      <done>
+     <<COMMIT>>
+        if (Input == 0) goto <done>;
+        build LimitPlace;
+        if (Input == 1) goto <done>;
+        build LimitPut;
+      <done>
+    }
+}
+
+# A full word names its one memory operand on either side.
+@define LIMIT_REG "($(FULL_ACC) | $(FULL_HALF))"
+@define LIMIT_MEM "(fdPlaceKind=0 | fdPlaceKind=1)"
+LimitFullHigh: "" is $(FULL_HALF) | fdPlaceKind=0 { export 1:1; }
+LimitFullHigh: "" is $(FULL_ACC) | fdPlaceKind=1 { export 0:1; }
+LimitFull: "round" is fdOp=0x30b0 & $(LIMIT_REG) & LimitFullHigh { roundNumber(leftWide, 0:2, LimitFullHigh, 0:1); }
+LimitFull: "round" is fdOp=0x30b0 & $(LIMIT_MEM) { roundStore(leftWide, 0:1); }
+LimitFull: "lim" is fdOp=0x30b8 & $(LIMIT_REG) & LimitFullHigh { limitNumber(leftWide, LimitFullHigh, 0:1); }
+LimitFull: "lim" is fdOp=0x30b8 & $(LIMIT_MEM) & LimitFullHigh { limitStore(leftWide, LimitFullHigh, 0:1); }
+LimitResult: facc is $(FULL_ACC) & facc { facc = leftWide; }
+LimitResult: fhalf is $(FULL_HALF) & fhalf { local word:3 = leftWide(2); fhalf = word:2; }
+LimitWrite: "" is fdPlaceKind=0 { local word:3 = leftWide(2); wbStore(leftOther, word:2); }
+LimitWrite: "" is fdPlaceKind=1 { local both:4 = leftWide:4; storeLong(leftOther, both); }
+
+with : phase=2 & wide=1 & $(LIMIT_REG)
+    & (((fdOp=0x30b0 | fdOp=0x30b8) & $(U_ACC)) | (fdOp=0x30b0 & fdValueKind=1)) {
+    :^LimitResult "=" LimitFull^"("^UnaryRead^")" is always=1 & LimitResult & LimitFull & UnaryRead {
+        build UnaryRead;
+        leftWide = UnaryRead;
+        build LimitFull;
+        build LimitResult;
+    }
+    :^FullGate LimitResult "=" LimitFull^"("^UnaryRead^")" is always=0 & FullGate & LimitResult & LimitFull & UnaryRead {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build UnaryRead;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        leftWide = UnaryRead;
+        build LimitFull;
+        build LimitResult;
+      <done>
+    }
+}
+with : phase=2 & wide=1 & $(LIMIT_MEM) & (fdOp=0x30b0 | fdOp=0x30b8) & $(U_ACC) {
+    :^FullPlace "=" LimitFull^"("^fullAccB^")" is always=1 & FullPlace & LimitFull & fullAccB & LimitWrite {
+        build FullPlace;
+        leftOther = FullPlace;
+        leftWide = fullAccB;
+        build LimitFull;
+        build LimitWrite;
+    }
+    :^FullGate FullPlace "=" LimitFull^"("^fullAccB^")" is always=0 & FullGate & FullPlace & LimitFull & fullAccB & LimitWrite {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build FullPlace;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        leftOther = FullPlace;
+        leftWide = fullAccB;
+        build LimitFull;
+        build LimitWrite;
+      <done>
+    }
+}
+
+# lim8 limits each half of the low 32 bits to 0..255 on its way to a long in
+# DATA. L alone records a change. The modes of the store do not apply.
+macro limitByte(dst, half) {
+    local word:2 = half;
+    local above:2 = -zext(word s> 255);
+    local inside:2 = -zext(word < 256);
+    dst = (word & inside) | (0xff & above);
+}
+macro limitBytes(value, shift) {
+    local both:4 = value:4;
+    local low:2;
+    local high:2;
+    limitByte(low, both:2);
+    limitByte(high, both(2));
+    local bytes:4 = (zext(high) << 16) | zext(low);
+    est = est | (zext(bytes != both) << (shift + 2));
+    value = zext(bytes);
+}
+
+# Full words whose operands can both be in DATA. The destination takes the
+# first address unit and the low displacement byte. Both steps follow the read.
+@define LIMIT_COPY "(fdOp=0x30b0 & $(LIMIT_MEM) & fdValueKind=1)"
+@define LIMIT_BYTES "(fdOp=0x30e8 & fdPlaceKind=1 & ($(U_ACC) | $(HALF_SOURCE) | (fdValueKind=2 & (fdValueMode=4 | fdValueMode=5)) | (fdValueKind=0 & (fdValueMode<4 | fdValueMode=5))))"
+# These have a decoding, but no assembler makes them. What they do with a
+# value that needs the limit is not known.
+@define LIMIT_ODD "(($(LIMIT_REG) | $(LIMIT_MEM)) & (((fdOp=0x30b0 | fdOp=0x30b8) & $(U_WORD)) | (fdOp=0x30b8 & fdValueKind=1)))"
+LimitName: "round" is fdOp=0x30b0 { }
+LimitName: "lim" is fdOp=0x30b8 { }
+LimitName: "lim8" is fdOp=0x30e8 { }
+LimitLayout: "" is BinPlace & BinSizeX { }
+LimitCopy: BinTarget "=" LimitName^"("^BinFirst^")" is BinTarget & LimitName & BinFirst {
+    build BinTarget;
+    build BinFirst;
+}
+LimitCopyRead: LimitCopy is LimitCopy & AddressCapacity & BinCapacity & FullReads & BinStepD & BinStepX {
+    build AddressCapacity;
+    build BinCapacity;
+    build LimitCopy;
+    build FullReads;
+    build BinStepD;
+    build BinStepX;
+}
+LimitCopyPut: "" is fdOp=0x30b0 & LimitFull & LimitWrite {
+    leftOther = leftInput;
+    build LimitFull;
+    build LimitWrite;
+}
+LimitCopyPut: "" is fdOp=0x30e8 {
+    limitBytes(leftWide, 0:1);
+    local both:4 = leftWide:4;
+    storeLong(leftInput, both);
+}
+LimitIssue: LimitCopyRead is binOK=1 & always=1 & LimitCopyRead & LimitCopyPut {
+    build LimitCopyRead;
+    build LimitCopyPut;
+}
+LimitIssue: FullGate LimitCopyRead is binOK=1 & always=0 & FullGate & LimitCopyRead & LimitCopyPut {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build LimitCopyRead;
+    if ((est & (FullGate << 4)) == 0) goto <done>;
+    build LimitCopyPut;
+  <done>
+}
+LimitIssue: ".pair" lowWord,highWord is lowWord & highWord unimpl
+LimitListed: LimitCopy is binOK=1 & always=1 & LimitCopy unimpl
+LimitListed: FullGate LimitCopy is binOK=1 & always=0 & FullGate & LimitCopy unimpl
+LimitListed: ".pair" lowWord,highWord is lowWord & highWord unimpl
+with : phase=2 & wide=1 {
+    :^LimitIssue is ($(LIMIT_COPY) | $(LIMIT_BYTES)) & addressPlace & reservedHi & reservedLo & LimitLayout & LimitIssue
+        [ binD=addressPlace; binX=(reservedHi<<6)+reservedLo; binOp=0; binOK=1; ] { build LimitIssue; }
+    :^LimitListed is $(LIMIT_ODD) & addressPlace & reservedHi & reservedLo & LimitLayout & LimitListed
+        [ binD=addressPlace; binX=(reservedHi<<6)+reservedLo; binOp=0; binOK=1; ] { build LimitListed; }
+}

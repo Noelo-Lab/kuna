@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Set Z, clear it beside a taken jump and write 37 in its slot.
+     The fallthrough would overwrite the result with 52. -->
+<bytechunk space="CODE" offset="0x0">
+008031 00ec2b
+2e8031 191c28
+4a8031 00ec2b
+688031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- The long form tests the same condition with Z clear. Its slot sets
+     Z, but the fallthrough still writes 61. -->
+<bytechunk space="CODE" offset="0x1e">
+028031 00ec2b
+060080 3848ce
+008031 00ec2b
+7a8031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x3c">
+004690 e260c3
+004688 e261c3
+</bytechunk>
+<symbol space="CODE" offset="0" name="before_partner"/>
+<symbol space="CODE" offset="0x1e" name="before_slot"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x17</com>
+  <com>load function before_partner</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function before_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel conditional: relative to the pair" min="1" max="1">\|\| +if \(eq1\) goto +0x8 \{1\}</stringmatch>
+<stringmatch name="Carmel conditional: full target" min="1" max="1">if +\(eq1\) goto +0x12 \{1\}</stringmatch>
+<stringmatch name="Carmel DATA: low half store" min="1" max="1">\*0x4600 *= *a0l</stringmatch>
+<stringmatch name="Carmel DATA: two word store" min="1" max="1">\(long\*\)0x4600 *= *a0</stringmatch>
+<stringmatch name="Carmel conditional: sample before partner" min="1" max="1">return (0x25|37);</stringmatch>
+<stringmatch name="Carmel conditional: execute untaken slot" min="1" max="1">return (0x3d|61);</stringmatch>
+</decompilertest>

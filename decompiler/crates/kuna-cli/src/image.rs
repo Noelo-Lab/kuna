@@ -62,8 +62,11 @@ pub(crate) fn image_bytes_and_repairs(binary: &str, pref: SlicePref) -> Result<(
     Ok((bytes, spans))
 }
 
-/// `bytes`, unless the image has no object-file view (TE, MZ).
+/// `bytes`, unless the image has no object-file view.
 fn object_view(binary: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if kuna_analysis::loader::carmel_image::recognizes(&bytes) {
+        return Err(format!("{binary}: a located Carmel image has no object-file view"));
+    }
     if kuna_analysis::loadimage_te::is_te_image(&bytes) {
         return Err(te_object_view_error(binary));
     }

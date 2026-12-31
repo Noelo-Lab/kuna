@@ -1,0 +1,59 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     lower: min(*r0,a0l). upper: max(*(r0+rn0),*(r4+rn4)).
+     early and settled: max(*r0,a1l), then a0l = *r0 in the next issue or
+     behind one NOP. At the end, words of each form, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 208022 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 088f23 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 228023 00ec2b 00a431 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 228023 00ec2b 00ec2b 00ec2b 00a431 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+528f22 00ec2b 7ab423 a40d23 af9e22 00ec2b e83c22 00ec2b 62322c 1ca225 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="lower"/>
+<symbol space="CODE" offset="0x2a" name="upper"/>
+<symbol space="CODE" offset="0x54" name="early"/>
+<symbol space="CODE" offset="0x84" name="settled"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>disassemble 0x3e 0x47</com>
+  <com>load function lower</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function settled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel choice in place: two indexed words" min="1" max="1">min\(\*\(r5\+rn5\),\*\(r1\+rn1\)\) *\|\| *nop</stringmatch>
+<stringmatch name="Carmel choice in place: two steps beside a register" min="1" max="1">max\(\(unsigned\)\*r1\+\+,\(unsigned\)\*r5--\) *\|\| *maxbtr\(\*\(r6\+rn6\),a2l\)</stringmatch>
+<stringmatch name="Carmel choice in place: a condition" min="1" max="1">ifexe\(ce1\) *min\(\*\(r2\+=rn2\),\*\(r7\+rn7\)\)</stringmatch>
+<stringmatch name="Carmel choice in place: a history" min="1" max="1">minbtr\(\(unsigned\)\*\(r3\+rn3\),\(unsigned\)\*r4\+\+\)</stringmatch>
+<stringmatch name="Carmel choice in place: a copy beside a kept address" min="1" max="1">r6 == rn1 *\|\| *a2 = minm\(a0,\(r6\+=rn6\)\)</stringmatch>
+<stringmatch name="Carmel choice in place: the smaller word stays" min="1" max="1">v1 = -\(uint2\)\(\(int2\)a1 &lt; \(int2\)\*a0\);</stringmatch>
+<stringmatch name="Carmel choice in place: the first word of two in DATA is replaced" min="1" max="1">v1 = -\(uint2\)\(\(int2\)v4 &lt; a1\[v3\]\);</stringmatch>
+<stringmatch name="Carmel choice in place: the chosen word is stored" min="1" max="1">\*a0 = \*a0 &amp; ~v1 \| a1 &amp; v1;</stringmatch>
+<stringmatch name="Carmel choice in place: the other accumulator supplies the chosen word" min="2" max="2">\*a0 = \*a0 &amp; ~v1 \| a2 &amp; v1;</stringmatch>
+<stringmatch name="Carmel choice in place: the next issue reads the old word" min="1" max="1">return v2;</stringmatch>
+<stringmatch name="Carmel choice in place: the issue after that reads the new word" min="1" max="1">return \*a0;</stringmatch>
+</decompilertest>

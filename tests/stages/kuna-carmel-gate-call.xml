@@ -1,0 +1,72 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ce1 is true and full before the call. closing ends with ce1 false in the
+     same mode, outside has no body. ifexe(ce1) a3l = *r2++ stands in the fifth
+     issue behind each call and asks for the condition at the return, which
+     the caller does not know: not for its own ce1. -->
+<bytechunk space="CODE" offset="0x0">
+400080 0082cf
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+e00180 0082cf
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+000080 80e0cd
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="known"/>
+<symbol space="CODE" offset="0x60" name="unknown"/>
+<symbol space="CODE" offset="0xc0" name="closing"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>set track estNow 0x9000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track ceNext 0x1000</com>
+  <com>set track est 0x1000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>load function known</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel gate behind a call: both calls stay" min="2" max="2">^  (closing|[A-Za-z_]*0x[0-9a-f]+|[a-z]+_[0-9a-f]+)\(\);$</stringmatch>
+<stringmatch name="Carmel gate behind a call: ce1 is not that of the caller" min="2" max="2">\^ \(v[0-9]+ &gt;&gt; 0xc &amp; 3 \| v[0-9]+\)\) &lt;&lt; 8;$</stringmatch>
+<stringmatch name="Carmel gate behind a call: nothing keeps the caller's bit" min="0" max="0">= 0x1000;$</stringmatch>
+</decompilertest>

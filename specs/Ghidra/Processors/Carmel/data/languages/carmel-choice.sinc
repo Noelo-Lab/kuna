@@ -1,0 +1,416 @@
+# Minimum and maximum of two operands. The first one is also the
+# destination and stays on a tie. The flags are those of second - first,
+# and btr takes a one when the second is chosen. No mode limits a choice
+# in a register. A choice into a separate place in DATA exchanges its
+# operands: the last one written stays on a tie, and the flags are those of
+# first - last. SR1 and S then act on the word as it leaves.
+define register offset=0x1740 size=1 [ leftTaken rightTaken ];
+Taken: "" is rightSide=0 { export leftTaken; }
+Taken: "" is rightSide=1 { export rightTaken; }
+
+# Select data without a branch. In a repeated issue the destination feeds
+# its next pass, and a branch there would look like another loop exit.
+macro chooseWord(dst, first, second, taken) {
+    local mask:2 = -zext(taken);
+    dst = (first & ~mask) | (second & mask);
+}
+macro chooseWide(dst, first, second, taken) {
+    local mask:5 = -zext(taken);
+    dst = (first & ~mask) | (second & mask);
+}
+
+@define CHOICE "(choiceTop=0x11 & (choiceKind=0 | choiceKind=2))"
+@define CHOICE_WIDE "($(CHOICE) & choiceForm7=0x1f)"
+@define CHOICE_REG "($(CHOICE) & choiceForm10=2)"
+@define CHOICE_READ "($(CHOICE) & choiceForm10=6)"
+@define CHOICE_INDEX "($(CHOICE) & choiceForm8=0x0e)"
+# CHOICE_LONG, beside the other long places, is the form for a long word.
+@define CHOICE_STORE "(bestTop=9 & bestHalf=0 & (bestKind=0 | bestKind=2))"
+
+# The first operand can also be a word of DATA, which the result replaces. Its
+# address counts as that of a store. I is r+rn, S a pointer with a step and R
+# a register; the first letter is the changed word.
+@define CHANGE_II "($(CHOICE) & choiceForm7=0x1e)"
+@define CHANGE_SI "($(CHOICE) & word12to9=15)"
+@define CHANGE_IR "($(CHOICE) & word12to9=6)"
+@define CHANGE_IS "($(CHOICE) & word12to9=14)"
+@define CHANGE_SR "($(CHOICE) & word12to11=0)"
+@define CHANGE_SS "($(CHOICE) & word12to11=2)"
+@define CHANGE "($(CHANGE_II) | $(CHANGE_SI) | $(CHANGE_IR) | $(CHANGE_IS) | $(CHANGE_SR) | $(CHANGE_SS))"
+
+# choiceCode: 0 min, 1 unsigned min, 2 max, 3 unsigned max. A field of its own,
+# as a left side that adds leaves aluOp outside these four values.
+ChoiceName: "min" is choiceCode<2 { }
+ChoiceName: "max" is choiceCode>=2 { }
+FirstSign: "" is (choiceCode=0 | choiceCode=2) { }
+FirstSign: "(unsigned)" is (choiceCode=1 | choiceCode=3) { }
+SecondSign: "" is (choiceCode=0 | choiceCode=2) { }
+SecondSign: "(unsigned)" is (choiceCode=1 | choiceCode=3) { }
+ChoiceHistory: "" is (choiceTop=0x11 & choiceKind=2) | (bestTop=9 & bestKind=2) { }
+ChoiceHistory: "btr" is ((choiceTop=0x11 & choiceKind=0) | (bestTop=9 & bestKind=0)) & DivideHistory & Taken {
+ <<EVALUATE>>
+    DivideHistory = (DivideHistory << 1) | zext(Taken);
+}
+
+# The first operand stands in Other or Wide, the second in Input or Addend.
+ChoiceWord: "" is choiceCode=0 & Input & Other & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Input s< Other;
+    compareWords(Input, Other, FlagBank);
+}
+ChoiceWord: "" is choiceCode=2 & Input & Other & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Other s< Input;
+    compareWords(Input, Other, FlagBank);
+}
+ChoiceWord: "" is choiceCode=1 & Input & Other & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Input < Other;
+    compareUnsigned(Input, Other, FlagBank);
+}
+ChoiceWord: "" is choiceCode=3 & Input & Other & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Other < Input;
+    compareUnsigned(Input, Other, FlagBank);
+}
+ChoiceWide: "" is choiceCode=0 & Wide & Addend & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Addend s< Wide;
+    compareWide(Addend, Wide, FlagBank);
+}
+ChoiceWide: "" is choiceCode=2 & Wide & Addend & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Wide s< Addend;
+    compareWide(Addend, Wide, FlagBank);
+}
+ChoiceWide: "" is choiceCode=1 & Wide & Addend & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Addend < Wide;
+    compareUnsigned(Addend, Wide, FlagBank);
+}
+ChoiceWide: "" is choiceCode=3 & Wide & Addend & Taken & FlagBank {
+ <<EVALUATE>>
+    Taken = Wide < Addend;
+    compareUnsigned(Addend, Wide, FlagBank);
+}
+
+Whole: arAcc4 is $(CHOICE_WIDE) & arAcc4 { export arAcc4; }
+Half: arHalf4 is $(CHOICE_INDEX) & arHalf4 { export arHalf4; }
+Half: stepDst is ($(CHOICE_REG) | $(CHOICE_READ)) & stepDst { export stepDst; }
+
+# An unsigned word on the right can also supply bits that the left side
+# enables above it. Whether they repeat its sign is not known.
+ChoiceMerge: "" is rightSide { }
+ChoiceMerge: "" is rightSide=1 & (choiceCode=1 | choiceCode=3) & leftAcc=halfIndex+1 & leftPart=0 unimpl
+ChoiceMerge: "" is rightSide=1 & (choiceCode=1 | choiceCode=3) & leftAcc=halfIndex+1 & leftPart=2 & halfHigh=0 unimpl
+
+# An address that a choice needs in EX.
+define register offset=0x1744 size=2 [ leftBest rightBest ];
+Best: "" is rightSide=0 { export leftBest; }
+Best: "" is rightSide=1 { export rightBest; }
+
+# Choice samples, compares and steps. ChoicePut writes the result in EX.
+Choice: ChoiceName^ChoiceHistory^"("^FirstSign^Whole^","^SecondSign^sourceAcc^")" is $(CHOICE_WIDE) & choiceMax & choiceUnsigned & arLow4<6 & sourceIndex<6
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & Whole & arAcc4 & sourceAcc & Wide & Addend & Taken & ChoiceWide
+    [ choiceCode=(choiceMax<<1) | choiceUnsigned; halfIndex=arLow4; ] {
+ <<SAMPLED>>
+    Wide = arAcc4;
+    Addend = sourceAcc;
+ <<EVALUATE>>
+    build ChoiceWide;
+    build ChoiceHistory;
+    chooseWide(Wide, Wide, Addend, Taken);
+}
+Choice: ChoiceName^ChoiceHistory^"("^FirstSign^Half^","^SecondSign^WordInput^")" is $(CHOICE_REG) & choiceMax & choiceUnsigned & stepIndex<6 & stepHigh & stepCode<30
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & Half & stepDst & WordInput & Other & Result & Taken & ChoiceWord
+    [ choiceCode=(choiceMax<<1) | choiceUnsigned; halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<SAMPLED>>
+    build WordInput;
+    Other = stepDst;
+ <<EVALUATE>>
+    build ChoiceWord;
+    build ChoiceHistory;
+    chooseWord(Result, Other, WordInput, Taken);
+}
+Choice: ChoiceName^ChoiceHistory^"("^FirstSign^Half^","^SecondSign^ReadWord^")" is $(CHOICE_READ) & choiceMax & choiceUnsigned & stepIndex<6 & stepHigh
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & Half & stepDst & ReadWord & Other & Result & Taken & ChoiceWord
+    [ choiceCode=(choiceMax<<1) | choiceUnsigned; halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<SAMPLED>>
+    build ReadWord;
+    Other = stepDst;
+ <<EVALUATE>>
+    build ChoiceWord;
+    build ChoiceHistory;
+    chooseWord(Result, Other, ReadWord, Taken);
+ <<COMMIT>>
+    build ReadWord;
+}
+# The address uses Other until the word has been read.
+Choice: ChoiceName^ChoiceHistory^"("^FirstSign^Half^","^SecondSign^IndexedWord^")" is $(CHOICE_INDEX) & choiceMax & choiceUnsigned & arLow4<6 & arHigh4 & sourceIndex
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & Half & arHalf4 & IndexedWord & Input & Other & Result & Taken & ChoiceWord
+    [ choiceCode=(choiceMax<<1) | choiceUnsigned; groupNumber=sourceIndex; halfIndex=arLow4; halfHigh=arHigh4; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+    Other = arHalf4;
+ <<EVALUATE>>
+    build ChoiceWord;
+    build ChoiceHistory;
+    chooseWord(Result, Other, Input, Taken);
+}
+
+# The place in DATA holds Other, so its address waits in Best.
+StoreAddress: "" is $(CHOICE_STORE) & accIndex & accHigh [ groupNumber=accIndex; groupAction=accHigh; ] { }
+Choice: WriteWord "=" ChoiceName^ChoiceHistory^"("^FirstSign^bestSource^","^SecondSign^dataSrc^")" is $(CHOICE_STORE) & bestMax & bestUnsigned
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & WriteWord & bestSource & dataSrc & Input & Other & Best & Taken & ChoiceWord
+    [ choiceCode=(bestMax<<1) | bestUnsigned; ] {
+ <<SAMPLED>>
+    build WriteWord;
+    Best = WriteWord;
+    Input = bestSource;
+    Other = dataSrc;
+ <<EVALUATE>>
+    build ChoiceWord;
+    build ChoiceHistory;
+    chooseWord(Input, Other, Input, Taken);
+    Other = Best;
+ <<COMMIT>>
+    build WriteWord;
+}
+Choice: LongAddress "=" ChoiceName^ChoiceHistory^"("^FirstSign^arAcc4^","^SecondSign^sourceAcc^")" is $(CHOICE_LONG) & bestMax & bestUnsigned
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & LongAddress & arAcc4 & sourceAcc & Wide & Addend & Taken & ChoiceWide
+    [ choiceCode=(bestMax<<1) | bestUnsigned; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongAddress;
+    Addend = arAcc4;
+    Wide = sourceAcc;
+ <<EVALUATE>>
+    build ChoiceWide;
+    build ChoiceHistory;
+    chooseWide(Wide, Wide, Addend, Taken);
+ <<COMMIT>>
+    build LongAddress;
+}
+
+StoreAddress: "" is $(CHANGE_SI) & arLow4 & word8to7 [ groupNumber=arLow4; groupAction=word8to7; ] { }
+StoreAddress: "" is ($(CHANGE_SR) | $(CHANGE_SS)) & stepIndex & pointerStoreMode [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+ChangePlace: WriteWord is ($(CHANGE_SI) | $(CHANGE_SR) | $(CHANGE_SS)) & WriteWord & Best [ dataReads=dataReads+1; ] {
+ <<SAMPLED>>
+    build WriteWord;
+    Best = WriteWord;
+ <<COMMIT>>
+    build WriteWord;
+}
+ChangePlace: IndexedWord is $(CHANGE_II) & arLow4 & IndexedWord & Best [ groupNumber=arLow4; singleStore=1; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    Best = IndexedWord;
+}
+ChangePlace: IndexedWord is ($(CHANGE_IR) | $(CHANGE_IS)) & stepIndex & IndexedWord & Best [ groupNumber=stepIndex; singleStore=1; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    Best = IndexedWord;
+}
+ChangeWith: IndexedSecond is ($(CHANGE_II) | $(CHANGE_SI)) & IndexedSecond { }
+ChangeWith: ReadWord is ($(CHANGE_IS) | $(CHANGE_SS)) & ReadWord { }
+ChangeWith: WordInput is ($(CHANGE_IR) | $(CHANGE_SR)) & WordInput { }
+# Both addresses pass through Other, which holds the first word at the end.
+Choice: ChoiceName^ChoiceHistory^"("^FirstSign^ChangePlace^","^SecondSign^ChangeWith^")" is $(CHANGE) & choiceMax & choiceUnsigned
+    & ChoiceName & ChoiceHistory & FirstSign & SecondSign & ChangePlace & ChangeWith & Input & Other & Best & Taken & ChoiceWord
+    [ choiceCode=(choiceMax<<1) | choiceUnsigned; ] {
+ <<SAMPLED>>
+    build ChangeWith;
+    build ChangePlace;
+    sampleData(Other, Best);
+ <<EVALUATE>>
+    build ChoiceWord;
+    build ChoiceHistory;
+    chooseWord(Input, Other, Input, Taken);
+    Other = Best;
+ <<COMMIT>>
+    build ChangePlace;
+    build ChangeWith;
+}
+
+# minm and maxm also keep the address of the second operand when they
+# choose it. minmax gets it in EX. One issue writes minmax once.
+@define BEST "((choiceMax=0 & choiceKind=1 & choiceUnsigned=1) | (choiceMax=0 & choiceKind=3 & choiceUnsigned=0) | (choiceMax=1 & choiceKind=3))"
+@define BEST_READ "(choiceTop=0x11 & choiceForm10=6 & $(BEST))"
+@define BEST_INDEX "(choiceTop=0x11 & choiceForm8=0x0e & $(BEST))"
+@define BEST_THREE "(bestTop=9 & ((bestMax=0 & bestKind=1 & bestUnsigned=1) | (bestMax=0 & bestKind=3 & bestUnsigned=0) | (bestMax=1 & bestKind=3)))"
+@define BEST_HALF "($(BEST_THREE) & bestHalf=0)"
+@define BEST_WIDE "($(BEST_THREE) & bestForm=4)"
+Half: stepDst is $(BEST_READ) & stepDst { export stepDst; }
+Half: arHalf4 is $(BEST_INDEX) & arHalf4 { export arHalf4; }
+Half: nhalf is $(BEST_HALF) & nhalf { export nhalf; }
+Whole: wideDst is $(BEST_WIDE) & wideDst { export wideDst; }
+
+# Which address the second of two chained reads would keep is not known.
+BestAlone: "" is chainedUnit=0 { }
+BestAlone: "" is chainedUnit=1 unimpl
+BestRead: "*"^ReadStep is $(BEST_READ) & sourceIndex & addressMode & ReadStep & BestAlone & Member & Input & Best
+    [ groupNumber=sourceIndex; groupAction=addressMode; ] {
+    export Input;
+ <<SAMPLED>>
+    d2Read(Best, Member);
+    sampleData(Input, Best);
+}
+BestRead: IndexedWord is $(BEST_INDEX) & sourceIndex & IndexedWord & Input & Best
+    [ groupNumber=sourceIndex; ] {
+    export Input;
+ <<SAMPLED>>
+    build IndexedWord;
+    Best = IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+# A bare address names no word. It neither sees nor lends the step of a
+# word read beside it, but two steps of one pointer still collide.
+BestPlace: MemoryStep is sourceIndex & bestStep & MemoryStep & StepMark & Member & Best
+    [ groupNumber=sourceIndex; groupAction=bestStep; groupComma=0; chainedUnit=0; ] {
+ <<SAMPLED>>
+    d2Read(Best, Member);
+}
+BestAddress: "" is Best & Taken {
+ <<COMMIT>>
+    chooseWord(minmax, minmax, Best, Taken);
+}
+
+Choice: ChoiceName^"m("^FirstSign^Half^","^SecondSign^BestRead^")" is $(BEST_READ) & choiceMax & choiceUnsigned & stepIndex<6 & stepHigh
+    & ChoiceName & FirstSign & SecondSign & Half & stepDst & BestRead & Other & Result & Taken & ChoiceWord
+    [ minmaxBest=1; choiceCode=(choiceMax<<1) | choiceUnsigned; halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<SAMPLED>>
+    build BestRead;
+    Other = stepDst;
+ <<EVALUATE>>
+    build ChoiceWord;
+    chooseWord(Result, Other, BestRead, Taken);
+ <<COMMIT>>
+    build BestRead;
+}
+Choice: ChoiceName^"m("^FirstSign^Half^","^SecondSign^BestRead^")" is $(BEST_INDEX) & choiceMax & choiceUnsigned & arLow4<6 & arHigh4
+    & ChoiceName & FirstSign & SecondSign & Half & arHalf4 & BestRead & Other & Result & Taken & ChoiceWord
+    [ minmaxBest=1; choiceCode=(choiceMax<<1) | choiceUnsigned; halfIndex=arLow4; halfHigh=arHigh4; ] {
+ <<SAMPLED>>
+    build BestRead;
+    Other = arHalf4;
+ <<EVALUATE>>
+    build ChoiceWord;
+    chooseWord(Result, Other, BestRead, Taken);
+}
+Choice: Half "=" ChoiceName^"m("^FirstSign^bestSource^","^SecondSign^BestPlace^")" is $(BEST_HALF) & bestMax & bestUnsigned & accIndex<6 & accHigh & bestCode<14
+    & ChoiceName & FirstSign & SecondSign & Half & nhalf & bestSource & BestPlace & Input & Other & Result & Taken & ChoiceWord
+    [ minmaxBest=1; choiceCode=(bestMax<<1) | bestUnsigned; halfIndex=accIndex; halfHigh=accHigh; ] {
+ <<SAMPLED>>
+    build BestPlace;
+    Input = bestSource;
+    Other = nhalf;
+ <<EVALUATE>>
+    build ChoiceWord;
+    chooseWord(Result, Other, Input, Taken);
+ <<COMMIT>>
+    build BestPlace;
+}
+Choice: Whole "=" ChoiceName^"m("^FirstSign^shiftAcc5^","^SecondSign^BestPlace^")" is $(BEST_WIDE) & bestMax & bestUnsigned & wideIndex<6 & shiftIndex5<6
+    & ChoiceName & FirstSign & SecondSign & Whole & wideDst & shiftAcc5 & BestPlace & Wide & Addend & Taken & ChoiceWide
+    [ minmaxBest=1; choiceCode=(bestMax<<1) | bestUnsigned; halfIndex=wideIndex; ] {
+ <<SAMPLED>>
+    build BestPlace;
+    Wide = wideDst;
+    Addend = shiftAcc5;
+ <<EVALUATE>>
+    build ChoiceWide;
+    chooseWide(Wide, Wide, Addend, Taken);
+ <<COMMIT>>
+    build BestPlace;
+}
+
+# SR1 halves all 40 bits, so bit 32 becomes the sign. S limits a signed
+# choice only, and only without SR1. FFTS samples the word before S.
+macro storeChoice(at, acc, shift) {
+    local value:5 = acc s>> ((ecfg >> 5) & 1);
+    local clipped:1 = ((ecfg & 0x28) == 8) && (sext(value:4) != value);
+    est = est | (zext(clipped) << (shift + 2));
+    watchHigh(value);
+    limitWide(value, value, clipped);
+    storeLong(at, value:4);
+}
+macro storeChoiceUnsigned(at, acc) {
+    local value:5 = acc >> ((ecfg >> 5) & 1);
+    watchHigh(value);
+    storeLong(at, value:4);
+}
+macro storeChoiceWordUnsigned(at, source) {
+    local word:2 = source >> ((ecfg >> 5) & 1);
+    watchStore(word);
+    wbStore(at, word);
+}
+ChoiceStore: "" is $(CHOICE_STORE) & bestUnsigned=0 & Other & Input { <<COMMIT>> storeRegister(Other, Input); }
+ChoiceStore: "" is $(CHOICE_STORE) & bestUnsigned=1 & Other & Input { <<COMMIT>> storeChoiceWordUnsigned(Other, Input); }
+ChoiceStore: "" is $(CHANGE) & choiceUnsigned=0 & Other & Input { <<COMMIT>> storeRegister(Other, Input); }
+ChoiceStore: "" is $(CHANGE) & choiceUnsigned=1 & Other & Input { <<COMMIT>> storeChoiceWordUnsigned(Other, Input); }
+ChoiceStore: "" is $(CHOICE_LONG) & bestUnsigned=0 & Other & Wide & FlagBank { <<COMMIT>> storeChoice(Other, Wide, FlagBank); }
+ChoiceStore: "" is $(CHOICE_LONG) & bestUnsigned=1 & Other & Wide { <<COMMIT>> storeChoiceUnsigned(Other, Wide); }
+
+# How a suppressed write meets another one to the same accumulator is not
+# known. This comes behind the marks of the target.
+ChoiceClaim: "" is pred=0 { }
+ChoiceClaim: "" is pred=1 & rightSide=0 [ leftPart=3; ] { }
+ChoiceClaim: "" is pred=1 & rightSide=1 { }
+ChoiceClaim: "" is pred=1 & rightSide=1 & leftAcc=halfIndex+1 unimpl
+ChoicePut: "" is $(CHOICE_WIDE) & WideTarget & ChoiceClaim {
+ <<COMMIT>>
+    build WideTarget;
+}
+ChoicePut: "" is ($(CHOICE_REG) | $(CHOICE_READ) | $(CHOICE_INDEX)) & HalfTarget & ChoiceMerge & ChoiceClaim {
+ <<COMMIT>>
+    build HalfTarget;
+}
+ChoicePut: "" is $(BEST_WIDE) & BestAddress & WideTarget & ChoiceClaim {
+ <<COMMIT>>
+    build BestAddress;
+    build WideTarget;
+}
+ChoicePut: "" is ($(BEST_READ) | $(BEST_INDEX) | $(BEST_HALF)) & BestAddress & HalfTarget & ChoiceMerge & ChoiceClaim {
+ <<COMMIT>>
+    build BestAddress;
+    build HalfTarget;
+}
+ChoicePut: "" is ($(CHOICE_STORE) | $(CHOICE_LONG) | $(CHANGE)) & ChoiceStore {
+ <<COMMIT>>
+    build ChoiceStore;
+}
+
+# Reserved operands stay in the fallback, so this repeats the limits above.
+@define CHOICE_VALUES "(($(CHOICE_WIDE) & arLow4<6 & sourceIndex<6) | ($(CHOICE_REG) & stepIndex<6 & stepCode<30) | ($(CHOICE_READ) & stepIndex<6) | ($(CHOICE_INDEX) & arLow4<6))"
+@define CHOICE_STORES "(($(CHOICE_STORE) & bestCode<14 & dataCode<14) | ($(CHOICE_LONG) & arLow4<6 & sourceIndex<6))"
+@define CHOICE_CHANGES "($(CHANGE_II) | $(CHANGE_SI) | $(CHANGE_IS) | $(CHANGE_SS) | (($(CHANGE_IR) | $(CHANGE_SR)) & stepCode<30))"
+@define CHOICE_BEST "(minmaxBest=0 & minmaxMoved=0 & (($(BEST_READ) & stepIndex<6) | ($(BEST_INDEX) & arLow4<6) | ($(BEST_HALF) & accIndex<6 & bestCode<14) | ($(BEST_WIDE) & wideIndex<6 & shiftIndex5<6)))"
+with Word : ($(CHOICE_VALUES) | $(CHOICE_STORES) | $(CHOICE_CHANGES) | $(CHOICE_BEST)) {
+    :Choice is pred=0 & Choice & ChoicePut {
+        build Choice;
+        build ChoicePut;
+    }
+    # D1 admits the reads and the step, EX the decision, the flags, minmax
+    # and the result.
+    :MoveGate Choice is pred=1 & MoveGate & Choice & ChoicePut {
+        build MoveGate;
+        build Choice;
+        build ChoicePut;
+     <<SAMPLED>>
+        build MoveGate;
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build Choice;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        if ((est & (MoveGate << 4)) == 0) goto <done>;
+        build Choice;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & MoveGate) == 0) goto <done>;
+        build Choice;
+        if ((est & (MoveGate << 4)) == 0) goto <done>;
+        build ChoicePut;
+      <done>
+    }
+}

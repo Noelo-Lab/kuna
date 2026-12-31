@@ -1,0 +1,63 @@
+# A same-bank data read beside a frame save has no established result.
+FramePort: "" is rightSide=0 & frameBank [ frameBus=frameBank+1; ] { }
+FramePort: "" is rightSide=1 { }
+FramePort: "" is rightSide=1 & leftBus=frameBank+1 unimpl
+
+# The frame pointer names the word below the saved pointer. The negative
+# adjustment includes that save. Neither calculation uses the pointer window.
+Word: "link("^selfPtr^"," literal8^")" is pred=0 & writesStack=0 & addressOp=0x2c4 & frameNegative=1
+    & selfPtr & accIndex & literal8 & AddressValue & Input & Result & FramePort
+    [ writesStack=1; singleStore=1; directPointer=accIndex+1;
+      pointerClash=(writtenPointers>>accIndex) | (longBanks>>(accIndex>>2));
+      writtenPointers=writtenPointers | (1<<accIndex); fixedBanks=fixedBanks | (1<<(accIndex>>2)); ] {
+    build FramePort;
+ <<SAMPLED>>
+    d2Read(Input, selfPtr);
+    d2Read(Result, sp);
+    Result = Result - 1;
+ <<COMMIT>>
+    wbStore(Result + 1, Input);
+    d2Early(selfPtr, AddressValue);
+    d2Early(sp, Result + 1 + literal8);
+}
+
+:^"link("^farDst^"," literal16^")" is phase=2 & wide=1 & always=1 & frameHead=0x63014
+    & offsetHi=3 & frameSign=0x7f & farDst & literal16 {
+    local saved:2;
+    d2Read(saved, farDst);
+    local top:2;
+    d2Read(top, sp);
+    wbStore(top, saved);
+    d2Early(farDst, top - 1);
+    d2Early(sp, top + literal16);
+}
+
+# The stack updates in D2. A restored pointer arrives later, in OF.
+Left: "leave("^addressPtr^")" is retOp=0x2c580 & pred=0 & writesStack=0 & addressPtr & Result
+    [ writesStack=1; needsNop=1; ] {
+ <<SAMPLED>>
+    d2Read(Result, addressPtr);
+    Result = Result + 1;
+ <<COMMIT>>
+    d2Early(sp, Result);
+    local saved:2 = *[DATA]:2 Result;
+    d2Late(addressPtr, saved);
+}
+Word: "push("^WordInput^")" is stackWordOp=0xc09c & stepCode<16 & pred=0 & writesStack=0 & WordInput
+    [ writesStack=1; singleStore=1; ] {
+ <<COMMIT>>
+    local top:2;
+    d2Read(top, sp);
+    wbStore(top, WordInput);
+    d2Early(sp, top - 1);
+}
+Word: "pop("^stepSrc^")" is stackWordOp=0xc098 & stepCode<16 & pred=0 & writesStack=0 & stepSrc
+    & stepGroup & Input & Result & LatePort [ writesStack=1; stackReads=1; lateGroup=stepGroup; ] {
+ <<SAMPLED>>
+    d2Read(Input, sp);
+    Input = Input + 1;
+    Result = *[DATA]:2 Input;
+ <<COMMIT>>
+    d2Early(sp, Input);
+    d2Late(stepSrc, Result);
+}

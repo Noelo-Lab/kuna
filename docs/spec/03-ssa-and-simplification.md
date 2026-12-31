@@ -1564,7 +1564,10 @@ live STORE into the range's own space (`kuna_indexaliasguard.rs (stores_into)`)
 gets an `indirect_store` `CPUI_INDIRECT` of the range in front of it, unless the
 range is read-only or the STORE's address is the stack pointer plus a constant
 (a push, a call's return address, a spill: frame memory, not a global). The
-STOREs are gathered once per heritage pass and space. The `INDIRECT`'s output is `addrforce`, as `guard_calls`
+STOREs are gathered once per heritage pass and space. On Carmel, whose lift
+writes some registers through a computed register address, a register that no
+other function can see is not forced, so its write is dead without a reader.
+Every other `INDIRECT`'s output is `addrforce`, as `guard_calls`
 makes an address-tied range's, so it is not dead code when the global is stored
 again right after the pointer store: `x = gi + 1; *p = k; gi = x;` keeps the
 version it defines, and the read of `gi` from before the store conflicts with
@@ -1711,6 +1714,8 @@ On a word-addressed stack, pointer displacements, index steps and value-set
 bounds count words. The guard and the local array layout compare them in bytes
 with each stack slot. An indexed write to the second of two words can therefore
 change the value returned by a later pop (`kuna-word-frame-guard.xml`).
+On Carmel the same calculation keeps a local counter live across an indexed
+write, so the loop can reach its final DATA copy (`kuna-carmel-indexed-frame.xml`).
 
 Before heritage, `kuna_stackbytecopy.rs` expands a short frame byte-copy loop
 whose control flow and scalar setup prove that it exits after two to four
@@ -2719,6 +2724,20 @@ decides the unordered case by itself, so a `c.un` comes from the source:
 `c.ule x,max` sent a NaN down the finite path. The guarded folds above still
 run, and `nanignore all` still removes every test.
 
+On Carmel, `kuna_carmelzero.rs` tests the low 32 bits directly when a
+40-bit accumulator shifts left eight places, passes through the signed
+limiter and shifts arithmetically right eight places before a zero test.
+Zero cannot overflow, and both limits remain nonzero after the right
+shift. This changes only the comparison, not a saved result or flags.
+
+Carmel can retire a DATA write at the start of the next iteration and
+retire the final write after the loop. When the first iteration skips
+retirement and every path out of the producing iteration reaches the
+same word or ordered pair of writes before any other memory access or
+call, `kuna_carmelstores.rs` prints the writes once, inside the loop.
+The test uses the actual entry and back-edge values. An incoming write
+or intervening load is not a license to assume an empty pipeline.
+
 The upstream rule set is ported across eight files in C++ definition order —
 `ruleaction.cc` split at class boundaries. The map, by dominant theme (named
 rules are representative, not exhaustive; a rule's registration row in
@@ -3538,6 +3557,19 @@ If global alias guarding exhausted its budget, no such chain may exist.
 an unread COPY that dead-code removal can discard. Newly discovered locations
 and nonpersistent frame storage retain the existing conversion path. This does
 not raise the global guard budget or make an artificial SSA definition live.
+
+On Carmel the C export reads untyped DATA through volatile views. Before
+heritage, `kuna_storecopyeffects.rs (untyped_data)` gives each such read a
+volatile operation at its original use. A branch that skips the read still
+skips it, and both halves of a long use the same sample. Explicitly typed
+objects keep their declared policy and read-only image data can still fold.
+
+A store to either word of a long read stays a STORE
+(`kuna_storecopyeffects.rs (overlaps_long_read)`). A COPY could widen the
+write to both words. The extent of a volatile read comes from its result,
+not its address annotation. When a STORE does become a COPY to untyped DATA,
+the write stays live even if a later store replaces it: an intervening
+volatile read names an address, not an SSA value.
 
 **Retyping an op mid-rule.** A rule that rewrites an op in place usually changes
 its op-code, and the op-code is not just a tag: `set_opcode` caches the

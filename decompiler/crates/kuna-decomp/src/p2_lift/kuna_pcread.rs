@@ -65,7 +65,13 @@ impl PcRead {
 
 /// What the proof needs beside the bytes. Plain data, for the decode lanes.
 #[derive(Clone, Debug)]
-pub struct Facts {
+pub enum Facts {
+    Link(LinkFacts),
+    Stack(crate::kuna_carmelpcread::Facts),
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkFacts {
     /// The registers a call preserves, by offset and size.
     kept: Vec<(u64, u64)>,
     /// The stack pointer, and the space it points into.
@@ -76,8 +82,21 @@ pub struct Facts {
 }
 
 impl Facts {
+    pub fn new(arch: &Architecture) -> Option<Self> {
+        Self::for_pass(arch, true)
+    }
+
+    pub(crate) fn for_pass(arch: &Architecture, ahead: bool) -> Option<Self> {
+        if arch.archid.starts_with("Carmel:") {
+            return crate::kuna_carmelpcread::Facts::new(arch, ahead).map(Self::Stack);
+        }
+        LinkFacts::new(arch).map(Self::Link)
+    }
+}
+
+impl LinkFacts {
     /// `None` for a processor whose calls are not handled here.
-    pub fn new(arch: &Architecture) -> Option<Facts> {
+    pub fn new(arch: &Architecture) -> Option<LinkFacts> {
         if arch.archid.starts_with("PowerPC:") {
             return None;
         }
@@ -94,7 +113,7 @@ impl Facts {
                 && effect.get_address().get_space().is_some_and(|s| s.get_index() == sp.0 .0))
             .filter_map(|effect| Some((effect.get_address().get_offset(), u64::try_from(effect.get_size()).ok()?)))
             .collect();
-        Some(Facts { kept, sp, data: stack.get_contain()?.get_index(), link: link.and_then(place) })
+        Some(LinkFacts { kept, sp, data: stack.get_contain()?.get_index(), link: link.and_then(place) })
     }
 
     fn keeps(&self, at: Place) -> bool {
@@ -200,12 +219,12 @@ struct State {
 }
 
 impl State {
-    fn cell(&self, facts: &Facts, at: Place) -> Cell {
+    fn cell(&self, facts: &LinkFacts, at: Place) -> Cell {
         self.cells.get(&at).copied()
             .unwrap_or_else(|| (Byte::Unknown, self.loose && !facts.keeps(at)))
     }
 
-    fn merge(&mut self, facts: &Facts, other: &State) {
+    fn merge(&mut self, facts: &LinkFacts, other: &State) {
         let places: BTreeSet<Place> = self.cells.keys().chain(other.cells.keys()).copied().collect();
         let cells = places.into_iter().map(|at| {
             let (a, b) = (self.cell(facts, at), other.cell(facts, at));
@@ -233,7 +252,7 @@ impl PcodeEmit for Ops {
 }
 
 struct Proof<'a> {
-    facts: &'a Facts,
+    facts: &'a LinkFacts,
     translate: &'a dyn Translate,
     code: Rc<AddrSpace>,
     site: u64,
@@ -516,7 +535,8 @@ impl Proof<'_> {
 /// before anything is decoded.
 pub fn may_read_pc(site: &Address, dest: &Address) -> bool {
     site.get_space().zip(dest.get_space()).is_some_and(|(a, b)| a.get_index() == b.get_index())
-        && follows(site.get_offset(), dest.get_offset())
+        && dest.get_offset() > site.get_offset()
+        && dest.get_offset() - site.get_offset() <= REACH * u64::from(site.get_space().unwrap().get_word_size())
 }
 
 fn follows(site: u64, dest: u64) -> bool {
@@ -526,6 +546,10 @@ fn follows(site: u64, dest: u64) -> bool {
 /// Is the call at `site` of `dest`, a byte offset in the same space, only a read of
 /// the PC? The caller has made sure that nothing declares a function at `dest`.
 pub fn inspect(facts: &Facts, translate: &dyn Translate, site: &Address, dest: u64) -> PcRead {
+    let facts = match facts {
+        Facts::Stack(stack) => return crate::kuna_carmelpcread::inspect(stack, translate, site, dest),
+        Facts::Link(link) => link,
+    };
     let Some(code) = site.get_space().map(Rc::clone) else { return PcRead::No };
     let site = site.get_offset();
     if !follows(site, dest) {
@@ -566,8 +590,8 @@ mod tests {
 
     const REGISTER: i32 = 4;
 
-    fn facts() -> Facts {
-        Facts { kept: vec![(0x40, 4)], sp: ((REGISTER, 0x10), 4), data: 3, link: None }
+    fn facts() -> LinkFacts {
+        LinkFacts { kept: vec![(0x40, 4)], sp: ((REGISTER, 0x10), 4), data: 3, link: None }
     }
 
     #[test]

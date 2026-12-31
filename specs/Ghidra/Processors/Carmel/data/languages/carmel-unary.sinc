@@ -1,0 +1,260 @@
+# Full words on one operand. The destination is an accumulator, a half, a
+# word or a long in DATA, or code 0x86: the source is changed in place.
+@define U_WORD "(fdValueKind=0 | (fdValueKind=2 & (reservedLo=15 | fdValueMode=2 | (fdValueMode=3 & fdValueNumber<6) | fdValueMode=4 | fdValueMode=5)))"
+@define U_ACC "(fdValueKind=2 & fdValueMode=1 & fdValueNumber<6)"
+@define U_REGISTER "($(FULL_ACC) | $(FULL_HALF))"
+@define U_IN_PLACE "(addressPlace=0x86)"
+@define U_STORES "(fdPlaceKind=0 | fdPlaceKind=1)"
+@define U_STORE_WORD "(fdPlaceKind=0 | ($(U_IN_PLACE) & fdValueKind=0))"
+@define U_STORE_LONG "(fdPlaceKind=1 | ($(U_IN_PLACE) & fdValueKind=1))"
+@define U_TO_WORD "($(FULL_HALF) | $(U_STORE_WORD))"
+@define U_TO_WIDE "($(FULL_ACC) | $(U_STORE_LONG))"
+
+# A store samples its address into leftOther. The step waits until the
+# source has been read, too. A read and a write never share a unit step.
+UnaryPlace: facc is $(FULL_ACC) & facc { }
+UnaryPlace: fhalf is $(FULL_HALF) & fhalf { }
+UnaryPlace: "*"^SampleAddress is fdPlaceKind=0 & fdPlaceMode & fdPlaceNumber & SampleAddress & ChangeDirection
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=0; upperOffset=0; ] { leftOther = SampleAddress; }
+UnaryPlace: "*(long*)"^SampleAddress is fdPlaceKind=1 & fdPlaceMode & fdPlaceNumber & SampleAddress & ChangeDirection
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=1; upperOffset=0; ] { leftOther = SampleAddress; }
+
+UnaryWord: FullWord is $(U_REGISTER) & fdValueKind=0 & FullWord { export FullWord; }
+UnaryWord: literal16 is fdValueKind=2 & reservedLo=15 & literal16 { export *[const]:2 literal16; }
+UnaryWord: arfWordC is fdValueKind=2 & (fdValueMode=2 | fdValueMode=3) & arfWordC { export arfWordC; }
+UnaryWord: FullSource is fdValueKind=2 & (fdValueMode=4 | fdValueMode=5) & FullSource { export FullSource; }
+# A displacement of the destination takes the low byte of the word.
+UnaryWord: "*"^SampleAddress is $(U_STORES) & fdValueKind=0 & fdPlaceMode & fdValueMode & fdValueNumber & SampleAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; upperOffset=(fdPlaceMode>>2) & ~fdPlaceMode; ] {
+    local word:2 = *[DATA]:2 SampleAddress;
+    export word;
+}
+UnaryWord: "*"^SampleAddress is $(U_IN_PLACE) & fdValueKind=0 & fdValueMode & fdValueNumber & SampleAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; upperOffset=0; ] {
+    leftOther = SampleAddress;
+    local word:2 = *[DATA]:2 leftOther;
+    export word;
+}
+UnaryRead: UnaryWord is $(U_WORD) & UnaryWord { local v:5 = sext(UnaryWord); export v; }
+UnaryRead: FullLong is $(U_REGISTER) & fdValueKind=1 & FullLong { local v:5 = sext(FullLong); export v; }
+UnaryRead: "*(long*)"^SampleAddress is $(U_STORES) & fdValueKind=1 & fdPlaceMode & fdValueMode & fdValueNumber & SampleAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=1; upperOffset=(fdPlaceMode>>2) & ~fdPlaceMode; ] {
+    local both:4;
+    readLong(both, SampleAddress);
+    local v:5 = sext(both);
+    export v;
+}
+UnaryRead: "*(long*)"^SampleAddress is $(U_IN_PLACE) & fdValueKind=1 & fdValueMode & fdValueNumber & SampleAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=1; upperOffset=0; ] {
+    leftOther = SampleAddress;
+    local both:4;
+    readLong(both, leftOther);
+    local v:5 = sext(both);
+    export v;
+}
+UnaryRead: fullAccB is $(U_ACC) & fullAccB { export fullAccB; }
+
+UnaryStep1: "" is fdPlaceKind { }
+UnaryStep1: "" is $(U_STORES) & fdPlaceMode & fdPlaceNumber & FullStep [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; ] { build FullStep; }
+UnaryStep2: "" is fdValueKind { }
+UnaryStep2: "" is ($(U_STORES) | $(U_IN_PLACE)) & (fdValueKind=0 | fdValueKind=1) & fdValueMode & fdValueNumber & FullStep
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; ] { build FullStep; }
+# A constant step beside another step of the same pointer is not known.
+UnaryApart: "" is fdPlaceKind { }
+UnaryApart: "" is $(U_STORES) & (fdValueKind=0 | fdValueKind=1) & fdPlaceNumber=fdValueNumber
+    & ((fdPlaceMode=6 & (fdValueMode=1 | fdValueMode=2 | fdValueMode=3 | fdValueMode=6)) | ((fdPlaceMode=1 | fdPlaceMode=2 | fdPlaceMode=3) & fdValueMode=6)) unimpl
+
+# If the operand and the destination have 16 bits, the operation has, too, and
+# works in leftResult. All others take 40 bits in leftWide. A half or a stored
+# word is then bits 31-16. C and V wait in leftInput and leftAddend.
+@define U_SHORT "($(U_TO_WORD) & $(U_WORD))"
+@define U_LONG "($(U_TO_WIDE) | fdValueKind=1 | $(U_ACC))"
+@define U_PART "($(U_TO_WORD) & (fdValueKind=1 | $(U_ACC)))"
+macro unaryDec(value, c, v) {
+    c = zext(1 <= value);
+    v = zext(sborrow(value, 1));
+    value = value - 1;
+}
+macro unaryInc(value, c, v) {
+    c = zext(carry(value, 1));
+    v = zext(scarry(value, 1));
+    value = value + 1;
+}
+macro unaryNeg(value, least, c, v) {
+    c = zext(value == 0);
+    v = zext(value == least);
+    value = -value;
+}
+macro unaryAbs(value, least, top, c, v) {
+    c = 0;
+    v = zext(value == least);
+    arAbs(value, value, top);
+}
+
+UnaryShort: "" is $(U_LONG) { }
+UnaryShort: "" is $(U_SHORT) { leftResult = leftWide:2; }
+UnarySum: "dec" is unaryKind=1 & $(U_SHORT) { unaryDec(leftResult, leftInput, leftAddend); }
+UnarySum: "inc" is unaryKind=5 & $(U_SHORT) { unaryInc(leftResult, leftInput, leftAddend); }
+UnarySum: "neg" is unaryKind=4 & $(U_SHORT) { unaryNeg(leftResult, 0x8000:2, leftInput, leftAddend); }
+UnarySum: "abs" is unaryKind=2 & $(U_SHORT) { unaryAbs(leftResult, 0x8000:2, 15, leftInput, leftAddend); }
+UnarySum: "dec" is unaryKind=1 & $(U_LONG) { unaryDec(leftWide, leftInput, leftAddend); }
+UnarySum: "inc" is unaryKind=5 & $(U_LONG) { unaryInc(leftWide, leftInput, leftAddend); }
+UnarySum: "neg" is unaryKind=4 & $(U_LONG) { unaryNeg(leftWide, 0x8000000000:5, leftInput, leftAddend); }
+UnarySum: "abs" is unaryKind=2 & $(U_LONG) { unaryAbs(leftWide, 0x8000000000:5, 39, leftInput, leftAddend); }
+UnaryDest: "" is $(FULL_ACC) & facc { arWide(facc, leftWide, leftInput:1, leftAddend:1, 0:1); }
+UnaryDest: "" is $(FULL_HALF) & $(U_PART) & fhalf { arHigh(fhalf, leftWide, leftInput:1, leftAddend:1, 0:1); }
+UnaryDest: "" is $(FULL_HALF) & $(U_SHORT) & fhalf { arWord(fhalf, leftResult, leftInput:1, leftAddend:1, 0:1); }
+UnaryDest: "" is fdPlaceKind=0 & $(U_PART) {
+    local both:4;
+    arMemory(both, leftWide, leftInput:1, leftAddend:1, 1:1, 0:1);
+    wbStore(leftOther, both(2));
+}
+UnaryDest: "" is $(U_STORE_WORD) & $(U_SHORT) {
+    arMemoryWord(leftResult, leftResult, leftInput:1, leftAddend:1, 0:1);
+    wbStore(leftOther, leftResult);
+}
+UnaryDest: "" is $(U_STORE_LONG) {
+    local both:4;
+    arMemory(both, leftWide, leftInput:1, leftAddend:1, 0:1, 0:1);
+    storeLong(leftOther, both);
+}
+UnaryResult: UnarySum is (unaryKind=1 | unaryKind=2 | unaryKind=4 | unaryKind=5) & UnaryDest & UnaryShort & UnarySum {
+    build UnaryShort;
+    build UnarySum;
+    build UnaryDest;
+}
+UnaryExp: "" is $(U_WORD) { local v:2 = leftWide:2; exponent(leftResult, v, 15, 1, 0:1); }
+UnaryExp: "" is $(U_ACC) | fdValueKind=1 { exponent(leftResult, leftWide, 39, 9, 0:1); }
+UnaryCount: "" is $(FULL_ACC) & facc { facc = sext(leftResult); }
+UnaryCount: "" is $(FULL_HALF) & fhalf { fhalf = leftResult; }
+UnaryCount: "" is $(U_STORE_WORD) { wbStore(leftOther, leftResult); }
+UnaryResult: "exp" is unaryKind=0 & UnaryCount & UnaryExp {
+    build UnaryExp;
+    build UnaryCount;
+}
+# Rotate through C at the source width, before taking a destination half.
+macro rotateLeft(v) {
+    local carryIn:1 = est:1 & 1;
+    local carryOut:2 = zext(v s< 0);
+    v = (v << 1) | zext(carryIn);
+    est = (est & 0xfffe) | carryOut;
+}
+macro rotateRight(v, top) {
+    local carryIn:1 = est:1 & 1;
+    local carryOut:2 = v:2 & 1;
+    v = (v >> 1) | (zext(carryIn) << top);
+    est = (est & 0xfffe) | carryOut;
+}
+macro rotateLongLeft(value) {
+    local v:4 = value:4;
+    rotateLeft(v);
+    value = sext(v);
+}
+macro rotateLongRight(value) {
+    local v:4 = value:4;
+    rotateRight(v, 31);
+    value = sext(v);
+}
+UnaryLogic: "rol" is unaryKind=6 & $(U_ACC) { rotateLeft(leftWide); }
+UnaryLogic: "ror" is unaryKind=7 & $(U_ACC) { rotateRight(leftWide, 39); }
+UnaryLogic: "rol" is unaryKind=6 & fdValueKind=1 { rotateLongLeft(leftWide); }
+UnaryLogic: "ror" is unaryKind=7 & fdValueKind=1 { rotateLongRight(leftWide); }
+UnaryLogic: "rol" is unaryKind=6 & $(U_SHORT) { rotateLeft(leftResult); }
+UnaryLogic: "ror" is unaryKind=7 & $(U_SHORT) { rotateRight(leftResult, 15); }
+# Widening a word rotates its sign through C rather than bit 0.
+UnaryLogic: "rol" is unaryKind=6 & $(U_WORD) & $(U_TO_WIDE) {
+    local v:4 = leftWide:4;
+    local sign:2 = zext(v s< 0);
+    v = ((v << 1) & 0xfffeffff) | (zext(est & 1) << 16);
+    est = (est & 0xfffe) | sign;
+    leftWide = sext(v);
+}
+UnaryLogic: "ror" is unaryKind=7 & $(U_WORD) & $(U_TO_WIDE) {
+    local v:4 = leftWide:4;
+    local sign:2 = zext(v s< 0);
+    v = (v >> 1) | (zext(est & 1) << 31);
+    est = (est & 0xfffe) | sign;
+    leftWide = sext(v);
+}
+UnaryLogic: "not" is unaryKind=3 & $(U_LONG) { leftWide = ~leftWide; }
+UnaryLogic: "not" is unaryKind=3 & $(U_SHORT) { leftResult = ~leftResult; }
+# Z looks at all bits of a rotated number, but only at bits 39-16 behind not.
+UnaryPart: "" is unaryKind=3 { export 1:1; }
+UnaryPart: "" is unaryKind>=6 { export 0:1; }
+UnaryHigh: "" is $(U_SHORT) { arLogicWord(leftResult, leftResult, leftResult s< 0, 0:1); }
+UnaryHigh: "" is $(U_PART) & UnaryPart {
+    local high:3 = leftWide(2);
+    local zero:1 = (leftWide == 0) || (UnaryPart && (high == 0));
+    arFlags(0:1, 0:1, 0:1, zero, leftWide s< 0, sext(leftWide:4) != leftWide, 0x38:2, 0:1);
+    leftResult = high:2;
+}
+UnaryBits: "" is $(FULL_ACC) & facc { arLogicWide(facc, leftWide, 0:1); }
+UnaryBits: "" is $(FULL_HALF) & fhalf & UnaryHigh {
+    build UnaryHigh;
+    fhalf = leftResult;
+}
+UnaryBits: "" is $(U_STORE_WORD) & UnaryHigh {
+    build UnaryHigh;
+    watchStore(leftResult);
+    wbStore(leftOther, leftResult);
+}
+UnaryBits: "" is $(U_STORE_LONG) {
+    arLogicWide(leftWide, leftWide, 0:1);
+    local both:4 = leftWide:4;
+    watchHigh(leftWide);
+    storeLong(leftOther, both);
+}
+UnaryResult: UnaryLogic is (unaryKind=3 | unaryKind>=6) & UnaryBits & UnaryShort & UnaryLogic {
+    build UnaryShort;
+    build UnaryLogic;
+    build UnaryBits;
+}
+
+# D1 admits the read and the steps, EX the result, the flags and the store.
+UnaryOperand: UnaryRead is UnaryRead & UnaryStep1 & UnaryStep2 & UnaryApart & AddressCapacity {
+    build UnaryApart;
+    build AddressCapacity;
+    build UnaryRead;
+    leftWide = UnaryRead;
+    build UnaryStep1;
+    build UnaryStep2;
+}
+# A stored result has no literal source, exp no long destination, and a
+# fixed address leaves no room for the displacement of another operand.
+@define U_DATA "(fdValueKind=0 | fdValueKind=1)"
+@define U_CORE "(fdValueKind=2 & ((fdValueMode=1 & fdValueNumber<6) | fdValueMode=2 | (fdValueMode=3 & fdValueNumber<6) | fdValueMode=4 | fdValueMode=5))"
+@define U_ROOM "(fdPlaceMode<4 | fdPlaceMode=5 | ((fdPlaceMode=4 | fdPlaceMode=6) & fdValueMode<7) | (fdPlaceMode=7 & (fdValueMode<4 | fdValueMode=5)))"
+@define U_NOT_COUNT "(unaryKind!=0)"
+@define U_STORED "((fdPlaceKind=0 | (fdPlaceKind=1 & $(U_NOT_COUNT))) & ($(U_CORE) | ($(U_DATA) & $(U_ROOM))))"
+@define U_CHANGED "($(U_IN_PLACE) & (fdValueKind=0 | (fdValueKind=1 & $(U_NOT_COUNT))))"
+@define U_LOADED "($(U_REGISTER) & ($(U_WORD) | $(U_ACC) | fdValueKind=1))"
+with : phase=2 & wide=1 & conditionOp=0x611 {
+    with : ($(U_LOADED) | $(U_STORED)) {
+        :^UnaryPlace "=" UnaryResult^"("^UnaryOperand^")" is always=1 & UnaryPlace & UnaryOperand & UnaryResult {
+            build UnaryPlace;
+            build UnaryOperand;
+            build UnaryResult;
+        }
+        :^FullGate UnaryPlace "=" UnaryResult^"("^UnaryOperand^")" is always=0 & FullGate & UnaryPlace & UnaryOperand & UnaryResult {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build UnaryPlace;
+            build UnaryOperand;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            build UnaryResult;
+          <done>
+        }
+    }
+    with : $(U_CHANGED) {
+        :^UnaryResult^"("^UnaryOperand^")" is always=1 & UnaryOperand & UnaryResult {
+            build UnaryOperand;
+            build UnaryResult;
+        }
+        :^FullGate UnaryResult^"("^UnaryOperand^")" is always=0 & FullGate & UnaryOperand & UnaryResult {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build UnaryOperand;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            build UnaryResult;
+          <done>
+        }
+    }
+}

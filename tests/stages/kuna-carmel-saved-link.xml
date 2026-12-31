@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- pop(*0x50); return. Without a push the pop takes the low half of the
+     return address. The caller saved it there, so the C has no object that
+     holds it. Say so, and declare no local in its place. -->
+<bytechunk space="CODE" offset="0x0">
+5000b8 0000cb
+00d82b 00ec2b
+</bytechunk>
+<!-- return || testbit(*r0,0xf). The return reads two words of DATA beside *r0,
+     and the check for a third read of one zone needs the address of each. -->
+<bytechunk space="CODE" offset="0x18">
+00d82b 1ef830
+00ec2b 00ec2b
+</bytechunk>
+<!-- Three times pop(*0x50); return. The third pop is above the return address. -->
+<bytechunk space="CODE" offset="0x30">
+5000b8 0000cb
+5000b8 0000cb
+5000b8 0000cb
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="pop_link"/>
+<symbol space="CODE" offset="0x18" name="checked_return"/>
+<symbol space="CODE" offset="0x30" name="pop_past_link"/>
+</binaryimage>
+<script>
+  <com>map address data [DATA,0x50] int popped</com>
+  <com>load function pop_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function checked_return</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_past_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel saved link: the pop still reads it" min="1" max="1">= \(int2 \*\)\(\(void \*\)\(\(int \*\)entryStack \+ 1\)\);</stringmatch>
+<stringmatch name="Carmel saved link: each function that uses it takes the entry stack pointer once" min="2" max="2">void \*entryStack = entryStackPointer\(\);</stringmatch>
+<stringmatch name="Carmel saved link: nothing else asks for it" min="2" max="2">entryStackPointer\(\)</stringmatch>
+<stringmatch name="Carmel saved link: the C says what the environment must supply" min="2" max="2">Incomplete without entryStackPointer</stringmatch>
+<stringmatch name="Carmel saved link: the C says that it has no object" min="3" max="3">Uses the return address its caller saved</stringmatch>
+<stringmatch name="Carmel saved link: no local takes its place" min="0" max="0">stack \+ 0x[24]|Stack000[24]</stringmatch>
+<stringmatch name="Carmel saved link: the check of a return has both words" min="2" max="2">v[0-9]+ = \(\(void \*\)\(\(int \*\)entryStack \+ [12]\)\);</stringmatch>
+<stringmatch name="Carmel saved link: an argument above it is not part of it" min="1" max="1">= \(int2 \*\)&amp;Stack0006;</stringmatch>
+</decompilertest>

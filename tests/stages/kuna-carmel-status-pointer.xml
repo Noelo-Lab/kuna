@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Six NOPs drain incoming writes. The caller stores the status in
+     a0l through the returned r0. Both helpers set a0l to seven. Only one has a fixed DATA result. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 0a0080 0082cf
+40392c 00ec2b 00ec2b 00ec2b a05031 00ec2b 00d82b 00ec2b
+620080 8042c6 0e80b1 00ec2b 00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 0a0080 0082cf
+40392c 00ec2b 00ec2b 00ec2b a05031 00ec2b 00d82b 00ec2b
+620080 8042c6 600a8f 6242c2 101c28 00ec2b 640080 8042c6
+0e80b1 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="fixed"/>
+<symbol space="CODE" offset="0x30" name="status"/>
+<symbol space="CODE" offset="0x60" name="conditional"/>
+<symbol space="CODE" offset="0x90" name="choose"/>
+</binaryimage>
+<script>
+  <com>parse line extern int status(void);</com>
+  <com>parse line extern int choose(void);</com>
+  <com>load function fixed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function conditional</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel status: fixed second result supplies DATA address" min="1" max="1">dat_c4 = v[0-9]+ &gt;&gt; </stringmatch>
+<stringmatch name="Carmel status: different exit pointers stay unknown" min="1" max="1">^ +\*v[0-9]+ = v[0-9]+ &gt;&gt; </stringmatch>
+<stringmatch name="Carmel status: both helpers still supply the status" min="2" max="2"> = (status|choose)\(\);</stringmatch>
+</decompilertest>

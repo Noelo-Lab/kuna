@@ -1,0 +1,85 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Repeat three times: inc(a0l) as often as a1l says, then an inner
+     repeat that increments a0l seven times. A count of zero skips the
+     first increment. The outer jump returns to the issue behind the opener. -->
+<bytechunk space="CODE" offset="0">
+68032a 00ec2b
+00ec2b 00ec2b
+02c42b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- The single body is one word. Its partner, a0l = 0x34, runs only for a
+     count of zero. -->
+<bytechunk space="CODE" offset="0x60">
+68032a 00ec2b
+00ec2b 00ec2b
+02c42b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20aca1 688031
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- The right lane replaces the outer start before the single repeat. -->
+<bytechunk space="CODE" offset="0xc0">
+68032a 00ec2b
+00ec2b 043230
+02c42b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+22072a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="counted"/>
+<symbol space="CODE" offset="0x60" name="partner"/>
+<symbol space="CODE" offset="0xc0" name="new_start"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>load function counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function partner</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function new_start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel nested single: both outer loops close" min="2" max="2">^    lc -= 1;$
+^    v[0-9]+ = pendingExtYoungV;$
+^  \} while \(2 &lt;= v[0-9]+\);$</stringmatch>
+<stringmatch name="Carmel nested single: the inner setup is inside the outer loop" min="2" max="2">^    lc = 7;$</stringmatch>
+<stringmatch name="Carmel nested single: the partner runs only for a count of zero" min="1" max="1">^    else \{$
+^      a0 = 0x34;$
+^    \}$</stringmatch>
+<stringmatch name="Carmel nested single: the popped start stays computed" min="1" max="1">\)lsa\)\(</stringmatch>
+</decompilertest>

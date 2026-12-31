@@ -140,7 +140,7 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
     }
 
     /// Load a real image on disk, choosing the loader by its bytes: a UEFI
-    /// TE, a DOS `MZ`, an Intel HEX file, or an object-format binary, as
+    /// TE, a DOS `MZ`, a located Carmel image, an Intel HEX file, or an object-format binary, as
     /// [`bootstrap_from_image`](crate::engine::bootstrap_from_image) does.
     pub fn image(&self, path: &str) -> KunaResult<ConsoleProgram> {
         self.image_with_source(path, None)
@@ -179,6 +179,11 @@ impl<'a, L: LanguageSource + ?Sized> Bootstrap<'a, L> {
             classify_file(path)?
         };
         match input {
+            FileInput::Carmel(bytes) => {
+                let isa = self.resolved_isa()?;
+                let _load = self.enter();
+                crate::engine::kuna_carmel::load(path, &bytes, self.target, self.languages, isa)
+            }
             FileInput::IntelHex(bytes) => self.intel_hex(path, &bytes),
             FileInput::Mz(bytes) => self.mz_bytes(path, &bytes),
             FileInput::Te(bytes) => self.te_bytes(path, &bytes),

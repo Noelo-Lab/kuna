@@ -1030,6 +1030,8 @@ pub mod param_trial_flags {
     pub const COPIED_CONST: uint4 = 0x20000;
     /// (kuna) The caller leaves this register unset and the callee ignores it.
     pub const UNSET: uint4 = 0x40000;
+    /// (kuna) The low half of one value the caller wrote to the whole register.
+    pub const CUT_FROM_WHOLE: uint4 = 0x400000;
     /// (kuna) One half of a value the call took whole, split because the callee
     /// states the two registers apart.
     pub const VALUE_HALF: uint4 = 0x80000;
@@ -1225,6 +1227,9 @@ impl ParamTrial {
     pub fn is_callee_filled(&self) -> bool { self.flags & param_trial_flags::CALLEE_FILLED != 0 }
     /// (kuna) `passthrough`: the caller forwards the callee's parameter here.
     pub fn set_forwarded(&mut self) { self.flags |= param_trial_flags::FORWARDED; }
+    /// (kuna) The caller wrote this half and the one above it as one value.
+    pub(crate) fn set_cut_from_whole(&mut self) { self.flags |= param_trial_flags::CUT_FROM_WHOLE; }
+    pub(crate) fn is_cut_from_whole(&self) -> bool { self.flags & param_trial_flags::CUT_FROM_WHOLE != 0 }
     /// (kuna) `copiedconst`: a constant the call also takes in the earlier
     /// register at `into`.
     pub fn set_copied_const(&mut self, into: Address) {
@@ -2189,6 +2194,9 @@ pub struct ParamListStandard {
     whole_float_groups: bool,
     /// `armfloatargs`: an s-register that only aligns a later double is no hole.
     backfill_holes: bool,
+    /// The compiler hands out each register class in order (`positional="all"`).
+    /// See [`crate::p4_calls::kuna_pointerslots`] and [`crate::p4_calls::kuna_sharedslots`].
+    positional: bool,
 }
 
 impl std::fmt::Debug for ParamListStandard {
@@ -2229,6 +2237,7 @@ impl Clone for ParamListStandard {
             use_fillin_fallback: self.use_fillin_fallback,
             whole_float_groups: self.whole_float_groups,
             backfill_holes: self.backfill_holes,
+            positional: self.positional,
         };
         res.populate_resolver();
         res
@@ -2311,6 +2320,7 @@ impl ParamListStandard {
             use_fillin_fallback: true,
             whole_float_groups: false,
             backfill_holes: false,
+            positional: false,
         }
     }
 
@@ -2318,6 +2328,15 @@ impl ParamListStandard {
     /// single-register groups, so the s-register it covers is no hole.
     pub(crate) fn preserve_whole_float_groups(&mut self) {
         self.whole_float_groups = true;
+    }
+
+    /// (kuna) The cspec declares every argument register positional.
+    pub(crate) fn set_positional(&mut self) {
+        self.positional = true;
+    }
+
+    pub(crate) fn is_positional(&self) -> bool {
+        self.positional
     }
 
     /// (kuna) `armfloatargs`: leave the back-fill slot below a double unfilled.

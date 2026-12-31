@@ -403,6 +403,9 @@ fn get_input_cast_op(
                 }
             }
             crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
+                .or_else(|| {
+                    call.then(|| crate::p4_calls::kuna_pointerslots::argument_type(data, op, slot, &curtype)).flatten()
+                })
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
                 .or_else(|| {
@@ -426,7 +429,7 @@ fn get_input_cast_load(
     op: OpId,
     slot: int4,
 ) -> Option<Rc<Datatype>> {
-    if slot != 1 {
+    if slot != 1 || crate::kuna_codespace::accesses(data, op) {
         return None;
     }
     let outvn = data.obank().get(op)?.get_out()?;
@@ -481,7 +484,7 @@ fn get_input_cast_store(
     op: OpId,
     slot: int4,
 ) -> Option<Rc<Datatype>> {
-    if slot == 0 {
+    if slot == 0 || crate::kuna_codespace::accesses(data, op) {
         return None;
     }
     if data.obank().get(op)?.does_special_printing() {
@@ -1015,7 +1018,15 @@ pub(crate) fn get_output_token(
                 return ct;
             }
             let local = output_type_local(data, op);
-            if local.get_metatype() != type_metatype::TYPE_UNKNOWN {
+            // A register's `void *` yields to the pointer the callee declares.
+            let settled = match local.get_metatype() {
+                type_metatype::TYPE_UNKNOWN => false,
+                type_metatype::TYPE_PTR => !data.get_call_specs_index(op).is_some_and(|i| {
+                    crate::p4_calls::kuna_pointerslots::returns_pointer(data, op, data.get_call_specs(i))
+                }),
+                _ => true,
+            };
+            if settled {
                 return local;
             }
             crate::p4_calls::kuna_callrettype::refused_token(data, op).unwrap_or(local)
@@ -1300,7 +1311,7 @@ fn arithmetic_output_standard(data: &mut Funcdata, strat: &CastStrategyC, op: Op
 /// `op->getIn(0)->getSpaceFromConst()`: the constant offset is the
 /// address-space-manager index, LOSS-015 model — same resolution as
 /// `coreaction_infertypes::space_from_const`).
-fn load_store_space(data: &Funcdata, op: OpId) -> Option<Rc<kuna_base::space::AddrSpace>> {
+pub(crate) fn load_store_space(data: &Funcdata, op: OpId) -> Option<Rc<kuna_base::space::AddrSpace>> {
     let cvn = data.obank().get(op)?.get_in(0)?;
     let idx = data.vbank().get(cvn)?.get_offset();
     let manage = data.get_arch().manage();
@@ -1511,7 +1522,7 @@ impl Funcdata {
             return;
         }
         let matching = self.is_ptrsub_matching_scope(&curtype, in1off as i64, 0i64, 0i64);
-        if !matching {
+        if !matching && !crate::p6_variables::kuna_joinedparams::inside_parameter(self, op) {
             if in1off == 0 {
                 self.op_remove_input(op, 1);
                 self.op_set_opcode_code(op, OpCode::CPUI_COPY);
@@ -1608,6 +1619,13 @@ impl Funcdata {
                 c
             }
             None => {
+                if crate::p6_variables::kuna_joinedparams::unnamed_unsigned(self, op, slot) {
+                    if let Some(vn) = self.obank().get(op).and_then(|o| o.get_in(slot)) {
+                        if let Some(value) = self.vbank_mut().get_mut(vn) {
+                            value.set_unsigned_print();
+                        }
+                    }
+                }
                 // markExplicitUnsigned / markExplicitLongSize.
                 let mut ctx = FuncdataCastContext::new(self);
                 let opr = ctx.op_ref(op);

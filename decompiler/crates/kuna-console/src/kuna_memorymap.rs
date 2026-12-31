@@ -459,7 +459,6 @@ mod tests {
                 map(vec![LoadRegion::zero_filled(0, 4)], &[(0, None)]),
                 "executable region",
             ),
-            (map(vec![flash()], &[]), "at least one entry"),
             (
                 map(
                     vec![LoadRegion::zero_filled(0xffff_fffe, 4), flash()],

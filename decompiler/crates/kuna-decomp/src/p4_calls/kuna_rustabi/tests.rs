@@ -877,3 +877,46 @@ fn only_a_store_reached_through_its_address_sum_spares_other_registers() {
         assert_eq!(spared(0x28), matches!(kind, "fixed" | "elsewhere" | "at_add"), "{kind}");
     }
 }
+
+#[test]
+fn a_read_of_a_watched_register_counts_as_an_access() {
+    use kuna_num::pcoderaw::VarnodeData;
+    use kuna_sleigh::translate::PcodeEmit;
+    let fd = build_fd(RustAbiMode::Always);
+    let at = Address::new(space(&fd, "ram"), 0x400);
+    let register = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "register", false, 2, 1, 4, addrspace_flags::hasphysical, 1, 1,
+    ));
+    let literal = |offset| VarnodeData { space: Some(space(&fd, "const")), offset, size: 2 };
+    let place = |offset| VarnodeData { space: Some(register.clone()), offset, size: 2 };
+    let tmp = VarnodeData { space: Some(space(&fd, "unique")), offset: 0x20, size: 2 };
+    for (kind, hit) in [
+        ("elsewhere", false), ("read", true), ("write", true), ("load beside", false), ("load", true),
+        ("load dynamic", true), ("load behind a branch", true), ("load memory", false), ("load redefined", true),
+    ] {
+        let mut emit = ProbeEmit { reads: Some(Vec::new()), ..ProbeEmit::default() };
+        emit.dump(&at, OpCode::CPUI_COPY, Some(&place(0x10)), &[place(0x12)]);
+        match kind {
+            "read" => emit.dump(&at, OpCode::CPUI_COPY, Some(&place(0x10)), &[place(0x41)]),
+            "write" => emit.dump(&at, OpCode::CPUI_COPY, Some(&place(0x3f)), &[place(0x10)]),
+            _ => {}
+        }
+        if kind.starts_with("load") {
+            if kind == "load behind a branch" {
+                let dest = VarnodeData { size: 4, ..literal(2) };
+                emit.dump(&at, OpCode::CPUI_CBRANCH, None, &[dest, place(0x10)]);
+            }
+            let base = if kind == "load dynamic" { place(0x10) } else { literal(0x10) };
+            let offset = if kind == "load" { 0x30 } else { 0x20 };
+            emit.dump(&at, OpCode::CPUI_INT_ADD, Some(&tmp), &[base, literal(offset)]);
+            if kind == "load redefined" {
+                emit.dump(&at, OpCode::CPUI_COPY, Some(&tmp), &[place(0x10)]);
+            }
+            let id = if kind == "load memory" { 2 } else { 4 };
+            emit.dump(&at, OpCode::CPUI_LOAD, Some(&place(0x10)), &[literal(id), tmp.clone()]);
+        }
+        emit.finish_stores();
+        assert_eq!(emit.touches(&[(4, 0x40, 2)]), hit, "{kind}");
+        assert!(!emit.unresolved, "{kind}");
+    }
+}

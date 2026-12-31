@@ -1,0 +1,40 @@
+# Narrow moves of an accumulator half into pstatus or intbase. OF reads the
+# half, so a result of the issue before is not in it yet, and lands the word
+# as a pop of the same register does (popStatus, lateIntbase). Measured for
+# pstatus. For intbase only a pop and a literal have been measured.
+StatePlace: pstatus is skwLowCode=5 & pstatus & Result {
+ <<COMMIT>>
+    popStatus(Result);
+}
+StatePlace: intbase is skwLowCode=6 & intbase & Result {
+ <<COMMIT>>
+    lateIntbase(Result);
+}
+@define STATE_MOVE "(copyOp=0x18dd & (skwLowCode=5 | skwLowCode=6) & sourceIndex<6 & pred=0)"
+Word: StatePlace "=" dataSrc is $(STATE_MOVE) & StatePlace & dataSrc & singlePrior & Result {
+ <<SAMPLED>>
+    ofRead(Result, dataSrc, singlePrior);
+ <<COMMIT>>
+    build StatePlace;
+}
+
+# lc, lsa, lea, pacfg, pstatus and intbase share one bus, with one write in an
+# issue. Returns and absolute jumps write it too. A change of the interrupt
+# mask or of the active block would compete with the new pstatus.
+@define STATE_POPS "((stackWordOp=0xc09b & skwData=0) | (retOp=0x30320 & (sourceIndex=2 | sourceIndex=3)))"
+@define STATE_TRANSFER "(retOp=0x2bd80 | retOp=0x2bd81 | testReturnOp=0x15f0 | testReturnOp=0x15f1 | repeatOp=0xaf2 | nopcode=0x15a | testOp=0x52)"
+@define STATE_WRITE "($(STATE_POPS) | $(STATE_TRANSFER) | $(LEVEL_WRITE))"
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & $(STATE_MOVE) & Left ; ($(STATE_MOVE) | $(STATE_WRITE)) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATE_WRITE) & Left ; $(STATE_MOVE) & Right unimpl
+}
+
+# Named but not lifted. user_io has pins, and an lc written here would have to
+# meet the fetch. A trap leaves every register to its handler, which no call
+# model describes, and is not taken inside the handlers of vectors 1 to 3.
+StateNamed: lc is skwLowCode=4 & lc { }
+StateNamed: pstatus is skwLowCode=5 & pstatus { }
+StateNamed: intbase is skwLowCode=6 & intbase { }
+StateNamed: user_io is skwLowCode=7 & user_io { }
+Word: StateNamed "=" DataWord is copyOp=0x18dd & skwLowCode>3 & skwLowCode<8 & pred=0 & StateNamed & DataWord unimpl
+Word: "trap("^trapVector^")" is addressShort=0x2bd0 & trapVector unimpl

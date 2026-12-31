@@ -693,7 +693,7 @@ fn find_const_compare(
 }
 
 /// Last op of a basic block (C++ `BlockBasic::lastOp` = `op.back()`).
-fn last_op_of(data: &Funcdata, bl: BlockId) -> Option<OpId> {
+pub(crate) fn last_op_of(data: &Funcdata, bl: BlockId) -> Option<OpId> {
     match data.bblocks_ref().block(bl).kind() {
         crate::block::BlockKind::Basic(bd) => bd.op_tail,
         _ => None,

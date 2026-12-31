@@ -211,7 +211,12 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
     let manage = arch.manage();
     let on = !arch.globalref_ranges.is_empty() || (views && !arch.globalref_flash.is_empty());
     let mut separate = Vec::new();
-    let has_separate = crate::kuna_dataspace::separate(manage).next().is_some();
+    // The word printer records the objects it actually names, with their
+    // fixed volatile type. Wider accesses use numeric pointers, not globals.
+    let word_data = crate::kuna_wordc::applies(arch);
+    let has_separate = crate::kuna_dataspace::separate(manage).any(|s| {
+        !word_data || manage.get_default_data_space().is_none_or(|data| data.get_index() != s.get_index())
+    });
     if mode == GlobalRefMode::Off || !is_c || (!on && !has_separate) {
         return Plan::default();
     }
@@ -253,7 +258,7 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
             }
         } else if let Some(space) = v.get_addr().get_space() {
             let is_data = Some(space.get_index()) == data_space;
-            let apart = has_separate && crate::kuna_dataspace::is_separate(manage, space);
+            let apart = has_separate && !(word_data && is_data) && crate::kuna_dataspace::is_separate(manage, space);
             if !apart && !(on && is_data) {
                 continue;
             }
@@ -304,7 +309,7 @@ pub fn plan(fd: &Funcdata, arch: &Architecture, mode: GlobalRefMode, is_c: bool)
         direct,
         separate,
         has_separate,
-        data_separate: manage.get_default_data_space().is_some_and(|s| crate::kuna_dataspace::is_separate(manage, s)),
+        data_separate: !word_data && manage.get_default_data_space().is_some_and(|s| crate::kuna_dataspace::is_separate(manage, s)),
         pointees,
         plain,
         viewed,

@@ -1,0 +1,22 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- After an unknown call, save the guard and accumulator. Capture the PC
+     with a call to the following instruction and pop the two link words. -->
+<bytechunk space="CODE" offset="0x0">
+800080 0082cf 5627b0 863730 020080 0082cf
+8033b0 00ec2b 8633b0 562630 00ec2b 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="capture"/>
+</binaryimage>
+<script>
+  <com>load function capture</com>
+  <com>override flow 0x4 branch</com>
+  <com>map return %a0l unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel descending link: both words in one array" min="1" max="1">^ +(u?int2|unsigned int) v[0-9]+ \[2\]; // stack - 0x8$</stringmatch>
+<stringmatch name="Carmel descending link: saved accumulator stays separate" min="1" max="1">^ +(u?int2|unsigned int) v[0-9]+; // stack - 0x4$</stringmatch>
+<stringmatch name="Carmel descending link: low word below the pointer" min="1" max="1">\[-1\] = 6;</stringmatch>
+</decompilertest>
