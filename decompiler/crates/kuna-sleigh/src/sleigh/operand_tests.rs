@@ -270,7 +270,7 @@ fn resolved(ctx: ParserContext) -> ResolvedCtx {
 }
 
 fn build_at_root<'a>(
-    contexts: &'a [ResolvedCtx],
+    contexts: &'a mut Vec<ResolvedCtx>,
     table: &'a SymbolTable,
     engine: &'a Sleigh,
     space: Rc<AddrSpace>,
@@ -283,6 +283,7 @@ fn build_at_root<'a>(
         cur_ctx: 0,
         cross_ctx: None,
         contexts,
+        image: None,
         table,
         templates: &[],
         engine,
@@ -318,9 +319,9 @@ fn dynamic_loads_keep_their_slots_between_other_inputs() {
         temp_offset: 0x30,
         ..Default::default()
     };
-    let contexts = [resolved(ctx)];
+    let mut contexts = vec![resolved(ctx)];
     let mut cache = PcodeCacher::new();
-    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    let mut builder = build_at_root(&mut contexts, &table, &engine, space, &mut cache);
     let mut op = OpTpl::new(OpCode::CPUI_CALLOTHER);
     for index in [0, 1, 0, 1, 0] {
         op.add_input(VarnodeTpl::new_from_handle(index, false));
@@ -366,9 +367,9 @@ fn borrowed_builder_cursor_uses_target_tree_and_cross_addresses() {
     caller.naddr = Address::new(Rc::clone(&space), 0x908);
     caller.calladdr = Address::new(Rc::clone(&space), 0xabc);
     caller.context[0] = u32::MAX;
-    let contexts = [resolved(target), resolved(caller)];
+    let mut contexts = vec![resolved(target), resolved(caller)];
     let mut cache = PcodeCacher::new();
-    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    let mut builder = build_at_root(&mut contexts, &table, &engine, space, &mut cache);
     builder.cross_ctx = Some(1);
     let mut walker = builder.walker();
     assert!(matches!(walker.cur, Cow::Borrowed(_)));

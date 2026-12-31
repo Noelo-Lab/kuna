@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A signed division of sixteen bytes stays signed where its dividend is an array
+    (p9_emit/printc.rs, divides_wide_signed). Hand-assembled, System V:
+
+      quot(lo, hi, d)    mov rax,rdi; mov rdx,rsi; idiv rcx (d); returns the quotient
+      rest(lo, hi, d)    the same, returns the remainder
+      uquot(lo, hi, d)   the same with div
+
+    The two halves of the dividend are parameters, so it is declared `char v1 [16]` and read
+    as `*(unsigned __int128 *)v1`, an unsigned number, so C divided unsigned:
+    -7 / 2 gave another number.
+
+    Asserts #1 and #2: both operands of the signed quotient and remainder are signed.
+    Assert #3 (control): the unsigned division has no such cast.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4889d14889f84889f248f7f9c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="quot"/>
+<bytechunk space="ram" offset="0x100010" readonly="true">
+4889d14889f84889f248f7f94889d0c3
+</bytechunk>
+<symbol space="ram" offset="0x100010" name="rest"/>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+4889d14889f84889f248f7f1c3
+</bytechunk>
+<symbol space="ram" offset="0x100020" name="uquot"/>
+</binaryimage>
+<script>
+  <com>lo fu quot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu uquot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="wide signed divide #1: the dividend of a quotient is signed" min="1" max="1">SUB168\(\(__int128\)\*\(unsigned __int128 \*\)v[0-9]+ / \(__int128\)SEXT816\(a2\),0\)</stringmatch>
+<stringmatch name="wide signed divide #2: so is the dividend of a remainder" min="1" max="1">SUB168\(\(__int128\)\*\(unsigned __int128 \*\)v[0-9]+ % \(__int128\)SEXT816\(a2\),0\)</stringmatch>
+<stringmatch name="wide signed divide #3: an unsigned division keeps its operands" min="1" max="1">SUB168\(\*\(unsigned __int128 \*\)v[0-9]+ / </stringmatch>
+</decompilertest>

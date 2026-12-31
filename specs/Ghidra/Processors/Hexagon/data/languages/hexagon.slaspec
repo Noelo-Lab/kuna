@@ -82,7 +82,7 @@ define register offset=0x200 size=4 [ SA0 LC0 SA1 LC1 P3P0 C5 M0 M1
                                       FRAMELIMIT FRAMEKEY PKTCOUNTLO PKTCOUNTHI C20 C21 C22 C23 
                                       C24 C25 C26 C27 C28 C29 UTIMERLO UTIMERHI ];
                                       
-define register offset=0x210 size=1	[ P3 P2 P1 P0 ]; # corresponds to P3P0
+define register offset=0x210 size=1	[ P0 P1 P2 P3 ]; # corresponds to P3P0
 
 # TODO: Do ALL of the control registers need shadows for writing/flushing ??
 define register offset=0x300 size=8 [ C1C0_ C3C2_ C5C4_ C7C6_ C9C8_ C11C10_ C13C12_ UPCYCLE_ 
@@ -93,7 +93,7 @@ define register offset=0x300 size=4 [ SA0_ LC0_ SA1_ LC1_ P3P0_ C5_ M0_ M1_
                                       FRAMELIMIT_ FRAMEKEY_ PKTCOUNTLO_ PKTCOUNTHI_ C20_ C21_ C22_ C23_ 
                                       C24_ C25_ C26_ C27_ C28_ C29_ UTIMERLO_ UTIMERHI_ ]; # shadow versions
                                       
-define register offset=0x310 size=1 [ P3.new P2.new P1.new P0.new ]; # new/shadow versions, corresponds to P3P0_
+define register offset=0x310 size=1 [ P0.new P1.new P2.new P3.new ]; # new/shadow versions, corresponds to P3P0_
 
 # Guest Registers (see pspec for renaming)
 # TODO: Do all guest registers need shadows for writing/flushing ??
@@ -122,16 +122,12 @@ define register offset=0x800 size=4 [ S0  S1  S2  S3  S4  S5  S6  S7  S8  S9  S1
 
 # Hidden language registers
 
-# ConditionReg: The condition register set by various 
-# conditional subconstructors which should be built within the 
-# appropriate <<COMMIT_COND>> or <<FLOW>> pcode section for an instruction
-# immediately before using the ConditionReg value.
-#
-# WARNING! This may present a limitation if multiple condition/predicate 
-# registers are utilized within a single execute packet.
+# ConditionReg: The condition of the instruction whose sections are being built.
+# The conditional subconstructors set it in <<EXEC_COND>> or <<FLOW>>, where the
+# instruction builds them first, and in <<SET_COND>>, which the end of the packet
+# builds for each instruction right before its <<FORWARD>> and <<COMMIT_COND>>.
 #
 # <<COMMIT_COND>>
-#   build PuCondXYZ;
 #   if (ConditionReg == 0) goto <nocommit>;
 #   rd5 = rd5_;
 #  <nocommit>
@@ -172,6 +168,9 @@ define register offset=$(HVX_VECTOR_TMP_BASE) size=$(HVX_VECTOR_SIZE)
 # HVX Predicate Registers (four predicate registers, each having 1-bit per byte of a vector register)
 #
 define register offset=0x4000 size=$(HVX_PREDICATE_SIZE) [	Q0	Q1	Q2	Q3	];
+
+# HVX Z register, the second operand of vrmpyz (V66)
+define register offset=0x4100 size=$(HVX_VECTOR_SIZE) [ Z ];
 
 #
 # Define context bits
@@ -455,6 +454,7 @@ define token instr (32)
   qv2223		= (22,23)  # HVX Vector predicate reg (Q0..Q3)
   
   mu			= (13,13)  # M0/M1 reg
+  csu			= (13,13)  # CS0/CS1 reg, the start of the buffer of M0/M1
   
   cs5			= (16,20)  # 32-bit control reg
   css5			= (16,20)  # dual 32-bit control reg
@@ -466,6 +466,7 @@ define token instr (32)
   rs5H			= (16,20)  # 16-bit general reg (high halfword)
   rs5L			= (16,20)  # 16-bit general reg (low halfword)
   rss5			= (16,20)  # 64-bit general reg
+  rt3			= (16,18)  # 32-bit general reg, R0 to R7
   rss5h			= (16,20)  # 32-bit high reg for rss5
   
   rxx5			= (16,20)  # 64-bit general reg
@@ -517,6 +518,9 @@ define token instr (32)
   vdd5_			= (0,4)    # HVX vector register pair (shadow)
     
   vss5			= (0,4)    # HVX vector register pair
+
+  vq5lo			= (0,4)    # HVX vector register quad, low pair
+  vq5hi			= (0,4)    # HVX vector register quad, high pair
     
   vuu5			= (8,12)   # HVX vector register pair
 #  vuu5_			= (8,12)   # HVX vector register pair (shadow)
@@ -682,6 +686,7 @@ attach variables [ cdd5_ ]
 	  C25C24_ _ C27C26_ _ C29C28_ _ UTIMER_ _ ];
   
 attach variables [ mu ] [ M0 M1 ];
+attach variables [ csu ] [ CS0 CS1 ];
 
 attach variables [ pu12 pu25 ] [ P0 P1 ];
 attach variables [ pu12_ pu25_ ] [ P0.new P1.new ];
@@ -740,6 +745,17 @@ attach variables [ vdd5 vss5 vuu5 vvv5 ]
 	[	V1V0	_	V3V2	_	V5V4	_	V7V6	_	V9V8	_	V11V10	_	V13V12	_	V15V14	_
 		V17V16	_	V19V18	_	V21V20	_	V23V22	_	V25V24	_	V27V26	_	V29V28	_	V31V30	_ ];
 		
+attach variables [ rt3 ] [ R0 R1 R2 R3 R4 R5 R6 R7 ];
+
+# A quad register number is a multiple of four
+attach variables [ vq5lo ]	
+	[	V1V0	_	_	_	V5V4	_	_	_	V9V8	_	_	_	V13V12	_	_	_
+		V17V16	_	_	_	V21V20	_	_	_	V25V24	_	_	_	V29V28	_	_	_ ];
+
+attach variables [ vq5hi ]	
+	[	V3V2	_	_	_	V7V6	_	_	_	V11V10	_	_	_	V15V14	_	_	_
+		V19V18	_	_	_	V23V22	_	_	_	V27V26	_	_	_	V31V30	_	_	_ ];
+
 attach variables [ vd5 vs5 vu5 vv5 vz5 vnreg ]	
 	[	V0		V1		V2		V3		V4		V5		V6		V7
 		V8		V9		V10		V11		V12		V13		V14		V15
@@ -851,15 +867,15 @@ GetVNAltReg: is nregSlot=2 & packetOffset=3 & nreg2	                        [ nr
 # and return appropriate vnreg (V0.new - V31.new).  The nregSlot must refer to a previous 
 # instruction slot within the same execute packet.
 #
-# NOTE: Since the non-shadow register location is returned (while .new is displayed) is is assumed
-# that the location will not be read until the <<COMMIT>> phase or later
+# NOTE: The shadow register is returned. The register itself does not keep a .tmp, whose old value is
+# back before the <<COMMIT>> phase. The store must read it in that phase or later.
 
 # The lsb of 3-bit Os8 field indicates an alternate register.  It appears to have two cases:
 # 1) register pair: if '1' .new corresponds to the other register in the aligned pair (GetVNAltReg)
 # 2) dual independent registers: Vx(0), Vy(1) use case (not yet supported)
 
-VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
-VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
+VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
+VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
 
 #
 # General Instruction Set parse and execute packet and crossbuild constructors
