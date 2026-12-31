@@ -88,7 +88,7 @@ define pcodeop lxvdsxOp;
 # binutils: vsx.d:    0:	7d 0a a4 99 	lxsdx   vs40,r10,r20
 :lxsdx XT,RA_OR_ZERO,B is $(NOTVLE) & OP=31 & XT & RA_OR_ZERO & B & XOP_1_10=588 & TX  {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	XT[0,64] = *:8 ea;
+	XT[64,64] = *:8 ea;
 }
 
 # name	 lxvd2x	 code	 7c000698	 mask	 fe0700fc00000000	 flags	 @VSX 	 operands	69	31	38	0	0	0	0	0	 																																																																																																																																																																																																																																														
@@ -171,10 +171,7 @@ define pcodeop xsadddpOp;
 # binutils: vsx.d:   20:	f1 12 e1 07 	xsadddp vs40,vs50,vs60
 :xsadddp  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_10=32 & XA & XB & XT
 {
-	src1:8 = XA:8;
-	src2:8 = XB:8;
-	local src = src1 f+ src2;
-	XT[0,64] = src;
+	XT[64,64] = XA(8) f+ XB(8);
 }
 
 define pcodeop xsmaddadpOp;
@@ -265,7 +262,10 @@ define pcodeop xvcmpeqspDotOp;
 # ISA-cmt: xvcmpeqsp. - VSX Vector Compare Equal To Single-Precision & Record
 # ISA-info: xvcmpeqsp. - Form "XX3" Page 405 Category "VSX"
 # binutils: mytest.d:  1b8:	f0 43 26 18 	xvcmpeqsp. vs2,vs3,vs4
-:xvcmpeqsp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=67 & BIT_10=1 & XA & XB & XT {  xvcmpeqspDotOp(XA,XB,XT);  }
+:xvcmpeqsp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=67 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpeqspDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvsubspOp;
 # ISA-cmt: xvsubsp - VSX Vector Subtract Single-Precision
@@ -313,7 +313,10 @@ define pcodeop xvcmpgtspDotOp;
 # ISA-cmt: xvcmpgtsp. - VSX Vector Compare Greater Than Single-Precision & Record
 # ISA-info: xvcmpgtsp. - Form "XX3" Page 409 Category "VSX"
 # binutils: mytest.d:  1bc:	f0 43 26 58 	xvcmpgtsp. vs2,vs3,vs4
-:xvcmpgtsp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=75 & BIT_10=1 & XA & XB & XT {  xvcmpgtspDotOp(XA,XB,XT);  }
+:xvcmpgtsp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=75 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpgtspDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvmulspOp;
 # ISA-cmt: xvmulsp - VSX Vector Multiply Single-Precision
@@ -337,7 +340,10 @@ define pcodeop xvcmpgespDotOp;
 # ISA-cmt: xvcmpgesp. - VSX Vector Compare Greater Than or Equal To Single-Precision & Record
 # ISA-info: xvcmpgesp. - Form "XX3" Page 407 Category "VSX"
 # binutils: mytest.d:  1c0:	f0 43 26 98 	xvcmpgesp. vs2,vs3,vs4
-:xvcmpgesp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=83 & BIT_10=1 & XA & XB & XT {  xvcmpgespDotOp(XA,XB,XT);  }
+:xvcmpgesp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=83 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpgespDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvdivspOp;
 # ISA-cmt: xvdivsp - VSX Vector Divide Single-Precision
@@ -397,7 +403,10 @@ define pcodeop xvcmpeqdpDotOp;
 # ISA-cmt: xvcmpeqdp. - VSX Vector Compare Equal To Double-Precision & Record
 # ISA-info: xvcmpeqdp. - Form "XX3" Page 404 Category "VSX"
 # binutils: mytest.d:  1c4:	f0 43 27 18 	xvcmpeqdp. vs2,vs3,vs4
-:xvcmpeqdp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=99 & BIT_10=1 & XA & XB & XT {  xvcmpeqdpDotOp(XA,XB,XT);  }
+:xvcmpeqdp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=99 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpeqdpDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvsubdpOp;
 # ISA-cmt: xvsubdp - VSX Vector Subtract Double-Precision
@@ -439,7 +448,10 @@ define pcodeop xvcmpgtdpDotOp;
 # ISA-cmt: xvcmpgtdp. - VSX Vector Compare Greater Than Double-Precision & Record
 # ISA-info: xvcmpgtdp. - Form "XX3" Page 408 Category "VSX"
 # binutils: mytest.d:  1c8:	f0 43 27 58 	xvcmpgtdp. vs2,vs3,vs4
-:xvcmpgtdp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=107 & BIT_10=1 & XA & XB & XT {  xvcmpgtdpDotOp(XA,XB,XT);  }
+:xvcmpgtdp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=107 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpgtdpDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvmuldpOp;
 # ISA-cmt: xvmuldp - VSX Vector Multiply Double-Precision
@@ -463,7 +475,10 @@ define pcodeop xvcmpgedpDotOp;
 # ISA-cmt: xvcmpgedp. - VSX Vector Compare Greater Than or Equal To Double-Precision & Record
 # ISA-info: xvcmpgedp. - Form "XX3" Page 406 Category "VSX"
 # binutils: mytest.d:  1cc:	f0 43 27 98 	xvcmpgedp. vs2,vs3,vs4
-:xvcmpgedp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=115 & BIT_10=1 & XA & XB & XT {  xvcmpgedpDotOp(XA,XB,XT);  }
+:xvcmpgedp.  XT,XA,XB is $(NOTVLE) & OP=60 & XOP_3_9=115 & BIT_10=1 & XA & XB & XT {
+	XT = xvcmpgedpDotOp(XA,XB);
+	cr6flags(XT);
+}
 
 define pcodeop xvdivdpOp;
 # ISA-cmt: xvdivdp - VSX Vector Divide Double-Precision
@@ -1144,8 +1159,10 @@ define pcodeop vsx300_103;
 
 :xscvdpspn XT,XB 			is $(NOTVLE) & OP=60 & BITS_16_20=0 & XOP_2_10=267 & XB & XT
 {
-	src:4 = float2float(XB:8);
-	XT[0,32] = src;
+	src:8 = XB(8);
+	single:4 = float2float(src);
+	XT[96,32] = single;
+	XT[64,32] = single;
 }
 
 :xscvspdpn XT,XB 			is $(NOTVLE) & OP=60 & BITS_16_20=0 & XOP_2_10=331 & XB & XT {
@@ -1238,7 +1255,7 @@ define pcodeop vsx300_103;
 # The endian behavior of the storage has not been modelled
 :lxsd vrD,DSs(RA_OR_ZERO) 	is $(NOTVLE) & OP=57 & vrD & RA_OR_ZERO & BITS_0_1=2 & DSs {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO + (DSs << 2);
-	vrD[0,64] = *:8 ea;
+	vrD[64,64] = *:8 ea;
 }
 
 :lxsibzx XT,A,B 			is $(NOTVLE) & OP=31 & XT & A & B & XOP_1_10=781 {
@@ -1572,7 +1589,8 @@ define pcodeop vsx300_103;
 }
 
 :xvcmpnedp. XT,XA,XB 		is $(NOTVLE) & OP=60 & XOP_3_9=123 & Rc2=1 & XA & XB & XT {
-	XT = vsx300_82(XA,XB);	
+	XT = vsx300_82(XA,XB);
+	cr6flags(XT);
 }
 
 :xvcmpnesp XT,XA,XB 		is $(NOTVLE) & OP=60 & XOP_3_9=91 & Rc2=0 & XA & XB & XT {
@@ -1580,7 +1598,8 @@ define pcodeop vsx300_103;
 }
 
 :xvcmpnesp. XT,XA,XB 		is $(NOTVLE) & OP=60 & XOP_3_9=91 & Rc2=1 & XA & XB & XT {
-	XT = vsx300_84(XA,XB);	
+	XT = vsx300_84(XA,XB);
+	cr6flags(XT);
 }
 
 :xvcvhpsp XT,XB 			is $(NOTVLE) & OP=60 & BITS_16_20=24 & XOP_2_10=475 & XB & XT {
