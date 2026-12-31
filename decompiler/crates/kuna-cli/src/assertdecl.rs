@@ -94,7 +94,7 @@ pub(crate) enum Slot {
     /// After `read symbols`, before `load function`.
     Program,
     /// After the program slot: a jump's destinations are checked against the
-    /// functions it declares.
+    /// functions it declares, and an entry register against the prototypes.
     Jump,
     /// After `load function`, before the first `decompile`.
     Function,
@@ -173,6 +173,9 @@ pub(crate) fn console_form(
             (Slot::Program, line)
         }
         Body::DataName { addr, name } => (Slot::Program, format!("map data-name {addr:#x} {name}")),
+        Body::EntryRegister { func, register, value } => {
+            (Slot::Jump, format!("map entry-register {func} {register} {value:#x}"))
+        }
         Body::Import { addr, name } => (Slot::Program, format!("map import {addr:#x} {name}")),
         Body::MmioMask { addr, size, mask, name } => {
             (Slot::Program, format!("map mmio-mask {addr:#x} {size} {mask:#x} {name}"))
@@ -427,6 +430,10 @@ mod tests {
             "callproto report void f(void)",
             "data-name 0x601040",
             "data-name notahex sneaky",
+            "entry-register worker R12",
+            "entry-register worker R12 five",
+            "entry-register worker R12 0x10000000000000000",
+            "entry-register worker R12 1 2",
             "data-name 0x601040 char *sneaky",
             "import 0x403064",
             "import notahex memset",
@@ -476,6 +483,10 @@ mod tests {
         assert_eq!(
             lowered("data-name 0x601040 sneaky"),
             (Slot::Program, "map data-name 0x601040 sneaky".into())
+        );
+        assert_eq!(
+            lowered("entry-register worker %R12 17"),
+            (Slot::Jump, "map entry-register worker R12 0x11".into())
         );
         assert_eq!(
             lowered("import 0x403064 memset"),

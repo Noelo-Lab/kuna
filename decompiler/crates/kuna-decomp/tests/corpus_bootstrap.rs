@@ -240,6 +240,11 @@ struct Bootstrap {
 /// `xml_arch`/`sleigh_arch` port; returns an error string on any step's
 /// failure (so the gate can `expect` with a descriptive message).
 fn bootstrap(fix: &Fixture) -> Result<Bootstrap, String> {
+    let xml = std::fs::read(repo_root().join(&fix.corpus)).map_err(|e| format!("read corpus: {e}"))?;
+    bootstrap_xml(fix, &xml)
+}
+
+fn bootstrap_xml(fix: &Fixture, xml: &[u8]) -> Result<Bootstrap, String> {
     let root = repo_root();
     let corpus_path = root.join(&fix.corpus);
     let sla_path = root.join("specs").join(&fix.sla_rel);
@@ -261,10 +266,9 @@ fn bootstrap(fix: &Fixture) -> Result<Bootstrap, String> {
     let mut arch = capability.build_architecture(corpus_str, "");
 
     // --- 3. Parse the corpus + extract <binaryimage>; build the loader -----
-    let xml = std::fs::read(&corpus_path).map_err(|e| format!("read corpus: {e}"))?;
     let mut store = DocumentStorage::new();
     let doc_root =
-        store.parse_document(&xml).map_err(|e| format!("parse corpus: {e}"))?.get_root().clone();
+        store.parse_document(xml).map_err(|e| format!("parse corpus: {e}"))?.get_root().clone();
     let bi = find_binaryimage(&doc_root).ok_or("corpus has no <binaryimage>")?;
     arch.build_loader(Rc::clone(&bi)).map_err(|e| format!("build_loader: {e}"))?;
 
@@ -929,4 +933,44 @@ fn normalize_architecture_4_and_5_fields() {
         normalize_architecture("x86:LE:64:def:gcc:extra:more").unwrap(),
         "x86:LE:64:def:gcc:extra:more"
     );
+}
+
+/// SH-4 FIPR stores only FV0's last lane. FTRV stores all four. A caller can
+/// keep r0 across either leaf, including a long unrolled matrix transform.
+#[test]
+fn vector_leaf_spares_integer_registers_and_only_untouched_lanes() {
+    for (endian, dot, matrix, ret) in [("BE", "f0ed", "f1fd", "000b0009"), ("LE", "edf0", "fdf1", "0b000900")] {
+        check_vector_leaf(endian, dot, matrix, ret);
+    }
+}
+
+fn check_vector_leaf(endian: &str, dot: &str, matrix: &str, ret: &str) {
+    use kuna_base::space::RegisterLookup;
+    use kuna_decomp::kuna_rustabi::{probe_callee_return_writes, ProbeUserOps};
+    let fix = Fixture {
+        corpus: "vector.xml".into(),
+        sla_rel: format!("Ghidra/Processors/SuperH4/data/languages/SuperH4_{}.sla", endian.to_ascii_lowercase()),
+        lift_points: Vec::new(), context: Vec::new(), body: Vec::new(),
+    };
+    // fipr fv0,fv0; rts; nop. At 0x1100: 130 ftrv xmtrx,fv0; rts; nop.
+    let xml = format!(r#"<binaryimage arch="SuperH4:{endian}:32:default:default">
+        <bytechunk space="ram" offset="0x1000">{dot}{ret}</bytechunk>
+        <bytechunk space="ram" offset="0x1100">{}{ret}</bytechunk>
+        </binaryimage>"#, matrix.repeat(130));
+    let bs = bootstrap_xml(&fix, xml.as_bytes()).unwrap();
+    let base = bs.arch.sleigh().base().unwrap();
+    let ram = base.manage().get_space_by_name("ram").unwrap();
+    let regs = base.manage().get_space_by_name("register").unwrap();
+    for (start, count, first) in [(0x1000, 2, 3), (0x1100, 131, 0)] {
+        let entry = Address::new(ram.clone(), start);
+        let summary = probe_callee_return_writes(base.translate(), &entry, ProbeUserOps::default(), |_| false);
+        assert!(summary.is_complete(), "{start:#x}: {} instructions", summary.instruction_count());
+        assert_eq!(summary.instruction_count(), count);
+        let spared = |off| summary.proves_untouched(&Address::new(regs.clone(), off), 4);
+        let reg = |name: &str| base.translate().probe_register(name).unwrap().offset;
+        assert!(spared(reg("r0")), "r0 at {start:#x}");
+        for lane in 0..=4 {
+            assert_eq!(spared(reg(&format!("fr{lane}"))), !(first..4).contains(&lane), "fr{lane} at {start:#x}");
+        }
+    }
 }

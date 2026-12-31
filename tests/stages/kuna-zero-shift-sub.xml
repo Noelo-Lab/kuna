@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:32:default">
+<bytechunk space="ram" offset="0x400000" readonly="true">
+02001004 00821023 03e00008 00000000
+</bytechunk>
+<symbol space="ram" offset="0x400000" name="less_zero"/>
+</binaryimage>
+<!--
+  A shift of zero subtracted from a returned value stays while the prototype is
+  not declared. P3 dataflow, kuna_zeroshift. MIPS assembly:
+    sllv v0,zero,s0; subu v0,a0,v0; jr ra; nop
+  $zero is a constant from the start, so the shift is seen before the INT_SUB
+  becomes an INT_ADD.
+-->
+<script>
+<com>lo fu less_zero</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Zero shift stays when subtracted from a returned value" min="1" max="1">^  return a0 - \(0 &lt;&lt; .*\);$</stringmatch>
+<stringmatch name="Zero shift keeps the types of an undeclared subtraction" min="1" max="1">^int4 less_zero\(int4 a0\)$</stringmatch>
+</decompilertest>

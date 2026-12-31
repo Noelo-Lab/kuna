@@ -378,7 +378,15 @@ propagates a pointer across the add while accounting for the constant offset;
 LOAD/STORE convert between pointer and pointee (`propagate_to_pointer` /
 `propagate_from_pointer`); PTRADD/PTRSUB walk the pointed-to composite through
 `TypePointer::downChain` (`propagate_add_in2_out`) so array/member arithmetic
-yields field pointers; XOR/AND propagate only enums and float
+yields field pointers. A variable index keeps a record pointer when its
+scale in addresses spans a whole number of records. For instance, a scale
+of four 16-bit words steps over one eight-byte record, so its second
+four-byte field at word two still reads `p[i].y`. Even if one record spans
+a fractional word count, a scaled displacement may reach another record:
+three 16-bit words span two three-byte records. Keep the declared pointer
+type there, but don't round a record into an index. A word address in padding
+or a field starting partway through a word keeps the arithmetic instead of
+naming a missing or misaligned member. XOR/AND propagate only enums and float
 sign-manipulation idioms, OR only enums; PIECE/SUBPIECE map between a composite
 and its byte-slices (producing `Partial*` types); SEGMENT resizes pointers;
 NEW takes its type from the constant pool. Everything else refuses —
@@ -389,7 +397,8 @@ non-zero mask (§5.3) admits values above 1. When the incoming type is a union
 `decompiler/crates/kuna-decomp/src/p2_lift/funcdata_resolveflow.rs
 (Funcdata::resolve_in_flow)` (§5.4) — except across MULTIEQUAL/INDIRECT
 markers, where the unresolved union flows on so one phi input cannot lock the
-facet for all of them.
+facet for all of them. An input to a MULTIEQUAL does carry its resolved
+integer type to the output when every member is that same full-width integer.
 
 The LOAD/STORE value→pointee edge is guarded for floats: a float value becomes
 the base's pointee only when every `LOAD`/`STORE` through that base uses the same
@@ -1201,7 +1210,10 @@ input, so an element address stored to a global still reaches the load through
 the global after a pointer store, which `option indexaliasguard global` gives
 its own `INDIRECT` — and it asks of every use whether it is an
 *element access*: a `LOAD` or `STORE` of width W (1, 2, 4 or 8 bytes) through the
-base plus an index scaled by W. It commits when every access through the value,
+base plus an index scaled by one element in addresses. For instance, in a space
+of 16-bit words a four-byte element takes a scale of two, and a displacement of
+one lands halfway through it. The access and the pointer's default data space
+must use the same address unit. It commits when every access through the value,
 at any literal offset, is one width landing on a whole element, and at least one
 index is a value the program computes. Constant offsets alone never commit —
 those are a record's fields, and `ptrfromuse`'s `void` and `structsynth`'s
@@ -1978,7 +1990,9 @@ there or what the function computed. `f(a, b)` that returns `((T)0x1230)(a + 1)`
 `x = m + n`, recovery drops the `n` it passes to `__umodsi3`, since the sum reads it
 too. A copy counts whatever it copies, unless the call instruction makes it: a part of
 a function that is decompiled on its own passes on registers it never set.
-A prototype stated at the call settles every case, a declaration of the function
+A tail jump leaves the function's own stack arguments for its target as well, so its
+type is withheld where one of them may be passed on and was not recovered. A prototype
+stated at the call settles every case, a declaration of the function
 without a parameter in that register the one of the caller's value.
 Calls through a variable are typed
 without this check.
@@ -1997,6 +2011,14 @@ local called with two arities. The cast changes no value: the call already
 passes every parameter in the storage the type lays it out in. A call whose
 type could not be built (a float held as an integer, an argument printed as a
 member of the union it points at) stays a call of a `void *`.
+
+A prototype stated at the call casts a target that is already a function pointer
+of another type, too: with a slot declared `void (*hook)(void)` and `callproto
+0x1009 int invoke(int)`, that call reads `(*(int (*)(int))hook)(0x11)`, while the
+slot and its other calls keep their type (`stated_target_cast`, asked first for
+slot 0 of a CALLIND). A target of the stated type takes no cast, and neither
+does a call whose argument count or storage the statement does not match
+(`tests/stages/kuna-callprotocast.xml`).
 
 The types a call states name records the way the variables passed to it do,
 and a record that points back at itself (`struct variable`, whose
@@ -2243,13 +2265,27 @@ lattice never settled (the 7-pass ceiling) declines.
 The evidence is one read-only walk of the live `LOAD`/`STORE` ops. Each address
 operand is peeled through `COPY`, `CAST` and constant `INT_ADD`/`PTRADD`/`PTRSUB`
 to a `(base, byte offset)` pair; the access width and the loaded or stored
-value's type are recorded per offset. Phis are **not** peeled. Chasing a
+value's type are recorded per offset. The constants count addresses, so the
+offset is their sum times the word size of the space the op accesses
+(`kuna_structsynth.rs (access_unit)`): two stores two addresses apart in a space
+of 16-bit words have members four bytes apart. The pointer to the record gets
+that word size, and a base accessed through spaces of different word sizes
+declines. The same conversion applies to indexed strides: four 16-bit words
+are one step through an array of eight-byte values. Padding counts target
+characters rather than assuming one byte per `char`. Phis are **not** peeled. Chasing a
 loop-carried `MULTIEQUAL` to its root reports offsets `{0, 1}` for
 `while (*p) p = &p[1]`, which would synthesize a two-field structure over a
 string, so a base that reaches a phi at all declines — an induction variable is
 an array walk, a different hypothesis.
 
-Pointer-ness is the one fact the pass never invents: the base must already carry
+Under `locals`, a handle loaded through an unlocked pointer parameter can
+supply a local record view. For `p = *arg`, `p + k` alone cannot distinguish a
+pointer from an index. The `ptrfromuse` walk must establish that `p` is a
+memory base, and one of its fields must itself be loaded and dereferenced.
+The view belongs to that load, not every value ever read from `arg`.
+A return, tied storage or a merge with another value disqualifies the handle.
+
+For a parameter or call result the base must already carry
 `TYPE_PTR`, which is why a parameter the lattice still believes is an integer —
 `fmt`'s `get_line`, whose first parameter is the real `FILE *` — is left for a
 named-type pass. A pointee that is a *named* composite (DWARF, a parsed
@@ -2268,7 +2304,9 @@ function that writes ten of a buffer's twelve bytes is ordinary, and demanding
 exact contiguity made any such buffer a structure — but not at pointer width,
 where a record with an untouched member between two observed ones is the common
 case (`gnulib`'s `struct hash_table` is ten pointer-sized members whose readers
-touch different subsets of them). The rule takes `int fd[2]` only in its plain form; an optimized
+touch different subsets of them). Two offsets are elements only below pointer
+width, or where each fills one address: a word-addressed pair is no more a
+record than two adjacent `char`s are. The rule takes `int fd[2]` only in its plain form; an optimized
 one that also saves and restores the pair as a single 8-byte word has mixed
 widths, and it is the layout prune below that declines it, by leaving a single
 field where two elements sat inside the wide access. A buffer whose *last*
@@ -2345,7 +2383,7 @@ and `memmove`; typed on its accesses the record would print that address as
 `(char *)n - 8`, a header its pointer is past, would print `&a0[-1].field_0xc[4]`
 the same way; the address before the pointer declines a `locals` record too
 while `structheadless` is on, and not under `off`. The bytes before the first access become the same
-`undefined1` filler a hole becomes, so the exported header still puts every
+array filler a hole becomes, so the exported header still puts every
 field at its own offset. It is the common shape of a record a function reads only partly: `ls`
 `-O0`'s `sub_53e7` reads `struct fileinfo`'s `stat.st_mode`, `linkmode` and
 `linkok` at 0x30, 0xac and 0xb9 and nothing at 0, and prints each read as a
@@ -2409,11 +2447,42 @@ its dereferences, but `unsigned char *` for the buffer FreeRTOS's
 `xStreamBufferGenericCreate` allocates and hands on, which used to become `void *`
 (`kuna_structheadless.rs (bare_pointer_for)`).
 
-Partial views meet at calls. A function that hands its own record parameter
-whole to a callee whose parameter is another synthesized record, one of the two
-a headless record, casts the argument (`kuna_structheadless.rs (view_cast)`,
-from the default arm of `coreaction_casts.rs`), since C converts neither record
-pointer to the other implicitly. Joining the two into one record was measured
+Partial views meet at calls. A function that hands a record to a callee
+recovered with another type of pointer casts the argument
+(`kuna_structheadless.rs (view_cast)`, from the default arm of
+`coreaction_casts.rs`), since C converts neither to the other implicitly:
+`leaf((struct_1 *)a0)` for two records, `leaf((int *)a0)` for a callee that reads
+only words. This does not depend on the option. No cast is made to or from
+`void *`, between pointers of which none points at a record, for a null pointer,
+or where the callee stated no type.
+
+The object is then accessed as two types. gcc and clang assume at -O2 that this
+does not happen and reorder the accesses once the call is inlined, so the
+project header marks the definition of both records, and of the records inside
+them, with `__attribute__((may_alias))` (`project.rs (mark_viewed_records)`, macro
+`KUNA_ALIASED`, empty for a compiler without it). On a forward `typedef` alone gcc
+ignores the attribute. `decompile` and `decompile-all` print no such header: a
+reader who compiles their output with the `structdefs` preamble has to add the
+attribute or build with `-fno-strict-aliasing`. Neither is a remedy for the other
+casts kuna prints, such as `*(long *)&v1`, which still need that flag.
+
+The attribute does not follow a plain pointer taken from a member. With `long
+*q = &a->field_0x0` in one function and `int *p = &b->field_0x0` in the other,
+both compilers still reorder. The cast is therefore made only where both types
+hold the same kind of value wherever both hold one (`views_agree`): scalars of one
+width at one offset, both integers of either sign, or the same type; a byte agrees
+with anything, as C lets a character type read any object. A plain pointee stands
+for an array of itself over the whole record. Two records that disagree keep the
+type error, which a compiler reports, unless one is a headless record, which was
+cast before.
+
+A callee that later takes the type its callers pass (`calleevote`, below) leaves
+a cast to its former type at those calls, so each such caller is decompiled once
+more after the rounds (`Ledger::viewers`). Its cast therefore does not keep the
+callee on its own record when the callers pass one of the C library's
+(`kuna_calleevote.rs (keep_own_records)`).
+
+Joining two such records into one was measured
 and not kept: a caller that took its callees' members into its own record
 removed 8 of the 412 such casts in `tar` -O2 -fno-inline, and the records it
 grew superseded the callees' views, so the convergence sweep decompiled 85
@@ -2456,20 +2525,20 @@ two such ranges either nest or are disjoint, so the surviving layout cannot
 overlap at all — one sweep in offset order decides it.
 
 What survives is then made **dense**: every byte from 0 to the end of the last
-surviving field belongs to a member, a gap becoming an
-`undefined1 field_0x<hex>[N]` member of alignment 1 at the offset it is named
-for. That is not tidiness. `printc.cc:1015-1033` resolves an address inside a
+surviving field belongs to a member. A gap becomes an array at its named
+offset: `undefined1 field_0x<hex>[N]` for N bytes with a one-byte `char`,
+`undefined2 field_0x<hex>[N/2]` for an even gap with a two-byte `char`. That is not tidiness. `printc.cc:1015-1033` resolves an address inside a
 structure to the field that contains it and, when no field does, invents the
 member name `field_0x<hex>` anyway, while `compose_type_body` renders the same
 gap in the exported header as `undefined1 _pad<hex>[N]` — so a body would name a
 member the header does not declare. The gaps are reachable without a
 dereference, because address arithmetic gets there: `p + 8` handed to a callee
-prints `&p->field_0x8`. Filler is always an array, one byte included, so that an
+prints `&p->field_0x8`. Filler is always an array, even for one element, so that an
 array-typed member is exactly the padding and never a field the pass claims.
 
 The structure's size is the end of its last surviving field rounded up to the
 width of the widest surviving field, and the bytes that rounding adds are
-covered by an `undefined1` filler member like any other gap — so a layout whose
+covered by a filler member like any other gap — for example, a layout whose
 last field is a `uint4` at 0xc8 next to an `int8` somewhere below it is 0xd0
 bytes with `undefined1 field_0xcc[4]` on the end, not 0xcc bytes. That is what a
 C compiler does with the same members, and the body depends on it: `a0[1]` on a
@@ -4464,6 +4533,11 @@ cached per function in the `union_map`
 (`decompiler/crates/kuna-decomp/src/p5_types/funcdata_union.rs
 (Funcdata::get_union_field, Funcdata::set_union_field)`).
 
+When every member is the same integer covering the entire union, a join can
+carry the integer selected on an incoming edge. For example, selecting
+`item.value.current` or `-1` and testing the result against zero needs an
+integer temporary, not a union. The declared object keeps its union type.
+
 Resolution triggers wherever a `needs_resolution` type crosses an edge: during
 propagation (§5.2), during cast planning, and in the printer's facing-type
 lookups. The dispatch is
@@ -4564,6 +4638,11 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+The pointer difference counts addressable units of the accessed space, not
+bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
+`INCR` between two post-increments skips a word and prevents fusion. A
+discarded big-endian prefix must end on a word boundary for the combined
+load to start there.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs

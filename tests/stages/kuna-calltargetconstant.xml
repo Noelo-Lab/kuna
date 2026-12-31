@@ -18,6 +18,8 @@
         late:   call [0x100140]; mov edi,5; mov esi,6; call 0x1230; ret
         setup:  ret (0x100120, where the word at 0x100140 points)
         part:   mov edi,7; mov rsi,rbx; call 0x1230; ret
+        jump7:  add 1 to edi, esi, edx, ecx, r8d and r9d; mov eax,0x1230; jmp rax
+        jump6:  the same body
 
     Pass 1 (off) is the bug. In pass 2 (on) nores and res may still hold an
     argument of their own caller in rsi, which the target could take, so they
@@ -33,6 +35,10 @@
     starts again. rdx then still holds the third parameter (assert 10). part
     passes on rbx, which only a part of a larger function finds set; the copy is
     made for the call, so rsi may be an argument (assert 11).
+
+    jump7 is declared with seven parameters. Its jump leaves the seventh on the
+    stack for the target, and no instruction names it (assert 12). jump6, with
+    six, has none to leave (assert 13).
 
     Assertions span the combined output of the three passes.
 -->
@@ -50,6 +56,8 @@ c390909090909090909090909090909090909090909090909090909090909090
 2001100000000000909090909090909090909090909090909090909090909090
 4883ec08bf070000004889deb830120000ffd04883c408c39090909090909090
 </bytechunk>
+<bytechunk space="ram" offset="0x1001a0" readonly="true">83c70183c60183c20183c1014183c0014183c101b830120000ffe0</bytechunk>
+<bytechunk space="ram" offset="0x1001c0" readonly="true">83c70183c60183c20183c1014183c0014183c101b830120000ffe0</bytechunk>
 <symbol space="ram" offset="0x100000" name="nores"/>
 <symbol space="ram" offset="0x100020" name="res"/>
 <symbol space="ram" offset="0x100040" name="pair"/>
@@ -60,6 +68,8 @@ c390909090909090909090909090909090909090909090909090909090909090
 <symbol space="ram" offset="0x1000e0" name="late"/>
 <symbol space="ram" offset="0x100120" name="setup"/>
 <symbol space="ram" offset="0x100160" name="part"/>
+<symbol space="ram" offset="0x1001a0" name="jump7"/>
+<symbol space="ram" offset="0x1001c0" name="jump6"/>
 </binaryimage>
 <script>
 <com>option ctypes on</com>
@@ -90,6 +100,10 @@ c390909090909090909090909090909090909090909090909090909090909090
 <com>lo fu late</com><com>decompile</com><com>print C</com>
 <com>parse line extern int4 part(void);</com>
 <com>lo fu part</com><com>decompile</com><com>print C</com>
+<com>parse line extern int4 jump7(int4 a, int4 b, int4 c, int4 d, int4 e, int4 f, int4 g);</com>
+<com>lo fu jump7</com><com>decompile</com><com>print C</com>
+<com>parse line extern int4 jump6(int4 a, int4 b, int4 c, int4 d, int4 e, int4 f);</com>
+<com>lo fu jump6</com><com>decompile</com><com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="CALLTARGETCONSTANT #1: a call that may forward rsi stays untyped" min="2" max="2">^  \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
@@ -103,4 +117,6 @@ c390909090909090909090909090909090909090909090909090909090909090
 <stringmatch name="CALLTARGETCONSTANT #9: a register the function set may be an argument" min="1" max="1">return \(\*\(void \*\)0x1230\)\(5\);</stringmatch>
 <stringmatch name="CALLTARGETCONSTANT #10: so may one that is kept by a call resolved in the analysis" min="1" max="1">return \(\*\(void \*\)0x1230\)\(5,6\);</stringmatch>
 <stringmatch name="CALLTARGETCONSTANT #11: so may a copy of a register the function never set" min="1" max="1">return \(\*\(void \*\)0x1230\)\(7\);</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #12: a stack argument that a jump leaves may be missing" min="1" max="1">return \(\*\(void \*\)0x1230\)\(a \+ 1,</stringmatch>
+<stringmatch name="CALLTARGETCONSTANT #13: a jump with no stack argument to leave is typed" min="1" max="1">return \(\*\(int \(\*\)\(int,int,int,int,int,int\)\)0x1230\)\(a \+ 1,</stringmatch>
 </decompilertest>

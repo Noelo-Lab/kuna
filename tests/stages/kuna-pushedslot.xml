@@ -30,6 +30,19 @@
 
         halves: sub rsp, 8; movsd [rsp], xmm8; <copy [rsp] and [rsp+4] to [rsi]>
                 if (edi) { mov dword [rsp+4], n; lea rdi, [rsp+4]; call third }; add rsp, 8; ret
+
+    `pair` stores both halves and hands out the address of the first alone: it is one object,
+    of which the callee may read all, and the slot is not cut. `direct` returns what its callee
+    returns, so `rax` is there in two parts, and the slot is cut as in `upper`. `filled` stores
+    nothing: a callee fills the local, and the push still gives it no value. The `mov` of `spill`
+    is as wide as a push and is none: `rsp` stays where it is, so the store made no room.
+
+        pair:   push rax; mov [rsp], edi; mov [rsp+4], esi; mov rdi, rsp; call fourth
+                inc eax; pop rcx; ret
+        direct: push rax; mov [rsp+4], edi; lea rdi, [rsp+4]; call fourth; pop rcx; ret
+        filled: push rax; lea rdi, [rsp+4]; call third; mov eax, [rsp+4]; pop rcx; ret
+        spill:  sub rsp, 8; mov [rsp], rax; mov byte [rsp], 5; mov rdi, rsp; call third
+                add rsp, 8; ret
 -->
 <bytechunk space="ram" offset="0x1001120" readonly="true">
 480fbe47024801f0c350c744240434120000488d7c2404e8e4ffffff59c350c7
@@ -39,12 +52,23 @@
 59c390909090909090909090909090904883ec08f2440f1104248b042489068b
 44240489460485ff7412c744240434120000488d7c2404e844ffffff4883c408
 c3</bytechunk>
+<bytechunk space="ram" offset="0x1001200" readonly="true">
+8b07ffc0c366662e0f1f84000000000050893c24897424044889e7e8e0ffffff
+ffc059c36666662e0f1f84000000000050897c2404488d7c2404e8c1ffffff59
+c36666666666662e0f1f84000000000050488d7c2404e8c5feffff8b44240459
+c36666666666662e0f1f8400000000004883ec0848890424c60424054889e7e8
+9cfeffff4883c408c3</bytechunk>
 <symbol space="ram" offset="0x1001120" name="third"/>
 <symbol space="ram" offset="0x1001129" name="upper"/>
 <symbol space="ram" offset="0x100113e" name="lower"/>
 <symbol space="ram" offset="0x1001150" name="field"/>
 <symbol space="ram" offset="0x1001180" name="early"/>
 <symbol space="ram" offset="0x10011b0" name="halves"/>
+<symbol space="ram" offset="0x1001200" name="fourth"/>
+<symbol space="ram" offset="0x1001210" name="pair"/>
+<symbol space="ram" offset="0x1001230" name="direct"/>
+<symbol space="ram" offset="0x1001250" name="filled"/>
+<symbol space="ram" offset="0x1001270" name="spill"/>
 </binaryimage>
 <script>
   <com>lo fu upper</com>
@@ -62,10 +86,26 @@ c3</bytechunk>
   <com>lo fu halves</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu direct</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu filled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu spill</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="PUSHEDSLOT #1: a store into half of a parameter's slot reaches the call that gets its address" min="1" max="1">CONCAT44\(0x1234,</stringmatch>
 <stringmatch name="PUSHEDSLOT #2: a store into either half of a pushed slot is a local of its own" min="3" max="3">v\d+(\[0\])? = 0x1234;</stringmatch>
 <stringmatch name="PUSHEDSLOT #3: a local in a pushed slot has no value before its first store" min="0" max="0">= v\d+ &gt;&gt; 0x20</stringmatch>
 <stringmatch name="PUSHEDSLOT #4: a value stored whole reaches the read of its upper half" min="1" max="1">\(v\d+ &gt;&gt; 0x20\);</stringmatch>
+<stringmatch name="PUSHEDSLOT #5: a pair whose first half's address goes to a call stays one value" min="1" max="1">= CONCAT44\(a1,a0\);</stringmatch>
+<stringmatch name="PUSHEDSLOT #6: a function that returns its callee's value passes the local it stored" min="1" max="1">^  v1 = a0;$
+^  return fourth\(&amp;v1\);$</stringmatch>
+<stringmatch name="PUSHEDSLOT #7: a register stored by a mov is no push and stays" min="1" max="1">= CONCAT71\(.*,5\);</stringmatch>
 </decompilertest>

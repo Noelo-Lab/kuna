@@ -22,7 +22,9 @@
 //!
 //! [`may_be_missing`] asks for the next free register of each class, since the ones
 //! after it are taken only once it is. A call with no recovered argument always may. A
-//! function declared without a parameter there was given none to forward.
+//! function declared without a parameter there was given none to forward. A jump also
+//! leaves the function's own stack arguments where its target reads arguments, so they
+//! count for a call made of a jump.
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -208,8 +210,21 @@ pub(crate) fn may_be_missing(data: &Funcdata, op: OpId) -> bool {
         overlaps(passed, &addr, size)
     };
     let groups: Vec<int4> = entries.iter().filter(|e| taken(e)).flat_map(|e| e.get_all_groups()).copied().collect();
+    let free = |e: &ParamEntry| !taken(e) && !e.get_all_groups().iter().any(|g| groups.contains(g));
+    if fc.is_jump_fallback() {
+        let on_stack = |a: &Address| a.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE);
+        let forwards = match &declared {
+            Some(d) => d.iter().any(|(a, n)| on_stack(a) && !overlaps(passed, a, *n)),
+            // Nothing says how many it has. The stack is used once a class is out of registers.
+            None => entries.iter().filter(|e| taken(e)).any(|t| !entries.iter().any(|e| free(e) && e.get_type() == t.get_type()))
+                || entries.is_empty(),
+        };
+        if forwards {
+            return true;
+        }
+    }
     let mut asked = Vec::new();
-    entries.iter().filter(|e| !taken(e) && !e.get_all_groups().iter().any(|g| groups.contains(g))).any(|e| {
+    entries.iter().filter(|e| free(e)).any(|e| {
         let class = e.get_type();
         if asked.contains(&class) {
             return false;
