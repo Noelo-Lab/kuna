@@ -1,12 +1,12 @@
 //! (kuna `syscallregs`) Give the system-call instruction of ARM, AArch64,
-//! RISC-V, MIPS and PowerPC the registers it reads and writes.
+//! RISC-V, MIPS, PowerPC and Hexagon the registers it reads and writes.
 //!
 //! # The defect
 //!
 //! The SLEIGH specs lower `svc` (ARM, AArch64), `ecall` (RISC-V), `syscall`
-//! (MIPS) and `sc` (PowerPC) to a `CALLOTHER` with no register inputs and no
+//! (MIPS), `sc` (PowerPC) and `trap0` (Hexagon) to a `CALLOTHER` with no register inputs and no
 //! output. The Linux and BSD kernels these instructions trap into return their
-//! result in a register (`r0`, `x0`, `a0`, `v0`, `r3`), but kuna is told nothing
+//! result in a register (`r0`, `x0`, `a0`, `v0`, `r3`, `R0`), but kuna is told nothing
 //! changes, so whatever the function put in that register to set the call up is
 //! still there afterwards:
 //!
@@ -69,6 +69,12 @@
 //! the `r0 = 0` it set before `svc 2`). So `auto`, the default, acts only on an
 //! image the loader identified as a program for an operating system's user
 //! space ([`SyscallRegsMode::fires`]); `on` acts on any image.
+//!
+//! Hexagon traps enter whatever system set the vector, and the number says nothing about
+//! which one: Linux and Zephyr both serve `trap0(#1)`. So a trap is an unknown call unless
+//! this pass acts. The compiler spec expands the `trap0` user-op, which stands for
+//! `trap0(#1)`, into that call, and the expansion is left out where the pass acts
+//! ([`SyscallFamily::replaces_fixup`]). Other numbers are always the call.
 //!
 //! # What it does not model
 //!
@@ -172,6 +178,7 @@ pub enum SyscallFamily {
     RiscV,
     Mips,
     PowerPc,
+    Hexagon,
 }
 
 impl SyscallFamily {
@@ -183,6 +190,7 @@ impl SyscallFamily {
             "RISCV" => Some(SyscallFamily::RiscV),
             "MIPS" => Some(SyscallFamily::Mips),
             "PowerPC" => Some(SyscallFamily::PowerPc),
+            "Hexagon" => Some(SyscallFamily::Hexagon),
             _ => None,
         }
     }
@@ -194,7 +202,14 @@ impl SyscallFamily {
             SyscallFamily::AArch64 => "CallSupervisor",
             SyscallFamily::RiscV => "ecall",
             SyscallFamily::Mips | SyscallFamily::PowerPc => "syscall",
+            SyscallFamily::Hexagon => "trap0",
         }
+    }
+
+    /// Does the compiler spec expand the user-op of its own accord, for images this
+    /// pass does not act on?
+    pub fn replaces_fixup(self) -> bool {
+        self == SyscallFamily::Hexagon
     }
 
     /// The register the kernel returns its result in.
@@ -205,6 +220,7 @@ impl SyscallFamily {
             SyscallFamily::RiscV => "a0",
             SyscallFamily::Mips => "v0",
             SyscallFamily::PowerPc => "r3",
+            SyscallFamily::Hexagon => "R0",
         }
     }
 
@@ -228,6 +244,7 @@ impl SyscallFamily {
             SyscallFamily::Mips if wide => &["v0", "a0", "a1", "a2", "a3", "t0", "t1"],
             SyscallFamily::Mips => &["v0", "a0", "a1", "a2", "a3"],
             SyscallFamily::PowerPc => &["r0", "r3", "r4", "r5", "r6", "r7", "r8"],
+            SyscallFamily::Hexagon => &["R6", "R0", "R1", "R2", "R3", "R4", "R5"],
         }
     }
 }
@@ -713,7 +730,7 @@ pub fn userop_ids(
 ) -> Vec<uint4> {
     family
         .and_then(|f| userops.get_op_by_name(f.userop().as_bytes()))
-        .filter(|u| u.get_inject_id().is_none())
+        .filter(|u| u.get_inject_id().is_none() || family.is_some_and(SyscallFamily::replaces_fixup))
         .map(|u| vec![u.get_index() as uint4])
         .unwrap_or_default()
 }

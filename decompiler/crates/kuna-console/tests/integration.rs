@@ -39,6 +39,8 @@ mod setup_commands;
 mod verify_memory_map;
 #[path = "verify_map_vectors.rs"]
 mod verify_map_vectors;
+#[path = "verify_pointer_slots.rs"]
+mod verify_pointer_slots;
 #[path = "verify_language_database.rs"]
 mod verify_language_database;
 #[path = "verify_memoryspecs.rs"]
@@ -160,6 +162,9 @@ mod verify_declaredlibcproto;
 
 #[path = "verify_decode_engine.rs"]
 mod verify_decode_engine;
+
+#[path = "verify_decoded_instructions.rs"]
+mod verify_decoded_instructions;
 
 #[path = "verify_decompile_all.rs"]
 mod verify_decompile_all;
@@ -432,6 +437,9 @@ mod verify_ppclocalentry;
 
 #[path = "verify_predjump.rs"]
 mod verify_predjump;
+
+#[path = "verify_protoclear.rs"]
+mod verify_protoclear;
 
 #[path = "verify_ptrarray_declarators.rs"]
 mod verify_ptrarray_declarators;
