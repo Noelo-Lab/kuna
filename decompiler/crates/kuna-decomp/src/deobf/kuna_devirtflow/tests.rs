@@ -106,6 +106,11 @@ fn abi() -> Abi {
         callee_saved: Vec::new(),
         fixed_regs: Vec::new(),
         args: Vec::new(),
+        vector_clobbers: Vec::new(),
+        x87_stack: Vec::new(),
+        vector_args: Vec::new(),
+        vector_returns: Vec::new(),
+        x87_args: Vec::new(),
     }
 }
 
