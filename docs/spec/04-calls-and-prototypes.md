@@ -9349,7 +9349,9 @@ caller leaves alone. This covers a callee whose list is no arity claim, for exam
 because it only stores one parameter in its frame: the wrapper then lost everything
 from the first untouched register on. The callee has to read or store each register
 of the run. One it never touches may be the padding in front of an aligned 64-bit
-argument, and one it only saves to align its stack is no parameter. A register the
+argument, and one it only saves to align its stack is no parameter. The rule does
+not apply if the call has another stack slot in front of the last parameter, which
+may be padding or scratch space of the caller. A register the
 callee's decode shows it never takes still ends the list, and so does a stack slot
 past the callee's last parameter if no other rule fills the run. The rule needs the callee's
 statement, so it works in a callee-first `decompile-all`, and in a drive of one

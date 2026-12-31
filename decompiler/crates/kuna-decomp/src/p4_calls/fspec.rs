@@ -1595,7 +1595,7 @@ impl ParamActive {
     /// (kuna `passthrough`) Is the stack slot at `addr` one of the parameters the
     /// callee of [`Self::is_before_stack`]'s registers states?
     pub fn is_stated_stack(&self, addr: &Address) -> bool {
-        self.forwarded.last_stack.as_ref().is_some_and(|last| addr.get_offset() <= last.get_offset())
+        self.forwarded.stated_stack.iter().any(|a| a == addr)
     }
 
     /// (kuna `passthrough`) Does the callee never take the register at `addr`?
