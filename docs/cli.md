@@ -1894,6 +1894,12 @@ The analysis base is `0x7100000000`; add the module-relative offset to that
 base. Raw and LZ4 segments can coexist. Object views use a synthetic ELF
 layout, not offsets into the original NSO.
 
+Horizon SVC wrapper names and known prototypes apply automatically to NSO
+modules. For a known Switch 2 module, use
+`KUNA_HORIZON_PROFILE=switch2 kuna functions main --filter '^svc'`.
+NSO0 does not identify the console generation, so the default covers only
+the shared ABI. Unknown services keep their original names.
+
 ### UEFI TE images
 
 UEFI TE images are recognized directly on `decompile`,

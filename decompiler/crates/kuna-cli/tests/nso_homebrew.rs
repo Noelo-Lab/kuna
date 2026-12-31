@@ -91,3 +91,11 @@ fn compressed_image_matches_raw_and_authenticates_each_segment() {
     assert_eq!(code("compressed", entry), code("segments", entry));
 }
 
+#[test]
+fn horizon_wrappers_have_names_and_prototypes() {
+    for (symbol, name) in [("heap", "svcSetHeapSize"), ("event", "svcCreateEvent"), ("query", "svcQueryMemory")] {
+        let body = code("services", address("services", symbol));
+        assert!(body.contains(&format!("unsigned int {name}(")), "{body}");
+    }
+}
+

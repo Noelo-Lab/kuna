@@ -9,5 +9,11 @@
     "seed": 8192,
     "table": 4124,
     "totals": 8384
+  },
+  "services": {
+    "event": 52,
+    "heap": 32,
+    "nnMain": 16,
+    "query": 76
   }
 }
