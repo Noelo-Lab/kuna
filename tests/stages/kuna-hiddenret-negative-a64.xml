@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A small negative number left in x8, the AArch64 hidden-return register, is
+    no result buffer. `ext` lies outside the image, so nothing says what it
+    takes. Hand assembled, each function one call of it:
+
+        small:   mov w8,#-128 ; mov w0,#3
+        all:     mov x8,#-1 ; mov w0,#4
+        buffer:  adrp x8,g ; add x8,x8,:lo12:g ; mov w0,#5
+
+    gcc leaves such a -128 where a variadic function sets up its va_list
+    (`__vr_offs`) and hands the list on.
+
+    Fixed: `ext(3)` and `ext(4)`. Before: `ext(0xffffff80,3)` and
+    `ext(0xffffffffffffffff,4)`.
+    Control: buffer keeps the address of a global, which a callee can fill.
+
+    Stage: P4, active-input-trial-scoring (kuna_hiddenretarg.rs).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+fd7bbfa9e80f801260008052fdff0394fd7bc1a8c0035fd6fd7bbfa908008092
+80008052f7ff0394fd7bc1a8c0035fd6fd7bbfa9080000f008410091a0008052
+f0ff0394fd7bc1a8c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="small"/>
+<symbol space="ram" offset="0x100018" name="all"/>
+<symbol space="ram" offset="0x100030" name="buffer"/>
+<symbol space="ram" offset="0x200000" name="ext"/>
+</binaryimage>
+<script>
+  <com>lo fu small</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu all</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu buffer</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="hiddenret-negative #1: a small negative number in x8 is no argument" min="2" max="2">ext\([34]\);</stringmatch>
+<stringmatch name="hiddenret-negative #2: the address of a global stays the result buffer" min="1" max="1">ext\([^,]+,5\);</stringmatch>
+</decompilertest>

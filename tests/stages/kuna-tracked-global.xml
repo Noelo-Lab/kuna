@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:32:default:default">
+<!-- mfc0 v0,Status; di v0; ei v0. Each returns the incoming status.
+     Only the last two write it. All end in jr ra; nop. -->
+<bytechunk space="ram" offset="0x1000">40026000 03e00008 00000000</bytechunk>
+<bytechunk space="ram" offset="0x2000">41626000 03e00008 00000000</bytechunk>
+<bytechunk space="ram" offset="0x3000">41626020 03e00008 00000000</bytechunk>
+<symbol space="ram" offset="0x1000" name="read_status"/>
+<symbol space="ram" offset="0x2000" name="disable_irq"/>
+<symbol space="ram" offset="0x3000" name="enable_irq"/>
+</binaryimage>
+<script>
+  <com>set track Status 0x11 0x1000 0x1001</com>
+  <com>set track Status 0x11 0x2000 0x2001</com>
+  <com>set track Status 0x13 0x3000 0x3001</com>
+  <com>lo fu read_status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu disable_irq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu enable_irq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Tracked Status: both reads see the entry value" min="2" max="2">return 0x11;</stringmatch>
+<stringmatch name="Tracked Status: no implicit write on entry" min="0" max="0">Status = 0x11;</stringmatch>
+<stringmatch name="Tracked Status: di still writes the register" min="1" max="1">Status = 0x10;</stringmatch>
+<stringmatch name="Tracked Status: ei writes even when already enabled" min="1" max="1">Status = 0x13;</stringmatch>
+</decompilertest>

@@ -84,6 +84,8 @@ impl CDataModel {
         long_double_size: 10,
     };
 
+    pub const ILP32: CDataModel = CDataModel { long_size: 4, ..Self::LP64 };
+
     /// Read the model off a bootstrapped type factory.
     pub fn from_types(types: &dyn crate::dtype::TypeFactory) -> CDataModel {
         CDataModel {

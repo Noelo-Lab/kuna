@@ -1,0 +1,74 @@
+<decompilertest>
+<!--
+    TriCore's context instructions had no effect on the registers they reload
+    (tricore.sinc), so a caller kept the value from before the restore.
+
+    Assembled by hand for TC1.6.2 and run on QEMU's tc37x with D4 = 5:
+        ctx_d4      svlcx ; mov d4,99 ; rslcx ; mov d2,d4                 5, printed 99
+        ctx_new     mov d2,1 ; svlcx ; mov d2,50 ; rslcx ; add d2,d4      6, printed a0 + 50
+        ctx_nested  two pairs, D4 = 99 inside the outer one             104, printed 110
+        ctx_mem     stlcx ; mov d4,99 ; ld.w d2,[area]48                  5
+        ctx_load    stlcx ; mov d4,99 ; ldlcx ; mov d2,d4                 5, printed 99
+    RSLCX reloads each register from the area it releases: D2 at 0x18, D4 at
+    0x30. The two pairs of ctx_nested read two areas. STLCX and LDLCX name
+    their area: D4 is read back from 0xd0002030, where STLCX put it (#5).
+
+    handler (bisr ; mov d4,99 ; mov d2,2 ; rslcx ; rfe) returns nothing: D2 is the
+    interrupted code's again (#6). D3, reloaded beside D2, is no high half (#7).
+-->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x800005c0" readonly="true">
+0d0000023b3006400d00400202420090
+</bytechunk>
+<bytechunk space="ram" offset="0x80000600" readonly="true">
+82120d0000023b2003200d00400242420090
+</bytechunk>
+<bytechunk space="ram" offset="0x80000640" readonly="true">
+0d0000023b3006400d0000023b7003400d004002024f0d00400212420090
+</bytechunk>
+<bytechunk space="ram" offset="0x80000680" readonly="true">
+910000fdd9ff000249f080093b30064048c20090
+</bytechunk>
+<bytechunk space="ram" offset="0x800006c0" readonly="true">
+910000fdd9ff000249f080093b30064049f0000902420090
+</bytechunk>
+<bytechunk space="ram" offset="0x80000800" readonly="true">
+e0053b30064082220d0040020080
+</bytechunk>
+<symbol space="ram" offset="0x800005c0" name="ctx_d4"/>
+<symbol space="ram" offset="0x80000600" name="ctx_new"/>
+<symbol space="ram" offset="0x80000640" name="ctx_nested"/>
+<symbol space="ram" offset="0x80000680" name="ctx_mem"/>
+<symbol space="ram" offset="0x800006c0" name="ctx_load"/>
+<symbol space="ram" offset="0x80000800" name="handler"/>
+</binaryimage>
+<script>
+  <com>load function ctx_d4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctx_new</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctx_nested</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctx_mem</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ctx_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function handler</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Context #1: D4 comes from the released area" min="1" max="1">return \*\(unsigned int \*\)\(restoreLowerContext\(\) \+ 0x30\);</stringmatch>
+<stringmatch name="Context #2: D2 and D4 of one area" min="1" max="1">return \*\(int4 \*\)\(v1 \+ 0x18\) \+ \*\(int4 \*\)\(v1 \+ 0x30\);</stringmatch>
+<stringmatch name="Context #3: nested pairs read two areas" min="1" max="1">return \*\(int4 \*\)\(v1 \+ 0x30\) \+ \*\(int4 \*\)\(restoreLowerContext\(\) \+ 0x30\);</stringmatch>
+<stringmatch name="Context #4: the values from inside the pairs are gone" min="0" max="0">return 99|0x63|0x32\b|0x6e</stringmatch>
+<stringmatch name="Context #5: a named area gives back what was stored" min="2" max="2">return dat_d0002030;</stringmatch>
+<stringmatch name="Context #6: an interrupt handler returns nothing" min="1" max="1">void handler\(void\)</stringmatch>
+<stringmatch name="Context #7: a restored register is no half of the result" min="0" max="0">CONCAT44</stringmatch>
+<stringmatch name="Context #8: the handler resumes the interrupted code" min="1" max="1">returnFromException\(\);</stringmatch>
+</decompilertest>
