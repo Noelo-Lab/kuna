@@ -4887,6 +4887,17 @@ and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
 
+### RISC-V instructions that name one register twice (#2463)
+
+`c.jalr rs1` writes the return address to `ra` and jumps to `rs1`; `fscsr`,
+`fsflags` and `fsrm` with `rd, rs1` write the old CSR value to `rd` and `rs1` to
+the CSR. Each reads its source before it writes, so `c.jalr ra` calls the
+pointer that was in `ra`, and `fsrm a5,a5` swaps `a5` with the rounding mode.
+A constructor for the case of equal registers copies the source first. The
+constructors for different registers keep their p-code, which writes the
+destination first. The uncompressed `jalr` computes its target before it writes
+`rd`. No option gates this.
+
 ### RISC-V moves and conversions from FP to integer registers (GH-831)
 
 `fmv.x.d` copies the 64-bit pattern of its FP source into the integer
