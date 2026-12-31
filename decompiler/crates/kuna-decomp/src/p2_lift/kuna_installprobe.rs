@@ -72,6 +72,10 @@ pub(crate) fn declines(
 ) -> KunaResult<bool> {
     let _scope = arch.kuna_drive_scope();
     let mut shell = arch.new_funcdata(fd.get_name(), fd.get_address().clone(), fd.get_size())?;
+    // The restart keeps the values stated for this entry, which a nested handle omits.
+    if !fd.get_arch().entry_registers.is_empty() {
+        shell.kuna_set_arch(fd.get_arch().clone());
+    }
     shell.get_func_proto_mut().copy(fd.get_func_proto());
     shell.clear();
     if !seeded_store {

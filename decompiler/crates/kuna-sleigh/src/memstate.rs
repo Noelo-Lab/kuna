@@ -10,12 +10,9 @@
 //!
 //! Host-word reinterpretation follows the upstream little-endian representation
 //! on every host, with explicit conversion for the bank's byte order.
-//! The default page methods preserve two upstream edge cases:
-//! - An initial partial word uses the page start rather than the start plus skip.
-//!   A misaligned skip can select the wrong bytes or panic on slice bounds.
-//! - A full-word `set_page` reads eight bytes even when the word size is smaller.
-//!   Missing bytes are zero-filled; raw [`MemoryHashOverlay`] values can expose
-//!   those high bytes.
+//! The default page methods differ from upstream, which copies the wrong bytes
+//! if a range starts within a word and stores bytes beyond a word that is
+//! shorter than eight bytes.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -176,48 +173,21 @@ pub trait MemoryBank {
     ///        `size` parameter)
     /// \param skip is the offset \e into \e the \e page to get the bytes from
     fn get_page(&self, addr: u64, res: &mut [u8], skip: i32) -> KunaResult<()> {
-        // Default implementation just iterates using find
-        // but could be optimized
         let wordsize = self.bank_core().wordsize;
-        let size = res.len() as i32; // C++ int4 size parameter
-        let wordmask = (wordsize - 1) as i64 as u64; // cast: (uintb)(wordsize-1) sign-extends
-        let ptraddr = addr.wadd(skip as i64 as u64); // cast: int4 skip converts to uintb
-        let endaddr = ptraddr.wadd(size as i64 as u64); // cast: int4 size converts to uintb
-        let mut startalign = ptraddr & !wordmask;
-        let mut endalign = endaddr & !wordmask;
-        if (endaddr & wordmask) != 0 {
-            endalign = endalign.wadd(wordsize as i64 as u64); // cast: int4 -> uintb
-        }
-
-        // HOST_ENDIAN pinned to 0 (little-endian oracle host; module docs)
-        let bswap = self.bank_core().space.is_big_endian();
-        let mut respos = 0usize;
-        loop {
-            let mut curval = self.find(startalign)?;
-            if bswap {
-                curval = byte_swap(curval, wordsize);
+        let bigendian = self.bank_core().space.is_big_endian();
+        let mut offset = addr.wadd(skip as i64 as u64); // cast: int4 skip converts to uintb
+        let mut pos = 0usize;
+        while pos < res.len() {
+            let start = (offset & (wordsize - 1) as u64) as usize; // cast: < wordsize
+            let size = std::cmp::min(wordsize as usize - start, res.len() - pos);
+            let mut word = self.find(offset.wsub(start as u64))?;
+            if bigendian {
+                word = byte_swap(word, wordsize);
             }
-            // (uint1 *)&curval on the little-endian oracle host
-            let host = curval.to_le_bytes();
-            let mut ptr_off = 0usize;
-            let mut sz = wordsize;
-            // Upstream anomaly (1) in the module docs: the comparison uses
-            // `addr` (the page start), not `ptraddr`; transcribed exactly.
-            if startalign < addr {
-                ptr_off = (addr.wsub(startalign)) as usize; // cast: < wordsize when reached
-                sz = wordsize - (addr.wsub(startalign)) as i32; // cast: int4 = int4 - uintb (small)
-            }
-            if startalign.wadd(wordsize as i64 as u64) > endaddr {
-                sz -= (startalign.wadd(wordsize as i64 as u64).wsub(endaddr)) as i32; // cast: small
-            }
-            // memcpy(res,ptr,sz): a C++ overrun of `res` panics here (ADR 0004)
-            res[respos..respos + sz as usize]
-                .copy_from_slice(&host[ptr_off..ptr_off + sz as usize]);
-            respos += sz as usize; // cast: sz >= 0 in all defined C++ executions
-            startalign = startalign.wadd(wordsize as i64 as u64);
-            if startalign == endalign {
-                break;
-            }
+            let bytes = word.to_le_bytes();
+            res[pos..pos + size].copy_from_slice(&bytes[start..start + size]);
+            pos += size;
+            offset = offset.wadd(size as u64);
         }
         Ok(())
     }
@@ -236,62 +206,30 @@ pub trait MemoryBank {
     /// \param skip is the offset \e into \e the \e page where bytes will be
     ///        written
     fn set_page(&mut self, addr: u64, val: &[u8], skip: i32) -> KunaResult<()> {
-        // Default implementation just iterates using insert
-        // but could be optimized
         let wordsize = self.bank_core().wordsize;
-        let size = val.len() as i32; // C++ int4 size parameter
-        let wordmask = (wordsize - 1) as i64 as u64; // cast: (uintb)(wordsize-1) sign-extends
-        let ptraddr = addr.wadd(skip as i64 as u64); // cast: int4 skip converts to uintb
-        let endaddr = ptraddr.wadd(size as i64 as u64); // cast: int4 size converts to uintb
-        let mut startalign = ptraddr & !wordmask;
-        let mut endalign = endaddr & !wordmask;
-        if (endaddr & wordmask) != 0 {
-            endalign = endalign.wadd(wordsize as i64 as u64); // cast: int4 -> uintb
-        }
-
-        // HOST_ENDIAN pinned to 0 (little-endian oracle host; module docs)
-        let bswap = self.bank_core().space.is_big_endian();
-        let mut valpos = 0usize;
-        loop {
-            let mut ptr_off = 0usize;
-            let mut sz = wordsize;
-            // Upstream anomaly (1) in the module docs: compares against
-            // `addr`, not `ptraddr`; transcribed exactly.
-            if startalign < addr {
-                ptr_off = (addr.wsub(startalign)) as usize; // cast: < wordsize when reached
-                sz = wordsize - (addr.wsub(startalign)) as i32; // cast: int4 = int4 - uintb (small)
-            }
-            if startalign.wadd(wordsize as i64 as u64) > endaddr {
-                sz -= (startalign.wadd(wordsize as i64 as u64).wsub(endaddr)) as i32; // cast: small
-            }
-            let mut curval: u64;
-            if sz != wordsize {
-                curval = self.find(startalign)?; // Part of word is copied from underlying
-                // memcpy(ptr,val,sz) into the host(LE)-order bytes of curval;
-                // the rest is taken from -val-
-                let mut host = curval.to_le_bytes();
-                host[ptr_off..ptr_off + sz as usize]
-                    .copy_from_slice(&val[valpos..valpos + sz as usize]);
-                curval = u64::from_le_bytes(host);
+        let bigendian = self.bank_core().space.is_big_endian();
+        let mut offset = addr.wadd(skip as i64 as u64); // cast: int4 skip converts to uintb
+        let mut pos = 0usize;
+        while pos < val.len() {
+            let start = (offset & (wordsize - 1) as u64) as usize; // cast: < wordsize
+            let size = std::cmp::min(wordsize as usize - start, val.len() - pos);
+            let aligned = offset.wsub(start as u64);
+            let src = &val[pos..pos + size];
+            let word = if size == wordsize as usize {
+                if let Ok(bytes) = src.try_into() {
+                    if bigendian { u64::from_be_bytes(bytes) } else { u64::from_le_bytes(bytes) }
+                } else {
+                    construct_value(src, wordsize, bigendian)
+                }
             } else {
-                // -val- supplies entire word: C++ `*((const uintb *)val)`
-                // reads 8 host bytes regardless of wordsize (upstream
-                // anomaly (2) in the module docs: bytes past the slice are
-                // a C++ overread; the port zero-fills them)
-                let mut host = [0u8; 8];
-                let avail = std::cmp::min(8, val.len() - valpos);
-                host[..avail].copy_from_slice(&val[valpos..valpos + avail]);
-                curval = u64::from_le_bytes(host);
-            }
-            if bswap {
-                curval = byte_swap(curval, wordsize);
-            }
-            self.insert(startalign, curval)?;
-            valpos += sz as usize; // cast: sz >= 0 in all defined C++ executions
-            startalign = startalign.wadd(wordsize as i64 as u64);
-            if startalign == endalign {
-                break;
-            }
+                let mut bytes = [0u8; 8];
+                deconstruct_value(&mut bytes, self.find(aligned)?, wordsize, bigendian);
+                bytes[start..start + size].copy_from_slice(src);
+                construct_value(&bytes, wordsize, bigendian)
+            };
+            self.insert(aligned, word)?;
+            pos += size;
+            offset = offset.wadd(size as u64);
         }
         Ok(())
     }
@@ -1362,6 +1300,79 @@ mod tests {
         // unwritten with no underlying bank reads zero
         let empty = MemoryHashOverlay::new(Rc::clone(&r), 8, 16, 4, None);
         assert_eq!(empty.get_value(0x40, 8).unwrap(), 0);
+    }
+
+    /// Writes and reads every short range of a bank whose old bytes are
+    /// known. The bytes on both sides of the range must stay.
+    fn check_chunks(new_bank: &dyn Fn() -> Box<dyn MemoryBank>, base: u64) {
+        const SPAN: usize = 40;
+        let at = |i: usize| base.wrapping_add(i as u64);
+        for start in 0..18 {
+            for size in 0..=SPAN - start {
+                let mut bank = new_bank();
+                let mut want: Vec<u8> = (0..SPAN as u8).map(|i| 0x80 + i).collect();
+                for (i, &byte) in want.iter().enumerate() {
+                    bank.set_value(at(i), 1, u64::from(byte)).unwrap();
+                }
+                let val: Vec<u8> = (0..size as u8).map(|i| 1 + i).collect();
+                bank.set_chunk(at(start), &val).unwrap();
+                want[start..start + size].copy_from_slice(&val);
+
+                let bytes: Vec<u8> =
+                    (0..SPAN).map(|i| bank.get_value(at(i), 1).unwrap() as u8).collect();
+                assert_eq!(bytes, want, "write {size} bytes at {start}");
+                let mut res = vec![0xffu8; size];
+                bank.get_chunk(at(start), &mut res).unwrap();
+                assert_eq!(res, val, "read {size} bytes at {start}");
+
+                let wordsize = bank.get_word_size();
+                let bigendian = bank.get_space().is_big_endian();
+                for (i, word) in want.chunks_exact(wordsize as usize).enumerate() {
+                    assert_eq!(
+                        bank.find(at(i * wordsize as usize)).unwrap(),
+                        construct_value(word, wordsize, bigendian),
+                        "word {i} after a write of {size} bytes at {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_memstate_unaligned_chunks() {
+        for bigendian in [false, true] {
+            let manager = test_manager(bigendian);
+            let r = ram(&manager);
+            for wordsize in [1, 2, 4, 8] {
+                for pagesize in [8, 16, 64] {
+                    let hash = || MemoryHashOverlay::new(Rc::clone(&r), wordsize, pagesize, 256, None);
+                    check_chunks(&|| Box::new(hash()), 0x100);
+                    // the range ends with the last byte of the address space
+                    check_chunks(&|| Box::new(hash()), 0u64.wrapping_sub(40));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_memstate_overlay_reads_unaligned_chunks_below() {
+        let manager = test_manager(false);
+        let r = ram(&manager);
+        let below: Rc<RefCell<dyn MemoryBank>> =
+            Rc::new(RefCell::new(MemoryHashOverlay::new(Rc::clone(&r), 4, 8, 64, None)));
+        let bytes: Vec<u8> = (1..=32).collect();
+        below.borrow_mut().set_chunk(0x103, &bytes).unwrap();
+        let mut overlay = MemoryPageOverlay::new(Rc::clone(&r), 8, 32, Some(Rc::clone(&below)));
+
+        let mut res = [0u8; 9];
+        overlay.get_chunk(0x105, &mut res).unwrap();
+        assert_eq!(res, bytes[2..11]);
+        // a write copies the page from below and leaves the lower bank alone
+        overlay.set_chunk(0x107, &[0xaa, 0xbb]).unwrap();
+        overlay.get_chunk(0x105, &mut res).unwrap();
+        assert_eq!(res, [3, 4, 0xaa, 0xbb, 7, 8, 9, 10, 11]);
+        below.borrow().get_chunk(0x105, &mut res).unwrap();
+        assert_eq!(res, bytes[2..11]);
     }
 
     #[test]

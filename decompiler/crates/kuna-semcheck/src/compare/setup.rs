@@ -10,10 +10,13 @@
 //! typed contract is given, at the contract's width with kuna's value converted
 //! to the contract type by C's rules.
 
+use std::rc::Rc;
 
 use kuna_base::space::spacetype;
 use kuna_console::engine::ConsoleProgram;
 use kuna_decomp::funcdata::Funcdata;
+use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::globalcontext::{tracked_value, TrackedContext};
 
 use crate::abi::{self, Claim};
 use crate::calls::Calls;
@@ -43,13 +46,14 @@ pub(crate) fn booleans(fd: &Funcdata, env: &Env) -> Vec<(i32, u64, u32)> {
 }
 
 /// The storage whose value is known at the function's entry: what the context
-/// tracks, what the loader seeds (a PowerPC TOC from a descriptor, MIPS t9),
+/// tracks, what the loader seeds (a PowerPC TOC from a descriptor, MIPS t9), what an
+/// `entry-register` directive states,
 /// x86's segment bases, and the return address, which gets an address nothing maps so a RETURN to
 /// it is told apart from a branch.
 pub(crate) fn tracked(prog: &ConsoleProgram, fd: &Funcdata, env: &mut Env) -> Vec<(i32, u64, u32, u64)> {
     let entry = fd.get_address();
     let arch = prog.arch();
-    let to = |t: &kuna_sleigh::globalcontext::TrackedContext| {
+    let to = |t: &TrackedContext| {
         let sp = t.loc.space.as_ref()?;
         (t.loc.size <= 8).then(|| (sp.get_index(), t.loc.offset, t.loc.size, t.val))
     };
@@ -71,7 +75,7 @@ pub(crate) fn tracked(prog: &ConsoleProgram, fd: &Funcdata, env: &mut Env) -> Ve
         .iter()
         .find(|e| e.get_type() == kuna_decomp::fspec::effect_type::RETURN_ADDRESS)
         .and_then(|e| Storage::at(&e.get_address(), e.get_size() as u32));
-    if let Some(st) = ret.filter(|st| st.size <= 8) {
+    if let Some(st) = ret.as_ref().filter(|st| st.size <= 8) {
         let sentinel = env.ram.wrap_offset(env.sp0.wrapping_add(0x800));
         let at = if st.space.get_type() == spacetype::IPTR_SPACEBASE {
             Some((env.ram.get_index(), env.ram.wrap_offset(env.sp0.wrapping_add(st.off))))
@@ -95,6 +99,22 @@ pub(crate) fn tracked(prog: &ConsoleProgram, fd: &Funcdata, env: &mut Env) -> Ve
                 }
             }
         }
+    }
+    // Last, over the bytes of everything above, as the function's own decompile
+    // has them. A jump to the value the return register then holds is the return.
+    if let Some(stated) = arch.stated_entry_registers.get(entry) {
+        let mut known = out.iter()
+            .filter_map(|&(sp, offset, size, val)| {
+                let space = Some(Rc::clone(arch.manage().get_space(sp)?));
+                Some(TrackedContext { loc: VarnodeData { space, offset, size }, val })
+            })
+            .collect();
+        kuna_decomp::kuna_entryregister::merge(&mut known, stated);
+        if let Some(st) = ret.filter(|st| env.ret_addr.is_some() && st.space.get_type() != spacetype::IPTR_SPACEBASE) {
+            let held = VarnodeData { space: Some(Rc::clone(&st.space)), offset: st.off, size: st.size };
+            env.ret_addr = Some(tracked_value(&known, &held));
+        }
+        out = known.iter().filter_map(to).collect();
     }
     out
 }

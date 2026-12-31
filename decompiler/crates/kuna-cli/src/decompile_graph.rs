@@ -130,12 +130,15 @@ pub fn run(argv: &[String]) -> i32 {
 fn export(args: &Args, label: &str) -> Result<String, String> {
     let binary_path = std::fs::canonicalize(&args.binary)
         .map_err(|_| format!("binary not found: {}", args.binary))?;
-    // The object view first: an input without one (a UEFI TE) is refused
-    // before anything is loaded or decompiled for nothing.
+    // HEX is mapped flash. Other supported containers supply an object view.
     crate::decompile_all::warn_protoorder_inert(&args.options, "decompile-graph");
     let bytes = crate::image::image_bytes(&args.binary, args.slice_pref())?;
-    let file = kuna_analysis::loadimage_object::parse_object(&bytes)
-        .map_err(|error| format!("could not parse {}: {error}", args.binary))?;
+    let file = if !args.raw_image && kuna_analysis::loader::ihex::recognizes(&bytes) {
+        None
+    } else {
+        Some(kuna_analysis::loadimage_object::parse_object(&bytes)
+            .map_err(|error| format!("could not parse {}: {error}", args.binary))?)
+    };
     let load_started = std::time::Instant::now();
     let mut prog = load_program(args, DriverDefaults::Decompile)?;
     let load_seconds = load_started.elapsed().as_secs_f64();
@@ -160,7 +163,7 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
             eprintln!(
                 "warning: {} @ 0x{:x} is not executable content; exported without a body",
                 entry.name,
-                entry.addr.get_offset()
+                prog.output_code_offset(entry.addr.get_offset())
             );
         }
         selected
@@ -214,7 +217,10 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
     let by_address: BTreeMap<u64, &FuncResult> =
         results.iter().map(|result| (result.byte_address, result)).collect();
 
-    let graph = CallGraph::build_from(&prog, &file);
+    let graph = match &file {
+        Some(file) => CallGraph::build_from(&prog, file),
+        None => CallGraph::walk(&prog, &prog.image_view().ok_or("no mapped flash")?, false),
+    };
     // PE already inventories both halves of an import. ELF names its PLT veneer
     // but not the GOT slot, so materialize the missing half from the very same
     // decoded relation that supplies `forwardsTo` and the jump edge.
@@ -247,7 +253,7 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
     }
     entries.sort_by_key(|entry| entry.addr.get_offset());
     let classifier =
-        Classifier::from_object(&prog, Some(&file), entries.iter().map(|e| e.addr.get_offset()));
+        Classifier::from_object(&prog, file.as_ref(), entries.iter().map(|e| e.addr.get_offset()));
     let known: BTreeSet<u64> = entries.iter().map(|e| e.addr.get_offset()).collect();
 
     // Metadata resolves ELFv1 descriptors and Mach-O entry offsets; the inventory
@@ -271,7 +277,7 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
             })
             .collect(),
     );
-    let edges = edges_json(&graph, &known);
+    let edges = edges_json(&prog, &graph, &known);
     let edge_count = match &edges {
         Json::Array(values) => values.len(),
         _ => 0,
@@ -290,7 +296,7 @@ fn export(args: &Args, label: &str) -> Result<String, String> {
                 ),
                 ("label".into(), Json::Str(label.to_string())),
                 ("sourcePath".into(), Json::Str(binary_path.to_string_lossy().into_owned())),
-                ("analysisImageBase".into(), analysis_image_base(&file).map_or(Json::Null, number)),
+                ("analysisImageBase".into(), file.as_ref().and_then(analysis_image_base).map_or(Json::Null, number)),
                 ("functionCount".into(), number(entries.len() as u64)),
                 ("edgeCount".into(), number(edge_count as u64)),
             ]),
@@ -324,7 +330,7 @@ fn function_json(
     let kind = function_kind(prog, classifier, entry, executable);
     let code = result.and_then(|r| r.code.as_ref());
     Json::Object(vec![
-        ("address".into(), number(address)),
+        ("address".into(), number(prog.output_code_offset(address))),
         ("name".into(), Json::Str(entry.name.clone())),
         ("size".into(), number(entry.size)),
         ("kind".into(), Json::Str(kind.into())),
@@ -355,7 +361,7 @@ fn function_json(
                 .map_or(Json::Null, |value| Json::Str(value.clone())),
         ),
         ("hasIndirectCalls".into(), Json::Bool(graph.has_indirect_calls(address))),
-        ("forwardsTo".into(), forwards_to(prog, graph, address).map_or(Json::Null, number)),
+        ("forwardsTo".into(), forwards_to(prog, graph, address).map_or(Json::Null, |a| number(prog.output_code_offset(a)))),
         ("isEntryPoint".into(), Json::Bool(image_entry == Some(address))),
     ])
 }
@@ -449,7 +455,7 @@ fn parameters(result: Option<&FuncResult>) -> Json {
 /// is the row set this document actually rendered, which is the snapshot taken
 /// before the decompile loop ran; filtering against it is what keeps the
 /// guarantee if a pass names a function while decompiling.
-fn edges_json(graph: &CallGraph, known: &BTreeSet<u64>) -> Json {
+fn edges_json(prog: &ConsoleProgram, graph: &CallGraph, known: &BTreeSet<u64>) -> Json {
     let mut edges = Vec::new();
     for &caller in known {
         for (order, (callee, kind)) in graph
@@ -459,8 +465,8 @@ fn edges_json(graph: &CallGraph, known: &BTreeSet<u64>) -> Json {
             .enumerate()
         {
             edges.push(Json::Object(vec![
-                ("callerAddress".into(), number(caller)),
-                ("calleeAddress".into(), number(callee)),
+                ("callerAddress".into(), number(prog.output_code_offset(caller))),
+                ("calleeAddress".into(), number(prog.output_code_offset(callee))),
                 ("kind".into(), Json::Str(kind.as_str().into())),
                 ("calleeOrder".into(), number(order as u64)),
             ]));

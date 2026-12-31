@@ -1,0 +1,27 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!-- 1000: { r0 = mpyu(r0.h,r1.l):<<1 }   { jumpr r31 }
+     1008: { r0 = mpy(r0.l,r1.l):rnd }    { jumpr r31 }
+     1010: { r0 -= add(r1,#-2) }          { jumpr r31 } -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+40c1c0ec 00c09f52 00c120ec 00c09f52 c0df81e2 00c09f52
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="doubled"/>
+<symbol space="ram" offset="0x1008" name="rounded"/>
+<symbol space="ram" offset="0x1010" name="less_sum"/>
+</binaryimage>
+<script>
+  <com>load function doubled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function rounded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function less_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="HEXPRODUCTS #1: a doubled product uses both operands" min="1" max="1">\(a0 &gt;&gt; 0x10\) \* .*a1 \* 2;</stringmatch>
+<stringmatch name="HEXPRODUCTS #2: rounding does not drop the low half" min="1" max="1">a0 \* .*a1 \+ 0x8000;</stringmatch>
+<stringmatch name="HEXPRODUCTS #3: the whole sum is subtracted" min="1" max="1">a0 - \(a1 \+ -2\);</stringmatch>
+</decompilertest>

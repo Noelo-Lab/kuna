@@ -41,6 +41,16 @@
 //! structured block has a unique [`BlockId`](crate::block) (1:1 with the C++
 //! `index`), so [`BlockId`] equality is the faithful, re-index-stable analog.
 //!
+//! # The end of a switch case
+//!
+//! A `break;` only leaves the innermost loop or switch, and then control runs on
+//! behind it. When that is the end of a switch case, the printer has to add the
+//! `break;` that leaves the switch too. It does so for a case with `isexit`, which
+//! `BlockSwitch` takes from the out edges of the case. A case that left only through
+//! jumps has none, so upstream lets such a case run into the next one. The walk
+//! therefore reports whether a new `break;` lets control reach the end of a block,
+//! and marks the case as an exit.
+//!
 //! `scopeBreak` sets only `f_break_goto`; `f_continue_goto` is established earlier
 //! during loop construction (the loop back-edge goto), so this pass needs no
 //! continue handling.
@@ -87,24 +97,29 @@ pub const ELEM_LOOPBREAK_RECOVERY: ElementId = ElementId::new("loopbreakrecovery
 /// `None` is the faithful analog of the C++ sentinel index `-1` ("no fixed
 /// exit").
 pub fn kuna_scope_break(bg: &mut BlockGraph, root: BlockId) {
-    scope_break(bg, root, None, None);
+    scope_break(bg, root, None, None, &mut false);
 }
 
 /// The per-block recursion (C++ virtual `FlowBlock::scopeBreak` dispatched by
 /// block type).  `curexit` is the block reached on fall-through; `curloopexit`
 /// is the innermost enclosing loop's successor.  A goto whose target equals
-/// `curloopexit` is a `break`.
+/// `curloopexit` is a `break`, and sets `broke`.
+///
+/// Returns whether one of those breaks lets control run off the end of `this`, to
+/// `curexit` (kuna).
 fn scope_break(
     bg: &mut BlockGraph,
     this_id: BlockId,
     curexit: Option<BlockId>,
     curloopexit: Option<BlockId>,
-) {
+    broke: &mut bool,
+) -> bool {
     match bg.block(this_id).get_type() {
         // BlockGraph::scopeBreak (block.cc:1271): each component exits either to
         // the next component in the list, or (at the end) to the parent exit.
         BlockType::Graph | BlockType::Ls => {
             let n = bg.block(this_id).get_size();
+            let mut ends = false;
             for i in 0..n {
                 let curbl = bg.block(this_id).get_block(i);
                 let ind = if i + 1 < n {
@@ -112,66 +127,82 @@ fn scope_break(
                 } else {
                     curexit
                 };
-                scope_break(bg, curbl, ind, curloopexit);
+                // Only the last component ends the list.
+                ends = scope_break(bg, curbl, ind, curloopexit, broke);
             }
+            ends
         }
         // BlockGoto::scopeBreak (block.cc:2914).
         BlockType::Goto => {
             let b0 = bg.block(this_id).get_block(0);
             let target = bg.block(this_id).get_goto_target();
-            scope_break(bg, b0, target, curloopexit);
+            scope_break(bg, b0, target, curloopexit, broke);
             if target.is_some() && target == curloopexit {
                 set_goto_type(bg, this_id, block_flags::f_break_goto);
+                *broke = true;
             }
+            false // The jump stands at the end.
         }
         // BlockMultiGoto::scopeBreak (block.cc:2966).
         BlockType::MultiGoto => {
             let b0 = bg.block(this_id).get_block(0);
-            scope_break(bg, b0, None, curloopexit);
+            scope_break(bg, b0, None, curloopexit, broke);
+            false
         }
         // BlockCondition::scopeBreak (block.cc:3082): both halves, no fixed exit.
         BlockType::Condition => {
             let b0 = bg.block(this_id).get_block(0);
             let b1 = bg.block(this_id).get_block(1);
-            scope_break(bg, b0, None, curloopexit);
-            scope_break(bg, b1, None, curloopexit);
+            scope_break(bg, b0, None, curloopexit, broke);
+            scope_break(bg, b1, None, curloopexit, broke);
+            false
         }
         // BlockIf::scopeBreak (block.cc:3123).
         BlockType::If => {
             let b0 = bg.block(this_id).get_block(0);
-            scope_break(bg, b0, None, curloopexit);
+            scope_break(bg, b0, None, curloopexit, broke);
             let n = bg.block(this_id).get_size();
+            let mut ends = false;
             for i in 1..n {
                 let bi = bg.block(this_id).get_block(i);
-                scope_break(bg, bi, curexit, curloopexit);
+                ends |= scope_break(bg, bi, curexit, curloopexit, broke);
             }
             let target = bg.block(this_id).get_if_goto_target();
             if target.is_some() && target == curloopexit {
                 set_if_goto_type(bg, this_id, block_flags::f_break_goto);
+                *broke = true;
             }
+            ends
         }
         // BlockWhileDo::scopeBreak (block.cc:3372): a new loop scope -- the loop's
         // own curexit becomes the body's curloopexit.
         BlockType::WhileDo => {
             let b0 = bg.block(this_id).get_block(0);
             let b1 = bg.block(this_id).get_block(1);
-            scope_break(bg, b0, None, curexit);
-            scope_break(bg, b1, Some(b0), curexit);
+            let mut left = false;
+            scope_break(bg, b0, None, curexit, &mut left);
+            scope_break(bg, b1, Some(b0), curexit, &mut left);
+            left
         }
         // BlockDoWhile::scopeBreak (block.cc:3485).
         BlockType::DoWhile => {
             let b0 = bg.block(this_id).get_block(0);
-            scope_break(bg, b0, None, curexit);
+            let mut left = false;
+            scope_break(bg, b0, None, curexit, &mut left);
+            left
         }
         // BlockInfLoop::scopeBreak (block.cc:3513): exits into itself.
         BlockType::InfLoop => {
             let b0 = bg.block(this_id).get_block(0);
-            scope_break(bg, b0, Some(b0), curexit);
+            let mut left = false;
+            scope_break(bg, b0, Some(b0), curexit, &mut left);
+            left
         }
         // BlockSwitch::scopeBreak (block.cc:3664): a new scope, curloopexit=curexit.
         BlockType::Switch => {
             let b0 = bg.block(this_id).get_block(0);
-            scope_break(bg, b0, None, curexit);
+            let mut left = false;
+            scope_break(bg, b0, None, curexit, &mut left);
             let cases: Vec<(usize, BlockId, uint4)> = bg
                 .block(this_id)
                 .switch_caseblocks()
@@ -179,6 +210,7 @@ fn scope_break(
                 .enumerate()
                 .map(|(i, c)| (i, c.block, c.gototype))
                 .collect();
+            let last = cases.len().saturating_sub(1);
             for (i, bl, gototype) in cases {
                 if gototype != 0 {
                     // A goto that goes straight to the switch exit is an (empty) break.
@@ -186,14 +218,22 @@ fn scope_break(
                         if let Some(cbs) = bg.block_mut(this_id).switch_caseblocks_mut() {
                             cbs[i].gototype = block_flags::f_break_goto;
                         }
+                        left = true;
                     }
-                } else {
-                    scope_break(bg, bl, curexit, curexit);
+                } else if scope_break(bg, bl, curexit, curexit, &mut left) {
+                    left = true;
+                    // The last case runs off the end of the switch.
+                    if i < last {
+                        if let Some(cbs) = bg.block_mut(this_id).switch_caseblocks_mut() {
+                            cbs[i].isexit = true;
+                        }
+                    }
                 }
             }
+            left
         }
         // Base FlowBlock::scopeBreak (block.hh:205) does nothing: t_basic/t_copy/t_plain.
-        _ => {}
+        _ => false
     }
 }
 
@@ -235,3 +275,7 @@ impl OptionLoopBreakRecovery {
         Ok((val, format!("Loop break/continue recovery turned {prop}")))
     }
 }
+
+#[cfg(test)]
+#[path = "kuna_loopbreak_recovery/tests.rs"]
+mod tests;

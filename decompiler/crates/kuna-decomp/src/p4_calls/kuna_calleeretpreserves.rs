@@ -93,8 +93,8 @@
 //!   instruction, or its instruction budget, and an incomplete summary answers
 //!   "may write" to every untouched range. Positive register writes and STORE
 //!   spaces recovered before that edge remain valid veto evidence. A walk that
-//!   stopped only at a returning direct call hands the void-helper arm to the
-//!   callee's call tree instead ([`callkeep`](crate::p4_calls::kuna_callkeep)).
+//!   stopped only at a returning direct call or at its bounds hands the void-helper
+//!   arm to the callee's call tree instead ([`callkeep`](crate::p4_calls::kuna_callkeep)).
 //! * **A body that is really a body.** A summary recording no write at all is a
 //!   maximal claim drawn from the weakest reading, and a one-byte `ret` is what
 //!   a stub, a placeholder and a misidentified entry all decode to. The walk
@@ -333,7 +333,7 @@ pub(crate) fn callee_never_writes(
 }
 
 /// The void-helper arm over the callee's whole call tree, for a callee whose
-/// own walk stopped at a returning call
+/// own walk stopped at a returning call or at its bounds
 /// ([`callkeep`](crate::p4_calls::kuna_callkeep)).
 fn tree_never_writes(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
     match addr.get_space() {
