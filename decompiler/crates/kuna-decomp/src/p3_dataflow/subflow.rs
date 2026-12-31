@@ -4783,7 +4783,7 @@ impl SplitDatatype {
             data.op_destroy(cop);
         }
         data.op_destroy(load_op);
-        root.free_pointer_chain(data);
+        root.free_pointer_chain(data, None);
         Ok(true)
     }
 
@@ -4931,9 +4931,9 @@ impl SplitDatatype {
 
         if let Some(lop) = load_op {
             data.op_destroy(lop);
-            load_root.free_pointer_chain(data);
+            load_root.free_pointer_chain(data, Some(&mut store_root));
         }
-        store_root.free_pointer_chain(data);
+        store_root.free_pointer_chain(data, None);
         crate::kuna_aggregatefields::discard_unused_truncations(data, in_vn);
         Ok(true)
     }
@@ -5138,7 +5138,11 @@ impl RootPointer {
 
     /// Remove the now-dead pointer chain (C++
     /// `SplitDatatype::RootPointer::freePointerChain`, subflow.cc:2199).
-    fn free_pointer_chain(&mut self, data: &mut Funcdata) {
+    ///
+    /// (kuna) `other` is the root whose own chain is freed next. When both start
+    /// at the same Varnode (`*p = *p`), the walk moves `other` past what it frees;
+    /// upstream leaves it on the freed Varnode.
+    fn free_pointer_chain(&mut self, data: &mut Funcdata, mut other: Option<&mut RootPointer>) {
         let mut first = self.first_pointer.expect("firstPointer");
         while first != self.pointer
             && !data.vbank().get(first).expect("stale first").is_addr_tied()
@@ -5146,6 +5150,11 @@ impl RootPointer {
         {
             let tmp_op = data.vbank().get(first).expect("stale first").get_def().expect("first def");
             first = data.obank().get(tmp_op).expect("stale tmp").get_in(0).expect("tmp in0");
+            if let Some(other) = other.as_deref_mut() {
+                if other.first_pointer == data.obank().get(tmp_op).expect("stale tmp").get_out() {
+                    other.first_pointer = Some(first);
+                }
+            }
             data.op_destroy(tmp_op);
         }
         self.first_pointer = Some(first);

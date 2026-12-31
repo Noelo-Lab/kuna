@@ -48,6 +48,13 @@ callback, one saved around a variadic callback whose other calls disagree, and
 one saved around a call through a Control Flow Guard style dispatch pointer, add
 nothing. `reload` invents an argument at the first of these.
 
+`kuna-selfcopysplit.xml` and `kuna-selfcopysplit-be.xml` check that an 8-byte
+move from a pointer back to itself, which covers two `int` fields, prints as one
+assignment per field (`p->a = p->a; p->b = p->b;`) instead of failing the
+function. The pointer is a parameter plus an offset, an indexed record, a loaded
+global or a nested record; loads and stores that share only part of the pointer
+print as before.
+
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
