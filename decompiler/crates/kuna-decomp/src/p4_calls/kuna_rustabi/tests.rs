@@ -670,6 +670,37 @@ fn write_probe_only_stops_at_unconditional_known_terminal_calls() {
     assert!(relative.resolve_calls(&|_| true).is_empty());
 }
 
+/// A conditional exit lifts as a branch over the jump or the return. The walk goes on with
+/// the next instruction, unless a later op of the same instruction ends the path anyway.
+#[test]
+fn write_probe_goes_on_where_an_exit_can_be_skipped() {
+    use kuna_num::pcoderaw::VarnodeData;
+    use kuna_sleigh::translate::PcodeEmit;
+    let fd = build_fd(RustAbiMode::Always);
+    let at = Address::new(space(&fd, "ram"), 0x1000);
+    let target = VarnodeData { space: Some(space(&fd, "ram")), offset: 0x2000, size: 8 };
+    let over = |ops: u64| VarnodeData { space: Some(space(&fd, "const")), offset: ops, size: 4 };
+    for exit in [OpCode::CPUI_BRANCH, OpCode::CPUI_RETURN] {
+        let mut skipped = ProbeEmit::default();
+        skipped.dump(&at, OpCode::CPUI_CBRANCH, None, &[over(2)]);
+        skipped.dump(&at, exit, None, &[target.clone()]);
+        assert!(!skipped.ends_flow, "{exit:?}");
+        skipped.dump(&at, exit, None, &[target.clone()]);
+        assert!(skipped.ends_flow, "{exit:?}");
+
+        let mut reached = ProbeEmit::default();
+        reached.dump(&at, OpCode::CPUI_CBRANCH, None, &[over(1)]);
+        reached.dump(&at, exit, None, &[target.clone()]);
+        assert!(reached.ends_flow, "{exit:?}");
+
+        let mut backward = ProbeEmit::default();
+        backward.dump(&at, OpCode::CPUI_COPY, None, &[target.clone()]);
+        backward.dump(&at, OpCode::CPUI_CBRANCH, None, &[over(0xffff_ffff)]);
+        backward.dump(&at, exit, None, &[target.clone()]);
+        assert!(backward.ends_flow, "{exit:?}");
+    }
+}
+
 /// ARM's `bx lr` and MIPS's `jr ra` run `setISAMode` on their way to the
 /// `RETURN`: reading through it lets the walk finish, any other user op still
 /// stops it, and the program counter the return wrote is remembered as such.
