@@ -57,8 +57,9 @@
 //!      and the statement the folded expression is finally printed in, which is
 //!      further than the use whenever the use op's own output is implied
 //!      ([`fold_print_point_is_order_safe`], asked once the implied chain below
-//!      the use is classified). A separate printed statement that reads this
-//!      call's INDIRECT effect also keeps the call ahead of the read. The ops
+//!      the use is classified). A statement that reads memory or this call's
+//!      INDIRECT effect after the call also keeps the call ahead of the read, the
+//!      statement that the fold is printed in included. The ops
 //!      that chain travels through are not
 //!      barriers to it: each consumes the previous one's value, so the call is
 //!      evaluated before them either way;
@@ -70,23 +71,18 @@
 //!      (GH-684).  Input 0 is printed on the left and always evaluated, so a
 //!      call reaching it still folds.
 //!
-//! (4) asks a narrower question than (3) ([`op_is_write_barrier`] against
-//! [`op_is_barrier`]: no `LOAD`), and deliberately.  Up to the use a read is
-//! still a hazard this pass can decide — the call may `STORE` what the `LOAD`
-//! reads, and the use op is the fold's textual home, so the `LOAD` is something
-//! the call is moved across.  Past the use, the reads left in the span are the
-//! ones the folded expression ends up printed *beside*, inside the one statement
-//! the whole chain collapses into, and de-folding over those moves no statement:
-//! it costs 117 further functions over the 37-binary corpus in
-//! `docs/features/gh657/`, dominated by `__ctype_b_loc()` inlined into the same
-//! conditional as the loads it now sits next to.  The same reasoning keeps the
-//! INDIRECT half of (3) on the span to the use for implied reads: `dat_33798 =
-//! *__errno_location()` is one call, one load and one store in exactly that
-//! order in the binary, and asking past the use de-folds
-//! 27 more functions and corrects none.  `foldcallretphi` — the option that lets
-//! a fold travel past a merge conflict at all — is what otherwise holds such
-//! calls in place, so it re-asks both questions in full over the whole distance
-//! for its own folds, exactly as it shipped.
+//! (4) asks a different question than (3) ([`op_is_write_barrier`] against
+//! [`op_is_barrier`]: no `LOAD`).  Up to the use a `LOAD` is something the call
+//! is moved across.  Past the use, a read is printed inside the statement that
+//! the fold lands in, and C evaluates the operands of `t + mark(&t)` in any
+//! order: a compiler may read `t` before the call, where the binary reads it
+//! after.  So (4) asks of each statement in the span whether it reads what the
+//! call may write ([`statement_reads_effect_of`]); a read through the call's own
+//! result is evaluated after it and is no hazard.  The C library's locators
+//! (`__ctype_b_loc()`, `__errno_location()`) write nothing and still fold beside
+//! the loads they stand next to.  `foldcallretphi` — the option that lets a fold
+//! travel past a merge conflict at all — re-asks both questions in full over the
+//! whole distance for its own folds.
 //!
 //! Keeping `LOAD` in (3)'s forbidden set is necessary, not redundant: the call
 //! may `STORE` memory that an intervening `LOAD` reads, so sinking the call past
@@ -110,9 +106,12 @@
 //! before multiplier analysis can duplicate the implied call expression at
 //! each sink.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
+use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
 
 use crate::funcdata::Funcdata;
@@ -277,6 +276,16 @@ pub fn fold_print_point_is_order_safe(data: &Funcdata, vn: VarnodeId) -> bool {
     print_point_is_order_safe(data, def, use_op)
 }
 
+/// The C library's functions that only read memory.
+const READERS: &[&str] = &[
+    "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "strchr", "strrchr", "strstr",
+    "memchr",
+];
+
+/// The C library's functions that write through their first argument and keep no pointer. They return it.
+const FILLERS: &[&str] =
+    &["memcpy", "memmove", "memset", "strcpy", "strncpy", "strcat", "__memcpy_chk", "__memset_chk", "__strcpy_chk"];
+
 /// Longest implied chain [`print_chain`] will chase before giving up.
 const MAX_IMPLIED_CHAIN: usize = 8;
 
@@ -320,7 +329,8 @@ pub(crate) fn print_chain(data: &Funcdata, use_op: OpId) -> Option<Vec<OpId>> {
 /// exactly as it is in the binary — a `LOAD` of the pointer a call just returned
 /// is not a load the call was moved past.
 ///
-/// Ordinary calls also fence separately printed reads of their INDIRECT effects.
+/// Ordinary calls also fence reads of what they may write, those in the fold's own statement too: C
+/// evaluates the operands of `t + mark(&t)` in any order ([`statement_reads_effect_of`]).
 /// Recognized system calls fence all reads through the final statement:
 /// a later buffer read must not evaluate before a folded kernel call. A chain
 /// that carries the call into the right-hand operand of `&&`/`||` declines first.
@@ -338,6 +348,9 @@ fn print_point_is_order_safe(data: &Funcdata, call: OpId, use_op: OpId) -> bool 
     if op_parent(data, point) != Some(blk) {
         return false;
     }
+    // Such a call writes nothing, so no read has to stay behind it.
+    let writes_nothing = crate::kuna_looptest::locator_call(data, call)
+        || crate::kuna_looptest::calls_one_of(data, call, READERS);
     let syscall = crate::kuna_x64syscall::is_memory_call(data, call)
         || crate::kuna_syscallregs::is_memory_call(data, call);
     let mut current = data.bb_op_next(call);
@@ -346,10 +359,9 @@ fn print_point_is_order_safe(data: &Funcdata, call: OpId, use_op: OpId) -> bool 
             op_reads_indirect_output_of(data, mid, call)
                 || (!chain.contains(&mid) && op_is_barrier(data, mid))
         } else {
-            !chain.contains(&mid)
-                && (op_is_write_barrier(data, mid)
-                    || (op_is_statement(data, mid)
-                        && statement_reads_indirect_output_of(data, mid, call)))
+            let is_statement = mid == point || !chain.contains(&mid) && op_is_statement(data, mid);
+            (!chain.contains(&mid) && op_is_write_barrier(data, mid))
+                || (is_statement && !writes_nothing && statement_reads_effect_of(data, mid, call, &chain))
         };
         if barrier {
             return false;
@@ -362,43 +374,113 @@ fn print_point_is_order_safe(data: &Funcdata, call: OpId, use_op: OpId) -> bool 
     false
 }
 
-/// Follow only expressions evaluated inside this statement, declining on exhaustion.
-fn statement_reads_indirect_output_of(data: &Funcdata, statement: OpId, call: OpId) -> bool {
-    fn reads(data: &Funcdata, value: VarnodeId, call: OpId, budget: &mut usize) -> bool {
+/// Does `statement` read what `call` can write: a variable that is [open to calls](is_open_to_calls), or
+/// memory through a LOAD that runs after it? The ops of `chain` take the call's own result, so C evaluates
+/// them after the call. A value read before it is not asked about: the old value of a local that the call
+/// changes can still print beside the call. A direct read of read-only memory is safe. Follows only
+/// expressions evaluated inside the statement, and says yes on exhaustion.
+fn statement_reads_effect_of(data: &Funcdata, statement: OpId, call: OpId, chain: &[OpId]) -> bool {
+    fn reads(data: &Funcdata, op: OpId, call: OpId, chain: &[OpId], budget: &mut usize) -> bool {
         let Some(left) = budget.checked_sub(1) else {
             return true;
         };
         *budget = left;
-        let Some(value) = data.vbank().get(value) else {
+        let Some(o) = data.obank().get(op) else {
             return true;
         };
-        if value.is_annotation() || value.is_constant() {
-            return false;
-        }
-        let Some(definition) = value.get_def().and_then(|id| data.obank().get(id)) else {
-            return false;
-        };
-        if definition.code() == OpCode::CPUI_INDIRECT {
-            return definition.get_in(1)
+        if o.code() == OpCode::CPUI_INDIRECT {
+            return o.get_in(1)
                 .and_then(|input| data.vbank().get(input))
                 .map(|input| crate::funcdata_varnode::op_iop_decode(input.get_offset()))
                 == Some(call);
         }
-        if value.is_explicit() || definition.is_marker() {
+        if !runs_after(data, op, call) {
             return false;
         }
-        (0..definition.num_input()).any(|slot| {
-            definition.get_in(slot).is_none_or(|input| reads(data, input, call, budget))
+        if o.code() == OpCode::CPUI_LOAD && !chain.contains(&op) {
+            return true;
+        }
+        (0..o.num_input()).any(|slot| {
+            let Some(value) = o.get_in(slot).and_then(|input| data.vbank().get(input)) else {
+                return true;
+            };
+            let Some(def) = value.get_def().filter(|_| !value.is_annotation() && !value.is_read_only()) else {
+                return false;
+            };
+            let follows = match data.obank().get(def).map(|d| d.code()) {
+                Some(OpCode::CPUI_INDIRECT) => is_open_to_calls(data, value),
+                _ => !value.is_explicit() && !op_is_marker(data, def),
+            };
+            follows && reads(data, def, call, chain, budget)
         })
     }
+    reads(data, statement, call, chain, &mut 64)
+}
 
-    let Some(statement) = data.obank().get(statement) else {
-        return true;
-    };
-    let mut budget = 64;
-    (0..statement.num_input()).any(|slot| {
-        statement.get_in(slot).is_none_or(|input| reads(data, input, call, &mut budget))
+/// Can a call change the C variable that holds `value`: a global, or a local whose address something else can get?
+fn is_open_to_calls(data: &Funcdata, value: &crate::varnode::Varnode) -> bool {
+    let space = value.get_space();
+    if space.get_type() != spacetype::IPTR_SPACEBASE {
+        return value.is_persist();
+    }
+    let local = data.get_scope_local().and_then(|scope| {
+        scope.query_container_for_link_width(value.get_addr(), value.get_size(), &Address::new_invalid())
+    });
+    // A slot that no symbol holds yet, such as a stack parameter's, stands for its own bytes.
+    let own = (value.get_offset(), value.get_size());
+    let (start, size) = local.map_or(own, |local| (local.entry_addr.get_offset(), local.entry_size));
+    let Some(base) = data.find_spacebase_input(space).and_then(|base| data.vbank().get(base)) else { return false };
+    let is_inside = |at: u64| space.wrap_offset(at.wrapping_sub(start)) < size as u64;
+    base.descend_iter().any(|op| {
+        let Some(op) = data.obank().get(op) else { return false };
+        let offset = op.get_in(1).and_then(|offset| data.vbank().get(offset));
+        offset.is_some_and(|offset| offset.is_constant() && is_inside(offset.get_offset()))
+            && op.get_out().is_some_and(|address| is_handed_on(data, address))
     })
+}
+
+/// Can something else than the function's own loads, stores and comparisons, and than a [call that keeps no
+/// pointer](keeps_no_pointer), get the frame address `address`, or one that a step or a choice makes of it?
+fn is_handed_on(data: &Funcdata, address: VarnodeId) -> bool {
+    let (mut todo, mut seen) = (vec![address], BTreeSet::new());
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(value) = data.vbank().get(id) else { return true };
+        // A callee can read a global, and a slot whose own address it may have.
+        let is_slot = value.get_space().get_type() == spacetype::IPTR_SPACEBASE;
+        if value.is_persist() || is_slot && !value.has_no_local_alias() {
+            return true;
+        }
+        for (user, op) in value.descend_iter().filter_map(|user| Some((user, data.obank().get(user)?))) {
+            match op.code() {
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLOTHER if keeps_no_pointer(data, user) => todo.extend(op.get_out()),
+                OpCode::CPUI_LOAD | OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL | OpCode::CPUI_INT_LESS => {}
+                OpCode::CPUI_STORE if op.get_in(2) != Some(id) => {}
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => todo.extend(op.get_out()),
+                OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB => todo.extend(op.get_out()),
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+/// Is `op` a call of a C library function that only reads and writes what its arguments point to, by name or as
+/// one of the engine's own operations?
+fn keeps_no_pointer(data: &Funcdata, op: OpId) -> bool {
+    use crate::userop::{BUILTIN_MEMCMP, BUILTIN_MEMCPY, BUILTIN_MEMSET, BUILTIN_STRLEN, BUILTIN_STRNCPY};
+    [READERS, FILLERS].iter().any(|names| crate::kuna_looptest::calls_one_of(data, op, names))
+        || crate::kuna_strmerge::builtin(data, op).is_some_and(|id| {
+            matches!(id, BUILTIN_MEMCMP | BUILTIN_MEMCPY | BUILTIN_MEMSET | BUILTIN_STRLEN | BUILTIN_STRNCPY)
+        })
+}
+
+/// Does `op` stand behind `call` in the call's block?
+fn runs_after(data: &Funcdata, op: OpId, call: OpId) -> bool {
+    let order = |op| data.obank().get(op).map(|o| o.get_seq_num().get_order());
+    op_parent(data, op) == op_parent(data, call) && order(op) > order(call)
 }
 
 fn op_is_statement(data: &Funcdata, op: OpId) -> bool {

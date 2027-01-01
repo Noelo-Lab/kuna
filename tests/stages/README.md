@@ -2543,3 +2543,8 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+
+`kuna-callorder.xml` checks that a local or memory that a call may change is read in a statement behind
+the call, and that a read through the call's own result stays in the call's statement.
+
+`kuna-callorder-a64.xml` checks the same on AArch64.

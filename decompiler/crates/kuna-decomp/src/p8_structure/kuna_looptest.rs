@@ -1955,9 +1955,14 @@ fn printed_pure(fd: &Funcdata, cbranch: OpId) -> bool {
 const LOCATORS: &[&str] = &["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc", "__errno_location"];
 
 /// Is `o` a direct call to one of the [`LOCATORS`]?
-fn locator_call(fd: &Funcdata, o: OpId) -> bool {
+pub(crate) fn locator_call(fd: &Funcdata, o: OpId) -> bool {
+    calls_one_of(fd, o, LOCATORS)
+}
+
+/// Is `o` a direct call to one of the functions `names`?
+pub(crate) fn calls_one_of(fd: &Funcdata, o: OpId, names: &[&str]) -> bool {
     fd.obank().get(o).is_some_and(|p| p.code() == OpCode::CPUI_CALL)
-        && fd.get_call_specs_index(o).is_some_and(|i| LOCATORS.contains(&fd.get_call_specs(i).get_name()))
+        && fd.get_call_specs_index(o).is_some_and(|i| names.contains(&fd.get_call_specs(i).get_name()))
 }
 
 /// Is `vn` the address a locator call returns (through copies)?

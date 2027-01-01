@@ -120,7 +120,8 @@ c3
 </script>
 <stringmatch name="LIBCSLOT #1: off, member_out hands show_ts a plain local" min="1" max="1">return show_ts\(v2\);</stringmatch>
 <stringmatch name="LIBCSLOT #2: glibc, stat takes the record by name, so show_ts is handed its st_mtim member" min="1" max="1">return show_ts\(&amp;buf\.st_mtim\);</stringmatch>
-<stringmatch name="LIBCSLOT #3: glibc, utimensat is handed st_atim and st_mode is read as a member" min="1" max="1">return utimensat\(-100,a1,&amp;buf\.st_atim,0\) \+ buf\.st_mode;</stringmatch>
+<stringmatch name="LIBCSLOT #3: glibc, utimensat is handed st_atim and st_mode is read as a member" min="1" max="1">v[0-9]+ = utimensat\(-100,a1,&amp;buf\.st_atim,0\);
+return v[0-9]+ \+ buf\.st_mode;</stringmatch>
 <stringmatch name="LIBCSLOT #4: and no word of another object in a slot fstat fills is read or stored through a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink)</stringmatch>
 <stringmatch name="LIBCSLOT #5: glibc, from_read reads the two words read() filled at byte offsets" min="1" max="1">\(\(uint8 \*\)&amp;buf\)\[2\] = \*\(unsigned long \*\)&amp;buf - \(\(unsigned long \*\)&amp;buf\)\[1\];</stringmatch>
 <stringmatch name="LIBCSLOT #6: glibc, via_join, via_request, via_index, local_only and clang s_before_vol store the first word of their pair at a byte offset" min="5" max="5">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>

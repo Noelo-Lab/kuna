@@ -3766,22 +3766,28 @@ Over that second span the question narrows to **writes**
 (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_callretfold.rs
 (op_is_write_barrier)`): a call, a `CPUI_STORE` or `CPUI_CALLOTHER`, or a write
 to persistent or address-tied storage. `CPUI_LOAD` is a barrier only up to the
-use. Both halves of that split are measured on the 37-binary sweep in
-`docs/features/gh657/`. Up to the use a `LOAD` is a hazard this pass can decide —
-the call may `STORE` what it reads, and the use is where the folded text lands,
-so the `LOAD` really is something the call moved across. Past the use the reads
-left in the span are the ones the folded expression is printed *beside*, inside
-the single statement the whole implied chain collapses into, so de-folding over
-them repositions no statement: counting them costs 117 further changed functions
-over the 37-binary sweep, and the shape that dominates is `__ctype_b_loc()`
-inlined into the same conditional as the loads it now sits next to. The INDIRECT
-half of the predicate stays on the span to the use for the same reason: asking it
-past the use changes 31 functions across `grep` O0, `tar` O0 and `ssh` O2 and
-de-folds 27, the dominant shape being `dat_33798 = *__errno_location();`, which
-is `call 4890; mov (%rax),%eax; mov %eax,0x33798` in `grep` O0 `sub_6c53` — one
-call, one load, one store, in exactly that order. `foldcallretphi` asks both
-questions in full over the whole distance, for its own folds, because those are
-the ones it released; the `foldcallretphi` entry below has that half. Provenance:
+use. Up to the use the call may `STORE` what a `LOAD` reads, and the folded text
+lands behind it. Past the use a read is printed *beside* the folded call, inside
+the one statement the chain collapses into, and C evaluates operands in any
+order: for `u64 m = mark(&t, 17); return t + m;` the text `t + mark(&t, 17)` lets
+a compiler read `t` before the call that changes it. So each statement in the
+span, the landing one included, may not read what the call can write: memory
+through a `LOAD` that runs after the call, or, behind the call's own INDIRECT, a
+global or a local whose address goes anywhere but to the function's own loads,
+stores and comparisons and to functions like `memcpy` that keep no pointer
+(`decompiler/crates/kuna-decomp/src/p6_variables/kuna_callretfold.rs
+(statement_reads_effect_of, is_open_to_calls, keeps_no_pointer)`). A register is neither: `*a1 =
+sink(1);` stays one statement. A value loaded before the call gets a statement of
+its own, because it crosses the call. The old value of a local whose address was
+handed on does not: `fill(&t); u64 o = t; return mark(&t, a) + o;` prints `return
+mark(&v1,a0) + v1;`. A read through the call's own result (`*f()`) follows the call in any order
+and is exempt. So are a direct read of read-only memory, which no call writes (an
+indexed read is a `LOAD` and counts), and the C library's functions that write
+nothing, its locators and `strlen`, `strcmp` and the like: `__ctype_b_loc()` stays
+inlined beside the loads it is printed next to, and `dat_33798 = *__errno_location();`
+stays one line.
+`foldcallretphi` asks both questions in full over the whole distance, for its own
+folds; the `foldcallretphi` entry below has that half. Provenance:
 `docs/features/gh657/`.
 
 The second span also keeps ordinary calls ahead of separate printed statements

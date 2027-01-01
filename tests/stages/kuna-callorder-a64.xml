@@ -1,0 +1,39 @@
+<decompilertest>
+<!--
+A call's result beside a read of what the call can write; AArch64, GCC 14.2 -O2.
+
+  u64 after(u64 c) { u64 t = c; u64 m = mark(&amp;t, 17); return t + m; }
+  u64 other(u64 *p, u64 c) { u64 m = mark(p, c) + 6; return m ^ *p; }
+  u64 through(u64 c) { return *find(c) + 5; }
+
+C evaluates the operands of `mark(&amp;t, 17) + t` in any order, so a compiler may read t before the call,
+where the program reads it after. The call stays a statement of its own there. A read through the call's
+own result can only come after it, and stays in the call's statement.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+fd7bbea9e20300aa210280d2fd030091e0630091e20f00f905000894e10f40f9
+fd7bc2a80000018bc0035fd6fd7bbea9fd030091f30b00f9f30300aa05000894
+00180091610240f9f30b40f9000001cafd7bc2a8c0035fd6fd7bbfa9fd030091
+08000894000040f9fd7bc1a800140091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="after"/>
+<symbol space="ram" offset="0x10002c" name="other"/>
+<symbol space="ram" offset="0x100058" name="through"/>
+</binaryimage>
+<script>
+  <com>lo fu after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu other</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CALLORDER-A64 #1: a local that the call changes is read in a later statement" min="1" max="1">return v[0-9]+ \+ v[0-9]+;</stringmatch>
+<stringmatch name="CALLORDER-A64 #2: memory that the call may write is read in a later statement" min="1" max="1">return v[0-9]+ \+ 6U? \^ \*a0;</stringmatch>
+<stringmatch name="CALLORDER-A64 #3: a read through the result stays with the call" min="1" max="1">return \*.*(find|sub_[0-9a-f]+)\(.*\) \+ 5;</stringmatch>
+</decompilertest>
