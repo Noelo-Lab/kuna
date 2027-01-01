@@ -97,6 +97,8 @@ pub(crate) const INCOMPLETE: &str = "Incomplete without entryStackPointer";
 /// The distance in words from the entry stack pointer to `loc`, if a word of the return
 /// address that the caller of a Carmel function saved is there. An argument above it is
 /// no part of this: it needs a parameter, and keeps its storage name until it has one.
+/// In TASKING C the entry stack pointer itself counts too, such as the start value of a pointer
+/// that pushes in a loop.
 pub(crate) fn saved_return(arch: &Architecture, fd: &Funcdata, loc: &Address) -> Option<u64> {
     if arch.remote_scope.is_some() || !crate::kuna_wordc::applies(arch) {
         return None;
@@ -105,7 +107,7 @@ pub(crate) fn saved_return(arch: &Architecture, fd: &Funcdata, loc: &Address) ->
     let unit = u64::from(space.get_word_size());
     if !std::rc::Rc::ptr_eq(arch.manage().get_stack_space()?, space)
         || !loc.get_offset().is_multiple_of(unit)
-        || fd.get_func_proto().has_effect(loc, unit as int4) != effect_type::RETURN_ADDRESS
+        || !(loc.get_offset() == 0 && arch.tasking_c) && fd.get_func_proto().has_effect(loc, unit as int4) != effect_type::RETURN_ADDRESS
     {
         return None;
     }
@@ -116,6 +118,9 @@ pub(crate) fn saved_return(arch: &Architecture, fd: &Funcdata, loc: &Address) ->
 /// The C for the address `words` above the entry stack pointer that `local` keeps. `int`
 /// is one word for the target's compiler.
 pub(crate) fn above(local: &str, words: u64) -> String {
+    if words == 0 {
+        return local.to_owned();
+    }
     format!("((void *)((int *){local} + {words}))")
 }
 

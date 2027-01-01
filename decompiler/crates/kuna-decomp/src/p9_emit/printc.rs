@@ -13446,7 +13446,8 @@ impl PrintC {
                 // typecast and the force_hex, so the pointer constant printed as `0`.
                 if (self.options.null || self.out_lang == crate::kuna_lang::OutLang::Go) && off == 0 {
                     self.push_atom(&Atom::with_op_vn(
-                        self.lang().null_literal.to_string(),
+                        if self.rt_ctx.ccarm && crate::kuna_worddata::sets_number(fd, arch, op) { "0" }
+                        else { self.lang().null_literal }.to_string(),
                         if self.out_lang == crate::kuna_lang::OutLang::Rust { TagType::LiteralToken }
                         else { TagType::VarToken },
                         if self.out_lang == crate::kuna_lang::OutLang::Go { crate::printlanguage::SyntaxHighlight::const_color }

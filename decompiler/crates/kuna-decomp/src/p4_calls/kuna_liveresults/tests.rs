@@ -170,6 +170,24 @@ fn a_returned_value_is_used_where_the_function_is_demanded() {
     assert!(ledger.used(f, &returned));
 }
 
+/// What is neither used nor proved unused stays a result in TASKING C, and is asked for once.
+#[test]
+fn a_result_that_may_be_used_is_asked_for_in_the_end() {
+    let (f, g) = ((3, 0x20), (3, 0x30));
+    let a0 = register(0);
+    let reads = || vec![
+        read(f, 1, &a0, Sinks::from([Sink::Unknown])),
+        read(g, 2, &a0, passed(f, A0)),
+    ];
+    let (mut arch, sites) = sites_unused(reads());
+    assert_eq!(sites, [2]);
+    assert!(unsettled(&mut arch).is_empty(), "portable C");
+    arch.tasking_c = true;
+    assert_eq!(unsettled(&mut arch), BTreeSet::from([f]));
+    assert!(arch.kuna_liveresults.demanded(f) && !arch.kuna_liveresults.demanded(g));
+    assert!(unsettled(&mut arch).is_empty());
+}
+
 /// A caller that uses the second register as well asks once more, in either order.
 #[test]
 fn a_second_register_is_asked_for_once() {

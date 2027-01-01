@@ -348,7 +348,10 @@ impl VoidReads {
         // The rounds before this one can have changed what is read.
         self.settle(prog, targets, plan, base, slots, true);
         loop {
-            let (redo, outdated) = kuna_decomp::kuna_liveresults::unused(prog.arch_mut());
+            let (mut redo, outdated) = kuna_decomp::kuna_liveresults::unused(prog.arch_mut());
+            if redo.is_empty() {
+                redo = kuna_decomp::kuna_liveresults::unsettled(prog.arch_mut());
+            }
             if redo.is_empty() {
                 break;
             }

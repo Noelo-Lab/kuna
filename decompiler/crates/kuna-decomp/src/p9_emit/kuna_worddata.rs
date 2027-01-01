@@ -121,6 +121,12 @@ pub(crate) fn access(fd: &Funcdata, arch: &Architecture, loc: &Address, size: i3
     Some(Access { base, object: Some(object_type(arch)?), view, sign })
 }
 
+/// Does the copy `op` write a word that is declared as a number? `ccarm` gives it no `NULL`.
+pub(crate) fn sets_number(fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
+    let out = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_COPY).and_then(|o| fd.vbank().get(o.get_out()?));
+    out.is_some_and(|v| access(fd, arch, v.get_addr(), v.get_size(), v.get_type()).is_some_and(|access| access.view.is_none()))
+}
+
 /// `ty`, or else an unsigned integer, when C has a scalar of `size` bytes.
 fn scalar(arch: &Architecture, size: i32, ty: &Rc<Datatype>) -> Option<Rc<Datatype>> {
     use type_metatype::*;

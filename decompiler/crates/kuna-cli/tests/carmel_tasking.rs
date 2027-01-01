@@ -355,3 +355,42 @@ fn a_store_that_may_be_on_its_way_lands_once() {
     assert_eq!(status, 0, "{stderr}");
     assert!(c.contains(" <= 1)\n    first_word = ") && !c.contains("dat_0") && c.matches("if (").count() == 2, "{c}");
 }
+
+/// The bound of a size that is stored in a union stays a number, also where the union covers the
+/// address of that value.
+#[test]
+fn the_bound_of_a_size_is_no_address() {
+    // if (a1l >= 0xff) a1l = 0xff; *0x40 = a1l; return
+    let code: [u32; 10] = [0x8f00ff, 0xc24646, 0x282610, 0x2bec00, 0x8000ff, 0xc64244, 0x910040, 0xc360e2, 0x2bd800, 0x2bec00];
+    let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()[..3].to_vec()).collect();
+    let file = common::scratch_file("carmel-bound", "bin");
+    std::fs::write(&file, &bytes).unwrap();
+    let (c, stderr, status) = common::run_kuna(&[
+        "decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0",
+        "--entry", "0", "--define-function", "0x0-0xa=f", "--option", "carmelc", "tasking", "--assert-strict",
+        "--assert", "typedef union u { char *name; int errno; int words[0x100]; } u", "--assert", "data [DATA,0x40] u object",
+    ]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert!(c.contains("if (0xff <= a1)\n    a1 = 0xff;") && !c.contains("&object"), "{c}");
+}
+
+/// Registers saved in the first pass of a loop go through pointers that start at the entry stack
+/// pointer. No local is there, and C has no name for the storage.
+#[test]
+fn a_pointer_that_starts_at_the_entry_stack_pointer_asks_the_environment() {
+    // push(gb3) || rep(3) block {1}; push(a3); a2l = *r0++; a0l += a2l; } pop(a3); pop(gb3); return
+    let code: [u32; 12] = [
+        0x302756, 0x2a0319, 0x303786, 0x2bec00, 0x31a4a0, 0x2bec00, 0x120204, 0x2bec00, 0xb03386, 0x302656, 0x2bd800, 0x2bec00,
+    ];
+    let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()[..3].to_vec()).collect();
+    let file = common::scratch_file("carmel-entry-stack", "bin");
+    std::fs::write(&file, &bytes).unwrap();
+    let (c, stderr, status) = common::run_kuna(&[
+        "decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0",
+        "--entry", "0", "--define-function", "0x0-0xc=f", "--option", "carmelc", "tasking",
+    ]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert!(c.contains("void *entryStack = entryStackPointer();") && !c.contains("Stack0000"), "{c}");
+}

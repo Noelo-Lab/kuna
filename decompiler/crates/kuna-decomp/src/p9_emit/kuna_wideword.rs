@@ -188,6 +188,12 @@ impl PrintC {
                 self.wide_open(op, "ZEXT45", SIZE, 1);
                 self.push_word(fd, arch, a, op, false);
             }
+            // Six bytes are a structure, to which C extends nothing by itself.
+            (CPUI_INT_ZEXT, _) if out_size == 6 && matches!(a_size, 2 | 4) => {
+                self.wide_open(op, "CONCAT24", 6, 2);
+                self.push_literal(op, 0);
+                self.push_word(fd, arch, a, op, false);
+            }
             (CPUI_INT_SEXT, _) if out_size == SIZE && a_size == 1 => self.wide_call(fd, arch, op, "SEXT15", &[a]),
             (CPUI_INT_SEXT, _) if out_size == SIZE && a_size == 3 => self.wide_call(fd, arch, op, "SEXT35", &[a]),
             (CPUI_INT_SEXT, _) if out_size == SIZE && matches!(a_size, 2 | 4) => {

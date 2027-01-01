@@ -1208,6 +1208,16 @@ fn is_pointer(
         {
             return None;
         }
+        // A pointer type that was only inferred makes no address of a bound.
+        let opc = data.obank().get(op)?.code();
+        if glb.tasking_c
+            && !constant.is_type_lock()
+            && matches!(opc, OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_COPY)
+            && !crate::unionresolve::looks_like_pointer(vn_offset, vn_size, spc.get_pointer_lower_bound(), spc.get_pointer_upper_bound())
+            && lacks_word_address_use(data, spc, vn, op, opc, numeric, &op_addr)
+        {
+            return None;
+        }
         rampoint = glb.resolve_constant(spc, vn_offset, vn_size, &op_addr, full_encoding).ok()?;
         needexacthit = false;
     } else {

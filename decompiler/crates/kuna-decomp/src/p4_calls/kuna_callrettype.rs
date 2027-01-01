@@ -146,7 +146,10 @@ pub(crate) fn recovered_return(data: &Funcdata, allow_untyped_word: bool) -> Opt
     if addr.is_invalid() || out.get_size() <= 0 {
         return None;
     }
-    if !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
+    // `ccarm` holds every use of a call against the pointer that its callee declares, also of one
+    // that returns its argument or NULL on some path.
+    let declared = data.get_arch().tasking_c && ct.get_metatype() == type_metatype::TYPE_PTR;
+    if !declared && !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
         return None;
     }
     let made = data
@@ -519,7 +522,9 @@ pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     let float = ct.get_metatype() == type_metatype::TYPE_FLOAT
         && held.get_size() == ct.get_size()
         && matches!(held.get_metatype(), type_metatype::TYPE_FLOAT | type_metatype::TYPE_UNKNOWN);
-    (other_class(&held, &ct) || float).then_some(ct)
+    // `ccarm` assigns no `int *` to an `unsigned int *` without a cast.
+    let pointers = data.get_arch().tasking_c && [&held, &ct].iter().all(|t| t.get_metatype() == type_metatype::TYPE_PTR);
+    (other_class(&held, &ct) || float || pointers).then_some(ct)
 }
 
 /// Does the output language hand the declared return `ct` of the call `op` to

@@ -1255,7 +1255,9 @@ of a register by a mask, a shift and an OR does not use the other half. If it re
 this function or another, the callee is decompiled again and returns what each of its paths
 leaves in the register (`kuna_voidret.rs (score_trial)`). Functions that only pass a value
 around demand nothing. If every function on the way was decompiled and none uses it, the
-caller is decompiled again with 0 in its place, and says so (`unused`). A callee that is stated `void`, or was not decompiled, stays as it
+caller is decompiled again with 0 in its place, and says so (`unused`). Between the two, where the
+value goes back to an unknown caller or to a function that is not known, TASKING C takes it for
+used once nothing else is left to settle (`unsettled`). A callee that is stated `void`, or was not decompiled, stays as it
 is. If some path has no value to return, the C keeps `v = f()` for a `void f`, which
 does not compile, rather than a variable without a value. A guard byte says nothing about
 the value below it. One that is only passed on makes no parameter (`kuna_sharedslots.rs

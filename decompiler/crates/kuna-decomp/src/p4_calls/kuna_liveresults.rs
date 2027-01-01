@@ -262,6 +262,10 @@ fn sinks(data: &Funcdata, vn: VarnodeId) -> Sinks {
                         out.insert(Sink::Used);
                         continue;
                     };
+                    // A call can read a local whose address it knows.
+                    if op.code() == CPUI_INDIRECT && op.get_in(0) == Some(vn) && seen_by_call(data, op, to) {
+                        out.insert(Sink::Unknown);
+                    }
                     for slot in (0..op.num_input()).filter(|slot| op.get_in(*slot) == Some(vn)) {
                         let part = match moved(data, op, slot, part, next, to.get_size()) {
                             Moved::To(part) => part,
@@ -287,6 +291,16 @@ fn sinks(data: &Funcdata, vn: VarnodeId) -> Sinks {
         }
     }
     out
+}
+
+/// Does the INDIRECT `op` say that a call can change the local `local`, so that it can read it too?
+fn seen_by_call(data: &Funcdata, op: &PcodeOp, local: &crate::varnode::Varnode) -> bool {
+    let call = || {
+        let iop = data.vbank().get(op.get_in(1)?).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP)?;
+        data.obank().get(OpId::from(slotmap::KeyData::from_ffi(iop.get_offset())))
+    };
+    local.get_space().get_type() == spacetype::IPTR_SPACEBASE
+        && call().is_some_and(|op| matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
 }
 
 /// The parameters that the call `id` passes `vn` in, or `None` if one is not known.
@@ -418,17 +432,38 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &Funcdata) {
 /// register, so each is named at most three times, and three more for each function it
 /// calls.
 pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
-    let mut out = BTreeSet::new();
     if !std::mem::take(&mut arch.kuna_liveresults.changed) {
-        return out;
+        return BTreeSet::new();
     }
+    demand(arch, |ledger, own, read, _| ledger.used(own, &read.sinks))
+}
+
+/// The `void` functions whose result is still read where neither a use nor its absence is
+/// proved: the value goes back to an unknown caller, or to a function that is not known. TASKING C
+/// has no value of a `void` call, so these return what they leave. Asked when [`unused`] has
+/// nothing left. Each function is named once.
+pub fn unsettled(arch: &mut Architecture) -> BTreeSet<Key> {
+    if !arch.tasking_c {
+        return BTreeSet::new();
+    }
+    demand(arch, |ledger, own, read, returns| !read.sinks.is_empty() && !ledger.known(own, &read.sinks, returns))
+}
+
+/// Ask for every result that `wanted` picks.
+fn demand(
+    arch: &mut Architecture, wanted: impl Fn(&Ledger, Key, &Read, &BTreeMap<Key, Returns>) -> bool,
+) -> BTreeSet<Key> {
+    let mut out = BTreeSet::new();
     loop {
         let ledger = &arch.kuna_liveresults;
         let found: Vec<(Key, Read)> = ledger
             .results
             .iter()
             .flat_map(|(own, results)| results.iter().map(move |read| (*own, read)))
-            .filter(|(own, read)| ledger.asks(read, &arch.kuna_voidret.returns) && ledger.used(*own, &read.sinks))
+            .filter(|(own, read)| {
+                let returns = &arch.kuna_voidret.returns;
+                ledger.asks(read, returns) && wanted(ledger, *own, read, returns)
+            })
             .map(|(own, read)| (own, read.clone()))
             .collect();
         if found.is_empty() {
