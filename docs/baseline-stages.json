@@ -8548,6 +8548,8 @@
     "data:unscaled short index is not anchored",
     "data:unsetarg #10: nor is one a zeroing mask keeps nothing of",
     "data:unsetarg #11: a merging mask may keep xmm2, so merged takes the product",
+    "data:unsetarg #12: nor is one an unmasked EVEX vcvtss2sd writes",
+    "data:unsetarg #13: the target of an indirect call is used",
     "data:unsetarg #1: cond passes the three arguments it sets, and nothing for the first",
     "data:unsetarg #2: so does straight, where touch always ran",
     "data:unsetarg #3: the value is a local nothing assigns",
