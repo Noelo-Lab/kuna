@@ -6753,10 +6753,19 @@ every other binary's pass list is byte-identical to before the pass existed):
     shortest table holding it. On an Itanium-ABI image a method that returns its
     first parameter or reaches its second is left out: a by-value method is
     passed its result slot before `this`.
-  - the functions that leave a table's address in the object they are passed:
-    the last store into the first word is that address, no conditional branch
-    comes before it, and no function called afterwards with the same object
-    stores there in turn.
+  - what a function does to the object it is passed in the `this` register
+    (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftablewrites.rs (Effects)`),
+    for every slot target, every function that names a table, and every function
+    called from one of those or from a caller of a constructor. All paths are
+    followed, and the functions the object is passed on to, with the object's
+    address tracked through registers and the frame. The result says whether the
+    first word holds a table's address at every return (a constructor does), at
+    which offsets the function stores one on some path, whether it stores one
+    through another pointer, whether the object's address went where nothing
+    follows it (a call through a pointer, an import, memory), and whether the
+    function makes such a call at all. A function with an
+    undecoded instruction, a jump through a table, more than 4000 instructions or
+    calls more than 12 deep says nothing, so it installs nothing known.
 
   What an instruction names is read from the Listing's operands and from every
   four bytes of executable code, as an absolute address or one relative to their

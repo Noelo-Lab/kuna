@@ -3647,20 +3647,31 @@ without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
 
 (kuna `vftableshape`, off by default, PE only.) The analysis recovers the
 vftables of an image built without RTTI (01-program-prep, `vftableshape`) and
-knows the functions each holds and the functions that install one.
+knows the functions each holds and what a function does to an object it is
+passed.
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_vftabletype.rs (Plan::of)`
 turns that into one fact per object of a function, and inference gives the word
-the object's vftable pointer is loaded from the type of that table:
+the object's vftable pointer is loaded from the type of a table:
 
 ```text
-  v1 = (**(int (**)(unsigned long long *,unsigned int,void *))(*v2 + 0x18))(v2,a0,"x");
-  v1 = (*v2->pVftable->slot_0x18)(v2,a0,"x");
+  (**(void (**)(struct_4 *,int,unsigned int))(a0->field_0x0 + 0x10))(a0,a1,a0->field_0x10);
+  (*a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);
 ```
 
 An object is a value and a constant offset from it. What is typed, and with what:
 
 - `this` of a method one table holds and nothing else reaches: that table,
-  `vftable_<addr>_t`.
+  `vftable_<addr>_t`, where every read of the word comes before anything that may
+  put another table there. The method was reached through that table, so it is
+  there at entry. A store of a table's address ends that, unless it goes to the
+  frame or to memory a call returned that was not passed `this`. So does a call,
+  unless its target is known (a virtual call through the object's own table is),
+  every path of the target was followed with every call it makes, and none stores a
+  table in the object or through another pointer. A call that is not passed `this`
+  counts too: the object may be reached through a global. After any of these the
+  word has the shared record below. A program may destroy the object, build one of
+  another class in its place and go on with a laundered pointer, and that leaves no
+  trace in the method, so nothing is assumed of a call that cannot be followed.
 - `this` of a method that several tables hold, or that code calls directly: a
   derived class overrides the pointer, so any of those tables may be there, and
   which one is not known. What is true of all of them is that the word points at
@@ -3668,13 +3679,17 @@ An object is a value and a constant offset from it. What is typed, and with what
   The word gets the shared record `vftable_t`, whose slots are named by offset
   and which names no table or class.
 - an object that this function stores a table's address into, or passes to a
-  function that does (a constructor), on every path to every read of the word:
-  the table the nearest store or call left there. Where paths or reads disagree
-  (either of two constructors ran; a destructor restores its base's table), the
-  shared record again. Any other value stored over the word ends the tie, and an
-  object into whose word a function stores both a table and another nonzero value
-  gets no type for it. An object in the frame is followed through the stack
-  variable its first word is.
+  function that leaves one there on every path (a constructor), before every read
+  of the word: the shared record. Which table the word holds is not stated. The
+  nearest store or constructor is not proof of it: a second scope's object takes
+  over the stack slot, a call builds another object in the storage, and nothing in
+  the function that reads the word shows either. Proving it takes a proof for
+  every call between the two, and few calls in real programs have one, so no table
+  is named here. Any other value stored over the word ends the tie, and an object into whose word a function stores both a table and
+  another nonzero value gets no type for it. An object in the frame is followed
+  through the stack variable its first word is, and every read of one stack
+  address counts as one object, since they print as one variable: where one of
+  them is not tied, none is typed.
 - an object whose word the function compares with a table's address: the shared
   record. MSVC's profile-guided build tests the word against the likeliest
   table and dispatches on the other branch through any of them.
@@ -3685,8 +3700,14 @@ An object is a value and a constant offset from it. What is typed, and with what
 An object of a structure whose members debug information or a header declares
 keeps its own member's type. An object whose word is read at an offset that is no whole
 slot, past the table's end or at a computed index is not typed either, nor is
-one that the function writes through. A call between the constructor and the
-dispatch is taken to leave the object's class alone.
+one that the function writes through.
+
+A constructor only stores tables. The field it writes has the shared record as
+well, because callers use the same structure, and the table it stores stands in
+the store: `a0->pVftable = (vftable_t *)&vftable_160002010;`.
+
+A table's record is told by a flag on the type, not by its name, so a structure of
+the program's own called `vftable_t` is an ordinary one.
 
 The address of a table does not carry the record's type into what it is copied
 to, since a stack slot or a register that holds it may hold anything else later:

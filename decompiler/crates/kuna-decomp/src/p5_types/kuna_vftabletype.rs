@@ -2,8 +2,8 @@
 //! shows which vftable it holds.
 //!
 //! The analysis recovers the vftables of a PE built without RTTI and knows, for
-//! each, the functions in its slots and the functions that leave its address in
-//! the object they are passed ([`VftableTypes`]). One fact per object follows,
+//! each, the functions in its slots, and what a function does to an object it is
+//! passed ([`VftableTypes`]). One fact per object follows,
 //! and it types the word the object's vftable pointer sits in, so a virtual call
 //!
 //! ```text
@@ -15,26 +15,29 @@
 //! # What ties an object to a table
 //!
 //! * The object is the `this` of a method, and the table is the only thing in
-//!   the image that reaches that method: whenever it runs, the first word of
-//!   its first parameter is that table's address. A method several tables hold,
-//!   or one some code calls or names directly, may run on an object of any
-//!   class that inherits it. Its first parameter still points at a vftable, so
-//!   the word is typed with the record every vftable shares, [`ANY_TABLE`],
-//!   whose slots are named by offset and which names no table.
-//! * The function stores the table's address into the object, or calls a
-//!   function that does, before every read of it, and stores nothing else there
-//!   in between. Two different tables stored
-//!   into one object (a destructor and the base destructor inlined into it)
-//!   leave only the shared record true.
+//!   the image that reaches that method: the first word of its first parameter
+//!   is that table's address at entry, and stays it until a call or store that
+//!   may put another there ([`changes`]), which any call not followed to its end
+//!   may. A method several tables hold, or one some code calls or names
+//!   directly, may run on an object of any class that inherits it. Its first
+//!   parameter still points at a vftable, so the word is typed with the record
+//!   every vftable shares, [`ANY_TABLE`], whose slots are named by offset and
+//!   which names no table.
+//! * The function stores a table's address into the object, or calls a function
+//!   that does, before every read of it, and stores nothing else there in
+//!   between. The shared record again: the last store seen is not proof of which
+//!   table is there, since another scope's object may have taken the storage, or
+//!   a call built another object in it.
 //! * The function compares the word with a table's address, as a call a profile
 //!   devirtualized does before its inlined target. The object may hold that
 //!   table or a derived class's, so its word gets the shared record.
 //!
-//! An object of a declared structure (debug information, a header) keeps the type
-//! its own member has. An object nothing ties to a table keeps its raw call, however much the call
-//! looks like a virtual one: a C structure of callbacks dispatches the same way.
-//! So does an object some read takes past the end of the table, or at an offset
-//! no slot starts at: the evidence and the table disagree.
+//! An object of a declared structure (debug information, a header) keeps the
+//! type its own member has. An object nothing ties to a table keeps its raw
+//! call, however much the call looks like a virtual one: a C structure of
+//! callbacks dispatches the same way. So does an object some read takes past the
+//! end of the table, or at an offset no slot starts at: the evidence and the
+//! table disagree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -98,13 +101,14 @@ pub struct Effect {
     /// The function leaves a table's address in the object's first word on
     /// every path, and the slots of the shortest it may be.
     pub leaves: Option<usize>,
-    /// The ranges of offsets it writes.
-    pub writes: Vec<(i64, i64)>,
     /// The offsets it stores a table's address at, on some path.
     pub tables: Vec<i64>,
     /// The object's address goes where nothing follows it, so more may happen to
     /// the object.
     pub opaque: bool,
+    /// It makes a call nothing follows, which may reach the object through memory
+    /// whether or not it is passed it.
+    pub blind: bool,
     /// It stores a table's address through another pointer, or passes one to a
     /// function that stores a table there.
     pub builds: bool,
@@ -193,7 +197,9 @@ impl Plan {
         let Some(facts) = data.get_arch().vftables.clone() else { return plan };
         let Some(types) = data.get_arch().types_rc() else { return plan };
         let ptr = types.get_size_of_pointer();
-        let claim_of = |t: u64| facts.tables.get(&t).map(|s| Claim { table: Some(t), slots: s.len() });
+        // A stored table's address says only that a table is there: what stores it
+        // may not be the last to, where another object takes the storage.
+        let claim_of = |t: u64| facts.tables.get(&t).map(|s| Claim { table: None, slots: s.len() });
         let table_pointer = |c: Claim| {
             let name = c.table.map_or_else(|| ANY_TABLE.to_string(), table_record);
             let record = types.find_by_name(&name).ok().flatten().filter(|t| is_table_record(t))?;
@@ -231,7 +237,6 @@ impl Plan {
                     for (word, table) in [(a, b), (b, a)] {
                         let claim = constant(data, table).and_then(claim_of);
                         let Some((claim, object)) = claim.zip(loaded_from(data, word)) else { continue };
-                        let claim = claim.shared();
                         compared.entry(object).and_modify(|c| *c = c.join(claim)).or_insert(claim);
                     }
                 }
@@ -269,16 +274,12 @@ impl Plan {
                 .collect();
             let mut claim: Option<Claim> = None;
             let mut tied = true;
-            // A read sees the last store or call before it. Which one that is can
-            // be wrong, where another scope's object took the storage or a call
-            // built another object there, so it says only that a table is there.
-            let seen: Vec<Install> = stored.iter().map(|i| Install { claim: i.claim.map(Claim::shared), ..*i }).collect();
             let changed = match at_entry.and_then(|c| c.table).filter(|_| !reads.is_empty()) {
                 Some(t) => changes(data, &facts, object.0, t, ptr, &acts),
                 None => Vec::new(),
             };
             for (at, ..) in &reads {
-                match reaching(data, object.0, *at, &seen, at_entry, &changed) {
+                match reaching(data, object.0, *at, &stored, at_entry, &changed) {
                     Some(c) => claim = Some(claim.map_or(c, |k| k.join(c))),
                     None => tied = false,
                 }
@@ -310,7 +311,7 @@ impl Plan {
                 .filter_map(|i| op.get_in(i))
                 .map(|i| peel(data, i))
                 .filter(|o| *o != (out, 0))
-                .map(|o| installs.get(&o).and_then(|i| all_of(i.iter().map(|i| i.claim))).map(Claim::shared))
+                .map(|o| installs.get(&o).and_then(|i| all_of(i.iter().map(|i| i.claim))))
                 .collect();
             if claims.iter().all(Option::is_none) {
                 continue;
@@ -334,7 +335,7 @@ impl Plan {
                 .collect();
             let reads: Vec<SlotReads> = held.iter().map(|&v| slot_reads(data, v, ptr)).collect();
             let read = held.iter().zip(&reads).filter(|(_, r)| **r != SlotReads::None).map(|(&v, _)| v);
-            let claim = all_of(read.map(|v| framed(data, v, &stored, &claim_of).map(Claim::shared)));
+            let claim = all_of(read.map(|v| framed(data, v, &stored, &claim_of)));
             let fits = claim.filter(|c| reads.iter().all(|r| r.within(c.slots, ptr)));
             if let Some(ty) = fits.and_then(table_pointer) {
                 plan.loads.extend(held.iter().map(|&v| (v, Rc::clone(&ty))));
@@ -558,12 +559,11 @@ fn reaching(data: &Funcdata, root: VarnodeId, at: OpId, installs: &[Install], at
 /// is taken in and its distance from the pointer where that is a constant.
 type Uses = BTreeMap<OpId, Vec<(int4, Option<intb>)>>;
 
-/// The calls and stores among `acts` known to leave another table in the first
-/// word of `this`, which held the table at `table`: a store of a table's address
-/// through a pointer made from it, or a call to a function that does that. The
-/// type of an object whose method runs does not otherwise change under the
-/// pointer: a program that ends the object and builds one of another class in its
-/// place may not use the old pointer for it.
+/// The calls and stores among `acts` that may leave another table in the first
+/// word of `this`, which held the table at `table`. A call is none only where its
+/// target is known and every path of it was followed: the object may be reached
+/// through memory as well as through the call's arguments, and a program may end
+/// the object and go on with one of another class in its place.
 fn changes(data: &Funcdata, facts: &VftableTypes, this: VarnodeId, table: u64, ptr: int4, acts: &[OpId]) -> Vec<OpId> {
     let uses = uses(data, this);
     let change = |act: OpId| {
@@ -584,13 +584,11 @@ fn changes(data: &Funcdata, facts: &VftableTypes, this: VarnodeId, table: u64, p
             OpCode::CPUI_CALL => call.map(|c| c.get_entry_address().get_offset()),
             _ => own_slot(data, op, this).and_then(|s| facts.tables.get(&table)?.get(usize::try_from(s / intb::from(ptr)).ok()?).copied()),
         };
-        let Some(e) = run.and_then(|f| facts.effects.get(&f)) else { return false };
+        let Some(e) = run.and_then(|f| facts.effects.get(&f)).filter(|e| !e.opaque && !e.blind && !e.builds) else { return true };
         // The object may reach the function where no argument was recovered: a
         // call that lost its `this`, or a 32-bit function with its own convention.
         let alone = given.iter().all(|g| Some(g.0) == slot && g.1.is_some());
-        let lost = given.is_empty() && slot.is_none() && !e.tables.is_empty();
-        let followed = !given.is_empty() && alone && !e.opaque;
-        lost || e.builds && !followed || given.iter().any(|g| g.1.is_none_or(|d| e.tables.contains(&d.wrapping_neg())))
+        !alone || given.is_empty() && !e.tables.is_empty() || given.iter().any(|g| g.1.is_none_or(|d| e.tables.contains(&d.wrapping_neg())))
     };
     acts.iter().copied().filter(|&a| change(a)).collect()
 }

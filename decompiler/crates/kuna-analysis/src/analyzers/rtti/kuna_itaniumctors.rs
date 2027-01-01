@@ -453,7 +453,7 @@ pub(super) type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
 /// parameter, or `this` returned).
 #[derive(Default)]
 pub(super) struct Walk {
-    pub(super) stores: Vec<Store>,
+    stores: Vec<Store>,
     pub(super) calls: Vec<u64>,
     pub(super) trap: bool,
     pub(super) second: bool,

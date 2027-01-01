@@ -4276,6 +4276,41 @@ a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`)
 parameter. `file_use` (`0x160001050`) calls through the C callback table `disk_ops` (`0x160002000`).
 Used by `tests/stages/kuna-vftabletypes.xml` and `kuna-cli/tests/vftable_types.rs`.
 
+## vftablereuse_pe_x64.exe
+
+`vftablereuse_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`30f0fb2503cd411b6075bfd14a9a3ed715baf85ca6dfc017888a61b44faf782a`) is built from
+`vftablereuse_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x170000000`. Its objects
+change class where the code around them does not show it:
+
+- `scopes` (`0x170001060`) has a `Square` (`0x170002000`) and then a `Circle` (`0x170002020`) in one stack
+  slot, and `scopes_poly` (`0x170001110`) a `Square` and a `Poly` (`0x170002030`), whose constructor
+  (`0x170001170`) branches before it stores the table.
+- `Add`'s constructor (`0x170001230`) inlines its base's: it stores `Node`'s table (`0x170002040`), then
+  after an if/else its own (`0x170002050`). `File`'s (`0x1700012e0`) has a `lock inc` between `Counted`'s
+  table (`0x170002060`) and its own (`0x170002070`). `use_add` (`0x1700011f0`) and `use_file`
+  (`0x1700012a0`) make one of each and call it.
+- `State::run` (`0x170001350`) is in one table (`0x170002090`) and calls `become_done` (`0x170001310`), which
+  builds a `Done` (`0x170002080`) in the object. `start` (`0x170001390`) calls `run` and then `name`.
+
+Used by `tests/stages/kuna-vftablereuse.xml`.
+
+## ownvftable_x86_64
+
+`ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
+`f997431023a38b6233ed3f6c2c812d1044a1e25b99b62e3207ee7d3caf454c13`) is a program whose debug info
+has a `struct vftable_t` of its own. Built with Ubuntu gcc 11.4 and binutils 2.38:
+
+```bash
+F="-O2 -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables"
+gcc $F -c ownvftable_x86_64.c -o a.o
+gcc -g $F -c ownvftable_x86_64_table.c -o b.o
+gcc -static -nostdlib -no-pie -Wl,--build-id=none -Wl,-z,noseparate-code -o ownvftable_x86_64 a.o b.o
+```
+
+Only the second file has debug info, so `take` gets the type of the table from `use_table`'s prototype.
+Used by `kuna-cli/tests/vftable_types.rs`.
+
 ## structnest_x86_64
 
 `structnest_x86_64` (16152 bytes, SHA-256

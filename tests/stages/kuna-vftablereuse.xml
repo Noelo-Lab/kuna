@@ -1,0 +1,86 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: an object whose vftable changes where the code
+    around it does not show it (`option vftableshape on|off`, default off).
+
+    Issue:      kuna GH-1970 - naming the table the nearest constructor
+                installed names another class's.
+    Stage:      P5 type-propagation (`p5_types/kuna_vftabletype.rs`), from
+                the facts of a P1 pass
+                (`analyzers/rtti/kuna_vftablewrites.rs`).
+    P0 assert:  `option vftableshape on|off`.
+
+    The XML wrapper only provides the harness architecture. Both passes clear
+    it and load `vftablereuse_pe_x64.exe` (source and recipe in the fixtures
+    README). In order: two objects of different classes in one stack slot; the
+    same with a constructor that branches before its table store; an object
+    whose constructor stores its base's table, branches, and stores its own;
+    the same with a locked increment in place of the branch; a method in one
+    table whose callee builds another class in the object; and a caller of it.
+
+    Pass 1 (off) prints every call raw. Pass 2 (on) may name a slot, through
+    the record every vftable shares, and never one table.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablereuse_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load addr 0x170001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001110</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1700011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1700012a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001350</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001390</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablereuse_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>option structdefs on</com>
+  <com>read symbols</com>
+  <com>load addr 0x170001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001110</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1700011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1700012a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001350</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x170001390</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-VFTABLEREUSE #1: on, no function names one table: not for the first object of a stack slot, the base of a constructor, or a method whose callee rebuilds it" min="0" max="0">vftable_170002[0-9a-f]+_t</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #2: on, both functions with two objects in one slot type it with the shared record" min="2" max="2">^  vftable_t \*v3 \[3\];</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #3: on, both calls in each print through its slot" min="2" max="2">v2 = \(\*v3\[0\]->slot_0x0\)\(v3\);</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #4: on, State::run still names the slot it calls before and after the rebuild" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x8\)\(a0\);</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #5: on, and its caller the slots of the object it constructed" min="1" max="1">v8 = \(\*v10->pVftable->slot_0x0\)\(v10,7\);</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #6: use_add calls an object whose constructor branches between two table stores: raw in both passes" min="2" max="2">v2 = \(\*\*\(code \*\*\)\(\*v3 \+ 8\)\)\(v3,a0\);</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #7: use_file calls an object whose constructor has a lock inc there: raw in both passes" min="2" max="2">v2 = \(\*\*\(code \*\*\)\*v3\)\(v3\);</stringmatch>
+</decompilertest>

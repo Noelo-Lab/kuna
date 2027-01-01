@@ -7,6 +7,7 @@
 //! undecoded instruction, a jump through a table, more than [`MAX_INSNS`]
 //! instructions) or puts the object's address anywhere but the function's own
 //! frame makes the effect `opaque`: more may happen to the object than it says.
+//! A call nothing follows makes it `blind`, whatever that call is passed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,16 +123,18 @@ impl State {
     }
 }
 
-/// An effect, and the stack pointer's distance from entry at the return.
+/// An effect, the ranges of the object's offsets written, and the stack pointer's
+/// distance from entry at the return.
 #[derive(Clone, Debug)]
 struct Summary {
     effect: Effect,
+    writes: Vec<(i64, i64)>,
     pops: Option<i64>,
 }
 
 impl Summary {
     fn opaque() -> Summary {
-        Summary { effect: Effect { opaque: true, ..Effect::default() }, pops: None }
+        Summary { effect: Effect { opaque: true, blind: true, ..Effect::default() }, writes: Vec::new(), pops: None }
     }
 }
 
@@ -160,17 +163,18 @@ pub(super) struct Effects<'a> {
 #[derive(Default)]
 struct Tally {
     effect: Effect,
+    writes: Vec<(i64, i64)>,
     /// The first word and the stack pointer at the returns seen.
     exit: Option<(Option<usize>, Option<i64>)>,
 }
 
 impl Tally {
     fn write(&mut self, range: (i64, i64)) {
-        if !self.effect.writes.contains(&ANYWHERE) && !self.effect.writes.contains(&range) {
-            self.effect.writes.push(range);
+        if !self.writes.contains(&ANYWHERE) && !self.writes.contains(&range) {
+            self.writes.push(range);
         }
-        if self.effect.writes.len() > MAX_WRITES {
-            self.effect.writes = vec![ANYWHERE];
+        if self.writes.len() > MAX_WRITES {
+            self.writes = vec![ANYWHERE];
         }
     }
 }
@@ -236,10 +240,10 @@ impl<'a> Effects<'a> {
 
     fn follow(&self, f: u64, depth: usize) -> Option<Summary> {
         let (code, leaders) = self.lift(f)?;
-        let Tally { mut effect, exit } = self.paths(f, depth, &code, &leaders)?;
+        let Tally { mut effect, writes, exit } = self.paths(f, depth, &code, &leaders)?;
         let (head, pops) = exit?;
         effect.leaves = head;
-        Some(Summary { effect, pops })
+        Some(Summary { effect, writes, pops })
     }
 
     /// Lift every instruction the function reaches, and the addresses a jump
@@ -454,7 +458,7 @@ impl<'a> Effects<'a> {
             }
             Some(Val::Near) => {
                 tally.effect.opaque |= value.is_some_and(Val::object);
-                tally.effect.writes = vec![ANYWHERE];
+                tally.writes = vec![ANYWHERE];
             }
             _ => {
                 tally.effect.opaque |= value.is_some_and(Val::object);
@@ -535,11 +539,12 @@ impl<'a> Effects<'a> {
         let inside = sp != Some(0) || st.regs.iter().any(|(k, v)| v.object() && !skip.contains(&Some(*k)));
         let passed = if tail { inside } else { on_stack || in_register || frame };
         tally.effect.opaque |= passed;
+        tally.effect.blind |= callee.as_ref().is_none_or(|c| c.effect.blind);
         match (this, &callee) {
             (Some(Val::This(d)), Some(c)) => {
                 let e = &c.effect;
                 tally.effect.opaque |= e.opaque;
-                for &(lo, hi) in &e.writes {
+                for &(lo, hi) in &c.writes {
                     let moved = (lo.saturating_add(d), hi.saturating_add(d));
                     tally.write(if (lo, hi) == ANYWHERE { ANYWHERE } else { moved });
                 }
@@ -551,7 +556,7 @@ impl<'a> Effects<'a> {
                 let over = |&(lo, hi): &(i64, i64)| lo < ptr - d && -d < hi;
                 if d == 0 && e.leaves.is_some() {
                     st.head = e.leaves;
-                } else if !e.tables.contains(&-d) && e.writes.iter().any(|w| *w != ANYWHERE && over(w)) {
+                } else if !e.tables.contains(&-d) && c.writes.iter().any(|w| *w != ANYWHERE && over(w)) {
                     st.head = None;
                 }
             }

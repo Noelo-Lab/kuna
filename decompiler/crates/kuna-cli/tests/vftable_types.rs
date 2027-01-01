@@ -1,9 +1,10 @@
 //! `vftableshape`: a virtual call on an object the image ties to a recovered
-//! vftable prints through it on every surface, and the table is found by name.
+//! vftable prints through it on every surface, the table is found by name, and
+//! a program's own `struct vftable_t` is not taken for one.
 //!
-//! Fixture: `kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe` (source
-//! beside it). Which objects are typed is pinned by
-//! `tests/stages/kuna-vftabletypes.xml`.
+//! Fixtures: `kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe` and
+//! `ownvftable_x86_64` (sources beside them). Which objects are typed is pinned
+//! by `tests/stages/kuna-vftabletypes.xml` and `kuna-vftablereuse.xml`.
 
 use crate::common;
 
@@ -23,7 +24,9 @@ fn a_whole_program_declares_the_slots_its_calls_agree_on() {
             "--option", "vftableshape", "on"])
     };
     let serial = all("1");
-    assert!(serial.contains("(*v2->pVftable->slot_0x18)(v2,a0,\"x\");"), "{serial}");
+    // A method only one table holds, and the object a function constructs.
+    assert!(serial.contains("  (*a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);"), "{serial}");
+    assert!(serial.contains("v2->pVftable->slot_0x18)(v2,a0,\"x\");"), "{serial}");
     assert!(serial.contains("    vftable_160002010_t *pVftable;"), "{serial}");
     assert_eq!(serial, all("4"), "a worker builds the same records");
 }
@@ -51,6 +54,15 @@ fn a_header_defines_the_table_records() {
         .expect("a header");
     assert!(header.contains("struct vftable_160002010_t {"), "{header}");
     assert!(header.contains("struct vftable_t {"), "{header}");
+}
+
+#[test]
+fn a_program_s_own_vftable_t_is_an_ordinary_structure() {
+    let binary = common::fixture("ownvftable_x86_64");
+    for option in ["off", "on"] {
+        let text = run(&["decompile", &binary, "take", "--option", "vftableshape", option]);
+        assert!(text.contains("use_table(a0->field_0x0,4)") && !text.contains("pVftable"), "{text}");
+    }
 }
 
 #[test]
