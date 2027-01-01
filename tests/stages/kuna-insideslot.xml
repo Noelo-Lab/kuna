@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    (kuna) A declared callee gets an address that lies inside a slot.
+
+    clang makes this from a loop over the characters of a word, once it has seen that the first one is not 0:
+
+        unsigned long f(unsigned long word) { char *at = (char *)&word; return length(at + 1); }
+
+        100000  50                PUSH  RAX
+        100001  48 89 3c 24       MOV   [RSP],RDI
+        100005  48 8d 7c 24 01    LEA   RDI,[RSP + 1]
+        10000a  e8 11 00 00 00    CALL  length
+        10000f  59                POP   RCX
+        100010  c3                RET
+        100020  length: the number of bytes in front of a 0
+
+    The slot starts below the address and ends behind it. The alias checker was asked for the slot's start alone, so the
+    call kept no guard, the store was removed as dead, and `length` read an array that nothing sets.
+
+    Stage: P3 heritage call guarding (heritage.rs, protostack_is_aliased).
+-->
+<bytechunk space="ram" offset="0x100000">
+5048893c24488d7c2401e81100000059c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100020">
+31c0803c0700740548ffc0ebf5c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="f"/>
+<symbol space="ram" offset="0x100020" name="length"/>
+</binaryimage>
+<script>
+  <com>parse line extern unsigned long length(char *text);</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="INSIDESLOT #1 the word is stored" min="1" max="1">^\s*\w+ = a0;$</stringmatch>
+<stringmatch name="INSIDESLOT #2 and the call gets the address of its second byte" min="1" max="1">^\s*(?:return )?length\(&amp;\(\(char \*\)&amp;\w+\)\[1\]\);$</stringmatch>
+</decompilertest>

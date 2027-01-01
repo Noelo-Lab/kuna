@@ -2543,3 +2543,5 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+`kuna-insideslot.xml` checks a stored word of which a declared callee gets the address of the
+second byte: the word stays stored and the call gets the address inside it.

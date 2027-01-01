@@ -1892,19 +1892,16 @@ impl Heritage {
         {
             return true;
         }
-        if fd.get_arch().stack_views || fd.get_arch().stack_alias_deadstore
-            || crate::kuna_localstackviews::preserves_range(
-                fd, &Address::new(Rc::clone(spc), offset), size,
-            )
-        {
-            if !spc.stack_grows_negative() {
-                return true;
-            }
-            let end = spc.wrap_offset(offset.wrapping_add(size.saturating_sub(1) as uintb));
-            return checker.has_local_alias(Some((Rc::clone(spc), end)), &mut access)
-                || checker.has_parameter_alias(end, &mut access);
+        if !spc.stack_grows_negative() {
+            return fd.get_arch().stack_views || fd.get_arch().stack_alias_deadstore
+                || crate::kuna_localstackviews::preserves_range(
+                    fd, &Address::new(Rc::clone(spc), offset), size,
+                );
         }
-        false
+        // The address may lie inside the slot: `v = p; strlen((char *)&v + 1);`.
+        let end = spc.wrap_offset(offset.wrapping_add(size.saturating_sub(1) as uintb));
+        checker.has_local_alias(Some((Rc::clone(spc), end)), &mut access)
+            || checker.has_parameter_alias(end, &mut access)
     }
 
     /// Guard CALL ops (C++ `Heritage::guardCalls`, `heritage.cc:1444`).

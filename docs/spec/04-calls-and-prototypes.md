@@ -6352,7 +6352,9 @@ same question is asked of the caller's own parameter area
 address at or below it in that area is taken. MSVC x64 spills a value into the
 home slot its caller allocated and passes the slot by reference (every Qt
 `connect(sender, &Class::signal, …)` does), and without that test the store
-before the call was dead. The gather is deferred and cached for the length of one heritage pass, so a function
+before the call was dead. Both are asked of the range's last byte too, because the address may lie inside it:
+`v = p; n = strlen((char *)&v + 1);` stored a word of which the call gets the second byte, and the store was removed.
+The gather is deferred and cached for the length of one heritage pass, so a function
 that never reaches the locked branch never pays for it.
 
 The alias walk is additive from the stack base. A function that saves its frame
