@@ -10,7 +10,7 @@ const fn f(name: &'static str, at: usize, words: &'static str, prototype: &'stat
     Function { name, at, words, prototype }
 }
 
-const FUNCTIONS: [Function; 25] = [
+const FUNCTIONS: [Function; 26] = [
     // a0l = *r0; return, and the same one issue later
     f("reader", 0x0, "00a4b1 00d82b", "int reader(int *a)"),
     f("late_reader", 0x2, "00ec2b 00ec2b 00a4b1 00d82b", "int late_reader(int *a)"),
@@ -63,11 +63,13 @@ const FUNCTIONS: [Function; 25] = [
     // push(ecfg); push(est); ecfg = 0; pop(est); pop(ecfg), called with ecfg = 13 in front of sum
     f("saves", 0x13c, "4027b0 422730 000080 0043c6 00ec2b 00ec2b 4226b0 402630 00d82b 00ec2b", "void saves(void)"),
     f("over_saves", 0x146, "0d0080 0043c6 00ec2b 00ec2b 903f2b 00ec2b e0382b 00ec2b 000080 0043c6 00d82b 00ec2b", "int over_saves(int *a,int b,int c,int d)"),
+    // callabs(a1) {3}, with *r0 = a0l in the last slot
+    f("young_pointer", 0x162, "16cb2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 005031 00ec2b 00d82b 00ec2b", "int young_pointer(int *a,int b,int (*g)(int *))"),
 ];
 
 /// The project header and C of all functions in one dialect.
 fn export(dialect: &str) -> (String, String) {
-    let mut bytes = vec![0u8; 3 * 0x152];
+    let mut bytes = vec![0u8; 3 * 0x16c];
     for function in &FUNCTIONS {
         let words: String = function.words.split_whitespace().collect();
         for (i, pair) in words.as_bytes().chunks(2).enumerate() {
@@ -143,6 +145,16 @@ fn another_caller_of_an_explicit_function_leaves_nothing_queued() {
     }
     // What it leaves itself is zero again.
     assert!(text(c, "reader").contains("pendingYoungN = 0;"), "{c}");
+}
+
+/// The callee could read the word before the store. No one knows it, so the function says so.
+#[test]
+fn a_store_on_its_way_at_a_call_through_a_pointer_is_marked() {
+    let c = &tasking().1;
+    let mark = "calls an unknown function while a store can be on its way. This C lands it first.";
+    let young = text(c, "young_pointer");
+    assert!(young.contains(mark) && young.find("*a = b;").unwrap() < young.find(")g)(").unwrap(), "{young}");
+    assert!(!text(c, "pointer").contains("on its way"), "{c}");
 }
 
 #[test]

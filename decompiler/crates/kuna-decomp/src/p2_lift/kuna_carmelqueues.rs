@@ -61,6 +61,12 @@ fn visible(clock: u32) -> u32 {
     (0..GROUP_COUNT).filter(|&i| clock <= window(i)).fold(0, |mask, i| mask | 1 << i)
 }
 
+/// What the groups hold, for the reader of the C.
+const ON_THE_WAY: [(&str, &[usize]); 6] = [
+    ("a store", &[READY, YOUNG]), ("a port write", &PORT), ("a word for pacfg or intbase", &MODES), ("a pointer", &POINTER),
+    ("a loop register", &[14, 15, 16, 17, 18, 19]), ("an operand", &[OF]),
+];
+
 /// The groups whose count is not known to be empty for the other side.
 fn queued(counts: &Counts) -> u32 {
     (0..GROUP_COUNT).filter(|&i| window(i) != 0 && counts[i].is_none_or(|n| {
@@ -1045,6 +1051,8 @@ impl Queues {
         let mut kept = data.call_specs().iter().fold(own.entry | own.exit, |all, fc| all | self.behind(data, fc.get_op()));
         let mut branched = false;
         let mut unseen = false;
+        // What no one checks: a pointer names the callee, or no known function calls this one.
+        let (mut called, mut returned) = (0, 0);
         for exit in &mut plan.escapes {
             let next = if is_cut(data, exit.id) { self.next(data, exit.id) } else { None };
             let keep = if let Some(next) = next { self.at(next).entry } else if !exit.call { own.exit } else {
@@ -1065,6 +1073,10 @@ impl Queues {
                     Target::Unknown => 0,
                 }
             };
+            // An operand is there only if something has just written it.
+            let late = queued(&exit.count) & !keep & if exit.of_writes == 0 { !(1 << OF) } else { !0 };
+            if !exit.call && next.is_none() && own.assumed.contains(&true) { returned |= late; }
+            if exit.call && matches!(self.target(data, exit.id), Target::Unknown) { called |= late; }
             kept |= keep & queued(&exit.count);
             let mut lander = Lander {
                 groups, counts: exit.count, at: exit.id, branched: false,
@@ -1090,6 +1102,12 @@ impl Queues {
         }
         if unseen {
             data.warning_header("Pipeline: a callee can read the word before a write that is on its way at the call. This C lands the write first.");
+        }
+        for (what, groups) in [("calls an unknown function", called), ("returns to an unknown caller", returned)] {
+            let found: Vec<&str> = ON_THE_WAY.iter().filter(|(_, of)| of.iter().any(|&i| groups & (1 << i) != 0)).map(|(name, _)| *name).collect();
+            if !found.is_empty() {
+                data.warning_header(&format!("{what} while {} can be on its way. This C lands it first.", found.join(" or ")));
+            }
         }
         Ok(())
     }
