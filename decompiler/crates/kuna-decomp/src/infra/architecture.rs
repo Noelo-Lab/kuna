@@ -1727,6 +1727,9 @@ pub struct Architecture {
     /// (kuna `outline report`) The image's twin index, built on first use and
     /// rebuilt when the function entries or the thresholds change.
     pub kuna_outline_twins: Option<Rc<crate::p8_structure::kuna_outlinetwin::TwinIndex>>,
+    /// (kuna `outline twin`) The calls the function being decompiled gets, and
+    /// the prototype of each twin called.
+    pub kuna_outline_calls: crate::p8_structure::kuna_outlinecall::OutlineCalls,
     /// (kuna `calleedeadarg`) Per-image cache of the callee entry-liveness probe
     /// ([`crate::kuna_calleedeadarg::probe_callee_entry_dead`]), keyed by the
     /// callee's `(space index, entry offset)`.  Each distinct function body is
@@ -3243,6 +3246,7 @@ impl Architecture {
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_outline_twins: None,
+            kuna_outline_calls: Default::default(),
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_carried_walks: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
