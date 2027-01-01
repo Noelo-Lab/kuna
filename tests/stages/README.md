@@ -2543,3 +2543,8 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+
+`kuna-movedstart.xml` checks a walk over an array that starts where an earlier loop stopped: the store of
+the first element, which only the walk may read, stays.
+
+`kuna-movedstart-a64.xml` checks the same function on AArch64, where the array also keeps its length.

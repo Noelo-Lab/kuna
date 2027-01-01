@@ -1834,6 +1834,8 @@ pub struct ValueSet {
     left_is_stable: bool,
     /// `true` if right boundary of range didn't change (last iteration).
     right_is_stable: bool,
+    /// (kuna) Of a phi: do its inputs from in front of the loop keep their left and right boundary?
+    starts_stable: (bool, bool),
     /// The Varnode this set is attached to (C++ `vn`; `None` = simulated root).
     vn: Option<VarnodeId>,
     /// Range of values or offsets in this set.
@@ -1855,6 +1857,7 @@ impl Default for ValueSet {
             op_code: OpCode::CPUI_MAX,
             left_is_stable: false,
             right_is_stable: false,
+            starts_stable: (true, true),
             vn: None,
             range: CircleRange::new_empty(),
             equations: Vec::new(),
@@ -3255,9 +3258,15 @@ impl ValueSetSolver {
             if 0 != res.circle_union(&prev_range) {
                 res.minimal_container(&prev_range, VALUESET_MAX_STEP);
             }
-            if !prev_range.is_empty() && !res.is_empty() {
-                self.value_nodes[node].left_is_stable = prev_range.get_min() == res.get_min();
-                self.value_nodes[node].right_is_stable = prev_range.get_end() == res.get_end();
+            if prev_range.is_empty() {
+                // (kuna) Only the inputs from in front of the loop have values yet. A start that an earlier loop
+                // still moves (`i--; … q = v + i`) is frozen, so this loop would take it for a fixed one.
+                let mut starts = inputs.iter().filter(|(range, ..)| !range.is_empty());
+                self.value_nodes[node].starts_stable = (starts.clone().all(|i| i.1), starts.all(|i| i.2));
+            } else if !res.is_empty() {
+                let (left, right) = self.value_nodes[node].starts_stable;
+                self.value_nodes[node].left_is_stable = left && prev_range.get_min() == res.get_min();
+                self.value_nodes[node].right_is_stable = right && prev_range.get_end() == res.get_end();
             }
         } else if num_params == 1 {
             let (in1_range, in1_left, in1_right, in1_size) = inputs[0].clone();
