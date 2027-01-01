@@ -157,35 +157,41 @@ for a MIPS language bootstrap installs their resolver sites, and the Listing and
 Off, the resolver call is decoded as an ordinary call that falls through into
 the next stub, as upstream decodes it, and the Listing keeps that fall-through.
 
-Canonical PowerPC `bcl 20,31` PC reads into the
-current function's accepted single-function body follow the taken edge while
-preserving the LR write. The inline literal after the instruction is not a
-return continuation. This avoids dropping the remaining body when its interior
-entry is suppressed. The destination must be forward, skip at most three words,
-lie strictly inside that body and not be a known function. A `bcl` to the next
-instruction cannot be a call. When it skips literal words, the fall-through path
-from the target (following direct unconditional branches inside the body, and
-past conditional ones) must read LR with `mflr` within 32 instructions, before
-any LR return, LR write, call, other unconditional transfer or trap. Within the
-next 32 instructions, a D-form load based on the register that `mflr` wrote
-must read one of the skipped words, with a displacement inside the skip, before
-any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. Indexed floating-point loads with update
-(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
-f9 can leave a captured address in r9 intact.
-A load based on r0 does not count, because
-a D-form base field of zero means address zero. In the same window the path must
-not move the `mflr` register back into LR, and must not return through LR
-before `mtlr` from another register restores it. Either of those resumes at the
-skipped words, so they were code returned to, not a literal. A forward
-`bcl 20,31` to a helper that never loads those words, whether it returns
-through LR, restores LR first or tail-jumps away, or to one that loads them and
-then returns into them, is therefore still a call. All 20,573 forward `bcl 20,31`
-sites inside FDE bodies of 135 compiler-built PPC32 images satisfy this rule;
-the 570 that skip literal words load one within 19 instructions of the `mflr`.
-Other calls retain their existing treatment. The rewrite is the same
-CALL-to-BRANCH conversion the call-trampoline rule uses. The recognition
-lives in `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppcpcread.rs (is_pc_capture)`.
+Canonical PowerPC `bcl 20,31` PC reads into the current function's
+accepted single-function body follow the taken edge while preserving
+the LR write. The destination must be forward, skip at most three
+words, lie strictly inside that body and not be a known function.
+A branch to the next instruction cannot be a call.
+
+On PPC32, a branch skipping data must read LR within 32 instructions
+and load from the skipped bytes through a live copy in the next 32.
+Another `mflr` can supply that copy while the same link is live.
+It does not restart the window. A D-form load with a zero base
+field is absolute. A fixed-length `lswi` can overwrite several
+consecutive GPRs, including a partial register and wrapping at r31.
+A runtime-length `lswx` can overwrite any of them. The data source
+of an `ori` or an `add` can still supply the load. Indexed floating
+loads with update write the base register and an FPR.
+
+Direct relative branches can lead to the load. A taken conditional
+edge can join another PC read at the same destination. Each read
+uses its own link address. A full-word load at offset zero can
+read a displacement to the GOT with a reserved primary opcode or
+a branch encoding that points into the non-executable dynamic
+table. Neither word provides an executable continuation.
+
+For other literals check possible returns on both edges, even
+when the load was the last instruction in the search. Preserve a
+call if a return could resume in the skipped bytes. A temporary
+`mtlr` can itself be replaced by the caller's saved LR before a
+return. Check the register definitions and possible spills at
+the restore. Keep the call on an unresolved exit or if the
+return check exhausts its shared budget of 4,096 steps.
+
+Wider PowerPC targets keep the linear search along fall-through
+and direct unconditional jumps. The rewrite uses the same
+CALL-to-BRANCH conversion as the call-trampoline rule.
+See `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppcpcread.rs (is_pc_capture)`.
 
 On the other processors whose calls keep the return address in a register, a call
 of the next instruction is followed as a branch when the address is only data.
