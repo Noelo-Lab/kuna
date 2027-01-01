@@ -1,0 +1,750 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Level 1 holds the count 0x100 and level 2 holds 0x200. a0l = 0x1a selects
+     level 2, by a move into pstatus or by a pop. The number in each name is the distance,
+     in issues, from that to a push(lc) (read) or a pop(lc) of 0x40 (write).
+     A read finds the old level up to distance 3. A write meets it up to distance 2, so
+     level 2, which is returned, keeps its count. The low four bits of a result number
+     the function. -->
+<bytechunk space="CODE" offset="0x0">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+009031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xae">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+029031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x162">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+049031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x21c">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+069031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x2dc">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+089031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x3de">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0a9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x4e6">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0c9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x5f4">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0e9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x708">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+109031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x7ce">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+129031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x89a">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+149031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x96c">
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+169031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xa44">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+189031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xb5e">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+1a9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc7e">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+1c9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xda4">
+808431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+642730 00ec2b
+348031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+c82730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+602630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+1e9031 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+10026a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="move_read_1"/>
+<symbol space="CODE" offset="0xae" name="move_read_2"/>
+<symbol space="CODE" offset="0x162" name="move_read_3"/>
+<symbol space="CODE" offset="0x21c" name="move_read_4"/>
+<symbol space="CODE" offset="0x2dc" name="move_write_1"/>
+<symbol space="CODE" offset="0x3de" name="move_write_2"/>
+<symbol space="CODE" offset="0x4e6" name="move_write_3"/>
+<symbol space="CODE" offset="0x5f4" name="move_write_4"/>
+<symbol space="CODE" offset="0x708" name="pop_read_1"/>
+<symbol space="CODE" offset="0x7ce" name="pop_read_2"/>
+<symbol space="CODE" offset="0x89a" name="pop_read_3"/>
+<symbol space="CODE" offset="0x96c" name="pop_read_4"/>
+<symbol space="CODE" offset="0xa44" name="pop_write_1"/>
+<symbol space="CODE" offset="0xb5e" name="pop_write_2"/>
+<symbol space="CODE" offset="0xc7e" name="pop_write_3"/>
+<symbol space="CODE" offset="0xda4" name="pop_write_4"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pstatus 0x19</com>
+  <com>set track lc 0x100</com>
+  <com>set track lc1 0x100</com>
+  <com>set track lc2 0x200</com>
+  <com>set track lea 0</com>
+  <com>set track lea2 0</com>
+  <com>load function move_read_1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_read_2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_read_3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_read_4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_write_1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_write_2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_write_3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function move_write_4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_read_1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_read_2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_read_3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_read_4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_write_1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_write_2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_write_3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pop_write_4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel loop level: a read 1 behind a move meets the old level" min="1" max="1">^  return 0x100;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 2 behind a move meets the old level" min="1" max="1">^  return 0x101;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 3 behind a move meets the old level" min="1" max="1">^  return 0x102;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 4 behind a move meets the new level" min="1" max="1">^  return 0x203;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 1 behind a move meets the old level" min="1" max="1">^  return 0x204;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 2 behind a move meets the old level" min="1" max="1">^  return 0x205;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 3 behind a move meets the new level" min="1" max="1">^  return 0x46;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 4 behind a move meets the new level" min="1" max="1">^  return 0x47;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 1 behind a pop meets the old level" min="1" max="1">^  return 0x108;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 2 behind a pop meets the old level" min="1" max="1">^  return 0x109;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 3 behind a pop meets the old level" min="1" max="1">^  return 0x10a;$</stringmatch>
+<stringmatch name="Carmel loop level: a read 4 behind a pop meets the new level" min="1" max="1">^  return 0x20b;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 1 behind a pop meets the old level" min="1" max="1">^  return 0x20c;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 2 behind a pop meets the old level" min="1" max="1">^  return 0x20d;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 3 behind a pop meets the new level" min="1" max="1">^  return 0x4e;$</stringmatch>
+<stringmatch name="Carmel loop level: a write 4 behind a pop meets the new level" min="1" max="1">^  return 0x4f;$</stringmatch>
+</decompilertest>
