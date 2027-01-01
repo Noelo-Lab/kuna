@@ -1490,6 +1490,7 @@ writeup, not here.
 
 | `gh7451-riscvzfaflis.xml` | [GH-7451](https://github.com/NationalSecurityAgency/ghidra/issues/7451) | S1 decode-table (RISCV spec-fix, no option) | SLEIGH adds Zfa `fli.s` (constant table + `fli` pcodeop) |
 | `gh831-riscv-fpmove.xml`, `gh831-riscv32-fpmove.xml` | [Kuna #831](https://github.com/Noelo-Lab/kuna/issues/831) | P2 p-code lift (RISCV spec-fix, no option) | `fmv.x.d`/`fmv.x.w` read the FP register itself, and `fmv.x.w`/`fcvt.w*` write the integer register (sign-extended on RV64) |
+| `kuna-riscv-samereg.xml` | [Kuna #2463](https://github.com/Noelo-Lab/kuna/issues/2463) | P2 p-code lift (RISCV spec-fix, no option) | `c.jalr ra` calls the pointer that was in `ra`, and `fsrm`, `fscsr` and `fsflags` with one register twice write its old value to the CSR |
 | `kuna-ppc-byte-reverse-le.xml`, `kuna-ppc-indexed-access.xml` | [Kuna #2464](https://github.com/Noelo-Lab/kuna/issues/2464) | P2 p-code lift (PowerPC spec-fix, no option) | little-endian `lhbrx`/`lwbrx` reverse the bytes; the ISA languages' `lbarx`, `lharx`, `l*cix` and `st*cix` access the bytes their mnemonic names and leave `rA` unchanged |
 | `kuna-fcvtround-a64.xml` | [Kuna #1535](https://github.com/Noelo-Lab/kuna/issues/1535) | P2 p-code lift (AArch64 spec-fix, no option) + P5 typing of its rounding user ops (`p5_types/kuna_roundingops.rs`) | `fcvt{a,m,n,p}{s,u}` and `frint*` round in their own mode (`FLOAT_FLOOR`/`FLOAT_CEIL`/`FLOAT_ROUND`, typed `FLOAT_ROUNDEVEN`/`FLOAT_TRUNC`/`FLOAT_RINT`/`FLOAT_NEARBYINT`), so the issue's floor/ceil interpolation branch survives; `frint32/64*` zero the register bits above the result |
 | `kuna-pacflow-a64.xml` | [Kuna #1621](https://github.com/Noelo-Lab/kuna/issues/1621) | P2 p-code lift (AArch64 spec-fix, no option) | with `ShowPAC=0` a `pac*`/`aut*`/`xpac*` that writes a general register lifts to a pass-through copy (`Rd = Rd`) instead of nothing, so a function whose only write to `x0` is the signing returns its pointer instead of decompiling as `void`; the `x30`/`sp` and branch forms stay empty |
@@ -1854,6 +1855,8 @@ with undefined-behavior checks and exercises every case and signed boundaries.
 - `kuna-sparc-double-sign.xml`, `kuna-sparc64-double-sign.xml`: binary64 negation from a high-word `fnegs`, without a numeric high-word cast.
 
 - `kuna-sparc-register-pair.xml`: a SPARC32 register pair loaded whole by `ldd` on one path and set as two 32-bit values on the other keeps a loop index and a counter as separate locals (always on; without it they fuse into one 64-bit local updated with `CONCAT44`).
+
+- `kuna-sparc64-registerpair.xml`, `kuna-sparc32-registerpair.xml`: `ldd`, `std`, `ldda` and `stda` move both registers of their pair: two zero-extended words in the 64-bit language, 8 bytes in the 32-bit one, `%g1` alone for a load to `%g0`, 0 and `%g1` for a store from it, and two 64-bit words for `ldda` with a twin ASI, immediate or in `%asi` (always on; one pass, a strict fix).
 
 - `kuna-sparc-trap-resume.xml`: a `ta 0x10` in the delay slot of `ba` lifts to the trap's `call` followed by the branch's `goto`, and a function is declared at the branch target. The `goto` is where the trap resumes, so the function prints the trap once and returns the resumed code's `3`, with no call to the declared function (always on; one pass, a strict fix).
 
@@ -2503,6 +2506,11 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-mips-fp-condition-codes.xml` checks that a MIPS compare, branch and conditional move
+use the flag of the condition code they name, so selects and branches on several codes keep
+their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
+case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6). A NaN test before `c.ule` stays (#9).
 
 `kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
 the loop inside it apart. Before, the condition waited for that loop and was printed as a
