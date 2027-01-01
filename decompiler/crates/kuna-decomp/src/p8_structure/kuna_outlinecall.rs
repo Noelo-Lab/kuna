@@ -169,6 +169,16 @@ pub(crate) fn serve(arch: &mut Architecture, fd: &mut Funcdata) {
     }
 }
 
+/// Once `fd`'s pipeline has run, its result counts as recovered again: a caller
+/// that reads a `void` function's result has it decompiled once more
+/// ([`crate::p4_calls::kuna_voidret`]), and a declared one never is.
+pub(crate) fn unlock_result(arch: &Architecture, fd: &mut Funcdata) {
+    let entry = fd.get_address().get_offset();
+    if arch.kuna_outline_calls.plan.as_ref().is_some_and(|(e, p)| *e == entry && p.returns.is_some()) {
+        fd.get_func_proto_mut().set_output_lock(false);
+    }
+}
+
 /// Once the flow is followed, every later decode reads the function's own bytes.
 pub(crate) fn withdraw(arch: &mut Architecture) {
     if std::mem::take(&mut arch.kuna_outline_calls.serving) {
@@ -300,7 +310,7 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
         return Err("a register the proof does not model".into());
     }
     let effects: Vec<Effect> = a.iter().map(|i| facts.effect(i, 0)).collect();
-    if facts.uses_red_zone(&a, &effects) {
+    if facts.uses_red_zone(&a) {
         return Err("its function keeps values below the stack pointer, where a call would write".into());
     }
     let mut listed = Bytes::default();
@@ -578,24 +588,24 @@ fn prototype(arch: &mut Architecture, regs: &Regs, entry: &Address) -> Result<Pr
 }
 
 /// Work out, before the function at `entry` is followed, which of its regions
-/// become calls. Inert without `outline twin`.
-pub fn prepare(arch: &mut Architecture, entry: &Address) {
+/// become calls. Is there a plan for it? Inert without `outline twin`.
+pub fn prepare(arch: &mut Architecture, entry: &Address) -> bool {
     if arch.outline_spec.is_empty() {
-        return;
+        return false;
     }
     arch.kuna_outline_calls.plan = None;
-    let Some(want) = super::kuna_outline::OutlineSpec::parse(&arch.outline_spec).ok().and_then(|s| s.twin) else { return };
+    let Some(want) = super::kuna_outline::OutlineSpec::parse(&arch.outline_spec).ok().and_then(|s| s.twin) else { return false };
     let at = entry.get_offset();
-    let Some((sp, index)) = twins::index_for(arch, want.params) else { return };
-    let Some((body, found)) = twins::matches(arch, &sp, &index, at) else { return };
+    let Some((sp, index)) = twins::index_for(arch, want.params) else { return false };
+    let Some((body, found)) = twins::matches(arch, &sp, &index, at) else { return false };
     let found: Vec<Found> = found.into_iter().filter(|f| want.entry.is_none_or(|e| e == f.cand.twin)).collect();
     if found.is_empty() {
-        return;
+        return false;
     }
     let Some(regs) = Regs::of(arch) else {
         let header = vec!["outline twin: calls are made for x86-64 only".to_string()];
         arch.kuna_outline_calls.plan = Some((at, Rc::new(Plan { overlay: None, calls: Vec::new(), returns: None, header })));
-        return;
+        return true;
     };
     let code = Rc::clone(&sp.code);
     for f in &found {
@@ -647,4 +657,5 @@ pub fn prepare(arch: &mut Architecture, entry: &Address) {
     }
     let overlay = (!overlay.is_empty()).then(|| Rc::new(overlay));
     arch.kuna_outline_calls.plan = Some((at, Rc::new(Plan { returns: own.output.filter(|_| overlay.is_some()), overlay, calls, header })));
+    true
 }

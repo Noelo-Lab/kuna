@@ -167,6 +167,9 @@ fn the_report_fixture_s_four_sites_print_as_calls() {
         assert!(function(&text, site).contains("clamp_mix("), "{site}:\n{text}");
     }
     assert_eq!(printed("outlinetwin_gcc_O2_x86_64", &all, "4"), text);
+    // One function asked for alone goes through the console's own load.
+    let (alone, err, _) = common::run_kuna(&["decompile", &common::fixture("outlinetwin_gcc_O2_x86_64"), "site_a", "--option", "outline", "twin"]);
+    assert!(alone.contains("return clamp_mix(a0,a1,a2) * 3;") && alone.contains("is now the call to clamp_mix"), "{alone}{err}");
     let source = TWIN.split("int main(").next().unwrap();
     round_trip("outlinetwin", source, &all, &text, TWIN_MAIN);
 }

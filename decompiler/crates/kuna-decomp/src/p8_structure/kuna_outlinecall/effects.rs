@@ -233,24 +233,18 @@ impl Facts<'_> {
     }
 
     /// Does the body keep values below its stack pointer, where a call would
-    /// push? Only a function that calls nothing may.
-    pub(super) fn uses_red_zone(&self, insts: &[&Inst], effects: &[Effect]) -> bool {
-        let from = |o: &Op, base: &dyn Fn(&VarnodeData) -> bool| {
-            let down = o.ins.get(1).is_some_and(|c| self.sp.class(c) == 0 && (c.offset as i64).is_negative());
-            o.opc == OpCode::CPUI_INT_ADD && down && o.ins.first().is_some_and(base)
-        };
-        let accesses = |i: &Inst| i.ops.iter().any(|o| matches!(o.opc, OpCode::CPUI_LOAD | OpCode::CPUI_STORE));
+    /// push? Only a function that calls nothing may, and through a frame
+    /// pointer it can even where it allocates a frame.
+    pub(super) fn uses_red_zone(&self, insts: &[&Inst]) -> bool {
         let below = |base: &dyn Fn(&VarnodeData) -> bool| {
-            insts.iter().any(|i| !self.sp.is_frame(i) && i.ops.iter().any(|o| from(o, base) && (accesses(i) || o.out.as_ref().is_some_and(|v| self.sp.class(v) == 2))))
+            let down = |c: &VarnodeData| self.sp.class(c) == 0 && (c.offset as i64).is_negative();
+            let from = |o: &Op| o.opc == OpCode::CPUI_INT_ADD && o.ins.iter().any(down) && o.ins.iter().any(base);
+            insts.iter().any(|i| !self.sp.is_frame(i) && i.ops.iter().any(from))
         };
-        if below(&|v| self.sp.is_sp(v)) {
-            return true;
-        }
-        // Through a frame pointer, where no frame is allocated under it.
-        let copies = insts.iter().flat_map(|i| &i.ops).filter(|o| o.opc == OpCode::CPUI_COPY && o.ins.first().is_some_and(|v| self.sp.is_sp(v)));
+        let ops = || insts.iter().flat_map(|i| &i.ops);
+        let copies = ops().filter(|o| o.opc == OpCode::CPUI_COPY && o.ins.first().is_some_and(|v| self.sp.is_sp(v)));
         let frame: Vec<&VarnodeData> = copies.filter_map(|o| o.out.as_ref()).filter(|v| self.sp.class(v) == 2).collect();
-        let allocates = insts.iter().zip(effects).any(|(i, e)| e.lowers_sp && !accesses(i));
-        !allocates && !insts.iter().any(|i| i.calls()) && below(&|v| frame.contains(&v))
+        below(&|v| self.sp.is_sp(v)) || (!insts.iter().any(|i| i.calls()) && below(&|v| frame.contains(&v)))
     }
 
     pub(super) fn declared(&self, g: u64) -> Option<Callee> {
@@ -318,7 +312,7 @@ impl Facts<'_> {
         let mut settled = true;
         for op in &i.ops {
             let moves = op.out.as_ref().is_some_and(|v| self.sp.is_sp(v));
-            let down = op.ins.get(1).is_some_and(|c| {
+            let down = op.ins.iter().any(|c| {
                 self.sp.class(c) == 0 && (op.opc == OpCode::CPUI_INT_SUB) != (c.offset as i64).is_negative()
             });
             e.names_sp |= moves || op.ins.iter().any(|v| self.sp.is_sp(v));

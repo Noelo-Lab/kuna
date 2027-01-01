@@ -2326,14 +2326,15 @@ fn recover_own_export(
 }
 
 /// (kuna `outline twin`) What `read` takes from the prototype the function at
-/// `entry` recovers decompiled alone, without the statements other decompiles
-/// made. It mints no structure, so the ones the run numbers keep their names.
+/// `entry` recovers decompiled from here: a copy of its body calls what it
+/// calls, so what is stated of those is what its own decompile sees. It states
+/// and mints nothing, so the run's own statements and structure names stay.
 pub(crate) fn recover_callee_prototype<T>(
     arch: &mut Architecture,
     entry: &Address,
     read: impl FnOnce(&crate::fspec::FuncProto) -> Option<T>,
 ) -> Option<T> {
-    let prior = std::mem::take(&mut arch.kuna_protoorder_types);
+    let prior = arch.kuna_protoorder_types.clone();
     let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
     let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd.get_func_proto()));
     arch.struct_synth = structures;
@@ -2795,10 +2796,10 @@ fn decompile_func_full_with_objects_inner(
         };
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
-    // (kuna `outline twin`) Which regions the flow lifts as calls.
-    if CONTRACT_DEPTH.with(|d| d.get()) == 0 {
-        crate::p8_structure::kuna_outlinecall::prepare(arch, &funcaddr);
-    }
+    // (kuna `outline twin`) Which regions the flow lifts as calls. A body the
+    // console followed already was lifted without them.
+    let planned = CONTRACT_DEPTH.with(|d| d.get()) == 0 && crate::p8_structure::kuna_outlinecall::prepare(arch, &funcaddr);
+    let prefollowed = prefollowed.filter(|_| !planned);
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
                        walks: StoreWalks,
@@ -3062,6 +3063,7 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                crate::p8_structure::kuna_outlinecall::unlock_result(arch, &mut fd);
                 if let Some(Some(note)) = withdrawn {
                     fd.warning_header(note);
                 }

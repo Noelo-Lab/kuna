@@ -4705,8 +4705,16 @@ rest of the region is never reached. The overlay is up for that one flow only.
 * **The caller's own instructions.** One the scheduler put inside the region goes before
   the call when it can trade places with every matched instruction above it, else after
   the call when it can with every one below it. A store or a load through a register may
-  alias any other; two fixed addresses are compared. One that runs on some paths only,
-  or that belongs between two matched instructions, refuses the region.
+  alias any other; two fixed addresses are compared. One that lowers the stack pointer
+  stays before the call and one that raises it stays after, since the call may read the
+  locals. One that runs on some paths only, or that belongs between two matched
+  instructions, refuses the region.
+* **The stack.** A matched instruction that uses the stack refuses the region. So does a
+  leaf caller that keeps values below its stack pointer: the region left that red zone
+  alone, and a call would push over it.
+* **The function's own result.** A value a call merely leaves in its result register is
+  not seen returned, so the function's recovered result is locked to what it is without
+  the calls, unless a declaration gives it. The lock lasts for the pipeline only.
 
 A refused region leaves the body as it is, and the header says why:
 
