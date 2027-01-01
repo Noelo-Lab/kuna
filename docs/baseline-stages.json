@@ -7889,6 +7889,8 @@
     "data:shared(y) is printed once per arm, then once after the if",
     "data:sharedslot #10: a zeroing mask keeps nothing of xmm3, so that is no read of it",
     "data:sharedslot #11: a merging mask keeps lanes of xmm3, so the double is the argument",
+    "data:sharedslot #12: the target of an indirect call is a read of rdx",
+    "data:sharedslot #13: an unmasked EVEX vcvtss2sd keeps nothing of xmm3",
     "data:sharedslot #1: struct_copy and zeroed hand on the rcx notify reads",
     "data:sharedslot #2: float_math passes its pointer and not the float in xmm0",
     "data:sharedslot #3: two_args passes both registers scale2 reads",
