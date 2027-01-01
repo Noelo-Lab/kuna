@@ -1,0 +1,25 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!-- mov ip,0x50000000; ldr r3,[r0]; str r1,[ip]; str r3,[r2]; bx lr. r0 can point at the volatile word. -->
+<bytechunk space="ram" offset="0x1000">05c2a0e3003090e500108ce5003082e51eff2fe1</bytechunk>
+<!-- The same with the load behind the store. -->
+<bytechunk space="ram" offset="0x1020">05c2a0e300108ce5003090e5003082e51eff2fe1</bytechunk>
+<symbol space="ram" offset="0x1000" name="load_first"/>
+<symbol space="ram" offset="0x1020" name="load_last"/>
+</binaryimage>
+<script>
+  <com>volatile 0x50000000 4</com>
+  <com>load function load_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load_last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Volatile write barrier: a load ahead of the write stays ahead" min="1" max="1">^  (\w+) = \*\w+;$
+^  dat_50000000 = \w+;$
+^  \*\w+ = \w+;$</stringmatch>
+<stringmatch name="Volatile write barrier: a load behind the write needs no variable" min="1" max="1">^  dat_50000000 = \w+;$
+^  \*\w+ = \*\w+;$</stringmatch>
+</decompilertest>
