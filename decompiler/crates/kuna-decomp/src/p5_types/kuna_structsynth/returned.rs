@@ -173,8 +173,8 @@ fn measures(e: &Evidence) -> bool {
         && !e.dynamic_offset
 }
 
-/// Is every field a pointer to one scalar type, with none between them skipped:
-/// the head of a `char **` as much as a record of two names?
+/// Is every field that is read a pointer to one scalar type, which a `char **`
+/// says as much as a record of two names?
 fn is_vector(fields: &[TypeField]) -> bool {
     let Some(first) = fields.first().and_then(|f| f.field_type.get_ptr_to()) else { return false };
     first.get_metatype() != type_metatype::TYPE_STRUCT
