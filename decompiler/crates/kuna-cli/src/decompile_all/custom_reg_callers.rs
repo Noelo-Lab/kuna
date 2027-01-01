@@ -210,7 +210,7 @@ pub(crate) fn install(prog: &mut ConsoleProgram, keys: &BTreeMap<u64, u16>) {
     let models = models(prog, keys.values());
     let map = keys.iter().filter(|(_, key)| models.contains_key(key)).map(|(&c, &k)| (c, k)).collect();
     prog.arch_mut().kuna_custom_reg_callers = std::rc::Rc::new(map);
-    prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models);
+    prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
 }
 
 /// (a selection) [`install`] for each function of `decided` its own keys, which
@@ -221,7 +221,7 @@ pub(crate) fn install_each<'a>(
     decided: impl Iterator<Item = (u64, &'a BTreeMap<u64, u16>)> + Clone,
 ) {
     let models = models(prog, decided.clone().flat_map(|(_, keys)| keys.values()));
-    let each: std::collections::HashMap<u64, std::rc::Rc<std::collections::HashMap<u64, u16>>> = decided
+    let each: BTreeMap<u64, _> = decided
         .map(|(f, keys)| {
             let map = keys.iter().filter(|(_, key)| models.contains_key(key)).map(|(&c, &k)| (c, k)).collect();
             (f, std::rc::Rc::new(map))
@@ -229,15 +229,15 @@ pub(crate) fn install_each<'a>(
         .collect();
     let arch = prog.arch_mut();
     arch.kuna_custom_reg_callers = each.values().next().filter(|_| each.len() == 1).cloned().unwrap_or_default();
-    arch.kuna_custom_reg_each = each;
-    arch.kuna_custom_reg_models = std::rc::Rc::new(models);
+    arch.kuna_custom_reg_each = each.into_iter().collect();
+    arch.kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
 }
 
 /// The synthesized model of each of `keys` that has one.
 fn models<'a>(
     prog: &ConsoleProgram,
     keys: impl Iterator<Item = &'a u16>,
-) -> std::collections::HashMap<u16, std::rc::Rc<kuna_decomp::fspec::ProtoModel>> {
+) -> BTreeMap<u16, std::rc::Rc<kuna_decomp::fspec::ProtoModel>> {
     let keys: BTreeSet<u16> = keys.copied().collect();
     let model = |key: u16| {
         let (regs, thisptr) = kuna_decomp::kuna_calleereginputs::key_registers(key);
@@ -428,10 +428,10 @@ pub(crate) fn decide_selection(
             if !plan.work.spend(callee) {
                 continue;
             }
-            if !entries.contains_key(&callee) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = entries.entry(callee) {
                 let Ok(entry) = prog.resolve_entry(&EntrySelector::Numeric(callee)) else { continue };
                 fresh.insert(callee, entry.clone());
-                entries.insert(callee, entry);
+                slot.insert(entry);
             }
             known.insert(callee);
         }
