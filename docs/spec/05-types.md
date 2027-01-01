@@ -3781,6 +3781,13 @@ the function reads. A parameter's record can come from a callee that treats the
 word as a vftable pointer where this function reads data through it.
 `kuna_structsynth.rs (release_mistyped)` takes such a record off the base.
 
+A record can be shorter than its object. An access behind it would print as a
+member of a second object, `a0[1].pVftable = 0`, where the word may hold anything.
+`release_mistyped` takes off a record that another function gave and that this
+happens to, and `addtreestate.rs` and `crossing` do not make an array element of
+a constant offset behind a record with a vftable pointer: the access keeps its
+plain address, `(long long)a0 + 0x40`.
+
 A slot holds a different method in each class's table, so `calltargettype`
 declares it with no type and each call through it keeps its cast.
 

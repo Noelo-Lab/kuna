@@ -27,6 +27,10 @@
     Pass 3 (on) loads `vftabledeclared_pe_x64.exe`, mingw-w64 gcc 15 with debug
     info. `copy_out` and `put_in` call the methods of a declared interface held
     in a union, which keep their names; `poke` calls an undeclared object.
+
+    Pass 4 (on) loads `vftablepast_pe_x64.exe`, mingw-w64 gcc 15, stripped. A
+    constructor clears 32 bytes behind the last member it stores on its own.
+    They are not the vftable pointer of a second object, `a0[1].pVftable`.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -136,6 +140,14 @@ c3
   <com>load addr 0x1a0001080</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablepast_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1b0001100</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
@@ -154,4 +166,6 @@ c3
 <stringmatch name="KUNA-VFTABLETYPES #14: on, a declared interface in a union keeps its methods' names" min="2" max="2">lpVtbl-&gt;(Read|Release)\)\(v2.u.stream</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #15: on, a declared interface read from memory keeps its methods' names" min="1" max="1">lpVtbl-&gt;Write;</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #16: on, an undeclared object beside it goes through a slot" min="1" max="1">v1 = \(\*\(vftable_t \*\*\)object\)->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #17: on, no second object is made of the bytes behind a record" min="0" max="0">\[1\]\.pVftable</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #18: on, the bytes behind the record are cleared by address" min="2" max="2">\(\w+\)a0 \+ 0x[45]0</stringmatch>
 </decompilertest>

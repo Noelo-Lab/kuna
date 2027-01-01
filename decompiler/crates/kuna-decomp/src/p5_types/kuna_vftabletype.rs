@@ -76,6 +76,8 @@ pub struct Plan {
     words: BTreeMap<Object, Word>,
     /// The values typed as a vftable pointer: loaded words and their copies.
     loads: BTreeSet<VarnodeId>,
+    /// Where each base is loaded from or stored to, and how many bytes.
+    accesses: BTreeMap<VarnodeId, BTreeSet<(intb, int4)>>,
     /// The type of such a pointer.
     pointer: Option<Rc<Datatype>>,
 }
@@ -101,8 +103,6 @@ impl Plan {
         let end = facts.slots as intb * intb::from(ptr);
         let mut loads: BTreeMap<Object, Vec<VarnodeId>> = BTreeMap::new();
         let mut stored: BTreeSet<Object> = BTreeSet::new();
-        // Accesses of another width, and the bytes they cover.
-        let mut parts: BTreeMap<VarnodeId, Vec<(intb, intb)>> = BTreeMap::new();
         for id in data.obank().iter_alive() {
             let Some(op) = data.obank().get(id) else { continue };
             let value = match op.code() {
@@ -113,9 +113,11 @@ impl Plan {
             let (Some(value), Some(addr)) = (value, op.get_in(1)) else { continue };
             let Some(size) = data.vbank().get(value).map(|v| v.get_size()) else { continue };
             let object = peel(data, addr);
+            plan.accesses.entry(object.0).or_default().insert((object.1, size));
             if size != ptr {
-                parts.entry(object.0).or_default().push((object.1, object.1.wrapping_add(intb::from(size))));
-            } else if op.code() == OpCode::CPUI_LOAD {
+                continue;
+            }
+            if op.code() == OpCode::CPUI_LOAD {
                 loads.entry(object).or_default().push(value);
             } else if object.1 == 0 && constant(data, value).is_some_and(|t| facts.tables.contains(&t)) {
                 stored.insert(object);
@@ -124,10 +126,10 @@ impl Plan {
         let objects: BTreeSet<Object> = loads.keys().chain(&stored).copied().collect();
         for object in objects.into_iter().filter(|o| !declared(data, o.0)) {
             let read = loads.remove(&object).unwrap_or_default();
-            let part = |p: &(intb, intb)| p.0 < object.1 + intb::from(ptr) && object.1 < p.1;
+            let part = |&(at, size): &(intb, int4)| size != ptr && at < object.1 + intb::from(ptr) && object.1 < at.wrapping_add(intb::from(size));
             let is_object = |v: VarnodeId| peel(data, v) == object;
             let uses = all_uses(data, &read, ptr, end, &is_object);
-            let whole = !parts.get(&object.0).is_some_and(|p| p.iter().any(part));
+            let whole = !plan.accesses.get(&object.0).is_some_and(|a| a.iter().any(part));
             let typed = whole && uses.is_some_and(|dispatched| dispatched || stored.contains(&object));
             if typed {
                 plan.loads.extend(&read);
@@ -178,7 +180,8 @@ impl Plan {
     }
 
     /// The words of the object at `base` that a record another function named,
-    /// or propagation, types as a vftable pointer and nothing here does.
+    /// or propagation, types as a vftable pointer and nothing here does. Past the
+    /// record's end an access prints as a field of `base[1]`, so it counts too.
     pub fn mistyped(&self, data: &Funcdata, base: VarnodeId) -> Vec<intb> {
         let of = |vn: VarnodeId| data.vbank().get(vn).map(|v| Rc::clone(v.get_type()));
         let record = of(base).and_then(|t| t.get_ptr_to());
@@ -189,15 +192,28 @@ impl Plan {
             })
         };
         let words = self.words.range((base, intb::MIN)..=(base, intb::MAX)).filter(|(_, w)| !w.typed);
-        words
+        let mut found: Vec<intb> = words
             .filter(|((_, off), w)| given(*off) || w.loads.iter().any(|&v| of(v).is_some_and(|t| points_at_table(&t))))
             .map(|((_, off), _)| *off)
-            .collect()
+            .collect();
+        let Some(record) = record.filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT && r.get_size() > 0) else { return found };
+        let size = intb::from(record.get_size());
+        for &(off, width) in self.accesses.get(&base).into_iter().flatten() {
+            let at = off.rem_euclid(size);
+            let hit = (0..record.num_depend()).filter_map(|i| record.get_field(i)).any(|f| {
+                let (start, whole) = (intb::from(f.offset), f.field_type.get_size());
+                points_at_table(&f.field_type) && at < start + intb::from(whole) && start < at + intb::from(width) && (at != off || width != whole)
+            });
+            if hit && !self.words.get(&(base, off)).is_some_and(|w| w.typed) {
+                found.push(off);
+            }
+        }
+        found
     }
 
     /// Every object's base.
-    pub fn bases(&self) -> BTreeSet<VarnodeId> {
-        self.words.keys().map(|k| k.0).collect()
+    pub fn bases(&self) -> Vec<VarnodeId> {
+        self.accesses.keys().copied().collect()
     }
 
     /// The type of the vftable pointer `vn` is loaded from, unlocked.
@@ -232,7 +248,8 @@ pub fn is_field(f: &TypeField) -> bool {
 /// may hold anything, and so may the other words of an object, which
 /// `vftable_t **` would make an array of: only a record's field has that address,
 /// and an object points at a plain word. Nor is a loaded word an object, as the
-/// record of one with no other field would have it.
+/// record of one with no other field would have it. And the address just past an
+/// object is not that of a second one.
 pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> Option<Rc<Datatype>> {
     if data.get_arch().vftables.is_none() {
         return Some(ct);
@@ -243,6 +260,11 @@ pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> O
     }
     if ct.get_metatype() == type_metatype::TYPE_STRUCT && ct.get_size() == ct.get_field(0).map_or(0, |f| f.field_type.get_size()) {
         return (!ct.get_field(0).is_some_and(|f| points_at_table(&f.field_type))).then_some(ct);
+    }
+    if code == Some(OpCode::CPUI_INT_ADD) && ct.get_ptr_to().is_some_and(|r| holds_a_table(&r)) {
+        let base = data.obank().get(op).and_then(|o| o.get_in(0)).and_then(|v| data.vbank().get(v)?.get_temp_type().cloned());
+        let past = data.obank().get(op).and_then(|o| o.get_in(1)).and_then(|v| constant(data, v)).is_some_and(|k| k != 0);
+        return (!past || base.is_none_or(|b| !Rc::ptr_eq(&b, &ct))).then_some(ct);
     }
     if !ct.get_ptr_to().is_some_and(|t| points_at_table(&t)) {
         return Some(ct);
@@ -261,6 +283,11 @@ pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> O
 /// Is `ct` a pointer to the record of a recovered vftable?
 pub fn points_at_table(ct: &Datatype) -> bool {
     ct.get_ptr_to().is_some_and(|t| is_table_record(&t))
+}
+
+/// Is `ct` the record of an object with a vftable pointer?
+pub fn holds_a_table(ct: &Datatype) -> bool {
+    ct.get_metatype() == type_metatype::TYPE_STRUCT && (0..ct.num_depend()).filter_map(|i| ct.get_field(i)).any(|f| points_at_table(&f.field_type))
 }
 
 /// Is `ct` the record of a recovered vftable? A program may have a structure of

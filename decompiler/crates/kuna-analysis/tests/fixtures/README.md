@@ -4344,6 +4344,22 @@ x86_64-w64-mingw32-g++ -O2 -g -gdwarf-4 -gno-column-info -fdebug-prefix-map=$PWD
 
 Used by `tests/stages/kuna-vftabletypes.xml`.
 
+## vftablepast_pe_x64.exe
+
+`vftablepast_pe_x64.exe` (3072 bytes, PE32+/x86-64, stripped, SHA-256
+`56095d194c30bd9b981b1ea1728d03b5c89562487edb493539b349513162ad55`): the constructor of `Packet` (`0x1b0001100`)
+stores its table and three members, then clears the 32 bytes of `body` at 0x40 with two vector stores.
+Built with mingw-w64 gcc 15.2 and binutils 2.45:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1b0000000,--disable-dynamicbase \
+  -o vftablepast_pe_x64.exe vftablepast_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
 ## ownvftable_x86_64
 
 `ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
