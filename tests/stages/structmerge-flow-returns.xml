@@ -1,0 +1,49 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    structmerge flow, returns: the record a constructor returns is given to its
+    callers only after a whole-program callee-first batch.
+
+    The bytes are `job_new`, `job_open`, `job_due` and `job_wait` of the
+    structctor_x86_64 fixture. `job_new` returns the job it allocated or NULL,
+    `job_open` hands it on, and `job_wait` writes the long at 0x18 of the result,
+    a member `job_new` leaves alone, and passes it to `job_due`.
+
+    The console decompiles one function at a time, so no batch runs: under
+    `flow` what `job_wait` reads of the result is measured and nothing is typed
+    from it, and the body is `off`'s (the default). The typing itself is
+    exercised end to end by kuna-cli/tests/structmerge_flow.rs.
+-->
+<bytechunk space="ram" offset="0x1149" readonly="true">
+55534883ec084889fd89f3bf20000000e8d2feffff4885c0741dc645006a4889
+2889580889da83e20389500c4863db488d145b488950104883c4085b5dc34889
+f84885ff74124883ec080fbe7701e8adffffff4883c408c3c3488b070fbe0003
+4708489848034710c355534883ec084889fde8c7ffffff4885c074254889c348
+0fbe4502488943184889dfe8c9ffffff4889c24863430c4801d04883c4085b5d
+c3b800000000ebf2
+</bytechunk>
+<symbol space="ram" offset="0x1030" name="malloc"/>
+<symbol space="ram" offset="0x1149" name="job_new"/>
+<symbol space="ram" offset="0x1187" name="job_open"/>
+<symbol space="ram" offset="0x11a2" name="job_due"/>
+<symbol space="ram" offset="0x11b2" name="job_wait"/>
+</binaryimage>
+<script>
+  <com>option structsynth locals</com>
+  <com>option structmerge off</com>
+  <com>lo fu job_new</com>
+  <com>decompile</com>
+  <com>lo fu job_wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option structmerge flow</com>
+  <com>lo fu job_wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>print C types</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STRUCTMERGE FLOW RETURNS #1: job_wait writes the result's member through a cast, unchanged by flow" min="2" max="2">\*\(int8 \*\)\(v1 \+ 0x18\) = </stringmatch>
+<stringmatch name="STRUCTMERGE FLOW RETURNS #2: the result is passed on unconverted, unchanged by flow" min="2" max="2">job_due\(v1\)</stringmatch>
+<stringmatch name="STRUCTMERGE FLOW RETURNS #3: flow mints no union from one function" min="0" max="0">struct_1</stringmatch>
+</decompilertest>

@@ -379,6 +379,9 @@ fn record_for_others(
     if prog.arch().kuna_structflow.recording {
         kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
     }
+    if prog.arch().kuna_structflow.watching {
+        kuna_decomp::kuna_structflow::note_uses(prog.arch_mut(), entry, fd);
+    }
     // (kuna `callbacktype`) Record every constant it hands to a
     // declared callback slot.
     if prog.arch().kuna_callbacktype.recording {

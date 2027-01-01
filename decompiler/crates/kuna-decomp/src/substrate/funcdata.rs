@@ -953,6 +953,8 @@ pub struct Funcdata {
     /// (kuna `structmerge flow`) The record unions this function's parameters
     /// take, copied off the `Architecture` after the flow build.
     kuna_structflow_unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>,
+    /// (kuna `structmerge flow`) The records `structsynth` measured and did not type.
+    kuna_structflow_measured: Vec<crate::kuna_structflow::Measured>,
     /// (kuna `narrowargs callers`) The parameters every caller passes narrow.
     kuna_callerargs: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>,
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
@@ -1322,6 +1324,7 @@ impl Funcdata {
             kuna_goes_on_at_push: false,
             kuna_calleevote_inputs: None,
             kuna_structflow_unions: None,
+            kuna_structflow_measured: Vec::new(),
             kuna_callerargs: None,
             kuna_elfmain: None,
             kuna_main_handed: None,
@@ -2327,6 +2330,16 @@ impl Funcdata {
     /// (kuna `structmerge flow`) The unions this function's parameters take.
     pub fn kuna_structflow_unions(&self) -> Option<&crate::kuna_structflow::Unions> {
         self.kuna_structflow_unions.as_deref()
+    }
+
+    /// (kuna `structmerge flow`) Record a layout measured and not typed.
+    pub fn kuna_note_structflow_measured(&mut self, m: crate::kuna_structflow::Measured) {
+        self.kuna_structflow_measured.push(m);
+    }
+
+    /// (kuna `structmerge flow`) The layouts measured and not typed.
+    pub fn kuna_structflow_measured(&self) -> &[crate::kuna_structflow::Measured] {
+        &self.kuna_structflow_measured
     }
 
     /// (kuna `narrowargs callers`) Record the parameters every caller passes narrow.
