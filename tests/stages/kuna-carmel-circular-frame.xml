@@ -1,0 +1,146 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!--
+    A Carmel store lands one issue after it is issued, so in a loop the C stores through
+    the pointer of the previous round: the merge of `&t[3]`, stored to before the loop, and
+    of the walking pointer.
+
+    TASKING Carmel C 3.1r2, -O1, with every register of the pipeline and the mode zero:
+
+        extern volatile int in0, out[5];
+        void some(void) {
+            int t[4], i; t[0] = 5; t[1] = 6; t[2] = 7; t[3] = 8;
+            for (i = 0; i < (in0 & 3); i++) t[i] = 40 + i;
+            out[0] = t[0]; ... out[3] = t[3]; out[4] = 0; }
+        void walk(void) {
+            int t[4], *p; t[0] = 5; t[1] = 6; t[2] = 7; t[3] = 8;
+            for (p = t; p < t + 4; p++) *p += in0;
+            out[0] = t[0]; ... out[3] = t[3]; out[4] = 0; }
+
+    The layout took `&t[3]` for the start of another local, which the walking store does
+    not reach. The store guard then failed its check, and `walk` gave 5, 6, 7 and 8. The
+    end of `t` is the stack pointer on entry, printed as the undeclared `Stack0000`.
+
+    Stage / sub-stage: P3 store guards, P6 stack layout, `endptrbound`.
+-->
+<bytechunk space="CODE" offset="0x0">
+fbffbf 9f02c6 0a9431 00ec2b
+fd009a 9e60c3 0c9431 00ec2b
+fe009a 9e60c3 0e9431 00ec2b
+ff009a 9e60c3 1094b1 f45031
+0084b1 44ab31 fdff80 944ec0
+30002b 00ec2b 28008f 352b90
+b4aea1 00ec2b 1050b8 6462c3
+03008f 6666e6 529ba0 dc2528
+fd00a7 6862c3 00509a e260c3
+fe00a7 6862c3 01509a e260c3
+ff00a7 6862c3 02509a e260c3
+8ea631 00ec2b 03509a e260c3
+045092 e260c3 0e582c 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+fbffbf 9f02c6 0a9431 00ec2b
+fd009a 9e60c3 0c9431 00ec2b
+fe009a 9e60c3 0e9431 00ec2b
+ff009a 9e60c3 1094b1 f45031
+fdff80 944ec0 30002b 00ec2b
+1050b8 6862c3 8ad690 b45231
+2e39ac 88a231 b4b8a0 e42728
+fd00a7 6862c3 00509a e260c3
+fe00a7 6862c3 01509a e260c3
+ff00a7 6862c3 02509a e260c3
+8ea631 00ec2b 03509a e260c3
+009431 00ec2b 04509a e260c3
+0e582c 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="some"/>
+<symbol space="CODE" offset="0xc0" name="walk"/>
+</binaryimage>
+<script>
+  <com>lo fu some</com>
+  <com>set track ceNext 0</com>
+  <com>set track countAge 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track est 0</com>
+  <com>set track estNow 0</com>
+  <com>set track estPrior 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pacfgs 0</com>
+  <com>set track pendingExtMiddleAt 0</com>
+  <com>set track pendingExtReadyAt 0</com>
+  <com>set track pendingExtYoungAt 0</com>
+  <com>set track pendingP0 0</com>
+  <com>set track pendingP1 0</com>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pstatus 0</com>
+  <com>set track startAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>set track ceNext 0</com>
+  <com>set track countAge 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track est 0</com>
+  <com>set track estNow 0</com>
+  <com>set track estPrior 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pacfgs 0</com>
+  <com>set track pendingExtMiddleAt 0</com>
+  <com>set track pendingExtReadyAt 0</com>
+  <com>set track pendingExtYoungAt 0</com>
+  <com>set track pendingP0 0</com>
+  <com>set track pendingP1 0</com>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pstatus 0</com>
+  <com>set track startAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel circular frame #1: the array is one object in both" min="2" max="2">^\s*(unsigned int|int2) v[0-9]+ \[4\]; // stack - 0x8$</stringmatch>
+<stringmatch name="Carmel circular frame #2: the results are read after the loops" min="2" max="2">^\s*dat_5000 = v[0-9]+\[0\];$</stringmatch>
+<stringmatch name="Carmel circular frame #3: no result is a value from before the loop" min="0" max="0">^\s*dat_500[0-3] = [5-8];$</stringmatch>
+<stringmatch name="Carmel circular frame #4: the loop ends at the end of the array" min="1" max="1">&amp;v[0-9]+\[4\] &lt;= v[0-9]+</stringmatch>
+<stringmatch name="Carmel circular frame #5: no address is without an object" min="0" max="0">Stack0000</stringmatch>
+</decompilertest>

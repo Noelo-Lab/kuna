@@ -2201,17 +2201,41 @@ start from, found through copies, merges and additions, and the greatest common
 divisor of its steps; there is none when the pointer may also start anywhere
 else, or is the stack pointer itself. A constant on the way is part of the
 address. It is a step only as the difference between two ways to one value, as
-around a loop. A pointer that is a choice of fixed addresses, with no step or
-index, may write only those: its guards need no second analysis and no range of
-the value sets (`kuna_stackstoreguard.rs (StoreReach)`). Each start then opens a window, which
-also reaches the walk's next step however wide the structures it steps over
-are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
-reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that
+around a loop. Each start then opens a window that counts steps of the walk
+(`PointerWalk::may_write`), and a slot that no multiple of the stride
+reaches keeps no `INDIRECT` (`PointerWalk::touches`). It replaces the range of the
+value sets, which may end after two steps of a loop and still be called final. A
+pointer that is a choice of fixed addresses, with no step or index, may write
+only those: its guards need no second analysis
+(`kuna_stackstoreguard.rs (StoreReach)`). If the layout of that
 analysis does not hold the array the walk stays in, one more analysis lays it
 out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
-dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
-walk by one constant are, does not ask for the second analysis by itself
-(`tests/stages/kuna-walkstoreguard.xml`).
+dropped and the function goes on as if neither had been made. A pointer with one window (`kuna_storereach.rs
+(has_one_window)`), which a plain index and a walk by one constant have and a walk that
+starts from several addresses (`q = &t[3]; ... *q = x; q = p++;`) has not, does not ask
+for the second analysis by itself
+(`tests/stages/kuna-walkstoreguard.xml`), with two exceptions: one that steps
+over more than the store writes (a field of each structure of an array), and one
+that steps down, unless it stores bytes. It is made only for a slot whose value
+is read after the store (`kuna_storereach.rs (is_read)`). The first window has only the four elements, or the sixteen,
+above the start. Its constant steps say whether a walk goes down: it only steps
+back, or steps back no farther than forward. A longer step back, or a step by a
+run-time amount, is that of a circular buffer, which returns to a start.
+Its window has as many steps below each start. Where the loop has one step and its end is known, the
+window is exactly what it writes (`kuna_storereach.rs (walk_extent)`): by the
+address the loop stops at (`endptrbound`, chapter 06), or by how often an exit
+test on a counter lets it go round (`kuna_counterbound.rs (loop_visits)`). The
+counter may be another pointer of the loop, tested for inequality with an address a
+constant away from where it starts. An
+address handed out reaches only the bytes above it, so `RuleIndirectCollapse`
+would drop the `INDIRECT`s below the start again;
+`kuna_stackstoreguard.rs (keeps_walk_guard)` keeps those such a walk may write
+(`tests/stages/kuna-downwalk.xml`).
+
+A slot may have no direct write at all: its one initializer is a STORE through a pointer
+that still merges other addresses. The merged-frame guard then stands for that write, and
+the slot gets the guards of the indexed STOREs as well, since the initializer becomes its
+direct write in a later pass (`tests/stages/kuna-carmel-circular-frame.xml`).
 
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed

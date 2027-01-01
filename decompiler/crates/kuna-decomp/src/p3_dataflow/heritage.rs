@@ -1880,7 +1880,14 @@ impl Heritage {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
             }
             if high_ptr_possible && !every_store {
+                let resolved = guarded_stores.len();
                 self.guard_merged_frame_stores(fd, addr, size, write, &mut guarded_stores);
+                // A slot whose only write is a STORE still to resolve (`*p = 5` for `p =
+                // t`) had no write for `indexed_enabled` to see. A later pass takes that
+                // STORE for the slot's value, which an indexed STORE may then overwrite.
+                if guarded_stores.len() > resolved && !guard_stack_indexed && !stack_effects && fd.stack_store_guard() {
+                    self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
+                }
             }
             for guard in self.store_guard.iter_mut().filter(|guard| guarded_stores.contains(&guard.op)) {
                 guard.slots.push((addr.get_offset(), size));

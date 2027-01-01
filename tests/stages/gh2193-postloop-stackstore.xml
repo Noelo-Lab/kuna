@@ -98,15 +98,24 @@ c3
 ^    v\d+ = 0;$
 ^  v\d+ = v\d+;$
 ^  while \(v\d+ != &amp;v\d+\[0x40\]\) \{$</stringmatch>
-<stringmatch name="gh2193 #2: f stores the flag into buf[1] after the loops, not before them" min="1" max="1">^  \} while \(.*Stack.*\);$
+<stringmatch name="gh2193 #2: f stores the flag into buf[1] after the loops, not before them" min="1" max="1">^  while \(v\d+ &lt; .*&amp;v\d+\[0x40\]\) \{$
+^    \*v\d+ = 1;$
+^    v\d+ = &amp;v\d+\[\w+\];$
+^  \}$
 ^  v\d+\[1\] = v\d+;$</stringmatch>
 <stringmatch name="gh2193 #3: g stores the flag into buf[1] before the loop that may overwrite it" min="1" max="1">^  v\d+\[1\] = 0x5a;$
 ^  if \(probe\(\) == -1\)$
 ^    v\d+\[1\] = 0;$
-^  do \{$</stringmatch>
-<stringmatch name="gh2193 #4: g stores nothing into buf[1] after that loop" min="0" max="0">^  \} while \(v\d+ &lt; v\d+\);$
-^  v\d+\[1\] = v\d+;$</stringmatch>
-<stringmatch name="gh2193 #5: h stores the flag into buf[1] after the fill call and the loop, not before the call" min="1" max="1">^  \} while \(v\d+ &lt; .*\);$
+^  while \(v\d+ &lt; .*&amp;v\d+\[0x40\]\) \{$</stringmatch>
+<stringmatch name="gh2193 #4: g stores nothing into buf[1] between that loop and the call" min="1" max="1">^  while \(v\d+ &lt; .*&amp;v\d+\[0x40\]\) \{$
+^    \*v\d+ = 1;$
+^    v\d+ = &amp;v\d+\[\w+\];$
+^  \}$
+^  use\(v\d+,0\);$</stringmatch>
+<stringmatch name="gh2193 #5: h stores the flag into buf[1] after the fill call and the loop, not before the call" min="1" max="1">^  while \(v\d+ &lt; .*&amp;v\d+\[0x40\]\) \{$
+^    \*v\d+ = 1;$
+^    v\d+ = &amp;v\d+\[\w+\];$
+^  \}$
 ^  v\d+ = v\d+;$
 ^  use\(&amp;v\d+.*\);$</stringmatch>
 </decompilertest>

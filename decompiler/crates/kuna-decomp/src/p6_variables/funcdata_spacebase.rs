@@ -714,6 +714,7 @@ impl Funcdata {
             let _ = lm.restructure(&mut state, t.as_ref());
         }
         let mut rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
+        rebased += super::kuna_onepastend::rebind(self, &space);
         self.note_store_reach_checks(reach_checks);
         if crate::kuna_libcfit::in_force(self) {
             self.note_libc_released(std::mem::take(&mut state.libc_released));

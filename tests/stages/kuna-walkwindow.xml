@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop over an array of structures stores to one member of each. The value sets call
+    the store's range final after two of the four steps.
+
+    gcc 16.2.1 -O1 -fno-stack-protector -fcf-protection=none -fno-tree-vectorize
+    -fno-tree-slp-vectorize, .text at 0x100000:
+
+        struct rec { int a, b; };
+        void field(int in, int n, int *out) {
+            struct rec t[4], *p; t[0].b = 5; t[1].b = 6; t[2].b = 7; t[3].b = 8;
+            for (p = t; p != t + 4; p++) { *(volatile int *)&p->a = in; if (*(volatile int *)&p->a != n) p->b = in + 1; }
+            out[0] = t[0].b; out[1] = t[1].b; out[2] = t[2].b; out[3] = t[3].b; }
+
+    The C returned the initial value of the last member (`a2[3] = 8;`).
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`stackstoreguard`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c74424dc05000000c74424e406000000c74424ec07000000c74424f408000000
+488d4424d88d4f01eb2466662e0f1f84000000000066662e0f1f840000000000
+4883c0084c8d4424f84c39c0740b8938393074ec894804ebe78b4424dc89028b
+4424e48942048b4424ec8942088b4424f489420cc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="field"/>
+</binaryimage>
+<script>
+  <com>lo fu field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WALKWINDOW #1: the last member is read after the loop" min="1" max="1">^\s*a2\[3\] = v[0-9]+\[7\];$</stringmatch>
+<stringmatch name="WALKWINDOW #2: its initial value is stored before" min="1" max="1">^\s*v[0-9]+\[7\] = 8;$</stringmatch>
+</decompilertest>

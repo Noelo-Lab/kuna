@@ -60,6 +60,7 @@ pub(crate) mod kuna_framejoin;
 pub(crate) mod kuna_joinedparams;
 pub mod kuna_nulterminator;
 pub mod kuna_endptrbound;
+mod kuna_onepastend;
 pub(crate) mod kuna_counterbound;
 pub(crate) mod kuna_storereach;
 pub mod kuna_arrayextent;
