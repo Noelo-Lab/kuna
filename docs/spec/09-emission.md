@@ -2002,8 +2002,13 @@ a1` wraps the sum at 32 bits as the binary's `add $1,%eax` does.
 callee's whole return, typed as the callee states it, into a fresh implied
 unique, and the output a CAST of it, so `(int)z32m(a0) == a1` prints where
 `a1 == z32m(a0)` compared a sign-extended `a1` with the zero-extended result
-that the binary compares in 32 bits. A result tested for zero, or assigned to a
-variable that the assignment converts, keeps the plain call. Over the decbench
+that the binary compares in 32 bits. An equality with any other constant, zero
+included, is cut too, unless every value the callee returns is the zero- or
+sign-extension of what the caller compares (`kuna_voidret/extension.rs`, which
+follows copies, merges and the results of other callees, and has a caller
+decompiled again when its callee no longer allows that): `if (!load(a0))` would test all 64 bits where the binary tests `eax`.
+A result assigned to a variable that the assignment converts keeps the plain
+call. Over the decbench
 binaries most of these are `(int)f(..) == -1` beside a callee recovered
 returning 8 bytes.
 

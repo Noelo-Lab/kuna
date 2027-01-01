@@ -866,6 +866,10 @@ pub struct Funcdata {
     /// (kuna `voidret`) Per callee recovered returning a value, the storage its
     /// last decompile returned it in.
     kuna_callee_return_storage: std::collections::BTreeMap<(int4, kuna_base::types::uintb), (Address, int4)>,
+    /// (kuna `voidret`) Per such callee, the fewest low bytes that its value only extends.
+    kuna_callee_extended: std::collections::BTreeMap<(int4, kuna_base::types::uintb), int4>,
+    /// (kuna `voidret`) The callees whose every result is cut, with the size to cut it from.
+    kuna_callee_always_cut: std::collections::BTreeMap<(int4, kuna_base::types::uintb), int4>,
     /// (kuna `floatreg`) The narrow float registers (ARM `s0`) whose other half
     /// of the pair the function's own code touches.
     kuna_float_pair_halves: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
@@ -1284,6 +1288,8 @@ impl Funcdata {
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
             kuna_callee_params: std::collections::BTreeMap::new(),
             kuna_callee_return_storage: std::collections::BTreeMap::new(),
+            kuna_callee_extended: std::collections::BTreeMap::new(),
+            kuna_callee_always_cut: std::collections::BTreeMap::new(),
             kuna_forced_claims: Vec::new(),
             kuna_wide_return: None,
             kuna_zext_word: None,
@@ -2126,6 +2132,29 @@ impl Funcdata {
     /// (kuna `voidret`) The storage the callee at `key` last returned a value in.
     pub fn kuna_callee_return_storage(&self, key: (int4, kuna_base::types::uintb)) -> Option<&(Address, int4)> {
         self.kuna_callee_return_storage.get(&key)
+    }
+
+    /// (kuna `voidret`) Record the callees whose every result is cut, and the size to cut it from.
+    pub fn kuna_set_callee_always_cut(&mut self, always_cut: std::collections::BTreeMap<(int4, kuna_base::types::uintb), int4>) {
+        self.kuna_callee_always_cut = always_cut;
+    }
+
+    /// (kuna `voidret`) The size to cut every result of the callee at `key` from, if it is always cut.
+    pub fn kuna_callee_always_cut(&self, key: (int4, kuna_base::types::uintb)) -> Option<int4> {
+        self.kuna_callee_always_cut.get(&key).copied()
+    }
+
+    /// (kuna `voidret`) Record the fewest low bytes that the value each callee returns only extends.
+    pub fn kuna_set_callee_extended(
+        &mut self,
+        extended: std::collections::BTreeMap<(int4, kuna_base::types::uintb), int4>,
+    ) {
+        self.kuna_callee_extended = extended;
+    }
+
+    /// (kuna `voidret`) The fewest low bytes that the value the callee at `key` returns only extends.
+    pub fn kuna_callee_extended(&self, key: (int4, kuna_base::types::uintb)) -> Option<int4> {
+        self.kuna_callee_extended.get(&key).copied()
     }
 
     /// (kuna `voidret`) Record the parameter classes each callee's last decompile recovered.

@@ -113,3 +113,65 @@ fn a_narrowed_call_result_round_trips_through_the_printed_c() {
         }
     }
 }
+
+/// `load` returns 64 bits and its callers test `eax`. C compares the whole result, so the
+/// call is cut to an `int` first. Nothing is cut where the callee
+/// returns the low word zero- or sign-extended.
+#[test]
+fn a_test_of_the_low_word_does_not_see_the_upper_one() {
+    #[rustfmt::skip]
+    let code = [
+        // load: mov rax,[rdi]; ret
+        0x48, 0x8b, 0x07, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        // call load; test eax,eax; sete al; movzx eax,al; ret
+        0xe8, 0xeb, 0xff, 0xff, 0xff, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90, 0x90,
+        // call load; cmp eax,5; sete al; movzx eax,al; ret
+        0xe8, 0xdb, 0xff, 0xff, 0xff, 0x83, 0xf8, 0x05, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90,
+        // top: mov rax,[rdi]; shr rax,40; ret
+        0x48, 0x8b, 0x07, 0x48, 0xc1, 0xe8, 0x28, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        // call top; test eax,eax; sete al; movzx eax,al; ret
+        0xe8, 0xeb, 0xff, 0xff, 0xff, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90, 0x90,
+        // word: movsxd rax,dword ptr [rdi]; ret
+        0x48, 0x63, 0x07, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        // call word; cmp eax,5; sete al; movzx eax,al; ret
+        0xe8, 0xeb, 0xff, 0xff, 0xff, 0x83, 0xf8, 0x05, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90,
+        // mixed: test esi,esi; je 1f; mov rax,[rdi]; ret; 1: xor eax,eax; ret
+        0x85, 0xf6, 0x74, 0x04, 0x48, 0x8b, 0x07, 0xc3, 0x31, 0xc0, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90,
+        // call mixed; test eax,eax; sete al; movzx eax,al; ret
+        0xe8, 0xeb, 0xff, 0xff, 0xff, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90, 0x90,
+        // again: test esi,esi; je 1f; dec esi; call again; ret; 1: mov rax,[rdi]; ret
+        0x85, 0xf6, 0x74, 0x08, 0xff, 0xce, 0xe8, 0xf5, 0xff, 0xff, 0xff, 0xc3, 0x48, 0x8b, 0x07, 0xc3,
+        // call again; test eax,eax; sete al; movzx eax,al; ret
+        0xe8, 0xeb, 0xff, 0xff, 0xff, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3, 0x90, 0x90,
+        // call word; cmp eax,-1; sete al; movzx eax,al; ret
+        0xe8, 0x9b, 0xff, 0xff, 0xff, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
+    ];
+    let file = common::scratch_file("low-word-test", "bin");
+    std::fs::write(&file, code).unwrap();
+    let mut argv = vec!["decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "x86:LE:64:default:gcc"];
+    argv.extend(["--base", "0x1000", "--entry", "0x1000"]);
+    let rest = ["0x1070=mixed", "0x1080=mixed_is_zero", "0x1090=again", "0x10a0=again_is_zero", "0x10b0=word_is_minus_one"];
+    for entry in rest {
+        argv.extend(["--define-function", entry]);
+    }
+    for entry in ["0x1000=load", "0x1010=is_zero", "0x1020=is_five", "0x1030=top", "0x1040=top_is_zero", "0x1050=word", "0x1060=word_is_five"] {
+        argv.extend(["--define-function", entry]);
+    }
+    let (c, stderr, status) = common::run_kuna(&argv);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert!(c.contains("unsigned long load(unsigned long *a0)"), "{c}");
+    for cut in ["(int)load(a0) == 0", "(int)load(a0) == 5"] {
+        assert!(c.contains(cut) || cut.ends_with('0') && c.contains("!(int)load(a0)"), "{cut}: {c}");
+    }
+    let body = |name: &str| {
+        let start = c.find(&format!("// Function: {name} @")).unwrap_or_else(|| panic!("{name}: {c}"));
+        c[start..].split("\n// Function: ").next().unwrap()
+    };
+    assert!(!c.contains("(int)top(") && !body("word_is_five").contains("(int)word("), "{c}");
+    // One return of several that leaves the upper part set is enough, in a recursive function too.
+    assert!(body("mixed_is_zero").contains("(int)mixed("), "{c}");
+    assert!(body("again_is_zero").contains("(int)again("), "{c}");
+    // The sign of the constant counts in the comparison.
+    assert!(body("word_is_minus_one").contains("(int)word("), "{c}");
+}
