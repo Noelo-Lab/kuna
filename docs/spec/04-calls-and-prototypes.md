@@ -2009,7 +2009,7 @@ that machinery.
   entry whose code reaches it. That is the inventory's function where it does,
   and else the nearest start below the site that the bytes show (`Starts`): a
   call's target past a return, a jump or padding, an aligned address past
-  `int3` padding, or a `push ebp; mov ebp,esp` past a return or a jump. Without one the callee is barred, as is one whose address is
+  `int3` padding, or a `push ebp; mov ebp,esp` past a return, a jump or a jump table. Without one the callee is barred, as is one whose address is
   stored anywhere, and one a jump may reach from a function that is not its own.
   A caller that leaves a register unset bars the callee as well, unless nothing
   in the image refers to that caller: MSVC keeps the unused copy of a function

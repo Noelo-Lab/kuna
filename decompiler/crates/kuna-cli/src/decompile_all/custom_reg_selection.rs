@@ -303,7 +303,8 @@ impl<F: Fn(u64, u64) -> (BTreeMap<u64, Written>, usize)> Scans<F> {
 /// `int3` padding. One `int3` can also stand inside a function, past a call
 /// that does not return, so a single one counts after a return or a jump only.
 /// A function that ends on the boundary has none after it, and there the next
-/// one counts by the frame it opens with (`push ebp; mov ebp,esp`).
+/// one counts by the frame it opens with (`push ebp; mov ebp,esp`), as it does
+/// on a boundary after a jump table.
 struct Starts<'a> {
     sections: &'a [(u64, &'a [u8], bool)],
     /// Each start, and whether a call has it as its target.
@@ -322,6 +323,12 @@ impl<'a> Starts<'a> {
     /// Does `at`, the target of a call, follow the end of other code?
     fn holds(&self, at: u64) -> bool {
         self.text().any(|(base, data)| at.checked_sub(base).is_some_and(|i| after_code(data, i as usize)))
+    }
+
+    /// Is the word in front of `at` an address in the code, as in a jump table?
+    fn after_table(&self, data: &[u8], at: usize) -> bool {
+        let word = at.checked_sub(4).and_then(|i| data.get(i..at)?.try_into().ok()).map(u32::from_le_bytes);
+        word.is_some_and(|to| self.text().any(|(base, data)| (base..base + data.len() as u64).contains(&(to as u64))))
     }
 
     /// The start nearest below `site`, with the distance from it to the first
@@ -354,8 +361,9 @@ impl<'a> Starts<'a> {
             let to = to & 0xffff_ffff;
             self.holds(to).then_some((to, true))
         });
-        let framed = data.windows(5).enumerate().filter(|&(i, w)| {
-            (w.starts_with(&[0x55, 0x8b, 0xec]) || w == [0x8b, 0xff, 0x55, 0x8b, 0xec]) && after_code(data, i)
+        let framed = data.windows(5).enumerate().filter(move |&(i, w)| {
+            (w.starts_with(&[0x55, 0x8b, 0xec]) || w == [0x8b, 0xff, 0x55, 0x8b, 0xec])
+                && (after_code(data, i) || (base + i as u64).is_multiple_of(16) && self.after_table(data, i))
         });
         let padded = (0..data.len()).filter(move |&i| {
             (base + i as u64).is_multiple_of(16) && data[i] != 0xcc && i > 0 && data[i - 1] == 0xcc && {
@@ -547,7 +555,7 @@ mod tests {
     /// padding; one `int3` counts as padding after a return only.
     #[test]
     fn function_starts_are_read_off_the_bytes() {
-        let mut code = vec![0x90; 0x60];
+        let mut code = vec![0x90; 0x80];
         code[0x00..0x05].copy_from_slice(&[0xe8, 0x0b, 0x00, 0x00, 0x00]); // call 0x401010
         code[0x05..0x0a].copy_from_slice(&[0xe8, 0x01, 0x00, 0x00, 0x00]); // call 0x40100b, inside code
         code[0x0a..0x10].copy_from_slice(&[0x40, 0x40, 0x40, 0x40, 0x40, 0xc3]);
@@ -555,11 +563,13 @@ mod tests {
         code[0x2e..0x30].copy_from_slice(&[0x40, 0xcc]); // 0x401030: one int3 after other code
         code[0x3e..0x40].copy_from_slice(&[0xcc, 0xcc]); // 0x401040
         code[0x4d..0x50].copy_from_slice(&[0xeb, 0xf1, 0xcc]); // 0x401050: one int3 after a jump
+        code[0x5c..0x63].copy_from_slice(&[0x10, 0x10, 0x40, 0x00, 0x55, 0x8b, 0xec]); // 0x401060: a frame after a table
+        code[0x6c..0x73].copy_from_slice(&[0x10, 0x10, 0x00, 0x00, 0x55, 0x8b, 0xec]); // 0x401070: after other words
         code[0x50..0x54].copy_from_slice(&[0xc3, 0x55, 0x8b, 0xec]); // 0x401051: a frame after a return
         let sections = [(0x401000, &code[..], true), (0x402000, &[0xcc; 0x40][..], false)];
         let starts = Starts::new(&sections);
         let listed: Vec<u64> = starts.all().keys().copied().collect();
-        assert_eq!(listed, [0x401010, 0x401020, 0x401040, 0x401050, 0x401051]);
+        assert_eq!(listed, [0x401010, 0x401020, 0x401040, 0x401050, 0x401051, 0x401060]);
         assert!(starts.called(0x401010) && !starts.called(0x401020));
         assert_eq!(starts.before(0x401035), Some((0x401020, 0x20)));
         assert_eq!(starts.before(0x401045), Some((0x401040, 0x10)));
