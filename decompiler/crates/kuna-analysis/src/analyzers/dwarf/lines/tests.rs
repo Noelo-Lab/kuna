@@ -31,10 +31,12 @@ fn line_owners_match_the_first_containing_die() {
         },
     ];
     for _ in 0..ranges.len() {
-        let owners = LineOwners::new(&ranges);
-        for pc in (0..35).rev().chain([20, 15, 15, u64::MAX, u64::MAX - 1, 0]) {
-            let first = ranges.iter().find(|r| r.low <= pc && pc < r.high);
-            assert_eq!(owners.at(pc), first.map(|r| r.low), "PC {pc:#x}");
+        for slice in [&ranges[..4], &ranges[..5], &ranges[..]] {
+            let owners = LineOwners::new(slice);
+            for pc in (0..35).rev().chain([20, 15, 15, u64::MAX, u64::MAX - 1, 0]) {
+                let first = slice.iter().find(|r| r.low <= pc && pc < r.high);
+                assert_eq!(owners.at(pc), first.map(|r| r.low), "PC {pc:#x}");
+            }
         }
         ranges.rotate_left(1);
     }

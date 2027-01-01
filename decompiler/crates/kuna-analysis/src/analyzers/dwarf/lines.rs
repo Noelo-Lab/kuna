@@ -69,10 +69,17 @@ struct FuncRange {
 
 /// Between two endpoints the same subprograms are active. The first DIE in
 /// the unit wins, even when a later one starts at a lower address.
-struct LineOwners(Vec<(u64, Option<u64>)>);
+enum LineOwners<'a> {
+    Direct(&'a [FuncRange]),
+    Indexed(Vec<(u64, Option<u64>)>),
+}
 
-impl LineOwners {
-    fn new(ranges: &[FuncRange]) -> Self {
+impl<'a> LineOwners<'a> {
+    fn new(ranges: &'a [FuncRange]) -> Self {
+        // Up to four ranges fit in 64 bytes. Avoid allocating a sweep index.
+        if ranges.len() <= 4 {
+            return Self::Direct(ranges);
+        }
         let mut endpoints = Vec::with_capacity(ranges.len() * 2);
         for (i, range) in ranges.iter().enumerate() {
             if range.low < range.high {
@@ -95,12 +102,17 @@ impl LineOwners {
             // Record gaps too. A line program may jump back to an earlier PC.
             owners.push((addr, active.first().map(|&i| ranges[i].low)));
         }
-        Self(owners)
+        Self::Indexed(owners)
     }
 
     fn at(&self, addr: u64) -> Option<u64> {
-        let past = self.0.partition_point(|&(start, _)| start <= addr);
-        self.0[past.checked_sub(1)?].1
+        match self {
+            Self::Direct(ranges) => ranges.iter().find(|r| r.low <= addr && addr < r.high).map(|r| r.low),
+            Self::Indexed(owners) => {
+                let past = owners.partition_point(|&(start, _)| start <= addr);
+                owners[past.checked_sub(1)?].1
+            }
+        }
     }
 }
 
@@ -117,9 +129,9 @@ impl AnalysisPass for DwarfLinesPass {
         let mut out = AnalysisOutput::default();
         // No `.debug_line` (or no `.debug_info` to bucket against) => nothing to do.
         // (`DWARFProgram.hasLineInfo` / the script's early return.)
-        if dwarf_section_data(ctx.file, gimli::SectionId::DebugLine).is_none() {
+        let Some(mut lines) = dwarf_section_data(ctx.file, gimli::SectionId::DebugLine) else {
             return out;
-        }
+        };
 
         let endian = if ctx.file.is_little_endian() {
             gimli::RunTimeEndian::Little
@@ -127,6 +139,9 @@ impl AnalysisPass for DwarfLinesPass {
             gimli::RunTimeEndian::Big
         };
         let load = |id: gimli::SectionId| -> Result<Vec<u8>, gimli::Error> {
+            if id == gimli::SectionId::DebugLine {
+                return Ok(std::mem::take(&mut lines));
+            }
             Ok(dwarf_section_data(ctx.file, id).unwrap_or_default())
         };
         let Ok(sections) = gimli::DwarfSections::load(load) else {
