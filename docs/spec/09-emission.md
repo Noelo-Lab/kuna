@@ -5637,6 +5637,13 @@ carrying the write already has an integer type at that use: its declaration
 can still be a pointer. A pointer destination keeps the pointer unchanged
 (`kuna_worddata.rs (scalar_store_cast)`, `tests/stages/kuna-carmel-volatile-save.xml`).
 
+A whole located Carmel export keeps the initialized DATA that only numeric
+pointers reach. `definitions.rs (undeclared)` places each remaining run of
+loaded or copied words in `unsigned int data_words_<word>[]` at its word
+address. These are storage ranges, not inferred array types. A declared object
+(even a partial or overlapping one), a gap, a clear operation or a change of
+DATA port zone ends a run. A function selection still defines only what it names.
+
 `kuna_worddata.rs (access)` prints a DATA word that has no declared type.
 Functions can read it at different types and widths, and streamed ones are written
 before the others are known, so the declaration depends on none of them: the word is

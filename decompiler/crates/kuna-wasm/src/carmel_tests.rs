@@ -330,7 +330,7 @@ fn project_defines_data_at_its_word_address() {
     let c = doc["files"]["words.c"].as_str().unwrap();
     assert!(c.contains("int2 cell _at(0x20) = 4660;"), "{c}");
     assert!(doc["files"]["words.h"].as_str().unwrap().contains("typedef int int2;"));
-    assert!(c.contains("DATA:0x21 has initial values but no declared object: 0x5678"), "{c}");
+    assert!(c.contains("unsigned int data_words_21[1] _at(0x21) = {0x5678};"), "{c}");
 }
 
 /// DATA word 0x20 is byte 0x40 of its own space, and not CODE word 0x20.

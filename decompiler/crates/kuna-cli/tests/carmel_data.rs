@@ -161,8 +161,8 @@ long half _at(0x46); /* initial value is known only in part: 0x1234 ? */
 int *near _at(0x48) = &table[2]; /* declared _asp */
 either other _at(0x49); /* initial value is not that of the first member of a union: 0x0001 0x0002 */
 tagged mark _at(0x50) = {{97}, {5}};
-/* DATA:0x2f has initial values but no declared object: 0x0000 0x0000 */
-/* DATA:0x60 has initial values but no declared object: 0xbeef */
+unsigned int data_words_2f[2] _at(0x2f) = {0x0};
+unsigned int data_words_60[1] _at(0x60) = {0xbeef};
 "#;
 
 fn function(name: &str, index: u8, start: u8, last: u8) -> Vec<u8> {
@@ -1198,6 +1198,19 @@ fn a_selected_pointer_return_defines_its_referent() {
         assert!(h.contains("extern int count;"), "{h}");
         assert!(c.contains("return &count;") && c.ends_with("int count _at(0x20) = -7;\n"), "{c}");
     }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn loaded_storage_respects_a_name_taken_by_another_object() {
+    let file = common::scratch_file("carmel-data-storage", "abs");
+    std::fs::write(&file, image(&TABLE)).unwrap();
+    let (out, _) = export(&file, &["--assert", "data [DATA,0x2f] int data_words_60"]);
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let c = std::fs::read_to_string(out.path().join(format!("{name}.c"))).unwrap();
+    assert!(c.contains("int data_words_60 _at(0x2f) = 0;"), "{c}");
+    assert!(c.contains("unsigned int data_words_30[1] _at(0x30) = {0x0};"), "{c}");
+    assert!(c.contains("unsigned int data_words_60_x1[1] _at(0x60) = {0xbeef};"), "{c}");
     std::fs::remove_file(file).unwrap();
 }
 

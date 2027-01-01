@@ -22,7 +22,7 @@ use kuna_decomp::kuna_wordc::{declaration, members, Member};
 use kuna_decomp::varnode::varnode_flags;
 
 use super::{Address, ConsoleProgram, KunaError, KunaResult, Space};
-use crate::kuna_projectfunctionnames::identifier;
+use crate::kuna_projectfunctionnames::{free_global_name, identifier};
 
 const WORD: i32 = Space::Data.word_bytes() as i32;
 /// Columns after which a list is broken into lines.
@@ -302,7 +302,8 @@ impl Writer<'_> {
         out
     }
 
-    /// Words with a stated value that no object above covers.
+    /// Backing storage for numeric pointers, not a claim about source-level array bounds.
+    /// A cleared range alone is not evidence of a loaded object.
     fn undeclared(&self, out: &mut String) {
         let mut objects = self.objects.iter().peekable();
         let (mut covered, mut word) = (0, 0);
@@ -317,9 +318,15 @@ impl Writer<'_> {
             while word < self.data.len() && free(word) {
                 word += 1;
             }
-            if word > start {
-                let _ = writeln!(out, "/* DATA:{start:#x} has initial values but no declared object{} */",
-                    self.known_words(start, word - start));
+            let mut at = start;
+            while at < word {
+                // Do not place a single array across the two DATA port zones.
+                let end = if at < 0x8000 { word.min(0x8000) } else { word };
+                let name = free_global_name(self.arch, format!("data_words_{at:x}"));
+                let last = (at..end).rfind(|&i| self.at(i) != 0).unwrap_or(at);
+                let values = list((at..=last).map(|i| format!("{:#x}", self.at(i))).collect(), 0);
+                let _ = writeln!(out, "unsigned int {name}[{}] _at({at:#x}) = {values};", end - at);
+                at = end;
             }
             word += 1;
         }

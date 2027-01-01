@@ -2223,6 +2223,9 @@ those initial values, for `r` and `rw` alike.
 For Carmel, `decompile-project` uses mapped `DATA` words as initializers of
 exported objects even when `--option readonly off` keeps the loads in C.
 A hole in the dump stays unknown, even if CODE covers the same address.
+For a whole located image, `data_words_3000` for example holds initialized
+words at DATA address `0x3000` that no declared object covers. Its size
+describes the loaded range, not the bounds of an array in the original source.
 
 For a standalone TASKING C export with a C entry named `__START` and no
 startup routine, the stock `carm.dsc` can load initialized words directly into
