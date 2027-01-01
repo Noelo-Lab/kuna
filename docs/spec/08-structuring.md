@@ -4728,7 +4728,8 @@ one drive.
   with their types, the return type, the arguments of every call outside the regions and
   the returned values must be the same, save that a value the region computed may be the
   twin's result. It may read no register that nothing sets, or that a call leaves behind,
-  unless the first decompile reads it too. Each call inside a region
+  unless the first decompile reads it too, and each store must write a float where the
+  first decompile does. Each call inside a region
   must also print with as many arguments as its pair in the twin's own decompile.
   Otherwise the first decompile stands and every region of the function stays.
 
