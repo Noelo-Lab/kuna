@@ -18,6 +18,23 @@ Word: StatePlace "=" dataSrc is $(STATE_MOVE) & StatePlace & dataSrc & singlePri
     build StatePlace;
 }
 
+# A load through a plain pointer lands the same way, measured for lc, lsa and
+# lea behind it. With a step or a condition it is not measured and not lifted.
+@define STATE_LOAD "(copyOp=0x18da & stepIndex=5 & addressMode=0 & pred=0)"
+# lc meets the fetch as behind a pop: measured up to the last issue of a block.
+@define COUNT_LOAD "(copyOp=0x18da & stepIndex=4 & addressMode=0 & pred=0)"
+@define STATE_LANDS "($(STATE_MOVE) | $(STATE_LOAD) | $(COUNT_LOAD))"
+Word: pstatus "=" ReadWord is $(STATE_LOAD) & pstatus & ReadWord {
+ <<COMMIT>>
+    build ReadWord;
+    popStatus(ReadWord);
+}
+Word: lc "=" ReadWord is $(COUNT_LOAD) & lc & ReadWord {
+ <<COMMIT>>
+    build ReadWord;
+    loopWrite(ReadWord, lc, lc1, lc2, lc3, lc4, heldLc1, heldLc2, heldLc3, levelLc1, levelLc2, levelLc3, lcAge);
+}
+
 # lc, lsa, lea, pacfg, pstatus and intbase share one bus, with one write in an
 # issue. Returns and absolute jumps write it too. A change of the interrupt
 # mask or of the active block would compete with the new pstatus.
@@ -25,8 +42,8 @@ Word: StatePlace "=" dataSrc is $(STATE_MOVE) & StatePlace & dataSrc & singlePri
 @define STATE_TRANSFER "(retOp=0x2bd80 | retOp=0x2bd81 | testReturnOp=0x15f0 | testReturnOp=0x15f1 | repeatOp=0xaf2 | nopcode=0x15a | testOp=0x52)"
 @define STATE_WRITE "($(STATE_POPS) | $(STATE_TRANSFER) | $(LEVEL_WRITE))"
 with : phase=2 & wide=0 {
-    :^Left "||" Right is serial=0 & $(STATE_MOVE) & Left ; ($(STATE_MOVE) | $(STATE_WRITE)) & Right unimpl
-    :^Left "||" Right is serial=0 & $(STATE_WRITE) & Left ; $(STATE_MOVE) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATE_LANDS) & Left ; ($(STATE_LANDS) | $(STATE_WRITE)) & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATE_WRITE) & Left ; $(STATE_LANDS) & Right unimpl
 }
 
 # Named but not lifted. user_io has pins, and an lc written here would have to

@@ -471,6 +471,11 @@ is 0, and 5 to 7 act as 1 to 3. It also writes `interruptMask`.
 A narrow move of an accumulator half into `pstatus` or `intbase` lands like a
 pop (`carmel-state-moves.sinc`). It reads the half in OF, so it misses a result
 of the preceding issue. See `tests/stages/kuna-carmel-state-moves.xml`.
+A narrow load of `pstatus` or `lc` through a plain pointer lands like the pop of
+the same register. For `lc` this was also measured near the end of a block.
+Loads with a pointer step or a condition are not measured and not lifted. See
+`tests/stages/kuna-carmel-loop-level.xml`, which has a read and a write on each
+side of the change of level.
 
 `push(lsa)` and `push(lea)` store 24 bits as a long with zeros above.
 A full store of either to long DATA uses the same D1 sample. The low word
@@ -486,10 +491,14 @@ A `goto` or `call` in the last issue of a repeat block, or with a slot
 there, is not lifted: the listing shows the words, and a lift that reaches
 them stops with an error.
 
-`loopStateError` stops the emulator where no result is established: 1, the
+`loopStateError` stops the emulator where no result is established. The stop
+is a choice of the lift and models no trap. Reason 1 is the
 end of a block less than six issues behind a pop of its state, including a
-pop of `pstatus` that leaves the block; 2, a read of `lsa` in the first two
-issues of a body (the third reads the new start); 3, a read of `lsa` or `lea` in the last two issues of a
+pop of `pstatus` that leaves the block. If `lc` gets the word 1 that late, by a
+pop or a load, the processor runs one more pass than with six issues between them.
+So the end still tests the old count. Whether the word then replaces the count, or
+the end still takes one from it, is not known. Reason 2 is a read of `lsa` in the first two
+issues of a body (the third reads the new start), and reason 3 a read of `lsa` or `lea` in the last two issues of a
 nested block's last pass, when `pstatus` already shows the outer level. In the
 outermost block both levels name the same registers. Reason 4 stops a
 `continue` within three issues of a pop of `lc`, `lsa` or `pstatus`.

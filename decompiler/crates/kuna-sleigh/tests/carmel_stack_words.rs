@@ -1156,9 +1156,83 @@ fn a_moved_status_needs_six_issues_before_the_end_of_a_block() {
     }
 }
 
+/// `pstatus = *r7` and `lc = *r6`.
+const LOAD_STATUS: u32 = 0x31b54e;
+const LOAD_LC: u32 = 0x31b50c;
+/// The words that they find, and nothing that steps a pointer.
+const LOADED: [(u64, u64); 2] = [(0x300, 0x1b), (0x310, 0x777)];
+const POINTERS: [(&str, u64); 2] = [("r7", 0x300), ("r6", 0x310)];
+
+#[test]
+fn a_loaded_status_selects_the_loop_registers_like_a_pop() {
+    for (push, old, new) in [(PUSH_LC, 0x11, 0x33), (PUSH_LSA, 0x1110, 0x3310), (PUSH_LEA, 0x1120, 0x3320)] {
+        for distance in 1..=8 {
+            for (writer, reader) in [([LOAD_STATUS, NOP], [push, NOP]), ([NOP, LOAD_STATUS], [NOP, push])] {
+                let start = [&LEVELS[..], &POINTERS].concat();
+                let mut cpu = Machine::new(&pushfull_apart(writer, reader, distance), &start, &LOADED);
+                cpu.run(9 + 2);
+                let seen = cpu.word(if push == PUSH_LC { 0x200 } else { 0x1ff });
+                assert_eq!(seen, if distance < 4 { old } else { new }, "{push:x} {distance}");
+                assert_eq!((cpu.get("pstatus"), cpu.get("r7")), (0x1b, 0x300));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loaded_count_goes_to_the_new_level_from_the_third_issue() {
+    for writer in [LOAD_STATUS, TO_STATUS] {
+        for distance in 1..=6 {
+            for (first, second) in [([writer, NOP], [LOAD_LC, NOP]), ([NOP, writer], [NOP, LOAD_LC])] {
+                let start = [&LEVELS[..], &POINTERS, &[("a0l", 0x1b)]].concat();
+                let mut cpu = Machine::new(&pushfull_apart(first, second, distance), &start, &LOADED);
+                cpu.run(9);
+                let counts = if distance < 3 { (0x777, 0x33) } else { (0x11, 0x777) };
+                assert_eq!((cpu.get("lc1"), cpu.get("lc")), counts, "{writer:x} {distance}");
+                assert_eq!(cpu.get("r6"), 0x310);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loaded_count_needs_six_issues_before_the_end_of_a_block() {
+    // A block of eight issues from 2 to 16, on its first of two passes.
+    for (word, left) in [(1, (0, 0x10, 18)), (7, (6, 0x19, 2))] {
+        for distance in 1..=7 {
+            let mut issues = [EMPTY; 12];
+            issues[0] = [0x2a0200 | 16 << 2, NOP];
+            issues[8 - distance] = [LOAD_LC, NOP];
+            let mut cpu = Machine::new(&issues, &[&POINTERS[..], &[("pstatus", 0x10)]].concat(), &[(0x310, word)]);
+            cpu.run(8);
+            let end = cpu.cpu.execute_instruction();
+            let at = cpu.cpu.get_execute_address().get_offset();
+            if distance > 5 {
+                // The word counts for this pass: 1 leaves the block, 7 goes on with 6.
+                end.unwrap();
+                assert_eq!((cpu.get("lc"), cpu.get("pstatus"), at / 3), left, "{word} {distance}");
+            } else {
+                // The chip runs on, for one more pass with the word 1. Which count it has then
+                // is not measured, so the lift stops, at the last issue and not before.
+                let Err(KunaError::Lowlevel { explain }) = end else { panic!("{word} {distance}: {end:?}") };
+                assert_eq!((explain.as_str(), at / 3), ("Userop not hooked", 16), "{word} {distance}");
+            }
+        }
+    }
+}
+
 #[test]
 fn state_moves_refuse_a_second_write_of_their_bus_and_other_operands() {
     let mut issues = vec![[TO_STATUS, TO_BASE], [TO_BASE, TO_STATUS], [TO_STATUS, state_move(5, 1)]];
+    for load in [LOAD_STATUS, LOAD_LC] {
+        for other in [TO_STATUS, TO_BASE, LOAD_STATUS, LOAD_LC] {
+            issues.extend([[load, other], [other, load]]);
+        }
+        // ifexe, and a step by rn, by 1 and by -1, each with ifexe too. Nobody measured them.
+        issues.extend([1, 0x10, 0x11, 0x20, 0x21, 0x30, 0x31].map(|form| [load | form, NOP]));
+        issues.extend([1, 0x10, 0x20, 0x30].map(|form| [NOP, load | form]));
+    }
+    issues.extend([[0x31b58e, NOP], [0x31b5ce, NOP]]); // intbase and user_io from DATA
     for other in [
         POP_LC, POP_STATUS, POP_LSA, POP_LEA,
         0x3026cc, // pop(intbase)
@@ -1172,7 +1246,9 @@ fn state_moves_refuse_a_second_write_of_their_bus_and_other_operands() {
         0x2bcb00, // callabs(a0)
         0x2b4020, // continue
     ] {
-        issues.extend([[TO_STATUS, other], [other, TO_STATUS], [TO_BASE, other], [other, TO_BASE]]);
+        for state in [TO_STATUS, TO_BASE, LOAD_STATUS, LOAD_LC] {
+            issues.extend([[state, other], [other, state]]);
+        }
     }
     issues.extend([
         [TO_STATUS | 1, NOP], [NOP, TO_BASE | 1],   // ifexe
