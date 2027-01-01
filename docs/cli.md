@@ -4179,6 +4179,23 @@ byte below it was lifted), `complete`, `instruction_count`, `notes`, `issues` an
 lift); `complete` means the bounded walk met none of them, not that every
 runtime path is proven. A decode error exits `1` with the graph already built.
 
+If a direct call will never return, add `--noreturn 0xSITE 0xTARGET` to
+`--follow`. For example, `--noreturn 0x10008 0x10010` stops the path through
+the call at 0x10008 to 0x10010. Other calls to 0x10010 still fall through.
+A skipped conditional call and a separate branch can still reach the next
+instruction. The callee need only be mapped in this image, even outside
+the window. Its behavior is your assumption.
+
+Use hex code addresses in the same units as the instruction addresses.
+Repeat once per distinct site. Duplicate sites, bad syntax or omitting
+`--follow` exit 2. Each site must be reached and lifted within the budget,
+with one direct `CALL` as its last op and no competing transfer except
+conditional branches. An indirect call, unmatched site or destination, or
+unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
+appear in the text header and in a JSON `assumptions` array sorted by site
+(`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
+is absent without contracts.
+
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 
 ```bash

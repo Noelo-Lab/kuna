@@ -385,7 +385,7 @@ fn render(args: &DisArgs) -> Result<Output, String> {
 fn usage() {
     eprintln!(
         "usage: kuna raw-pcode <binary> <name|0xaddr|0xstart-0xend> [--addr] \\\n\
-         \x20                [--count N] [--bytes N] [--follow] [--json] \\\n\
+         \x20                [--count N] [--bytes N] [--follow [--noreturn 0xSITE 0xTARGET]..] [--json] \\\n\
          \x20                [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                [--define-function S[-E][=N]|@FILE].. \\\n\
          \x20                [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D] \\\n\
@@ -398,6 +398,10 @@ fn usage() {
          \n\
          --follow walks direct branches and fall-through from the start instead of\n\
          the straight line, and groups the lifts into blocks with their successors.\n\
+         \n\
+         --noreturn assumes the direct call at SITE to mapped TARGET never returns.\n\
+         Both are hex code addresses. Only that call loses its return edge.\n\
+         Applied contracts appear in the JSON assumptions array.\n\
          \n\
          --json emits {{binary,kind,target,start,end,count,bytes,truncated,notes,\n\
          stop_reason,error}} plus instructions:[{{address,address_hex,size,bytes,\n\

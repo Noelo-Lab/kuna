@@ -95,6 +95,7 @@ mod fixups;
 mod provenance;
 pub(crate) mod raw_pcode;
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -168,6 +169,8 @@ pub(crate) struct DisArgs {
     /// `--follow`: decode from every address the range's own branches name, not
     /// only from one end (`kuna_console::disasm::walk`).
     pub(crate) follow: bool,
+    /// Direct call site -> assumed no-return destination, in displayed CODE units.
+    noreturn: BTreeMap<u64, u64>,
     pub(crate) json: bool,
     pub(crate) options: Vec<(String, String)>,
     /// `--define-function <start[-end][=name] | @file>` (repeatable): declared
@@ -1314,6 +1317,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
     let mut count: Option<usize> = None;
     let mut bytes: Option<u64> = None;
     let mut follow = false;
+    let mut noreturn = BTreeMap::new();
     let mut json = false;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut func_decls: Vec<crate::funcdecl::FuncDecl> = Vec::new();
@@ -1334,6 +1338,19 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
             "--as" => view = Some(parse_view(&take(argv, &mut i, "--as")?)?),
             "--json" => json = true,
             "--follow" => follow = true,
+            "--noreturn" if command == "raw-pcode" => {
+                let mut address = || {
+                    let value = take(argv, &mut i, a)?;
+                    value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"))
+                        .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+                        .ok_or_else(|| format!("--noreturn expects 0xSITE 0xTARGET, got {value:?}"))
+                };
+                let (site, target) = (address()?, address()?);
+                if noreturn.insert(site, target).is_some() {
+                    return Err(format!("duplicate --noreturn site 0x{site:x}"));
+                }
+            }
             "--count" => count = Some(parse_positive(&take(argv, &mut i, a)?, a)? as usize),
             "--bytes" => bytes = Some(parse_positive(&take(argv, &mut i, a)?, a)?),
             "--option" => options.push(crate::args::take_option(argv, &mut i)?),
@@ -1362,6 +1379,9 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         i += 1;
     }
 
+    if !noreturn.is_empty() && !follow {
+        return Err("--noreturn requires raw-pcode --follow".into());
+    }
     if positional.len() > 2 {
         return Err(format!("unexpected argument {:?}", positional[2]));
     }
@@ -1395,6 +1415,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         count,
         bytes,
         follow,
+        noreturn,
         json,
         options,
         func_decls,
@@ -1722,6 +1743,7 @@ mod tests {
             count,
             bytes,
             follow: false,
+            noreturn: BTreeMap::new(),
             json: false,
             options: Vec::new(),
             func_decls: Vec::new(),

@@ -5268,6 +5268,15 @@ the lifts into basic blocks, and reports indirect, out-of-window, overlapping,
 over-budget and undecodable paths; its completeness flag is scoped to that
 bounded walk and does not prove all dynamic execution paths.
 
+A raw-pcode `--follow --noreturn 0xSITE 0xTARGET` contract binds only to a
+reached lift ending in one direct CALL into the image's mapped code space.
+The site and destination are in displayed code units. Any other call or
+unconditional transfer in the lift makes the binding ambiguous. Suppress
+only the implicit return edge. Keep external conditional branches and
+relative skips to the end, even when they also reach the next address.
+Report the assumption on this walk. It leaves other walks and the
+decompiler's flow unchanged.
+
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.

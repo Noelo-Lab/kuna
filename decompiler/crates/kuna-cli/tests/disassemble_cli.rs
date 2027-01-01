@@ -1478,6 +1478,23 @@ fn raw_flow_fixture_for(arch: object::Architecture, bytes: &[u8]) -> String {
 }
 
 #[test]
+fn decoder_padding_does_not_bind_a_call_target() {
+    // call .+32; ret. The only section ends well before the destination.
+    let file = raw_flow_fixture(&[0xe8, 0x1b, 0, 0, 0, 0xc3]);
+    let (text, err, code) = run_kuna(&["raw-pcode", &file, "probe", "--follow", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let doc: Json = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["instruction_count"], 2);
+    let start = doc["start"].as_u64().unwrap();
+    let (_, err, code) = run_kuna(&[
+        "raw-pcode", &file, "probe", "--follow", "--noreturn",
+        &format!("{start:#x}"), &format!("{:#x}", start + 32),
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("not mapped"), "{err}");
+}
+
+#[test]
 fn raw_pcode_follow_skips_inline_data_and_follows_both_paths() {
     // jmp +2; ud2 (unreachable); je +1; ret; ret
     let binary = raw_flow_fixture(&[0xeb, 0x02, 0x0f, 0x0b, 0x74, 0x01, 0xc3, 0xc3]);
