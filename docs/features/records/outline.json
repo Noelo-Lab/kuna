@@ -20,6 +20,17 @@
     "report": "outline: excised 3 block(s) at 0x40100a into outlined_0x40100a() (1 argument(s), 1 result(s))"
   },
 
+  "twin_witness": {
+    "stage_test": "tests/stages/kuna-outline-twin.xml",
+    "assertions": 7,
+    "before": "v1 = a0 * 7 + 3; if (v1 < (int)a1) v1 = a1; if ((int)a2 < v1) v1 = a2; return ((v1 ^ v1 >> 3) - a1) * 3;",
+    "after": "return clamp_mix(a0,a1,a2) * 3;",
+    "report": "outline twin: 0x1264-0x1283 is now the call to clamp_mix (114 ops)"
+  },
+  "twin_corpus": "232 DecBench -O2 x86-64 binaries: 52 regions reported, 18 printed as calls (11 distinct sites), 34 kept with a reason; no other function changes",
+  "twin_speed_delta_pct": {"gzip": 2.67, "libedit": 3.38, "libz": 2.5},
+  "twin_speed_method": "callgrind instruction counts of a whole decompile-all, twin against off; off is 0.3% below main",
+
   "speed_samples": 11,
   "speed_budget_pct": 5.0,
   "speed_default_min_ms": 165.9,
