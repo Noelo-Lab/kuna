@@ -2,6 +2,7 @@ use std::collections::btree_map::{BTreeMap, Entry};
 
 use super::expr::{BinOp, ExprId, Node};
 use super::Algebra;
+use crate::kuna_fasthash::FxHashMap;
 
 pub(super) const UNCUT: u32 = u32::MAX;
 
@@ -31,6 +32,13 @@ pub(super) enum Relation {
 struct AtomRef {
     index: usize,
     complemented: bool,
+}
+
+struct SharedSum {
+    atoms: usize,
+    proofs: usize,
+    fuel: u32,
+    poly: Poly,
 }
 
 pub(super) fn uniform_coefficient(coefs: &[u64], mask: u64) -> Option<u64> {
@@ -212,6 +220,13 @@ impl Algebra {
         let known = atoms.len();
         let expanded = match node {
             Node::Bin(BinOp::Add, a, b) => {
+                // A full expansion can visit exponentially many paths through a
+                // shared sum. A tree larger than its arena prefix must share nodes.
+                if cut >= self.arena.depth(e)
+                    && self.arena.size(e) as usize > (e.index() + 1).max(64)
+                {
+                    return self.shared_sum(a, b, cut - 1, atoms);
+                }
                 let left = self.poly(a, cut - 1, atoms)?;
                 return Some(left.plus(self.poly(b, cut - 1, atoms)?, mask));
             }
@@ -231,6 +246,66 @@ impl Algebra {
             atoms.truncate(known);
             self.atom_poly(e, atoms)
         })
+    }
+
+    #[inline(never)]
+    fn shared_sum(
+        &mut self,
+        a: ExprId,
+        b: ExprId,
+        cut: u32,
+        atoms: &mut Vec<ExprId>,
+    ) -> Option<Poly> {
+        let mut sums = FxHashMap::default();
+        let (left, _) = self.summand(a, cut, atoms, &mut sums)?;
+        let (right, _) = self.summand(b, cut, atoms, &mut sums)?;
+        Some(left.plus(right, self.arena.mask()))
+    }
+
+    // Within this full-depth sum, atoms and proofs only grow. Reuse a pure
+    // sum only if its evaluation changed neither and the same prefixes remain.
+    // Other operations can fall back to atoms on low fuel, so replay those.
+    fn summand(
+        &mut self,
+        e: ExprId,
+        cut: u32,
+        atoms: &mut Vec<ExprId>,
+        sums: &mut FxHashMap<ExprId, SharedSum>,
+    ) -> Option<(Poly, bool)> {
+        let node = self.arena.node(e);
+        let Node::Bin(BinOp::Add, a, b) = node else {
+            let pure = matches!(node, Node::Const(_) | Node::Leaf(_));
+            return Some((self.poly(e, cut, atoms)?, pure));
+        };
+        let known = atoms.len();
+        let proofs = self.proofs.len();
+        if let Some(sum) = sums.get(&e) {
+            if sum.atoms == known && sum.proofs == proofs && self.fuel >= sum.fuel {
+                self.fuel -= sum.fuel;
+                return Some((sum.poly.clone(), true));
+            }
+        }
+        let before = self.fuel;
+        self.fuel = self.fuel.checked_sub(1)?;
+        if self.is_known(e, atoms) {
+            return Some((self.atom_poly(e, atoms)?, true));
+        }
+        let (left, left_pure) = self.summand(a, cut - 1, atoms, sums)?;
+        let (right, right_pure) = self.summand(b, cut - 1, atoms, sums)?;
+        let poly = left.plus(right, self.arena.mask());
+        let pure = left_pure && right_pure;
+        if pure && known == atoms.len() && proofs == self.proofs.len() {
+            sums.insert(
+                e,
+                SharedSum {
+                    atoms: known,
+                    proofs,
+                    fuel: before - self.fuel,
+                    poly: poly.clone(),
+                },
+            );
+        }
+        Some((poly, pure))
     }
 
     pub(super) fn atom_poly(&mut self, e: ExprId, atoms: &mut Vec<ExprId>) -> Option<Poly> {
