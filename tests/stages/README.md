@@ -73,7 +73,10 @@ nothing. Neither do two variadic callbacks called with one short and one long li
 clang -O0 code whose stale `rdx` is stored to an unrelated local, and a value saved
 around `log(ctx, 1)`. A tail call `jmp rcx` takes the third argument it shares with
 the other call and not `rcx` itself. `reload` invents an argument for the
-one-argument callback.
+one-argument callback. `kuna-spilled-callback-argument-arm.xml` checks the same option
+where the convention does not mark variadic calls: `log(ctx, fmt[x])` with an
+unrelated local saved in `r2` around it keeps two arguments beside
+`log(ctx, fmt[x + 1], x)`, and a spilled first argument still comes back.
 
 `kuna-selfcopysplit.xml` and `kuna-selfcopysplit-be.xml` check that an 8-byte
 move from a pointer back to itself, which covers two `int` fields, prints as one

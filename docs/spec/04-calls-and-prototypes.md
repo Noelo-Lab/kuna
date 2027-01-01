@@ -3016,20 +3016,17 @@ classified:
   `jmp rcx` around an earlier call in the register of the fourth argument.
 
   A leading run does not show that the short call is wrong: for
-  `log(ctx,"start"); log(ctx,"%d",x)` both lists are right, and `x` can still be
-  in its register, or saved around the first call. So what more is taken depends
-  on whether the pointer can be variadic. A missing first argument needs only one of
-  the two ties, since every variadic function has one. Past the first, a pointer that is not variadic
-  takes what either tie shows, and one that is takes nothing: x86-64 System V
-  callers set `al` for a variadic callee, so there the calls say which it is. No
-  other convention marks the call. There the caller has to restore the value to the
-  register it was in, as a register allocator does and clang or gcc `-O0` code
-  with its variables in memory does not, and no argument before the register may be
-  made only of constants and loads from constant addresses, because a format or a
-  request code can ask for fewer. Two cases stay undecidable and can still gain an
-  argument: a pointer cast to function types of different arity, and, off x86-64
-  System V, a real save around a variadic call whose earlier arguments are all
-  computed.
+  `log(ctx,"start"); log(ctx,"%d",x)` both lists are right. Neither tie settles it
+  there: `x` can still be in its register, and a compiler saves any local it needs
+  after a call the way it saves an argument, so a save and restore says nothing
+  about the callee. Past the first argument a register is therefore taken only when
+  the pointer cannot be variadic. x86-64 System V callers set `al` for a variadic
+  callee, so there the calls say which it is. No other convention marks the call,
+  and nothing is taken. A missing first argument needs only one of the two ties,
+  since every variadic function has one. What stays undecidable is a pointer cast
+  to function types of different arity: with
+  `((int (*)(int,int))f)(1,a); ((int (*)(int,int,int))f)(2,a,b)` the first call can
+  gain a local that is saved in the register of the third argument.
 
   The same step runs at `reload` and `spill`, after the trials those levels accept
   by themselves.

@@ -43,18 +43,14 @@
 //!   somewhere else in the function is no evidence: clang -O0 stores every
 //!   assignment to a local, and the register it did that in is left over;
 //! * it does not hold the target of this call; and
-//! * a variadic callee cannot be expecting fewer arguments ([`Variadic`]). For
-//!   `log(ctx,"start"); log(ctx,"%d",x)` both lists are right, and `x` can still be
-//!   in its register, or saved around the first call. A missing first argument
-//!   needs only the two points above, since every variadic function has one. Past
-//!   it, a pointer known to be variadic gains nothing. Where the convention does not
-//!   say, the caller has to restore the value to the same register, as only a
-//!   register allocator does, and no argument before it may be a constant: a format
-//!   or a request code can ask for fewer.
+//! * it is the first argument, or the callee cannot be variadic ([`may_be_variadic`]).
+//!   For `log(ctx,"start"); log(ctx,"%d",x)` both lists are right, and nothing at the
+//!   short call tells that `x` is not passed: it can still be in its register, and a
+//!   compiler saves any local around a call the way it saves an argument. Every
+//!   variadic function has a first argument, so one that is missing is taken. x86-64
+//!   System V marks variadic calls; elsewhere every callee may be variadic.
 //!
-//! What stays undecidable is a pointer cast to functions of different arity, and,
-//! where the convention does not mark a variadic call, a real save around a
-//! variadic call whose earlier arguments are all computed.
+//! What stays undecidable is a pointer cast to functions of different arity.
 //!
 //! Two calls go through the same pointer when following copies, the guards calls
 //! leave on a value, and merges leads both back to one value ([`source`]). Two
@@ -63,7 +59,7 @@
 //! built with Control Flow Guard makes all its indirect calls through one, whose
 //! function jumps to the real target in `rax`, so the calls share no prototype.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -74,7 +70,7 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{OpId, VarnodeId};
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
-use crate::p4_calls::kuna_heldvalue::{head, is_fixed, saved_around, Held, Save, MAX_VALUES};
+use crate::p4_calls::kuna_heldvalue::{saved_around, Held, Place, MAX_VALUES};
 use crate::p4_calls::kuna_spillargtrial::LEVEL_SIBLING;
 use crate::p4_calls::kuna_varargretreg::VarargFloats;
 
@@ -82,15 +78,7 @@ use crate::p4_calls::kuna_varargretreg::VarargFloats;
 struct Spilled {
     storage: (Address, int4),
     value: VarnodeId,
-    save: Option<Save>,
-}
-
-/// Can a pointer hold a variadic function?
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Variadic {
-    No,
-    Yes,
-    Unknown,
+    saved_around: bool,
 }
 
 /// A call through a pointer that finalized without a trial [`note`] marked.
@@ -118,14 +106,11 @@ pub(crate) fn note(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId, maxle
     let only = data.ancestor_op_use(maxlevel, vn, op, &mut trial, 0, 0);
     data.kuna_set_spill_scoring(false);
     if only {
-        let save = saved_around(data, op, vn);
+        let around = saved_around(data, op, vn);
         let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
         trial.set_spilled();
-        if save.is_some() {
+        if around {
             trial.set_saved_around();
-        }
-        if save == Some(Save::Restored) {
-            trial.set_restored();
         }
     }
 }
@@ -146,8 +131,7 @@ pub(crate) fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingSpil
         } else if t.is_spilled() && !t.is_definitely_not_used() {
             let value = data.obank().get(op).and_then(|o| o.get_in(t.get_slot()))?;
             if data.vbank().get(value).map(|v| v.get_size()) == Some(place.1) {
-                let kind = if t.is_restored() { Save::Restored } else { Save::Reloaded };
-                spilled.push(Spilled { storage: place, value, save: t.is_saved_around().then_some(kind) });
+                spilled.push(Spilled { storage: place, value, saved_around: t.is_saved_around() });
             }
         }
     }
@@ -187,54 +171,64 @@ fn source(data: &Funcdata, vn: VarnodeId) -> Option<VarnodeId> {
     found
 }
 
-/// The register list the calls `through` one pointer agree on: the longest one,
-/// when every other call recovered the same list or is one of `pending` and
-/// recovered its leading run.
-fn agreed_list(data: &Funcdata, through: &[OpId], pending: &[PendingSpill]) -> Option<Vec<(Address, int4)>> {
-    let mut lists = Vec::new();
-    for &op in through {
-        let fc = data.get_call_specs(data.get_call_specs_index(op)?);
-        if fc.is_input_active() {
-            return None;
-        }
-        lists.push((op, fc.final_input_storage()));
-    }
-    let longest = lists.iter().map(|(_, l)| *l).max_by_key(|l| l.len())?;
-    let in_register = |a: &Address| a.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_PROCESSOR);
-    let agree = lists
-        .iter()
-        .all(|(op, l)| *l == longest || (longest.starts_with(l) && pending.iter().any(|p| p.op == *op)));
-    (agree && longest.iter().all(|(a, _)| in_register(a))).then(|| longest.to_vec())
+/// The calls through one pointer.
+struct Siblings {
+    /// The register list they agree on.
+    list: Vec<(Address, int4)>,
+    /// For each argument past the target, the values the calls with that whole list
+    /// pass.
+    given: Vec<HashSet<Place>>,
+    variadic: bool,
 }
 
-/// Can the pointer the calls `through` go through hold a variadic function?
-/// x86-64 System V callers set `al` for one. No other convention marks the call.
-fn variadic(data: &Funcdata, through: &[OpId]) -> Variadic {
-    if data.get_arch().vararg_floats != VarargFloats::VectorCount {
-        Variadic::Unknown
-    } else if through.iter().any(|op| data.kuna_readarg_vararg_calls().contains(op)) {
-        Variadic::Yes
-    } else {
-        Variadic::No
+impl Siblings {
+    /// `None` when the calls `through` disagree. They agree on the longest list when
+    /// every other call recovered the same one or is `pending` and recovered its
+    /// leading run.
+    fn new(data: &Funcdata, held: &Held, through: &[OpId], pending: &HashSet<OpId>) -> Option<Siblings> {
+        let mut lists = Vec::new();
+        for &op in through {
+            let fc = data.get_call_specs(data.get_call_specs_index(op)?);
+            if fc.is_input_active() {
+                return None;
+            }
+            lists.push((op, fc.final_input_storage()));
+        }
+        let longest = lists.iter().map(|(_, l)| *l).max_by_key(|l| l.len())?;
+        let in_register = |a: &Address| a.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_PROCESSOR);
+        let agree = lists.iter().all(|(op, l)| *l == longest || (longest.starts_with(l) && pending.contains(op)));
+        if !agree || !longest.iter().all(|(a, _)| in_register(a)) {
+            return None;
+        }
+        let mut given = vec![HashSet::new(); longest.len()];
+        for o in lists.iter().filter(|(_, l)| *l == longest).filter_map(|(op, _)| data.obank().get(*op)) {
+            for (k, places) in given.iter_mut().enumerate() {
+                if let Some(v) = o.get_in(k as int4 + 1) {
+                    let (head, source) = held.places(data, v);
+                    places.extend(source.into_iter().chain([head]));
+                }
+            }
+        }
+        Some(Siblings { list: longest.to_vec(), given, variadic: may_be_variadic(data, through) })
     }
+}
+
+/// Can the pointer the calls `through` go through hold a variadic function? Only
+/// x86-64 System V callers mark such a call, by setting `al`, so for every other
+/// convention it can.
+fn may_be_variadic(data: &Funcdata, through: &[OpId]) -> bool {
+    data.get_arch().vararg_floats != VarargFloats::VectorCount
+        || through.iter().any(|op| data.kuna_readarg_vararg_calls().contains(op))
 }
 
 /// Does the call with the inputs `inputs`, its target first, pass the marked trial
-/// `s` as its next argument? The calls `full` pass one there.
-fn passed(data: &Funcdata, held: &Held, inputs: &[VarnodeId], s: &Spilled, full: &[OpId], callee: Variadic) -> bool {
-    if head(data, inputs[0]) == head(data, s.value) {
-        return false;
-    }
-    let given = |f: &OpId| data.obank().get(*f).and_then(|o| o.get_in(inputs.len() as int4));
-    let tied = || s.save.is_some() || full.iter().filter_map(given).any(|v| held.same(data, v, s.value));
-    match callee {
-        _ if inputs.len() == 1 => tied(),
-        Variadic::No => tied(),
-        Variadic::Yes => false,
-        Variadic::Unknown => {
-            s.save == Some(Save::Restored) && !inputs[1..].iter().any(|&v| is_fixed(data, v))
-        }
-    }
+/// `s` as its next argument?
+fn passed(data: &Funcdata, held: &Held, inputs: &[VarnodeId], s: &Spilled, siblings: &Siblings) -> bool {
+    let argument = inputs.len() - 1;
+    let (head, source) = held.places(data, s.value);
+    head != held.head(data, inputs[0])
+        && (argument == 0 || !siblings.variadic)
+        && (s.saved_around || source.into_iter().chain([head]).any(|p| siblings.given[argument].contains(&p)))
 }
 
 /// Add the marked trials the other calls through the same pointer pass.
@@ -242,25 +236,28 @@ pub(crate) fn extend_pending(data: &mut Funcdata, pending: &[PendingSpill]) {
     if pending.is_empty() {
         return;
     }
-    let targets: Vec<(OpId, Option<VarnodeId>)> = (0..data.num_calls())
-        .map(|j| data.get_call_specs(j).get_op())
-        .filter(|&op| through_pointer(data, op))
-        .map(|op| (op, data.obank().get(op).and_then(|o| o.get_in(0)).and_then(|t| source(data, t))))
-        .collect();
+    let mut target_of = HashMap::new();
+    let mut through: HashMap<VarnodeId, Vec<OpId>> = HashMap::new();
+    for op in (0..data.num_calls()).map(|j| data.get_call_specs(j).get_op()).filter(|&op| through_pointer(data, op)) {
+        if let Some(target) = data.obank().get(op).and_then(|o| o.get_in(0)).and_then(|t| source(data, t)) {
+            target_of.insert(op, target);
+            through.entry(target).or_default().push(op);
+        }
+    }
+    let spilled: HashSet<OpId> = pending.iter().map(|p| p.op).collect();
+    let held = Held::new(data);
+    let mut known: HashMap<VarnodeId, Option<Siblings>> = HashMap::new();
     for p in pending {
-        extend_one(data, p, pending, &targets);
+        let Some(target) = target_of.get(&p.op) else { continue };
+        let siblings = known.entry(*target).or_insert_with(|| Siblings::new(data, &held, &through[target], &spilled));
+        if let Some(siblings) = siblings {
+            extend_one(data, &held, p, siblings);
+        }
     }
 }
 
-fn extend_one(
-    data: &mut Funcdata,
-    p: &PendingSpill,
-    pending: &[PendingSpill],
-    targets: &[(OpId, Option<VarnodeId>)],
-) -> Option<()> {
-    let target = targets.iter().find(|(op, _)| *op == p.op)?.1?;
-    let through: Vec<OpId> = targets.iter().filter(|(_, t)| *t == Some(target)).map(|(op, _)| *op).collect();
-    let list = agreed_list(data, &through, pending)?;
+fn extend_one(data: &mut Funcdata, held: &Held, p: &PendingSpill, siblings: &Siblings) -> Option<()> {
+    let list = &siblings.list;
     let keep = p.recovered.len();
     let o = data.obank().get(p.op)?;
     if o.num_input() as usize != keep + 1 || list.len() <= keep || list[..keep] != p.recovered[..] {
@@ -270,18 +267,9 @@ fn extend_one(
         .iter()
         .map(|storage| p.spilled.iter().find(|s| s.storage == *storage && data.vbank().get(s.value).is_some()))
         .collect::<Option<Vec<_>>>()?;
-    let full: Vec<OpId> = through
-        .iter()
-        .copied()
-        .filter(|&f| {
-            data.get_call_specs_index(f).is_some_and(|i| data.get_call_specs(i).final_input_storage() == &list[..])
-        })
-        .collect();
-    let held = Held::new(data);
-    let callee = variadic(data, &through);
     let mut inputs = (0..o.num_input()).map(|k| o.get_in(k)).collect::<Option<Vec<_>>>()?;
     for s in missing {
-        if !passed(data, &held, &inputs, s, &full, callee) {
+        if !passed(data, held, &inputs, s, siblings) {
             break;
         }
         inputs.push(s.value);

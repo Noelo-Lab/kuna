@@ -31,8 +31,8 @@
   other call through the same pointer. The calls in keep and vary spill the
   same way and must stay as they are: no other call passes the register in keep,
   the other calls disagree in vary, and guarded calls two functions through one
-  pointer. In shortlog the store has nothing to do with the call, in heldlog the
-  constant before the register can ask for fewer arguments, and in tail rcx is the
+  pointer. In shortlog the store has nothing to do with the call, in heldlog a
+  variadic callee can take fewer arguments, and in tail rcx is the
   target. The reload level invents an argument in keep.
 -->
 <bytechunk space="ram" offset="0x100000">
