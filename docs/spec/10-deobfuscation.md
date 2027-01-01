@@ -53,9 +53,12 @@ The plane reads the option, and a technique does not: each hook is passed the
 `Engage` it was selected with, so what "detect" and "force" mean is the only
 thing a technique decides. A name the registry does not hold is an error that
 lists the ones it does, at the CLI before anything is loaded and in the
-engine's option dispatch. Setting the option clears the body cache. Two
-techniques exist, `devirtualize` (§10.2) and `mba` (§10.3). `mba` has no
-detection and answers `Engage::Detect` with nothing, so `auto` never runs it.
+engine's option dispatch. Setting the option clears the body cache. Three
+techniques exist, `devirtualize` (§10.2), `mba` (§10.3) and `deflatten`
+(§10.4). `mba` and `deflatten` answer `Engage::Detect` with nothing, so `auto`
+never runs them. Of the techniques that recover a body, the first in the
+registry that returns one wins: with `devirtualize,deflatten`, a function is
+either devirtualized or deflattened, never both.
 
 (kuna) `mba` also has a switch of its own, `option mba auto|on|off`, default `auto`
 (`decompiler/crates/kuna-decomp/src/deobf/kuna_mba/mode.rs (MbaMode)`). The CLI's `--mba`
@@ -2162,4 +2165,137 @@ cases the technique has 5,893 solved, 437 longer and none wrong; 28 have no answ
 can be compared, and 149 do not build or disagree with their own ground truth.
 `scripts/tests/test_mba_bench.py` covers the parser, the size count, the generated C and
 the verdicts.
+
+## 10.4 Control-flow flattening (`deflatten`)
+
+**Technique `deflatten` of `option deobfuscate`, run only when named, for x86 and
+x86-64, `decompiler/crates/kuna-decomp/src/deobf/kuna_deflatten.rs (Deflatten)`.**
+
+Flattening cuts a function into blocks and lets each block end by setting a state
+variable and jumping back to one dispatcher, a `switch` or a chain of comparisons,
+that picks the next block. The function prints as a loop over that dispatcher. The
+technique acts at the front (§10.1), before the flow is followed. Later is too
+late: a relative jump table read with a constant first state is not recovered as a
+table, and a path of the dispatcher that never sets the return register makes the
+function `void`.
+
+**The walk** (`kuna_deflatten/walk.rs (Walker)`). The function's instructions are
+walked from its entry with the facts that hold on the way
+(`kuna_deflatten/facts.rs (Facts)`): registers, temporaries and frame slots with a
+known constant or an address in the frame. The offset of a frame address wraps around
+at the width of a pointer. A place where paths meet keeps what they agree on. Where
+two constants meet, the value is unknown but remembers the location they met in
+(`Val::DecidedBy`). A branch or a computed jump that such a value
+decides names the state variable, and the walk starts again with that location
+*tracked*: from then on a node is an instruction together with the constants of the
+tracked locations, so each state is walked apart and the dispatcher's tests and
+table reads have constant results. A location is tracked when
+
+- a computed jump depends on it, or
+- it decides at least three branches, and at least two pairs of them follow each
+  other with no memory access, call or other branch between them, and without the
+  location being set to a constant in between (`Undecided::dispatch`). Two loops
+  that share a counter register do not pass. A location waits while another one
+  decides more of the same tests, and a processor flag never counts: it is computed
+  from the state, and every other test of it would become part of the dispatcher.
+
+A state chosen by arithmetic on one bit, `4 - (a & 1)`, has no branch to follow.
+The operation that yields the bit is then followed by a branch on it
+(`Cause::Flag`), and the two sides know its value. This is done only for a bit whose
+value reaches a tracked location or a computed jump (`Walker::note_choice`). The
+comparison of an unknown state yields one bit too, and trying both results would
+count every test as decided while the dispatcher stays.
+
+**Where a location separates paths.** Compilers reuse registers. The register that
+chooses the next state (`mov eax, 5` before the store to the state's slot) can hold a
+loop counter elsewhere, and tracked there it would unroll that loop. Once every
+dispatch is decided, the walk is read backwards from the dispatcher's tests: a value
+is demanded at an address when one of them can still be computed from it
+(`Walker::demand`). A tracked location that is not demanded at an address no longer
+separates the paths there (`Walker::find_needless_splits`), and the walk is repeated
+until this changes nothing. An address keeps all its separations while a value
+derived from the state, such as a flag or a table row, is demanded there and differs
+between the paths. A repeated walk that is refused, that needs another tracked
+location or that ends with more code is dropped, and the one before it is used.
+
+**Counters.** A loop counter that starts at a constant would be tracked like a
+state, once for every value. When the walk passes 4,000 nodes it notes how many
+values each operation has produced, and at 16,000 and 64,000 the operation whose
+values have at least tripled and are the most numerous is taken for a counter: its
+result is unknown from then on, and the walk starts again
+(`Walker::fastest_counter`). The operation is what is remembered, not the register,
+because a compiler keeps the counter and the state in one register at different
+times.
+
+**What is known is certain.** A store through a pointer into the frame whose offset
+is unknown forgets every frame slot, and so does a store through any unknown
+pointer once an address in the frame was stored elsewhere or was within reach of a
+call. A callee can reach such an address in any register it need not preserve, and
+anywhere in the frame above its return address, because a structure passed by value
+has no size the walk could know. A call keeps the callee-saved registers and the
+frame above its return address. Four calls differ:
+
+- A call that pushes no return address (`int 0x80`) leaves the stack pointer alone.
+- A callee that only loads its return address into a register
+  (`__x86.get_pc_thunk.bx`) sets that register, callee-saved or not
+  (`Walker::register_taking_the_return_address`). The stack pointer moves by what its
+  return pops, so `ret 8` also removes 8 bytes of arguments.
+- An instruction such as `syscall`, whose p-code names no result, changes every
+  register a call may change and may write through any address it can reach. Only the
+  operations in `HARMLESS_OPERATIONS` do neither. One that names its result
+  (`rdtsc`, `crc32`) writes memory only through its own operands.
+- Go code preserves no register but the stack pointer.
+
+A load is constant only from memory that is marked read-only, or from a
+pointer-sized slot of `.data.rel.ro` that holds an address inside the program
+(`SymTarget::holds_fixed_bytes`). A slot the loader fills with the address of an
+imported function holds zero in the file and stays unknown.
+
+**The body** (`kuna_deflatten/layout.rs`). Every node becomes its instruction's own
+p-code. A decided branch is left out, and nothing else is: the operations that
+computed the state stay and are removed by dead-code elimination. Copies of one
+instruction are joined again when everything after them is alike, by partition
+refinement, so a block that several states reach is printed once. Where the walk
+reaches the entry of another function, the copy jumps to that function.
+
+A dispatcher often leaves a table address or a state constant in `RDX`, which would
+then be printed as the upper half of a 128-bit return value. A constant in that
+register is replaced by an undefined value before the return when something read it
+and every read had a constant result (`Reads::only_for_dispatch`). That must hold at
+every return of the function: one that returns a computed value there shows that the
+register is part of the result. A constant that nothing reads stays: `xor edx, edx`
+before `ret` is how a 32-bit function returns the upper half of a 64-bit value.
+
+**All or nothing** (`Graph::refusal`). A dispatcher that is removed for some states
+only reads worse than the original, and the jump table of what is left is often lost.
+The function is therefore left as it is, and the header says why, when
+
+- no location decides a dispatch, or fewer than three states have code of their own,
+  or the states outnumber the places they lead to by more than two to one, as the
+  values of a counter do (`Walker::states_with_own_code`),
+- a test of the state or a computed jump is undecided somewhere: a callee sets the
+  state through a pointer, a call's result is part of it, or the function has a
+  `switch` of its own whose index is not constant,
+- every round of the loop reads memory outside the frame or makes a call
+  (`Walker::rounds`). A state machine in the source, such as a tokenizer, looks like a
+  flattened function but takes its input in every round,
+- the result would hold more than five times the function's instructions and 100
+  more,
+- decompiling the result fails. The body is then withdrawn
+  (`kuna_deobf.rs (withdraw)`), and the function is decompiled again from its own
+  bytes.
+
+**Limits.** A function that aligns its stack pointer (`and rsp, -32`) has no known
+frame. A state chosen from more than two values by arithmetic is not followed. A bit
+computed ahead of the test it belongs to splits the paths where it is computed, which
+prints some conditions twice. A part the compiler moved out of the function (`.cold`)
+counts as another function and prints as a tail call. Two mistakes are shared with
+the plain output: a 32-bit callee that returns a structure and removes the hidden
+argument (`ret 4`) leaves the stack pointer off by one word unless its prototype says
+so, and `setjmp` is taken to return once.
+
+Pinned by `tests/stages/kuna-deflatten.xml`: a compare chain, two nested jump table
+dispatchers whose counters share a register with the state, and a tokenizer that
+stays as it is. The unit tests are in
+`decompiler/crates/kuna-decomp/src/deobf/kuna_deflatten/walk/tests.rs`.
 

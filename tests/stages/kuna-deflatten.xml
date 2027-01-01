@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x4013a0" readonly="true">554889e5897dfc8975f8c745f400000000c745f090113c7a817df0aaf321550f84d2000000817df090113c7a0f8513000000c745f400000000c745f0e2b4001fe9ad000000817df0e2b4001f0f851b0000008b55fcb8aaf32155b97b80d9c483fa000f45c18945f0e980000000817df07b80d9c40f851e0000008b55fc83e201b8c805773bb92d61e69083fa000f45c18945f0e950000000817df02d61e6900f85150000008b45f80345f48945f4c745f0c805773be929000000817df0c805773b0f85170000008b45fcd1e88945fc8b45f8d1e08945f8c745f0e2b4001fe900000000e900000000e900000000e900000000e921ffffff8b45f45dc3</bytechunk>
+<symbol space="ram" offset="0x4013a0" name="chain"/>
+<bytechunk space="ram" offset="0x4017c0" readonly="true">41b971000000eb110f1f84000000000041b9740000004189d24589cb4489d24489c041b9720000004531c04183c38f4531d242ff24dda02040004531c039fa410f93c0468d0c4573000000eb050f1f00ffc24189c04189d2ebbf660f1f44000041b9110000004189c089c831d04531d2a801410f94c2428d0455140000004531d239f1410f93c2468d14551300000090458d59ef4183fb0577f642ff24ddc82040004589d1ebe94189c1ebe40f1f4000ffc141b912000000ebaf660f1f44000041b91200000031c9eb9f660f1f44000089c80fafc24101c041b916000000eb89c3</bytechunk>
+<symbol space="ram" offset="0x4017c0" name="nested"/>
+<bytechunk space="ram" offset="0x4020a0" readonly="true">d917400000000000fa1740000000000020184000000000001018400000000000a0184000000000008018400000000000621840000000000067184000000000009018400000000000d0174000000000007018400000000000</bytechunk>
+<bytechunk space="ram" offset="0x401ca0" readonly="true">554889e548897df8c745f400000000c745f000000000c745ec00000000488b45f88038000f84130100008b45f48945e885c00f8427000000e9000000008b45e883e8010f8475000000e9000000008b45e883e8020f8480000000e9c8000000488b45f80fbe0083f8300f8c25000000488b45f80fbe0083f8390f8f15000000c745f4020000008b45ec83c0018945ece925000000488b45f80fbe0083f8200f8410000000c745f4010000008b45f083c0018945f0e900000000e969000000488b45f80fbe0083f8200f8507000000c745f400000000e94d000000488b45f80fbe0083f8200f850c000000c745f400000000e92c000000488b45f80fbe0083f8300f8c10000000488b45f80fbe0083f8390f8e07000000c745f401000000e900000000e900000000e900000000488b45f84883c001488945f8e9e0feffff6945f0e80300000345ec5dc3</bytechunk>
+<symbol space="ram" offset="0x401ca0" name="words"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int chain(unsigned int a, unsigned int b);</com>
+<com>parse line extern unsigned int nested(unsigned int rows, unsigned int cols);</com>
+<com>parse line extern unsigned int words(char *s);</com>
+<com>lo fu chain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu words</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate deflatten</com>
+<com>lo fu chain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nested</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu words</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default tests the state against its constants" min="1" max="1">== 0x7a3c1190|!= 0x7a3c1190</stringmatch>
+<stringmatch name="deflatten removes the dispatcher of the compare chain" min="1" max="1">chain\(.*deflatten: dispatcher removed</stringmatch>
+<stringmatch name="deflatten prints the loop over the bits of a" min="1" max="1">^  for \([a-z0-9_]+ = a; [a-z0-9_]+; [a-z0-9_]+ = [a-z0-9_]+ &gt;&gt; 1\)</stringmatch>
+<stringmatch name="deflatten removes both nested jump table dispatchers" min="1" max="1">nested\(.*deflatten: dispatcher removed</stringmatch>
+<stringmatch name="deflatten prints the bound of the outer loop" min="1" max="1">^  if \(rows &lt;= [a-z0-9_]+\)</stringmatch>
+<stringmatch name="deflatten keeps the product of the two counters" min="1" max="1"> \+= [a-z0-9_]+ \* [a-z0-9_]+;</stringmatch>
+<stringmatch name="a state machine that reads its input in every round is left alone" min="1" max="1">words\(.*as in a state machine; the function is shown as it is</stringmatch>
+<stringmatch name="the state machine prints its switch in both passes" min="2" max="2">^    switch\(</stringmatch>
+</decompilertest>

@@ -1,4 +1,39 @@
+use kuna_sleigh::globalcontext::ContextInternal;
+use kuna_sleigh::loadimage::LoadImage;
+use kuna_sleigh::sleigh::Sleigh;
+
 use super::*;
+
+struct NoImage;
+
+impl LoadImage for NoImage {
+    fn get_file_name(&self) -> &str {
+        "none"
+    }
+    fn load_fill(&mut self, _ptr: &mut [u8], _addr: &Address) -> KunaResult<()> {
+        Err(KunaError::data_unavail("no image"))
+    }
+    fn get_arch_type(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn adjust_vma(&mut self, _adjust: i64) {}
+}
+
+#[test]
+fn only_the_rewritten_body_of_a_flattened_function_is_withdrawn() {
+    let sleigh = Sleigh::new(Box::new(NoImage), Box::new(ContextInternal::new()));
+    let mut arch = Architecture::new("test:LE:32", sleigh);
+    let entry = Address::default();
+    let at = entry.get_offset();
+    for (by, expected) in [("devirtualize", false), ("deflatten", true)] {
+        let body = RecoveredBody { by, ..RecoveredBody::with_policy(Default::default()) };
+        arch.deobf_bodies.insert(at, Rc::new(body));
+        assert_eq!(withdraw(&mut arch, &entry), expected);
+        assert_eq!(arch.deobf_bodies.contains_key(&at), !expected);
+        assert_eq!(arch.deobf_withdrawn.contains(&at), expected);
+    }
+    assert!(!withdraw(&mut arch, &entry));
+}
 
 #[test]
 fn auto_engages_every_technique_on_detection() {

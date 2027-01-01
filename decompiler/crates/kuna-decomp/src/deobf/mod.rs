@@ -25,3 +25,4 @@ pub mod kuna_devirtemit; // (kuna devirtualize) flat CFG -> synthetic p-code ove
 pub mod kuna_devirtualize; // (kuna devirtualize) technique `devirtualize`: VM-protected functions (port of Pushan, NDSS 2027)
 pub mod kuna_residuerules; // (kuna devirtualize) arithmetic residue of a devirtualized body
 pub mod kuna_mba;
+pub mod kuna_deflatten;

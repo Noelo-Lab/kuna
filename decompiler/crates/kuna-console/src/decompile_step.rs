@@ -39,6 +39,7 @@ use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::{ParameterPieces, PrototypePieces};
 use kuna_decomp::funcdata::Funcdata;
 use kuna_decomp::kuna_formatstring::ParkedFormatSite;
+use kuna_decomp::kuna_structsynth::shard::{discard_since, MintMark};
 
 /// Every console-only fact a decompile may be seeded with, plus the two facts
 /// both surfaces carry (`mapped_symbols`, `flow_overrides`).
@@ -154,41 +155,61 @@ pub fn decompile_one_prefollowed(
     raw_callee_bound: &dyn Fn(u64, &str) -> Option<int4>,
 ) -> DecompileStep {
     let _load = arch.load_scope();
-    let mark = kuna_decomp::kuna_structsynth::shard::MintMark::take(arch);
-    let mut first = decompile_one_prefollowed_once(
-        arch,
-        name,
-        entry.clone(),
-        size,
-        seed,
-        proto_overrides,
-        prefollowed,
-        raw_callee_bound,
-    );
+    decompile_in_rounds(arch, &entry, prefollowed, &|arch, prefollowed| {
+        decompile_one_prefollowed_once(
+            arch,
+            name,
+            entry.clone(),
+            size,
+            seed,
+            proto_overrides,
+            prefollowed,
+            raw_callee_bound,
+        )
+    })
+}
+
+type Drive<'a> = dyn Fn(&mut Architecture, Option<Funcdata>) -> DecompileStep + 'a;
+
+fn decompile_in_rounds(
+    arch: &mut Architecture,
+    entry: &Address,
+    prefollowed: Option<Funcdata>,
+    drive: &Drive<'_>,
+) -> DecompileStep {
+    let mark = MintMark::take(arch);
+    let mut step = decompile_or_withdraw(arch, entry, &mark, prefollowed, drive);
     // (kuna `lazyfuncs`) Materialize the targets this lift read and re-run; each round
     // creates at least one `Function`, so the finite entry set bounds the loop.  The
     // previous `Funcdata` is dropped first so the extra pass does not double the peak.
     if arch.analysis_lazyfuncs {
         for _ in 0..4 {
-            if crate::kuna_lazyfuncs::materialize_callees(arch, &first.result) == 0 {
+            if crate::kuna_lazyfuncs::materialize_callees(arch, &step.result) == 0 {
                 break;
             }
-            drop(first);
+            drop(step);
             // (kuna) The dropped round's structures do not answer the next one.
-            kuna_decomp::kuna_structsynth::shard::discard_since(arch, &mark);
-            first = decompile_one_prefollowed_once(
-                arch,
-                name,
-                entry.clone(),
-                size,
-                seed,
-                proto_overrides,
-                None,
-                raw_callee_bound,
-            );
+            discard_since(arch, &mark);
+            step = decompile_or_withdraw(arch, entry, &mark, None, drive);
         }
     }
-    first
+    step
+}
+
+fn decompile_or_withdraw(
+    arch: &mut Architecture,
+    entry: &Address,
+    mark: &MintMark,
+    prefollowed: Option<Funcdata>,
+    drive: &Drive<'_>,
+) -> DecompileStep {
+    let step = drive(arch, prefollowed);
+    if step.result.is_ok() || !kuna_decomp::kuna_deobf::withdraw(arch, entry) {
+        return step;
+    }
+    drop(step);
+    discard_since(arch, mark);
+    drive(arch, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -841,3 +862,6 @@ pub(crate) fn extract_format_string_overrides(
     }
     overrides
 }
+
+#[cfg(test)]
+mod tests;

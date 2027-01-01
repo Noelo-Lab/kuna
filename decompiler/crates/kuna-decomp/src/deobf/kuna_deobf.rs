@@ -154,7 +154,7 @@ pub trait Deobfuscator: Sync {
 }
 
 /// Every technique, in the order the hooks ask them.
-pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize, &super::kuna_mba::Mba];
+pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize, &super::kuna_deflatten::Deflatten, &super::kuna_mba::Mba];
 
 /// Ask each selected technique in turn, and take the first answer.
 fn first<T>(arch: &mut Architecture, mut ask: impl FnMut(&dyn Deobfuscator, &mut Architecture, Engage) -> Option<T>) -> Option<T> {
@@ -195,6 +195,16 @@ pub fn after_flow(arch: &mut Architecture, fd: &Funcdata) -> bool {
     let Some(body) = first(arch, |d, arch, how| d.after_flow(arch, fd, how)) else { return false };
     arch.deobf_bodies.insert(entry, Rc::new(body));
     true
+}
+
+pub fn withdraw(arch: &mut Architecture, entry: &Address) -> bool {
+    let entry = entry.get_offset();
+    let rewritten = arch.deobf_bodies.get(&entry).is_some_and(|body| body.by == super::kuna_deflatten::NAME);
+    if rewritten {
+        arch.deobf_bodies.remove(&entry);
+        arch.deobf_withdrawn.insert(entry);
+    }
+    rewritten
 }
 
 /// Let the deobfuscator that recovered `fd`'s body report on the result.

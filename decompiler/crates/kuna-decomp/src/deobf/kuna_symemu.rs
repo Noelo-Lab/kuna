@@ -72,6 +72,9 @@ pub trait SymTarget: SymImage {
     fn file_data(&self, addr: u64) -> bool {
         self.is_mapped(addr) && !self.is_executable(addr)
     }
+    fn holds_fixed_bytes(&self, addr: u64, _size: u32) -> bool {
+        !self.is_writable(addr)
+    }
     /// The code at `addr` is a C library routine with `memcpy`'s contract
     /// (destination, source, byte count; only the destination is written).
     fn copy_routine(&self, _addr: u64) -> bool {

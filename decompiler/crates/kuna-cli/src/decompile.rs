@@ -1353,8 +1353,8 @@ fn usage() {
          --option deobfuscate LIST): `auto`, the default, lets each act where it\n\
          detects its obfuscation; `off` shows the protected code as it is; technique\n\
          names separated by commas (`devirtualize`: VM-protected functions, `mba`\n\
-         included; `mba` alone) run on this function without waiting for their\n\
-         detection.\n\
+         included; `mba` alone; `deflatten`: control-flow flattening, which `auto`\n\
+         never removes) run on this function without waiting for their detection.\n\
          --mba (it abbreviates --option mba on) simplifies mixed boolean-arithmetic,\n\
          `(x ^ y) + (x & y) * 2` for `x + y`, whatever LIST says; by default it runs\n\
          only where LIST names `mba` or `devirtualize`, and --option mba off never.\n\

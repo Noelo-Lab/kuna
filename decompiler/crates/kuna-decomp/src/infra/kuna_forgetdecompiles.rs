@@ -179,8 +179,8 @@ mod tests {
         (
             "read off the image, the symbols or the models alone, so it is the same whichever decompile reads it",
             &[
-                "arm_float_library_prototypes", "arm_widened_models", "deobf_bodies", "devirt_vm_sections",
-                "kuna_call_entries", "kuna_callwide", "kuna_mips_pairs", "kuna_outline_twins", "kuna_vfp_variadic",
+                "arm_float_library_prototypes", "arm_widened_models", "deobf_bodies", "deobf_withdrawn",
+                "devirt_vm_sections", "kuna_call_entries", "kuna_callwide", "kuna_mips_pairs", "kuna_outline_twins", "kuna_vfp_variadic",
                 "string_manager", "symbol_snapshots", "symboltab",
             ],
         ),
