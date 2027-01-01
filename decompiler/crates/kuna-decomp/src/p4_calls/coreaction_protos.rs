@@ -1563,6 +1563,9 @@ impl Action for ActionActiveParam {
                 // (kuna) `calleefilledarg`: an unfilled register the callee
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
+                // (kuna) Of the two registers of a shared slot, the one the callee
+                // reads holds the argument.
+                crate::p4_calls::kuna_sharedslot::settle(&mut fc, data);
                 crate::p4_calls::kuna_copiedconst::mark(&mut fc);
                 // (kuna `machomain`) `main`'s own arguments in registers this
                 // callee does not take.
