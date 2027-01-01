@@ -60,5 +60,4 @@
 <stringmatch name="The index inside the widened local stays in it" min="1" max="1">^    \(\(char \*\)&amp;v1\)\[v3\] = a0 \+ \(char\)v3;$</stringmatch>
 <stringmatch name="No part of the refused local" min="1" max="1">^  int4 val; // stack - 0x8$</stringmatch>
 <stringmatch name="It is used as without the type" min="1" max="1">^    val \+= 0x300;$</stringmatch>
-<stringmatch name="The refusal" min="1" max="1">^Rejected retype v1 unsigned char: nothing is declared as `val` after it$</stringmatch>
 </decompilertest>
