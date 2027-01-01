@@ -4,9 +4,10 @@
 //! `rename`, `retype`, `isolate` and `force constant` change the decompiled function in place,
 //! and the next `decompile` carries them over. Whether the output then declares the local as
 //! asked is only known after that, when the function they changed is gone. [`EditLog`] keeps what
-//! the decompile would have carried over without them, so [`redo`] can decompile again from
+//! the decompile would have carried over without them, so [`settle`] can decompile again from
 //! there with the other edits alone: a refused edit leaves the C as it is without it.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -16,12 +17,14 @@ use kuna_decomp::database::{DynamicSymbolSpec, SymbolId};
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::ParameterPieces;
 use kuna_decomp::kuna_dynamichashmax::MAX_DUPLICATES;
+use kuna_decomp::kuna_framelayout::Layout;
 use kuna_decomp::kuna_stablenames::PriorNames;
 
-use crate::ifacedecomp::{IfaceDecompData, IfcDecompile};
+use crate::ifacedecomp::{DecompileOnce, IfaceDecompData};
 use crate::interface::{CommandStream, IfaceCommandAction, IfaceResult, IfaceStatus};
 
 /// What a `decompile` carries over from the function it replaces.
+#[derive(Clone)]
 pub struct LocalState {
     /// The storage of each mapped symbol.
     pub mapped_before: Vec<(Address, int4)>,
@@ -63,7 +66,10 @@ impl LocalEdit {
 /// The edits since the last `decompile`.
 pub struct EditLog {
     before: LocalState,
-    edits: Vec<LocalEdit>,
+    /// The frame before them.
+    layout: Layout,
+    /// Each edit that parsed, and whether it could be applied.
+    edits: Vec<(LocalEdit, bool)>,
     /// The sequence number of the last edit command.
     last: u64,
     /// Only edits ran since the first one, so `before` and `edits` say all that changed.
@@ -112,25 +118,29 @@ impl IfaceDecompData {
         })
     }
 
-    /// Apply `edit`, the command `seq`, to the current function.
-    pub(crate) fn edit_local(&mut self, edit: LocalEdit, seq: u64) -> Result<(), String> {
-        match self.edit_log.as_mut().filter(|log| !log.edits.is_empty()) {
-            Some(log) => {
-                log.whole &= log.last.wrapping_add(1) == seq;
-                log.last = seq;
-            }
-            None => {
-                self.edit_log = self.local_state().map(|before| EditLog { before, edits: Vec::new(), last: seq, whole: true });
-            }
+    /// The command `seq` edits the current function.
+    pub(crate) fn edit_begins(&mut self, seq: u64) {
+        if let Some(log) = self.edit_log.as_mut().filter(|log| !log.edits.is_empty()) {
+            log.whole &= log.last.wrapping_add(1) == seq;
+            log.last = seq;
+            return;
         }
-        self.apply_edit(&edit)?;
-        if let Some(log) = self.edit_log.as_mut() {
-            log.edits.push(edit);
-        }
-        Ok(())
+        let layout = self.fd.as_ref().map(Layout::of).unwrap_or_default();
+        self.edit_log = self.local_state().map(|before| EditLog { before, layout, edits: Vec::new(), last: seq, whole: true });
     }
 
-    fn apply_edit(&mut self, edit: &LocalEdit) -> Result<(), String> {
+    /// Apply `edit` to the current function.
+    pub(crate) fn edit_local(&mut self, edit: LocalEdit) -> Result<(), String> {
+        let index = self.edit_log.as_ref().map_or(0, |log| log.edits.len());
+        let applied = self.apply_edit(&edit, index);
+        if let Some(log) = self.edit_log.as_mut() {
+            log.edits.push((edit, applied.is_ok()));
+        }
+        applied
+    }
+
+    /// Apply `edit`, the one at `index` of the log.
+    fn apply_edit(&mut self, edit: &LocalEdit, index: usize) -> Result<(), String> {
         let (Some(fd), arch) = (self.fd.as_mut(), self.conf.as_ref().map(|prog| prog.arch())) else {
             return Err("no function selected".into());
         };
@@ -152,43 +162,76 @@ impl IfaceDecompData {
         };
         self.remember_local_edit();
         if let (Some(symbol), retype) = check {
-            self.pending_local_checks.push((edit.line(), symbol, retype));
+            self.pending_local_checks.push((index, edit.line(), symbol, retype));
         }
         Ok(())
     }
 }
 
-/// Decompile again without the edits of `log` that `refused` names, each with its reason, for the
-/// `decompile` command `seq`. The next `print C` reports them.
-pub(crate) fn redo(
+/// Check the edits of `log` against the decompile that carried them over, and decompile again
+/// without those that do not hold ([`crate::kuna_resizecheck::settle`]). The next `print C`
+/// reports them. An edit that could not be applied is tried again then, since what stood in its
+/// way may be gone.
+pub(crate) fn settle(status: &mut IfaceStatus, stream: &mut CommandStream, log: EditLog) -> IfaceResult<()> {
+    let EditLog { before, layout, edits, .. } = log;
+    let mut outcomes: Vec<Result<(), String>> = edits.iter().map(|(_, applied)| applied.then_some(()).ok_or_else(String::new)).collect();
+    let mut first = true;
+    let mut failed = None;
+    let refused = crate::kuna_resizecheck::settle(|left_out| {
+        if !std::mem::take(&mut first) {
+            match rerun(status, stream, &before, &edits, left_out) {
+                Ok(tried) => outcomes = tried,
+                Err(error) => {
+                    failed = Some(error);
+                    return None;
+                }
+            }
+        }
+        failed = None;
+        let dcp = crate::ifacedecomp::dcp_mut(status).ok()?;
+        let (prog, fd) = (dcp.conf.as_ref()?, dcp.fd.as_ref()?);
+        let expected = dcp.printed_checks.as_ref().map_or(&[][..], |(_, expected)| expected);
+        let held = |i: usize| !left_out.contains(&i) && outcomes[i].is_ok();
+        let lays_out = edits.iter().enumerate().any(|(i, (edit, _))| match edit {
+            LocalEdit::Isolate { .. } => held(i),
+            LocalEdit::Retype { .. } => held(i) && !expected.iter().any(|local| local.directives.contains(&i)),
+            _ => false,
+        });
+        let is_type = |i: usize| matches!(edits.get(i), Some((LocalEdit::Retype { .. }, _)));
+        Some(crate::kuna_resizecheck::Run::of(prog.arch(), layout.clone(), fd, expected, is_type, lays_out))
+    });
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    for (i, reason) in refused {
+        outcomes[i] = Err(reason);
+    }
+    let report = edits.iter().zip(outcomes).filter_map(|((edit, applied), outcome)| match outcome {
+        Err(reason) => applied.then(|| format!("Rejected {}: {reason}\n", edit.line())),
+        Ok(()) => (!applied).then(|| format!("Applied {}\n", edit.line())),
+    });
+    crate::ifacedecomp::dcp_mut(status)?.refused_edits = report.collect();
+    Ok(())
+}
+
+/// Decompile from `before` with the `edits` that are not `left_out`, and say how each went.
+fn rerun(
     status: &mut IfaceStatus,
     stream: &mut CommandStream,
-    log: EditLog,
-    mut refused: Vec<(String, String)>,
-    seq: u64,
-) -> IfaceResult<()> {
-    let EditLog { before, edits, .. } = log;
-    crate::ifacedecomp::dcp_mut(status)?.rebuild_from = Some(before);
-    IfcDecompile.execute(status, stream)?;
+    before: &LocalState,
+    edits: &[(LocalEdit, bool)],
+    left_out: &BTreeSet<usize>,
+) -> IfaceResult<Vec<Result<(), String>>> {
+    crate::ifacedecomp::dcp_mut(status)?.rebuild_from = Some(before.clone());
+    DecompileOnce.execute(status, stream)?;
     let dcp = crate::ifacedecomp::dcp_mut(status)?;
-    let mut kept = false;
-    for edit in edits {
-        let line = edit.line();
-        if refused.iter().any(|(other, _)| *other == line) {
-            continue;
-        }
-        match dcp.edit_local(edit, seq) {
-            Ok(()) => kept = true,
-            Err(reason) => refused.push((line, reason)),
-        }
+    let tried: Vec<_> = edits
+        .iter()
+        .enumerate()
+        .map(|(i, (edit, _))| if left_out.contains(&i) { Ok(()) } else { dcp.apply_edit(edit, i) })
+        .collect();
+    if tried.iter().enumerate().any(|(i, tried)| tried.is_ok() && !left_out.contains(&i)) {
+        DecompileOnce.execute(status, stream)?;
     }
-    if let Some(log) = dcp.edit_log.as_mut() {
-        (log.last, log.whole) = (seq.wrapping_sub(1), true);
-    }
-    if kept {
-        IfcDecompile.execute(status, stream)?;
-    }
-    let lines = refused.into_iter().map(|(line, reason)| format!("Rejected {line}: {reason}\n"));
-    crate::ifacedecomp::dcp_mut(status)?.refused_edits.splice(0..0, lines);
-    Ok(())
+    Ok(tried)
 }

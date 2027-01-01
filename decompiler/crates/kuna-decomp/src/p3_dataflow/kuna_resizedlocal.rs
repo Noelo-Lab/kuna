@@ -30,7 +30,7 @@ use crate::funcdata::Funcdata;
 pub fn carried(fd: &Funcdata) -> BTreeSet<(Address, int4)> {
     let given = &fd.kuna_prior_names().resized;
     let directives = fd.kuna_directive_symbols();
-    let Some(scope) = fd.get_scope_local().filter(|_| !given.is_empty() || directives.iter().any(|d| d.resized)) else {
+    let Some(scope) = fd.get_scope_local().filter(|_| !given.is_empty() || directives.iter().any(|d| d.resized.is_some())) else {
         return BTreeSet::new();
     };
     scope
@@ -38,7 +38,7 @@ pub fn carried(fd: &Funcdata) -> BTreeSet<(Address, int4)> {
         .into_iter()
         .filter(|(sym, addr, size, _)| {
             scope.database().symbol(*sym).is_type_locked()
-                && (given.contains(&(addr.clone(), *size)) || directives.iter().any(|d| d.symbol == *sym && d.resized))
+                && (given.contains(&(addr.clone(), *size)) || directives.iter().any(|d| d.symbol == *sym && d.resized.is_some()))
         })
         .map(|(_, addr, size, _)| (addr, size))
         .collect()
@@ -48,7 +48,7 @@ pub fn carried(fd: &Funcdata) -> BTreeSet<(Address, int4)> {
 /// local `sym`?
 pub fn is_resized(fd: &Funcdata, sym: SymbolId) -> bool {
     let given = &fd.kuna_prior_names().resized;
-    fd.kuna_directive_symbols().iter().any(|d| d.symbol == sym && d.resized)
+    fd.kuna_directive_symbols().iter().any(|d| d.symbol == sym && d.resized.is_some())
         || !given.is_empty()
             && fd.get_scope_local().is_some_and(|scope| {
                 scope.database().symbol(sym).is_type_locked()
@@ -78,7 +78,7 @@ pub fn declared_type(fd: &Funcdata, high: HighVariableId) -> Option<Rc<Datatype>
 }
 
 /// The value of each `PTRSUB` that forms the address of a frame byte, with that address.
-fn frame_addresses(fd: &Funcdata) -> impl Iterator<Item = (VarnodeId, Address)> + '_ {
+pub(crate) fn frame_addresses(fd: &Funcdata) -> impl Iterator<Item = (VarnodeId, Address)> + '_ {
     fd.obank().iter_alive().filter_map(|op| {
         let op = fd.obank().get(op).filter(|op| op.code() == OpCode::CPUI_PTRSUB)?;
         Some((op.get_out()?, fd.resolve_spacebase_ref_addr(op.get_in(1)?)?))
@@ -199,28 +199,6 @@ fn frame_address(fd: &Funcdata, value: VarnodeId) -> Option<Address> {
         }
         value = def.get_in(0)?;
     }
-}
-
-/// An indexed frame address as a decompile first forms it: the instruction, and the stack offset
-/// of its constant part.
-pub type Index = (Address, i64);
-
-/// The stack offset of the object `index` is into, where the previous decompile said so: of the
-/// resized local that now holds its first byte, or of that byte. The constant part alone does not
-/// tell: a compiler folds the constant of `array[i - 2]` into it, so it may lie in the local before
-/// the array, as it does for an index from that local itself.
-pub fn indexed_object(fd: &Funcdata, index: &Index) -> Option<i64> {
-    let indexed = &fd.kuna_prior_names().indexed;
-    let object = indexed.get(index).copied().or_else(|| {
-        let mut objects = indexed.iter().filter(|((_, at), _)| *at == index.1).map(|(_, &object)| object);
-        let first = objects.next()?;
-        objects.all(|object| object == first).then_some(first)
-    })?;
-    let resized = &fd.kuna_prior_names().resized;
-    let space = resized.first()?.0.get_space()?;
-    let at = Address::new(Rc::clone(space), space.wrap_offset(object as u64)); // cast: a two's complement offset
-    let within = resized.iter().find(|(start, size)| holds(start, *size, &at));
-    Some(within.map_or(object, |(start, _)| object.wrapping_sub(at.get_offset().wrapping_sub(start.get_offset()) as i64))) // cast: below the local's size
 }
 
 /// How an indexed frame address keeps a stack local from giving up bytes.

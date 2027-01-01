@@ -1536,12 +1536,17 @@ gave, reports each directive that touched it refused, with the reason
 (`verify_printed` on the in-process path; the console prints `Rejected
 <command>: <reason>` at the next `print C`). A refused directive leaves the C as it
 is without it: the function is decompiled again from the start with the other
-directives (`project.rs (decompile_targets)`, `assertions.rs (refuse_unshown)`), as
+directives (`kuna-console/src/kuna_resizecheck.rs (settle)`), as
 often as one of them is refused, and the warnings the refused decompile left go with it. A `type` is dropped before a `name` stated for
 the same local, which may hold without it. The console undoes an edit the same way
-(`kuna-console/src/kuna_localedits.rs (redo)`): the first edit after a `decompile`
+(`kuna-console/src/kuna_localedits.rs (settle)`): the first edit after a `decompile`
 keeps what that decompile would carry over, and the next one starts from there
-without the refused edit, unless another command ran among the edits. Before, the
+without the refused edit, unless a command that is no edit ran among them. One that
+does not parse or finds no local is an edit that failed, and both paths try it again
+in that second decompile, as what it clashed with may be gone; the console then
+prints `Applied <command>`. `kuna decompile` prints the same C with `--json` and
+without: with an edit of a local among the directives both decompile in process, and
+only `--raw`, `--regions`, `--kassert` and `--decomp-dbg` take the console. Before, the
 directive was reported refused over C it had reshaped: `type v1 unsigned char` on
 a word whose low byte holds nothing printed three variables and no `v1`. The check also showed the console dropping every rename
 of a DWARF local: `kuna-console/src/ifacedecomp.rs (IfcDecompile)` re-seeded the
@@ -1618,15 +1623,23 @@ A type of the width the C declares is no resize, whatever the widest access from
 halfword that starts a structure cleared by eight-byte stores is declared `unsigned short`, and
 `short` retypes it as any local (`kuna_hightarget.rs (declared_scalar_width)`).
 
-An index keeps the object it had before the resize. The stack address it starts from does not say
-which that is: a compiler folds the constant of `t[i - 2]` into the address, which then lies in
-the local before `t`, as it does for an index into that local itself. The layout takes the nearest
-array, and a resize takes arrays away: `v1[v4]` over a `v1` stated to be eight bytes wide printed
-as `v2[v4 - 8]`. A decompile a directive may follow therefore records the object of each indexed
-address, by instruction and offset (`substrate/addtreestate.rs (indexed_local)`), and the next one
-names the local that now holds the object's first byte (`kuna_resizedlocal.rs (indexed_object)`),
-however far the constant lies from it (`RulePtrsubUndo` leaves that address alone). The index is as
-right as it is without the directive.
+None of this promises that the rest of the frame comes out as it was. The layout is recovered
+again with the resized local in it, and reads what the code does there anew: a compiler folds the
+constant of `t[i - 2]` into the stack address, which then lies in the local before `t`, and a
+resize of that local can move the index to it; an array can lose the access its extent came from.
+So the result is checked. `p6_variables/kuna_framelayout.rs (Layout)` reads from the finished
+function the stack objects its values and addresses are in, and the objects each instruction's
+stack addresses point into, and `kuna-console/src/kuna_resizecheck.rs (settle)` compares the
+decompile before the resize with the one after it (`Layout::change`). Outside the bytes the local
+had or has, every object must have the same start and size; bytes that were part of none, because
+the C spelled their value out, may become one. Each instruction must still point into the same
+objects, with the resized local standing for those it covers, and into the whole of them. A
+resize that fails is undone like a directive the output does not show, and the reason says what
+it changed, as in "With this width, the stack address used at 0x401151 would point into `v3` at
+stack - 0x2c rather than `v2` at stack - 0x28". Where the batch holds other edits that can change
+the frame, each resize is compared with the decompile without it, one at a time, so only those
+that fail are refused. The check says nothing about the C without the directive, which an index
+may already leave its array in.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is
 refused too (`check_covered`), as two declarations would own the same bytes. A

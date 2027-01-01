@@ -1474,7 +1474,7 @@ pub fn has_symbol_scoped(prog: &ConsoleProgram, name: &str, single: bool) -> boo
 /// that output does not contain may name what an earlier directive renamed a
 /// local to (`crate::kuna_hightarget` has both rules).
 ///
-/// A directive in `refused` keeps the outcome it has ([`refuse_unshown`]).
+/// A directive in `refused` keeps the outcome it has ([`replayed_batch`]).
 pub fn apply_symbol_scoped(
     prog: &mut ConsoleProgram,
     fd: &mut Funcdata,
@@ -1536,11 +1536,13 @@ fn apply_one_symbol_scoped(
 /// each touched local declared under its final name, with the last type a
 /// directive gave it, and the directives that answer for it.
 pub struct Expected {
-    directives: Vec<usize>,
+    pub(crate) directives: Vec<usize>,
     printed: String,
     name: String,
     retype: Option<Rc<Datatype>>,
     parameter: bool,
+    /// The stack bytes a resized local had or has.
+    pub(crate) resized: Option<(i64, i64)>,
 }
 
 /// The [`Expected`] of each local the `touched` directives (index, Symbol,
@@ -1577,6 +1579,10 @@ pub fn expected_locals(
                     name,
                     retype: retype.clone(),
                     parameter: lm.symbol_category(*symbol) == kuna_decomp::database::symbol_category::FUNCTION_PARAMETER,
+                    resized: directive.resized.and_then(|width| {
+                        let (_, at, size, _) = lm.named_symbol_storage().into_iter().find(|(other, ..)| other == symbol)?;
+                        Some(kuna_decomp::kuna_framelayout::extent(&at, width, size))
+                    }),
                 },
             )),
         }
@@ -1641,21 +1647,36 @@ pub fn unshown(
     refused
 }
 
-/// [`unshown`] for the directives of `prog`, each given its outcome.
-pub fn refuse_unshown(
-    prog: &mut ConsoleProgram,
+/// The decompile `fd` of a batch [`apply_symbol_scoped`] applied to a function laid out as
+/// `before`, for [`crate::kuna_resizecheck::settle`].
+pub(crate) fn replayed_batch(
+    prog: &ConsoleProgram,
+    before: kuna_decomp::kuna_framelayout::Layout,
     fd: &Funcdata,
     expected: &[Expected],
-) -> std::collections::BTreeSet<usize> {
+    refused: &std::collections::BTreeSet<usize>,
+) -> crate::kuna_resizecheck::Run {
     let directives = prog.local_directives();
-    let is_type = |i: usize| matches!(directives.all.get(i).map(|d| &d.body), Some(Body::Type { .. }));
-    let refused = unshown(prog.arch(), fd, expected, is_type);
-    for (i, reason) in &refused {
-        if let Some(directive) = directives.all.get(*i) {
-            prog.set_assertion_outcome(*i, directive.refused(reason.clone()));
+    let body = |i: usize| directives.all.get(i).map(|d| &d.body);
+    let applied = |i: usize| prog.assertion_outcomes().get(i).is_some_and(|outcome| outcome.status == "applied");
+    // A `type` or `isolate` that left no Symbol to check.
+    let lays_out = directives.iter().any(|(i, d)| match &d.body {
+        Body::Isolate { .. } => !refused.contains(&i) && applied(i),
+        Body::Type { .. } => !refused.contains(&i) && applied(i) && !expected.iter().any(|local| local.directives.contains(&i)),
+        _ => false,
+    });
+    let is_type = |i: usize| matches!(body(i), Some(Body::Type { .. }));
+    crate::kuna_resizecheck::Run::of(prog.arch(), before, fd, expected, is_type, lays_out)
+}
+
+/// Give each directive of `prog` in `refused` its outcome.
+pub(crate) fn refuse(prog: &mut ConsoleProgram, refused: Vec<(usize, String)>) {
+    let directives = prog.local_directives();
+    for (i, reason) in refused {
+        if let Some(directive) = directives.all.get(i) {
+            prog.set_assertion_outcome(i, directive.refused(reason));
         }
     }
-    refused.into_iter().map(|(i, _)| i).collect()
 }
 
 /// Refuse each `format` directive bound to `name` that was applied and whose

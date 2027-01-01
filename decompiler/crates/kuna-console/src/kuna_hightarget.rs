@@ -528,7 +528,7 @@ pub fn apply_local(
                 bound: Some((target.addr.clone(), target.size, target.high)),
                 retyped: lock_type,
                 unit_type,
-                resized: false,
+                resized: None,
             });
             return Ok(Some(symbol));
         }
@@ -543,6 +543,7 @@ pub fn apply_local(
     // A local another directive resized keeps its slot only as a Symbol, whatever type it is
     // given next.
     let mut resized = retype.is_some() && kuna_decomp::kuna_resizedlocal::is_resized(fd, sym);
+    let mut width = None;
     let unit_type = fd
         .get_scope_local()
         .filter(|lm| !resized && has_instances && lm.symbol_category(sym) != symbol_category::FUNCTION_PARAMETER)
@@ -556,6 +557,7 @@ pub fn apply_local(
     if let (None, Some(ct)) = (bound_size, retype.as_ref()) {
         if let Some((addr, widths)) = stack_storage(fd, sym) {
             resized |= check_stack_width(fd, arch, sym, &addr, &widths, ct)?;
+            width = widths.first().copied();
             check_stack_retype_overlap(fd, sym, &addr, ct.get_size())?;
         }
     }
@@ -614,12 +616,12 @@ pub fn apply_local(
     if let Some(parameter) = parameter {
         crate::kuna_paramasserts::apply(fd, sym, parameter);
     }
-    fd.kuna_record_directive_symbol(DirectiveSymbol { symbol: sym, printed: current, bound: None, retyped: false, unit_type: None, resized: false });
+    fd.kuna_record_directive_symbol(DirectiveSymbol { symbol: sym, printed: current, bound: None, retyped: false, unit_type: None, resized: None });
     if retype_given {
         fd.kuna_set_directive_retype(sym, unit_type);
     }
-    if resized {
-        fd.kuna_set_directive_resized(sym);
+    if let Some(width) = width.filter(|_| resized) {
+        fd.kuna_set_directive_resized(sym, width);
     }
     Ok(Some(sym))
 }
@@ -669,7 +671,7 @@ pub fn isolate_local(
                 bound: Some((target.addr.clone(), target.size, target.high)),
                 retyped: true,
                 unit_type: None,
-                resized: false,
+                resized: None,
             });
             Ok(symbol)
         }
@@ -683,7 +685,7 @@ pub fn isolate_local(
             }
             lm.set_symbol_identity_isolated(sym);
             let printed = lm.database().symbol(sym).name.clone();
-            fd.kuna_record_directive_symbol(DirectiveSymbol { symbol: sym, printed, bound: None, retyped: false, unit_type: None, resized: false });
+            fd.kuna_record_directive_symbol(DirectiveSymbol { symbol: sym, printed, bound: None, retyped: false, unit_type: None, resized: None });
             Ok(sym)
         }
     }

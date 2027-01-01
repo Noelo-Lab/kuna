@@ -194,11 +194,12 @@ pub struct IfaceDecompData {
     /// rather than only that the output did not change.
     pub adopted_flows: u64,
     /// (kuna) The `rename`/`retype` lines applied since the last `decompile`,
-    /// with the Symbol each touched and the type a `retype` gave.
-    pub pending_local_checks: Vec<(String, kuna_decomp::database::SymbolId, Option<std::rc::Rc<kuna_decomp::dtype::Datatype>>)>,
+    /// with the Symbol each touched and the type a `retype` gave. Each is the
+    /// edit of the same index in `edit_log`.
+    pub pending_local_checks: Vec<(usize, String, kuna_decomp::database::SymbolId, Option<std::rc::Rc<kuna_decomp::dtype::Datatype>>)>,
     /// (kuna) What the last `decompile` must print for those lines, which the
     /// next `print C` checks (`assertions::check_printed`).
-    pub printed_checks: Option<(Vec<String>, Vec<crate::assertions::Expected>)>,
+    pub printed_checks: Option<(std::collections::BTreeMap<usize, String>, Vec<crate::assertions::Expected>)>,
     /// (kuna) The `force constant` requests applied since the last
     /// `decompile` (address, format, value), which that `decompile` checks.
     pub pending_format_checks: Vec<(kuna_base::address::Address, String, Option<u64>)>,
@@ -208,8 +209,11 @@ pub struct IfaceDecompData {
     /// (kuna) What the next `decompile` carries over in place of the current
     /// function's state, to undo an edit.
     pub rebuild_from: Option<crate::kuna_localedits::LocalState>,
-    /// (kuna) The report of each edit the last `decompile` undid.
+    /// (kuna) The report of each edit the last `decompile` undid, and of each
+    /// it could apply only then.
     pub refused_edits: Vec<String>,
+    /// (kuna) What the last `decompile` has to say once its edits are settled.
+    pub decompile_report: Vec<String>,
 }
 
 /// (kuna) The provenance stamp of the `Funcdata` currently in `dcp.fd`, recorded
@@ -2132,16 +2136,34 @@ decomp_command!(
     /// per-function action wiring), so the trailing
     /// "Decompilation complete"/"Break at ..." text is produced by the engine
     /// drive once it lands.
+    ///
+    /// (kuna) The edits of its locals since the last one are then checked
+    /// (`kuna_localedits::settle`), which may decompile it again without some.
     IfcDecompile,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
         let command_seq = status.command_seq;
+        let dcp = dcp_mut(status)?;
+        dcp.refused_edits.clear();
+        let edit_log = dcp.edit_log.take().filter(|log| log.reaches(command_seq));
+        DecompileOnce.execute(status, s)?;
+        if let Some(log) = edit_log {
+            crate::kuna_localedits::settle(status, s, log)?;
+        }
+        for line in std::mem::take(&mut dcp_mut(status)?.decompile_report) {
+            status.out(&line);
+        }
+        Ok(())
+    }
+);
+
+decomp_command!(
+    /// (kuna) One decompile of [`IfcDecompile`]'s.
+    DecompileOnce,
+    fn execute(&self, status: &mut IfaceStatus, _s: &mut CommandStream) -> IfaceResult<()> {
+        let command_seq = status.command_seq;
+        dcp_mut(status)?.decompile_report.clear();
         // Read the per-function values + take the program out so the engine work
         // borrows neither `status` nor `dcp` while the console output is written.
-        let edit_log = {
-            let dcp = dcp_mut(status)?;
-            dcp.refused_edits.clear();
-            dcp.edit_log.take().filter(|log| log.reaches(command_seq))
-        };
         let (name, has_no_code, proc_started, entry, size, local, pending_proto, all_pending_protos, mut prog) = {
             let dcp = dcp_mut(status)?;
             // The console-mapped symbols, names and assertions (carried across the IR
@@ -2241,9 +2263,9 @@ decomp_command!(
             let dcp = dcp_mut(status)?;
             let pending = std::mem::take(&mut dcp.pending_local_checks);
             let touched: Vec<_> =
-                pending.iter().enumerate().map(|(i, (_, symbol, retype))| (i, *symbol, retype.clone())).collect();
+                pending.iter().map(|(edit, _, symbol, retype)| (*edit, *symbol, retype.clone())).collect();
             let expected = dcp.fd.as_ref().map(|fd| crate::assertions::expected_locals(fd, &touched)).unwrap_or_default();
-            (pending.into_iter().map(|(line, ..)| line).collect::<Vec<_>>(), expected)
+            (pending.into_iter().map(|(edit, line, ..)| (edit, line)).collect::<std::collections::BTreeMap<_, _>>(), expected)
         };
         let format_checks = std::mem::take(&mut dcp_mut(status)?.pending_format_checks);
         // The `override prototype` facts stashed for this function (re-seeded on the
@@ -2432,7 +2454,7 @@ decomp_command!(
                 // `decomp_dbg` can pair each line with the `override flow` it sent.
                 // The refusal is reported here and not at `override flow` time
                 // because nothing can be applied until flow has followed.
-                let refusals: Vec<String> = fd
+                let mut report: Vec<String> = fd
                     .kuna_rejected_flow_overrides()
                     .iter()
                     .map(|(addr, type_, reason)| {
@@ -2465,27 +2487,12 @@ decomp_command!(
                         )
                     }))
                     .collect();
-                let undone = match (edit_log, dcp.conf.as_ref()) {
-                    (Some(log), Some(prog)) => {
-                        let is_type = |i: usize| check_lines[i].starts_with("retype ");
-                        let unshown = crate::assertions::unshown(prog.arch(), &fd, &expected, is_type);
-                        let unshown: Vec<_> =
-                            unshown.into_iter().map(|(i, reason)| (check_lines[i].clone(), reason)).collect();
-                        (!unshown.is_empty()).then_some((log, unshown))
-                    }
-                    _ => None,
-                };
                 dcp.printed_checks = (!expected.is_empty()).then_some((check_lines, expected));
                 dcp.fd = Some(fd);
                 dcp.stopped_flow = None;
-                if let Some((log, unshown)) = undone {
-                    return crate::kuna_localedits::redo(status, s, log, unshown, command_seq);
-                }
-                for line in &refusals {
-                    status.out(line);
-                }
                 // C++ res>=0 path: "Decompilation complete".
-                status.out("Decompilation complete\n");
+                report.push("Decompilation complete\n".into());
+                dcp.decompile_report = report;
                 Ok(())
             }
             Err(e) => {
@@ -2633,7 +2640,7 @@ decomp_command!(
                     crate::assertions::check_printed(prog.arch(), fd, &text, &expected)
                         .into_iter()
                         .filter_map(|(i, shown)| match shown {
-                            crate::assertions::Shown::Refused(reason) => Some(format!("Rejected {}: {reason}\n", lines[i])),
+                            crate::assertions::Shown::Refused(reason) => Some(format!("Rejected {}: {reason}\n", lines[&i])),
                             crate::assertions::Shown::AppliedAs(_) => None,
                         })
                         .collect()
@@ -2978,6 +2985,14 @@ decomp_command!(
 
 // --- rename / remove / retype / isolate (ifacedecomp.cc:1332-1443) ---------
 
+/// (kuna) This command edits the current function's locals, whether or not it
+/// parses or finds the local.
+fn edit_begins(status: &mut IfaceStatus) -> IfaceResult<()> {
+    let seq = status.command_seq;
+    dcp_mut(status)?.edit_begins(seq);
+    Ok(())
+}
+
 decomp_command!(
     /// C++ `IfcRename`: `rename <oldname> <newname>` (ifacedecomp.cc:1332).
     ///
@@ -2987,6 +3002,7 @@ decomp_command!(
     /// since the last `decompile` started from.
     IfcRename,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let oldname = s.read_token();
         s.skip_ws();
@@ -2998,11 +3014,10 @@ decomp_command!(
         if newname.is_empty() {
             return Err(IfaceError::parse("Missing new name"));
         }
-        let command_seq = status.command_seq;
         let dcp = dcp_mut(status)?;
         dcp.local_symbol_fd(&oldname)?;
         let edit = crate::kuna_localedits::LocalEdit::Rename { old: oldname, new: newname };
-        dcp.edit_local(edit, command_seq).map_err(IfaceError::execution)?;
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3028,6 +3043,7 @@ decomp_command!(
     /// `IfcRename` resolves it).
     IfcRetype,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let name = s.read_token();
         if name.is_empty() {
@@ -3048,11 +3064,10 @@ decomp_command!(
                 .map_err(|e| IfaceError::parse(e.explain().to_string()))?;
             (ct, newname, typetext)
         };
-        let command_seq = status.command_seq;
         let dcp = dcp_mut(status)?;
         dcp.local_symbol_fd(&name)?;
         let edit = crate::kuna_localedits::LocalEdit::Retype { name, text: typetext, new: newname, ct };
-        dcp.edit_local(edit, command_seq).map_err(IfaceError::execution)?;
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3062,16 +3077,16 @@ decomp_command!(
     /// `IfcRename` resolves its name (`crate::kuna_hightarget::isolate_local`).
     IfcIsolate,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let symbol_name = s.read_token();
         if symbol_name.is_empty() {
             return Err(IfaceError::parse("Missing symbol name"));
         }
-        let command_seq = status.command_seq;
         let dcp = dcp_mut(status)?;
         dcp.local_symbol_fd(&symbol_name)?;
         let edit = crate::kuna_localedits::LocalEdit::Isolate { name: symbol_name };
-        dcp.edit_local(edit, command_seq).map_err(IfaceError::execution)?;
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3284,10 +3299,10 @@ decomp_command!(
     /// sequence number (`crate::kuna_constformat`).
     IfcForceConstant,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         if dcp_mut(status)?.fd.is_none() {
             return Err(IfaceError::execution("No function selected"));
         }
-        let command_seq = status.command_seq;
         let dcp = dcp_mut(status)?;
         let prog = dcp.conf.as_ref().ok_or_else(|| IfaceError::execution("No load image present"))?;
         let (addr, _size) = parse_input_code_address(prog, s).map_err(IfaceError::parse)?;
@@ -3302,7 +3317,7 @@ decomp_command!(
             ),
         };
         let edit = crate::kuna_localedits::LocalEdit::Format { addr, format, value };
-        dcp.edit_local(edit, command_seq).map_err(IfaceError::execution)?;
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         status.out("Successfully forced format display\n");
         Ok(())
     }

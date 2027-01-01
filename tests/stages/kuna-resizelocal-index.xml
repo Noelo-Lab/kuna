@@ -1,10 +1,11 @@
 <!-- A `retype` beside an indexed array, on the x86-64 clang 14 code of
      kuna-analysis/tests/fixtures/resizeindex_x86_64.c. In `folded` and `shifted` the compiler
      folds the constant of `t[i - 2]` into the stack address, which then lies in the local before
-     the array; in `within` the address is the local's own and the index stays inside it. Each
-     index keeps the object it had. `low` narrows a local whose low byte holds nothing: no
-     variable is left to declare, so the edit is refused and undone, and the rename given with it
-     holds. -->
+     the array; in `within` the address is the local's own and the index stays inside it. The
+     resize in `folded` leaves the index in the array and holds. In `shifted` and `within` it
+     would move the index to another local, so it is refused and the C is as it was. `low` narrows
+     a local whose low byte holds nothing: no variable is left to declare, so the edit is refused
+     too, and the rename given with it holds. -->
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
   <bytechunk space="ram" offset="0x401000" readonly="true">897c24fc6b4424fc0783c003c1f80283e001c3662e0f1f8400000000000f1f0048897c24f8897424f4c74424f0000000008b4424f03b4424f47c02eb268b7424</bytechunk>
@@ -42,6 +43,7 @@
   <com>print C</com>
   <com>load function within</com>
   <com>decompile</com>
+  <com>print C</com>
   <com>retype v1 unsigned long long</com>
   <com>decompile</com>
   <com>print C</com>
@@ -55,9 +57,10 @@
 </script>
 <stringmatch name="The index from inside the widened local stays in the array" min="2" max="2">return \(int4\)\*\(int2 \*\)&amp;v2\[v1 \* 2 \+ -4\] \+ </stringmatch>
 <stringmatch name="The local is eight bytes" min="1" max="1">^  uint8 v3; // stack - 0x28$</stringmatch>
-<stringmatch name="The index from the narrowed local stays in the array" min="2" max="2">return \(int4\)v2\[v1\] \+ </stringmatch>
-<stringmatch name="The local is two bytes" min="1" max="1">^  uint2 v3; // stack - 0x2c$</stringmatch>
-<stringmatch name="The index inside the widened local stays in it" min="1" max="1">^    \(\(char \*\)&amp;v1\)\[v3\] = a0 \+ \(char\)v3;$</stringmatch>
+<stringmatch name="The index that would leave the array is as it was" min="2" max="2">return \(int4\)v2\[v1\] \+ </stringmatch>
+<stringmatch name="So is the local before it" min="2" max="2">^  uint4 v3; // stack - 0x2c$</stringmatch>
+<stringmatch name="The index that would leave the widened array is as it was" min="2" max="2">^    v1\[v3\] = a0 \+ \(char\)v3;$</stringmatch>
+<stringmatch name="So is the array" min="2" max="2">^  (?:uint1|char) v1 \[8\]; // stack - 0x10$</stringmatch>
 <stringmatch name="No part of the refused local" min="1" max="1">^  int4 val; // stack - 0x8$</stringmatch>
 <stringmatch name="It is used as without the type" min="1" max="1">^    val \+= 0x300;$</stringmatch>
 </decompilertest>

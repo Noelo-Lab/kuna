@@ -112,9 +112,6 @@ pub struct PriorNames {
     /// The storage and width of each stack local a `type` directive gave a
     /// scalar of another width (`crate::kuna_resizedlocal`).
     pub resized: BTreeSet<(Address, int4)>,
-    /// The object each indexed stack address was given, where a local is resized
-    /// (`crate::kuna_resizedlocal::indexed_object`).
-    pub indexed: BTreeMap<crate::kuna_resizedlocal::Index, i64>,
 }
 
 /// Each varnode's matched local, by an index into the names seen so far.
@@ -855,9 +852,8 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
     let prior = fd.kuna_prior_names();
     let isolated = crate::kuna_isolated::carried(fd);
     let resized = crate::kuna_resizedlocal::carried(fd);
-    let indexed = if resized.is_empty() { BTreeMap::new() } else { fd.kuna_indexed().clone() };
     if prior.is_empty() && fd.kuna_directive_symbols().is_empty() {
-        return PriorNames { isolated, resized, indexed, ..Default::default() };
+        return PriorNames { isolated, resized, ..Default::default() };
     }
     let angr = fd.get_arch().name_style_angr;
     let mut next = PriorNames {
@@ -880,7 +876,6 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
         merged_names: Default::default(),
         isolated,
         resized,
-        indexed,
     };
     for (name, (op, shape, place)) in fd.kuna_name_snapshot().iter().cloned() {
         record(&mut next.ops, op, &name);

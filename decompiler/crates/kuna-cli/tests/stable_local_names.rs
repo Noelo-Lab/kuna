@@ -522,19 +522,21 @@ fn a_dwarf_local_takes_its_rename_and_retype() {
 }
 
 /// The `--json` outcome of each directive on `function`, after checking that
-/// the text surface exits 0 on them.
+/// the text surface prints the same C and exits 1 only where one was undone.
 fn outcomes(fixture: &str, function: &str, directives: &[&str]) -> (String, Vec<(String, Option<String>)>) {
     let binary = common::fixture(fixture);
     let mut args = vec!["decompile", binary.as_str(), function];
     for directive in directives {
         args.extend(["--assert", directive]);
     }
-    let (_, stderr, code) = common::run_kuna(&args);
-    assert_eq!(code, 0, "{directives:?}: {stderr}");
+    let (text, text_stderr, status) = common::run_kuna(&args);
     args.push("--json");
     let (doc, stderr, _) = common::run_kuna(&args);
     let parsed: serde_json::Value = serde_json::from_str(&doc).unwrap_or_else(|e| panic!("{e}: {stderr}\n{doc}"));
     let code = parsed.pointer("/functions/0/code").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    assert_eq!(text.trim_end(), code.trim_end(), "{directives:?}");
+    let undone = parsed["assertions"].as_array().is_some_and(|rows| rows.iter().any(|row| row["fatal"] == true));
+    assert_eq!(status, i32::from(undone), "{directives:?}: {text_stderr}");
     let rows = parsed["assertions"]
         .as_array()
         .map(|rows| {
@@ -840,8 +842,8 @@ fn a_scalar_over_an_array_walked_to_its_end_is_refused() {
 }
 
 /// An array that ends where the next local starts takes a scalar though that local's address is
-/// passed: no pointer walks the array there. An index into it stays an index into the scalar,
-/// where the array after it would otherwise be indexed from eight bytes before.
+/// passed: no pointer walks the array there. Where the code indexes it, the array after it would be
+/// indexed from eight bytes before instead, so the scalar is refused.
 #[test]
 fn a_scalar_over_an_array_before_another_local_applies() {
     let plain = outcomes("resizenext_x86_64", "next", &[]).0;
@@ -851,32 +853,72 @@ fn a_scalar_over_an_array_before_another_local_applies() {
     for line in ["unsigned long v1; // stack - 0x18", "*(int *)&v1 = a0;", "fill(&v1,4);", "fill(&v2,8);"] {
         assert!(code.contains(line), "`{line}`:\n{code}");
     }
+    let plain = outcomes("resizenext_x86_64", "before", &[]).0;
     let (code, rows) = outcomes("resizenext_x86_64", "before", &["type v1 unsigned long long"]);
-    assert_eq!(rows[0].0, "applied", "{rows:?}");
-    assert!(code.contains("((char *)&v1)[v4] = ") && !code.contains("v2[v4"), "{code}");
+    assert!(rows[0].1.as_ref().unwrap().contains("would point into `v2`"), "{rows:?}");
+    assert_eq!(code, plain);
 }
 
 /// A compiler folds the constant of an index into the stack address, which then lies in the local
-/// before the array. Whichever way that local is resized, the index stays in the array; one from
-/// the local's own address stays in the local.
+/// before the array. A resize of that local holds where the index stays in the array; one that
+/// would move the index, or take it out of the local it is into, is refused.
 #[test]
-fn an_index_keeps_its_object_beside_a_resized_local() {
-    for (function, kept, directives) in [
-        ("folded", "*(short *)&v2[v1 * 2 + -4]", &["type v3 unsigned long long"][..]),
-        ("folded", "*(short *)&v2[v1 * 2 + -4]", &["type v3 unsigned short"]),
-        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned short"]),
-        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned char"]),
-        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned char", "type v3 short"]),
+fn a_resize_that_moves_an_index_is_refused() {
+    let moved = |from: &str, to: &str| format!("With this width, the stack address used at 0x{from}{to}");
+    for (function, directives, refused) in [
+        ("folded", &["type v3 unsigned long long"][..], None),
+        ("folded", &["type v3 unsigned short"], None),
+        ("shifted", &["type v3 unsigned short"], Some(moved("401151", " would point into `v3` at stack - 0x2c rather than `v2` at stack - 0x28"))),
+        ("shifted", &["type v3 unsigned char", "type v3 short"], Some(moved("401151", ""))),
+        ("within", &["type v1 unsigned long long"], Some(moved("401192", " would point into `v2`"))),
     ] {
         let plain = outcomes("resizeindex_x86_64", function, &[]).0;
-        assert!(plain.contains(kept), "{plain}");
         let (code, rows) = outcomes("resizeindex_x86_64", function, directives);
-        assert!(rows.iter().all(|(status, _)| status == "applied"), "{directives:?}: {rows:?}");
-        assert!(code.contains(kept) && !code.contains("&v3 + ") && !code.contains("(&v3)["), "{directives:?}:\n{code}");
+        match refused {
+            None => {
+                assert_eq!(rows[0].0, "applied", "{directives:?}: {rows:?}");
+                assert!(code.contains("*(short *)&v2[v1 * 2 + -4]"), "{directives:?}:\n{code}");
+            }
+            Some(why) => {
+                assert!(rows.iter().all(|(status, detail)| status == "rejected" && detail.as_ref().unwrap().starts_with(&why)), "{why}: {rows:?}");
+                assert_eq!(code, plain, "{directives:?}");
+            }
+        }
     }
-    let (code, rows) = outcomes("resizeindex_x86_64", "within", &["type v1 unsigned long long"]);
-    assert_eq!(rows[0].0, "applied", "{rows:?}");
-    assert!(code.contains("((char *)&v1)[v3] = ") && !code.contains("v2[v3"), "{code}");
+}
+
+/// An array elsewhere in the frame keeps its extent when a local is resized: it printed as one
+/// two-byte variable, whose address went to a call that fills sixteen bytes.
+#[test]
+fn an_array_elsewhere_keeps_its_extent() {
+    for (function, local, array, fill) in [
+        ("record", "v3", "unsigned char v1 [16]; // stack - 0x28", "fill(v1,0x10);"),
+        ("before", "v4", "unsigned char v3 [32]; // stack - 0x40", "fill(v3,0x10);"),
+    ] {
+        for ty in ["unsigned char", "unsigned short"] {
+            let (code, rows) = outcomes("resizearray_x86_64", function, &[&format!("type {local} {ty}")]);
+            assert_eq!(rows[0].0, "applied", "{function} {ty}: {rows:?}");
+            assert!(code.contains(array) && code.contains(fill), "{function} {ty}:\n{code}");
+            assert!(code.contains(&format!("  {ty} {local}; // stack")), "{function} {ty}:\n{code}");
+        }
+    }
+}
+
+/// Of several resizes in a batch only the one that changes something else is refused, whatever
+/// their order, and a `name` for its local holds.
+#[test]
+fn only_the_resize_that_changes_something_else_is_refused() {
+    let moves = "type v1 unsigned long long";
+    let holds = "type v4 unsigned short";
+    let alone = outcomes("resizeindex_x86_64", "within", &[holds, "name v1 first"]);
+    assert!(alone.1.iter().all(|(status, _)| status == "applied"), "{:?}", alone.1);
+    for directives in [[moves, holds, "name v1 first"], [holds, "name v1 first", moves]] {
+        let (code, rows) = outcomes("resizeindex_x86_64", "within", &directives);
+        for (directive, (status, detail)) in directives.iter().zip(&rows) {
+            assert_eq!(status == "rejected", *directive == moves, "{directive}: {detail:?}");
+        }
+        assert_eq!(code, alone.0, "{directives:?}");
+    }
 }
 
 /// A `type` the output has no variable for is refused, and the C is the one without it, on both
@@ -914,6 +956,17 @@ fn a_refused_type_leaves_the_c_as_it_was() {
         assert_eq!((code.as_str(), status, fatal), (named.as_str(), 1, expected), "{stderr}");
     }
 
+    // A `type` that does not parse changes none of that.
+    for directives in [
+        ["type v1 unsigned char", "type v1 DWORD", "name v1 val", "name a0 from"],
+        ["type v1 DWORD", "name v1 val", "type v1 unsigned char", "name a0 from"],
+    ] {
+        let (code, stderr, status, fatal) = run(&directives);
+        let expected: Vec<bool> = directives.iter().map(|directive| directive.ends_with("char")).collect();
+        assert_eq!((code.as_str(), status, fatal), (named.as_str(), 1, expected), "{stderr}");
+        assert!(stderr.contains("\"type v1 DWORD\" rejected"), "{stderr}");
+    }
+
     let out = console_in(
         "resizeindex_x86_64",
         "load function low\ndecompile\nprint C\nretype v1 unsigned char\ndecompile\nprint C\nprint C\nretype v1 unsigned int\ndecompile\nprint C",
@@ -923,6 +976,30 @@ fn a_refused_type_leaves_the_c_as_it_was() {
     assert!(printed[1] == printed[0] && printed[2] == printed[0], "{out}");
     assert_eq!(out.matches("Rejected retype v1 unsigned char: nothing is declared as `v1` after it").count(), 1, "{out}");
     assert!(printed[3].contains("uint4 v1; // stack - 0x8") && printed[3].contains("v1 += 0x300;"), "{out}");
+}
+
+/// An edit that clashed with one the output does not show is applied without that one, by the text
+/// surface, `--json` and the console alike, and a command that does not parse leaves the undo as it
+/// is.
+#[test]
+fn an_edit_a_refused_one_stood_in_the_way_of_is_applied() {
+    let (code, rows) = outcomes("resizeindex_x86_64", "low", &["type v1 unsigned char a0", "name a0 from"]);
+    assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("rejected", "applied"), "{rows:?}");
+    assert!(code.starts_with("int low(int from)\n") && code.contains("int v1; // stack - 0x8"), "{code}");
+    let binary = common::fixture("resizeindex_x86_64");
+    let (raw, stderr, status) = common::run_kuna(&[
+        "decompile", &binary, "low", "--raw", "--assert", "type v1 unsigned char a0", "--assert", "name a0 from",
+    ]);
+    assert!(raw.starts_with(code.trim_end()), "{raw}");
+    assert_eq!((status, stderr.contains("name a0 from")), (1, false), "{stderr}");
+
+    let out = console_in(
+        "resizeindex_x86_64",
+        "load function low\ndecompile\nretype v1 unsigned char a0\nretype v1 DWORD\nrename a0 from\ndecompile\nprint C",
+    );
+    assert!(out.contains("Ambiguous name: a0"), "{out}");
+    assert!(out.contains("int4 low(int4 from)") && out.contains("int4 v1; // stack - 0x8"), "{out}");
+    assert!(out.contains("Rejected retype v1 unsigned char a0: ") && out.contains("Applied rename a0 from\n"), "{out}");
 }
 
 /// The halfword that starts a structure is declared as one, though eight-byte stores clear it: a

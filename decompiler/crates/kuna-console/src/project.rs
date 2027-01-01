@@ -989,13 +989,33 @@ pub fn decompile_pulled(
         // invocation keeps its current cost.
         let mut replayed: Vec<crate::assertions::Expected> = Vec::new();
         let result = match step.result {
-            Ok(mut fd) if replay => {
-                let mut refused = std::collections::BTreeSet::new();
-                loop {
-                    let Some(expected) =
-                        crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, &refused)
-                    else {
-                        break Ok(fd);
+            Ok(fd) if replay => {
+                let mut first = Some(fd);
+                let mut result = Err(kuna_base::error::KunaError::lowlevel("no decompile"));
+                let refused = crate::kuna_resizecheck::settle(|refused| {
+                    let plain = match first.take() {
+                        Some(fd) => Ok(fd),
+                        None => {
+                            prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
+                            prog.arch_mut().kuna_record_names = true;
+                            let plain = drive(prog).result;
+                            prog.arch_mut().kuna_record_names = false;
+                            plain
+                        }
+                    };
+                    let mut fd = match plain {
+                        Ok(fd) => fd,
+                        failed => {
+                            result = failed;
+                            return None;
+                        }
+                    };
+                    let before = kuna_decomp::kuna_framelayout::Layout::of(&fd);
+                    let expected = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, refused);
+                    replayed.clear();
+                    let Some(expected) = expected else {
+                        result = Ok(fd);
+                        return None;
                     };
                     let carried = crate::assertions::carried_symbols(&fd);
                     let carried_usepoint = crate::assertions::carried_usepoint_symbols(&fd);
@@ -1027,26 +1047,16 @@ pub fn decompile_pulled(
                         .result
                     };
                     prog.arch_mut().kuna_prior_names = Default::default();
-                    // A directive the replay does not show is left out, and the function
-                    // decompiled from the start with the others.
-                    let unshown = match &second {
-                        Ok(second) => crate::assertions::refuse_unshown(prog, second, &expected),
-                        Err(_) => Default::default(),
-                    };
-                    if unshown.is_empty() {
-                        replayed = expected;
-                        break second;
-                    }
-                    refused.extend(unshown);
-                    prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
-                    prog.arch_mut().kuna_record_names = true;
-                    let again = drive(prog).result;
-                    prog.arch_mut().kuna_record_names = false;
-                    match again {
-                        Ok(plain) => fd = plain,
-                        failed => break failed,
-                    }
-                }
+                    let run = second
+                        .as_ref()
+                        .ok()
+                        .map(|fd| crate::assertions::replayed_batch(prog, before, fd, &expected, refused));
+                    replayed = expected;
+                    result = second;
+                    run
+                });
+                crate::assertions::refuse(prog, refused);
+                result
             }
             other => other,
         };

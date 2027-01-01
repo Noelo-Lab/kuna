@@ -6,7 +6,8 @@
 //! accesses become accesses to part of it, and what a narrower local gives up becomes locals of
 //! its own (`kuna_decomp`'s `p3_dataflow/kuna_resizedlocal.rs` cuts the values across the end).
 //! Everything else is refused before anything changes: C declares the bytes twice, or a pointer
-//! reaches bytes its object no longer has.
+//! reaches bytes its object no longer has. What a resize that is allowed did to the other locals
+//! is checked afterwards (`kuna_resizecheck.rs`).
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
@@ -106,7 +107,7 @@ fn place(at: &Address) -> String {
 
 /// Refuse a directive on `sym` where a local an earlier directive resized now holds its bytes.
 pub(crate) fn check_covered(fd: &Funcdata, sym: SymbolId) -> Result<(), String> {
-    let resized: Vec<_> = fd.kuna_directive_symbols().iter().filter(|d| d.resized && d.symbol != sym).collect();
+    let resized: Vec<_> = fd.kuna_directive_symbols().iter().filter(|d| d.resized.is_some() && d.symbol != sym).collect();
     let Some(scope) = fd.get_scope_local().filter(|_| !resized.is_empty()) else { return Ok(()) };
     let storage = scope.named_symbol_storage();
     let place = |sym: SymbolId| storage.iter().find(|(other, ..)| *other == sym);

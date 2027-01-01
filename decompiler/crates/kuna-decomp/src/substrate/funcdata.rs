@@ -158,9 +158,9 @@ pub struct DirectiveSymbol {
     /// The type a `type` directive gave the whole printed variable, when it keeps
     /// the variable's width and kind (`kuna_stablenames::retypes_as_unit`).
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
-    /// Did a `type` directive give a stack local a scalar of another width
-    /// (`p3_dataflow/kuna_resizedlocal.rs`).
-    pub resized: bool,
+    /// The width the stack local had before a `type` directive gave it a scalar
+    /// of another one (`p3_dataflow/kuna_resizedlocal.rs`).
+    pub resized: Option<int4>,
 }
 
 /// (kuna `structheadless`) Per-function state of the headless-record rule.
@@ -690,13 +690,8 @@ pub struct Funcdata {
     kuna_prior_names: crate::kuna_stablenames::PriorNames,
     /// One past the last default index the naming pass handed out.
     kuna_default_name_end: int4,
-    /// Whether the naming pass records [`Self::kuna_name_snapshot`], and the pointer rules
-    /// [`Self::kuna_indexed`].
+    /// Whether the naming pass records [`Self::kuna_name_snapshot`].
     kuna_record_names: bool,
-    /// (kuna `--assert`) The object each indexed stack address was given.
-    kuna_indexed: std::collections::BTreeMap<crate::kuna_resizedlocal::Index, i64>,
-    /// (kuna `--assert`) Each PTRSUB that names the object the previous decompile gave an index.
-    kuna_kept_indexes: std::collections::BTreeSet<OpId>,
     /// (kuna deobf) The recovered body the function is lifted from, when a
     /// deobfuscator recovered one; see [`Self::kuna_body`].
     kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
@@ -1250,8 +1245,6 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
-            kuna_indexed: Default::default(),
-            kuna_kept_indexes: Default::default(),
             kuna_body: None,
             kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
@@ -1573,10 +1566,10 @@ impl Funcdata {
     }
 
     /// (kuna `--assert`) Record that a `type` directive changed the width of
-    /// the stack local `symbol`.
-    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId) {
+    /// the stack local `symbol`, which was `width` before.
+    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId, width: int4) {
         if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
-            entry.resized = true;
+            entry.resized.get_or_insert(width);
         }
     }
 
@@ -1606,26 +1599,6 @@ impl Funcdata {
     pub fn set_kuna_record_names(&mut self, on: bool) {
         self.kuna_record_names = on;
     }
-
-    /// (kuna `--assert`) The stack offset of the object each indexed stack address was given.
-    pub fn kuna_indexed(&self) -> &std::collections::BTreeMap<crate::kuna_resizedlocal::Index, i64> {
-        &self.kuna_indexed
-    }
-
-    pub fn kuna_record_index(&mut self, index: crate::kuna_resizedlocal::Index, object: i64) {
-        self.kuna_indexed.insert(index, object);
-    }
-
-    /// (kuna `--assert`) Does this PTRSUB name the object the previous decompile gave an index?
-    /// It stands however far the index's constant part lies from the object.
-    pub fn kuna_keeps_index(&self, op: OpId) -> bool {
-        self.kuna_kept_indexes.contains(&op)
-    }
-
-    pub fn kuna_keep_index(&mut self, op: OpId) {
-        self.kuna_kept_indexes.insert(op);
-    }
-
     /// (kuna deobf) What the stages after the flow may assume of the body
     /// and how they analyse it: a recovered body's, or [`NATIVE`]'s for a
     /// function lifted from its own bytes.

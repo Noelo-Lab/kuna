@@ -42,6 +42,7 @@ mod jump_targets;
 pub mod kuna_retcallchain;
 pub mod kuna_console;
 pub mod kuna_hightarget;
+mod kuna_resizecheck;
 mod kuna_resizelocal;
 pub mod kuna_localedits;
 pub mod kuna_constformat;

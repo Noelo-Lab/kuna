@@ -956,7 +956,9 @@ can split or merge the variable. A new name that is a C keyword or a type's
 name (`name v6 int`, `name v6 uint4`) is `rejected`. A `name` or `type` whose
 local the output does not then declare under that name, or with that type, is
 reported refused (`fatal`), with the reason, never `applied`: the function is
-decompiled again without it, and the C is what the other directives give. A local the printer had to suffix, because the name already belongs
+decompiled again without it, and the C is what the other directives give. So is a
+`type` that gives a stack local another width and would change another local with
+it, or move an index from one to another; the reason says which. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
@@ -1583,7 +1585,7 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 `flow` override leaves C that describes a different control-flow graph than the one
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
-type is undone, and the C you get is the one without it. Both are reported as the
+type, or whose new width would change the rest of the frame, is undone, and the C you get is the one without it. Both are reported as the
 run's verdict.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
