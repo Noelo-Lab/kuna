@@ -4301,6 +4301,11 @@ impl Funcdata {
         self.min_laned_size = 1000000;
     }
 
+    /// (kuna) Did [`Self::set_laned_reg_generated`] run, so that no register is divided any more?
+    pub fn lanes_divided(&self) -> bool {
+        self.min_laned_size == 1000000
+    }
+
     /// Record a laned-register storage location (C++
     /// `Funcdata::checkForLanedRegister`'s `lanedMap[storage] = lanedRegister`).
     /// The key carries the C++ `VarnodeData` ordering; the value keeps the

@@ -183,6 +183,12 @@ truncations through the normal dead-code rule, retaining live and protected
 values. Off leaves both the nested truncations and the unused ones, as upstream
 does.
 
+The double-subpiece rule also joins two cuts of a constant (kuna). Upstream declines every
+value that has no definition, so a part of a zeroed vector register stayed a variable of 14
+bytes, `v5 = SUB1614(0,2)`, and a sign was `v4 < SUB142(v5,10)`. It does so only after `ActionLaneDivide`
+(`Funcdata::lanes_divided`): before that, the cuts of `vmov.i32 q8,#1` still say that the
+constant has four lanes.
+
 **Preferred register splits.** Heritage pass 0 also runs the compiler spec's
 `<prefersplit>` table (`PreferSplitManager`, ported from `prefersplit.cc`): each
 listed whole register is rewritten into two independent pieces, and a free or
