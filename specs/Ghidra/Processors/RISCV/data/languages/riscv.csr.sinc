@@ -141,6 +141,14 @@
 	fcsr = rs1;
 }
 
+# rd = rs1: the source is read before rd is written
+:fscsr rd,rs1 is rs1 & rd & op0001=0x3 & op0204=0x4 & op0506=0x3 & funct3=0x1 & op2031=0x3 & op0711=op1519 & op0711!=0
+{
+	local tmp:$(XLEN) = rs1;
+	rd = fcsr;
+	fcsr = tmp;
+}
+
 
 # fsflags s 00101073 fff07fff SIMPLE (0, 0) 
 :fsflags rs1 is rs1 & op0001=0x3 & op0204=0x4 & op0506=0x3 & funct3=0x1 & op0711=0x0 & op2031=0x1
@@ -154,6 +162,14 @@
 {
 	rd = zext(fflags[0,5]);
 	fflags[0,5] = rs1[0,5];
+}
+
+# rd = rs1: the source is read before rd is written
+:fsflags rd,rs1 is rs1 & rd & op0001=0x3 & op0204=0x4 & op0506=0x3 & funct3=0x1 & op2031=0x1 & op0711=op1519 & op0711!=0
+{
+	local tmp:$(XLEN) = rs1;
+	rd = zext(fflags[0,5]);
+	fflags[0,5] = tmp[0,5];
 }
 
 # fsflagsi d,Z 00105073 fff0707f SIMPLE (0, 0) 
@@ -184,6 +200,14 @@
 {
 	rd = zext(frm[0,3]);
 	frm[0,3] = rs1[0,3];
+}
+
+# rd = rs1: the source is read before rd is written
+:fsrm rd,rs1 is rs1 & rd & op0001=0x3 & op0204=0x4 & op0506=0x3 & funct3=0x1 & op2031=0x2 & op0711=op1519 & op0711!=0
+{
+	local tmp:$(XLEN) = rs1;
+	rd = zext(frm[0,3]);
+	frm[0,3] = tmp[0,3];
 }
 
 # fsrmi d,Z 00205073 fff0707f SIMPLE (0, 0) 
