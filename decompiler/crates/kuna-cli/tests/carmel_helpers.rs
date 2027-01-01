@@ -699,6 +699,22 @@ fn a_guard_byte_needs_state_from_the_original_caller() {
     }
 }
 
+#[test]
+fn a_guard_parameter_supplies_only_its_own_accumulator() {
+    let bytes: Vec<u8> = [0x930c02u32, 0x2bec00, 0x2bd800, 0x2bec00].iter().flat_map(|w| w.to_le_bytes()[..3].to_vec()).collect();
+    let (_, c) = export_image(&bytes, &[
+        "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0", "--addr", "0",
+        "--option", "carmelc", "tasking", "--assert-strict",
+        "--assert", "entry-register 0x0 ecfg 4",
+        "--assert", "prototype 0 unsigned long sub_0(unsigned long x,unsigned long y,uint1 upper)",
+        "--assert", "param sub_0::0 [register,0,4] unsigned long x",
+        "--assert", "param sub_0::1 [register,8,4] unsigned long y",
+        "--assert", "param sub_0::2 gb0 uint1 upper",
+    ]);
+    assert!(c.contains("CONCAT14(upper,x)") && c.contains("entryGuard1"), "{c}");
+    assert!(!c.contains("entryGuard0") && !c.contains("entryStateUnknown"), "{c}");
+}
+
 /// `a0 += a1` needs two guard bytes. The TASKING dialect says so in one comment and records
 /// the same warnings as portable C, which has a comment for each.
 #[test]

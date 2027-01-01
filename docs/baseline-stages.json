@@ -1303,6 +1303,7 @@
     "data:Carmel descending run: pointer at the fourth word",
     "data:Carmel entry guard: a declared long has the byte of its register",
     "data:Carmel entry guard: and the third, or one that passes nothing",
+    "data:Carmel entry guard: declared bytes supply both accumulators",
     "data:Carmel entry guard: each read says who sets the byte",
     "data:Carmel entry guard: only a body that uses the byte reads it",
     "data:Carmel entry guard: the second long has its own",

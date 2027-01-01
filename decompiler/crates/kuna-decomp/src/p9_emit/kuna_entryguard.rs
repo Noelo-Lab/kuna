@@ -104,13 +104,23 @@ fn number(translate: &dyn Translate, addr: &Address, size: i32) -> Option<usize>
     })
 }
 
+/// A declared byte at the guard register supplies it. A low long or inferred slot does not.
+fn implicit_guard(fd: &Funcdata, arch: &Architecture, addr: &Address, size: i32) -> Option<usize> {
+    let n = number(arch.translate(), addr, size)?;
+    let proto = fd.get_func_proto();
+    let explicit = size == 1 && proto.has_store() && (0..proto.num_params()).filter_map(|i| proto.get_param(i)).any(|p| {
+        p.is_type_locked() && p.get_size() == size && p.get_address() == *addr
+    });
+    (!explicit).then_some(n)
+}
+
 /// The guard bytes that the body reads as its caller left them, also those that no
 /// local of the C holds.
 pub(crate) fn needed(fd: &Funcdata, arch: &Architecture) -> [bool; 3] {
     let mut needed = [false; 3];
     for vn in fd.vbank().iter_def_flag(varnode_flags::input) {
         let Some(v) = fd.vbank().get(vn).filter(|v| v.descend_iter().next().is_some()) else { continue };
-        if let Some(n) = number(arch.translate(), v.get_addr(), v.get_size()) {
+        if let Some(n) = implicit_guard(fd, arch, v.get_addr(), v.get_size()) {
             needed[n] = true;
         }
     }
@@ -248,7 +258,7 @@ impl PrintC {
         let mut missing = [false; 3];
         for vn in fd.vbank().iter_def_flag(varnode_flags::input) {
             let Some(v) = fd.vbank().get(vn).filter(|v| v.descend_iter().next().is_some()) else { continue };
-            let Some(number) = number(arch.translate(), v.get_addr(), v.get_size()) else { continue };
+            let Some(number) = implicit_guard(fd, arch, v.get_addr(), v.get_size()) else { continue };
             match self.entry_guard(fd, vn, number) {
                 Some(guard) => guards.push(guard),
                 None => missing[number] = true,

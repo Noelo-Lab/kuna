@@ -5878,7 +5878,9 @@ compiler they are helpers to define, like the rest. The upper byte of a register
 part of the argument, and callers leave different values in it. A function that
 reads it has a local for it, and starts with `v1 = entryGuard0 & 0xff;`
 (`kuna_entryguard.rs (PrintC::emit_entry_guards)`), also when the prototype is
-declared. `entryGuard0`, `entryGuard1` and `entryGuard2` are the bytes of `a0`, `a1`
+declared. If a declared one-byte parameter names the guard itself, the function reads
+that parameter instead of requiring a second copy in shared state.
+`entryGuard0`, `entryGuard1` and `entryGuard2` are the bytes of `a0`, `a1`
 and `a2` at the entry. A function can read one even when the register
 passes no argument. For instance, a saturating store reads the guard after the
 function has written only the two halves. The header declares the guards its
