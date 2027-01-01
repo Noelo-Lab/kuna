@@ -1,0 +1,125 @@
+<decompilertest>
+<binaryimage arch="RISCV:LE:64:default">
+<!--
+    Waits on a local whose address was handed out: the first test, what is read
+    behind the wait, and a slot no one waits on.
+
+    Stage / sub-stage: P3 heritage-guard.
+    P0 assertion:      option slotbarrier off|sync|poll  (default poll).
+
+    Source (clang -O2 -target riscv64-linux-gnu -c, the .text bytes below):
+
+        struct w { int done; int result; struct w *next; };
+        struct obj { int *d; };
+        void publish(struct w *);  void fill(struct obj *);  void turn(int);
+        int acquire(struct w **out) {
+          struct w w; *out = &w; __atomic_store_n(&w.done, 0, 0);
+          int n = 1;
+          while (__atomic_load_n(&w.done, 2) != 1) { turn(n); n <<= 1; }
+          return n;
+        }
+        int result(struct w **out) {
+          struct w w; w.done = 0; w.result = 7; *out = &w;
+          while (!__atomic_load_n(&w.done, 2)) ;
+          return w.result;
+        }
+        int wide(struct w **out) {
+          struct w w = {0}; *out = &w;
+          while (!__atomic_load_n(&w.done, 0)) ;
+          return 1;
+        }
+        void unref(void) {
+          struct obj o; fill(&o);
+          if (*o.d != -1 && !__atomic_sub_fetch(o.d, 1, 5)) turn(*o.d);
+          publish((struct w *)o.d);
+        }
+
+    An acquire load is an lw with a fence behind it, so no barrier stands in
+    front of the first one. `acquire` must still test it: if it takes the value
+    just stored, the loop turns at least once. `result` loses its return with
+    `off`; otherwise it reads the result again, which the thread it waited for
+    may have written next to the flag. `wide` clears the flag and the field
+    beside it with one 8-byte store, and leaves its loop by default. `unref`
+    follows a pointer that a call filled in, the same in every pass.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+828082808280797106f422f026ec2c000ce102c4224505440f00300263008502854405442285
+97000000e780e0fd22451b1414000f003002e31695fe2285a2700274e2644561828041119d45
+82152ee08a850ce102450f0030026ddd124541018280411102e402e08a850ce102457ddd0545
+41018280411106e40a8597000000e78060f802650c417d56638fc50085453306b0402f25c506
+6318b5000265084197000000e78040f6026597000000e78060f5a26041018280011106ec02c4
+300010e105452fa5a506224511e50d4597000000e78060f30945e26005618280
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="publish"/>
+<symbol space="ram" offset="0x100002" name="fill"/>
+<symbol space="ram" offset="0x100004" name="turn"/>
+<symbol space="ram" offset="0x100006" name="acquire"/>
+<symbol space="ram" offset="0x100048" name="result"/>
+<symbol space="ram" offset="0x100062" name="wide"/>
+<symbol space="ram" offset="0x100076" name="unref"/>
+<symbol space="ram" offset="0x1000b8" name="check"/>
+</binaryimage>
+<script>
+  <com>lo fu acquire</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier sync</com>
+  <com>lo fu acquire</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier off</com>
+  <com>lo fu acquire</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #1: acquire reads the flag ahead of its first fence and tests it by default and with sync" min="2" max="2">v3\[0\] = 0;
+v1 = v3\[0\];
+v4 = 1;
+fence\(\);
+if \(v1 != 1\) \{</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #2: acquire tests the flag again on every turn by default and with sync" min="2" max="2">while \(v2 != 1\);</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #3: acquire keeps its first test with off" min="1" max="1">while \(v1\[0\] != 1\) \{</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #4: result returns the field read behind the wait by default and with sync" min="2" max="2">while \(!v1\);
+return \(int8\)\(\(int4 \*\)&amp;v2\)\[1\];</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #5: result is endless with off" min="1" max="1">while\( true \) \{
+fence\(\);
+\}</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #6: wide tests the flag and returns by default" min="1" max="1">while \(!\(int4\)v1\) \{
+\}
+return 1;</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #7: wide is endless with sync and off" min="2" max="2">while\( true \) \{
+\}</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-RISCV #8: unref follows the pointer in place in every pass" min="3" max="3">fill\(&amp;v2\);
+if \(\*v2 != -1\) \{
+v1 = \*v2;
+\*v2 = v1 \+ -1;
+if \(v1 == 1\)</stringmatch>
+</decompilertest>

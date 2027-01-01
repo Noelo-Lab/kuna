@@ -1,0 +1,124 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Waits on a local whose address was handed out, and an atomic instruction on
+    another object.
+
+    Stage / sub-stage: P3 heritage-guard.
+    P0 assertion:      option slotbarrier off|sync|poll  (default poll).
+
+    Source (clang -O2 -target x86_64-linux-gnu -c, the .text bytes below):
+
+        struct w { int done; int result; struct w *next; };
+        struct obj { int *d; };
+        void publish(struct w *);  void fill(struct obj *);  void turn(int);
+        int result(struct w **out) {
+          struct w w; w.done = 0; w.result = 7; *out = &w;
+          while (!__atomic_load_n(&w.done, 2)) ;
+          return w.result;
+        }
+        int wide(struct w **out) {
+          struct w w = {0}; *out = &w;
+          while (!__atomic_load_n(&w.done, 0)) ;
+          return 1;
+        }
+        int check(struct w **out, int *n) {
+          struct w w; w.done = 0; *out = &w;
+          __atomic_add_fetch(n, 1, 5);
+          if (!*(volatile int *)&w.done) turn(3);
+          return 2;
+        }
+        void unref(void) {
+          struct obj o; fill(&o);
+          if (*o.d != -1 && !__atomic_sub_fetch(o.d, 1, 5)) turn(*o.d);
+          publish((struct w *)o.d);
+        }
+
+    No instruction marks the waits, so `result` and `wide` leave their loops by
+    default only. Behind the wait `result` reads its result again. `check` tests
+    a flag it cleared behind a locked add, and the test folds with `off`.
+    `unref` counts down a reference through a pointer that a call filled in: a
+    guard at its LOCK would print an extra copy of the pointer, so it must read
+    the same in every pass.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3662e0f1f8400000000000f1f440000c3662e0f1f8400000000000f1f440000c3662e0f1f84
+00000000000f1f440000534883ec104889e0488907c70424000000008b0424bb0100000083f8
+017422bb01000000662e0f1f840000000000669089dfe8b9ffffff01db8b042483f80175ef89
+d84883c4105bc30f1f800000000048b8000000000700000048894424f0488d4424f048890766
+0f1f8400000000008b4424f085c074f88b4424f4c30f1f000f57c00f294424e8488d4424e848
+89078b4424e885c074f8b801000000c36690504889e7e837ffffff488b04248338ff7411f083
+2801750b488b04248b38e82dffffff488b3c24e804ffffff58c366904883ec18c74424080000
+0000488d442408488907f0830601837c240800750abf03000000e8f7feffffb8020000004883
+c418c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="publish"/>
+<symbol space="ram" offset="0x100010" name="fill"/>
+<symbol space="ram" offset="0x100020" name="turn"/>
+<symbol space="ram" offset="0x100030" name="acquire"/>
+<symbol space="ram" offset="0x100080" name="result"/>
+<symbol space="ram" offset="0x1000b0" name="wide"/>
+<symbol space="ram" offset="0x1000d0" name="unref"/>
+<symbol space="ram" offset="0x100100" name="check"/>
+</binaryimage>
+<script>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier sync</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier off</com>
+  <com>lo fu result</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unref</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #1: result returns the field read behind the wait by default" min="1" max="1">while \(!\(int4\)v1\) \{
+\}
+return \(\(unsigned int \*\)&amp;v1\)\[1\];</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #2: wide tests the flag and returns by default" min="1" max="1">while \(!\(int4\)v1\) \{
+\}
+return 1;</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #3: both are endless with sync and off" min="4" max="4">while\( true \) \{
+\}</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #4: check tests its flag behind the locked add by default and with sync" min="2" max="2">UNLOCK\(\);
+if \(!v1\[0\]\)
+turn\(3\);</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #5: check calls turn on every path with off" min="1" max="1">UNLOCK\(\);
+turn\(3\);</stringmatch>
+<stringmatch name="SLOTBARRIER-WAIT-X64 #6: unref follows the pointer in place in every pass" min="3" max="3">fill\(&amp;v2\);
+if \(\*v2 != -1\) \{
+LOCK\(\);
+\*v2 = \*v2 \+ -1;
+UNLOCK\(\);
+if \(!\*v2\)</stringmatch>
+</decompilertest>
