@@ -5201,7 +5201,14 @@ impl Heritage {
             (v.get_addr().clone(), v.get_size(), v.get_addr().get_space().expect("split_by_refinement: space").clone())
         };
         let mut diff = spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-        let mut cutsz = refine[diff];
+        // Upstream reads the piece's width at `diff`. (kuna `--assert`) A cut at a resized local
+        // leaves accesses that start inside a partition, where no width is recorded: such a piece
+        // runs to the partition's end and `guard` widens it, so no step is ever empty.
+        let step = |diff: usize| match refine[diff] {
+            0 => (diff + 1..refine.len()).find(|&at| refine[at] != 0).unwrap_or(refine.len()) - diff,
+            width => width as usize,
+        } as int4;
+        let mut cutsz = step(diff);
         if sz <= cutsz {
             return; // already refined
         }
@@ -5212,7 +5219,7 @@ impl Heritage {
             curaddr = &curaddr + i64::from(cutsz);
             diff =
                 spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-            cutsz = refine[diff];
+            cutsz = step(diff);
             if cutsz > sz {
                 cutsz = sz; // final piece
             }
@@ -5528,7 +5535,7 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            let cuts = if byte_copy || normal {
+            let mut cuts = if byte_copy || normal {
                 Vec::new()
             } else if pair_split {
                 vec![memrange.size / 2]
@@ -5541,6 +5548,16 @@ impl Heritage {
             } else {
                 Vec::new()
             };
+            if !byte_copy {
+                let resized = super::kuna_resizedlocal::cuts(
+                    fd, &memrange.addr, memrange.size, normal, [&readvars, &writevars, &inputvars],
+                );
+                if !resized.is_empty() {
+                    cuts.extend(resized);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                }
+            }
             if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(

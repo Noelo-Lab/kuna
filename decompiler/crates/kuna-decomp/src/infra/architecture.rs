@@ -257,11 +257,13 @@ impl CommentDatabase {
         self.comments.retain(keep);
     }
 
-    pub(crate) fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
+    /// The comments of `function`.
+    pub fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
         self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
     }
 
-    pub(crate) fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
+    /// Make `comments` the comments of `function`.
+    pub fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
         self.retain_comments(|c| &c.func_addr != function);
         self.comments.extend(comments);
     }

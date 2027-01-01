@@ -955,14 +955,31 @@ width maps a locked symbol over the variable's storage at its use point, and
 can split or merge the variable. A new name that is a C keyword or a type's
 name (`name v6 int`, `name v6 uint4`) is `rejected`. A `name` or `type` whose
 local the output does not then declare under that name, or with that type, is
-reported refused (`fatal`), with the reason, never `applied`: the C came back
-without it. A local the printer had to suffix, because the name already belongs
+reported refused (`fatal`), with the reason, never `applied`: the function is
+decompiled again without it, and the C is what the other directives give. So is a
+`type` that gives a stack local another width and would change another local with
+it, or move an index from one to another; the reason says which. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
-that gives a stack local a scalar of another width is `rejected` before it
-applies (`Storage is 32 bytes, the stated type is 8`); a structure, union or
-array may grow or narrow it, within the stack. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
+can change the width of a local kept on the stack. A wider scalar covers the
+locals after it, whose uses become uses of its bytes; a narrower one leaves the
+other bytes to the locals the code uses there:
+
+```bash
+kuna decompile ./app sum --assert 'type v5 unsigned char'
+#   unsigned char v5;  // stack - 0x14        (was: unsigned long v5;)
+#   unsigned char v7;  // stack - 0x13
+#   unsigned short v8; // stack - 0x12
+```
+
+It is `rejected`, with the reason, before it applies where the C could not show
+it: a local in a register; a narrower scalar for a local whose address is
+taken, or that indexes a stack buffer; a wider one that would cover a parameter, a saved register, the return
+address, part of a local or a local another directive names. A structure, union
+or array may grow or narrow a stack local whether or not its address is taken,
+within the stack. The locals a narrower type leaves are named by the next
+decompile, so the same command cannot also `name` one of them. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
 
 ```bash
 kuna decompile ./graphy sub_1005350 --json --assert 'type v6 unsigned long *'
@@ -1568,8 +1585,9 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 `flow` override leaves C that describes a different control-flow graph than the one
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
-type leaves C that may already be reshaped by it, under the names you meant to
-replace. Both are reported as the run's verdict.
+type, or whose new width would change the rest of the frame, is undone, and the C you get is the one without it. Both are reported as the
+run's verdict. Finding which of many new widths to undo decompiles the function several times: where a large
+function needs too many, the widths not yet checked are undone too, and the reason asks for fewer at once.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
 `type v2 char[16]` then `name v2 credbuf` retypes and then renames, where the
