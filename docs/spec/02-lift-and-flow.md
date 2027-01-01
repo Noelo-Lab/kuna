@@ -489,6 +489,20 @@ an uninitialized reservation flag. The generic constructor takes precedence
 for ordinary encodings in every PowerPC language, the ISA languages included.
 This is a SLEIGH correctness repair, without an inference option.
 
+LoongArch `ll.w` and `ll.d` set the link flag (`LLbit`). `sc.w` and `sc.d` write the
+flag to `rd` and store the value `rd` held only while it is set, so a retry loop
+decompiles to its single store and a lone `sc` returns whether it stored. This is a
+SLEIGH correctness repair, without an inference option.
+
+The other LoongArch constructors follow Volume 1 of the reference manual as well.
+`fmax`, `fmin`, `fmaxa` and `fmina` return the number when one operand is a NaN;
+their NaN test is a branch of its own behind the comparison, because
+`RuleIgnoreNan` drops a test joined to it. `fcmp.cne` and `fcmp.sne` are false for
+unordered operands. `fmadd`, `fmsub`, `fnmadd` and `fnmsub` read `fa` as a register.
+`movcf2gr` clears the bits above the flag, `amswap_db.w` sign-extends the old word,
+`ldle.d` loads eight bytes, and `bytepick.w`, `bytepick.d`, `revh.2w` and `revh.d`
+place each byte as the manual does. These are SLEIGH correctness repairs too.
+
 The generic 64-bit PowerPC constructors (the languages without the `IS_ISA`
 instruction set, including e500) decode extended opcode 21 of primary opcode
 31 as `ldx` and opcode 84 as `ldarx`, matching the ISA languages. Both lift to

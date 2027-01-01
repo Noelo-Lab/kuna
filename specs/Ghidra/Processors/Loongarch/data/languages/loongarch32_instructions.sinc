@@ -680,6 +680,7 @@
 #la-atomics-32.txt ll.w mask=0x20000000	[@orig_fmt=DJSk14ps2, @la32, @primary]
 #0x20000000	0xff000000	r0:5,r5:5,so10:14<<2	['reg0_5_s0', 'reg5_5_s0', 'soffs10_14_s0']
 :ll.w  RD, ldstptr_addr        is op24_31=0x20 & RD & ldstptr_addr {
+	LLbit = 1;
 	local data:4 = *[ram]:4 ldstptr_addr;
 	RD = sext(data);
 }
@@ -687,8 +688,11 @@
 
 #la-atomics-32.txt sc.w mask=0x21000000	[@orig_fmt=DJSk14ps2, @la32, @primary]
 #0x21000000	0xff000000	r0:5,r5:5,so10:14<<2	['reg0_5_s0', 'reg5_5_s0', 'soffs10_14_s0']
-:sc.w  RD, ldstptr_addr        is op24_31=0x21 & RD & ldstptr_addr {
-	*[ram]:4 ldstptr_addr = RD:4;
+:sc.w  RD, ldstptr_addr        is op24_31=0x21 & RD & RDsrc & ldstptr_addr {
+	local data:4 = RDsrc:4;
+	RD = zext(LLbit);
+	if (LLbit == 0) goto inst_next;
+	*[ram]:4 ldstptr_addr = data;
 }
 
 
@@ -764,7 +768,7 @@
 :amswap_db.w  RD, RJsrc, RK32src  is op15_31=0x70d2 & RD & RJsrc & RK32src {
 	dbar(0:1);
 	local val:4 = *[ram]:4 RJsrc;
-	RD = zext(val);
+	RD = sext(val);
 	*[ram]:4 RJsrc = RK32src;
 }
 
@@ -902,10 +906,8 @@
 #0x00080000	0xfffe0000	r0:5,r5:5,r10:5,u15:2	['reg0_5_s0', 'reg5_5_s0', 'reg10_5_s0', 'imm15_2_s0']
 :bytepick.w RD, RJ32src, RK32src, imm15_2  is op17_31=0x4 & RD & RJ32src & RK32src & imm15_2 {
 	local bitstop:1 = 8 * (4 - imm15_2);
-	local mask:4 = (1 <<  bitstop) - 1;
-	local tmp_hi:4 = RK32src & ~mask;
-	local tmp_lo:4 = (RJ32src & (mask << (32-bitstop)) >> (32-bitstop));
-	RD = sext(tmp_hi + tmp_lo);
+	local tmp:4 = (RK32src << (32 - bitstop)) | (RJ32src >> bitstop);
+	RD = sext(tmp);
 }
 
 define pcodeop crc.w.b.w;
