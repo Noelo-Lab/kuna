@@ -131,7 +131,11 @@ kuna_options! { self, p1;
     },
     "returnbranch" => on_off!(return_branch, "Computed jumps through the return register"),
     "globalarrayanchor" => on_off!(global_array_anchor, "Global array anchor preservation"),
-    "opaquepredicate" => on_off!(opaque_predicate, "Constant-comparison folding"),
+    "opaquepredicate" => {
+        let (mode, msg) = crate::kuna_opaquepredicate::OpaquePredicateMode::parse(p1)?;
+        self.opaque_predicate = mode;
+        Ok(msg.to_string())
+    },
     "signedness" => {
         let (val, msg) = crate::kuna_typeround::OptionSignedness.apply(p1)?;
         self.signedness = val;
@@ -411,6 +415,10 @@ kuna_options! { self, p1;
         self.deobf_bodies.clear();
         Ok(self.deobfuscate.describe())
     },
+    "mba" => {
+        self.mba = crate::kuna_mba::MbaMode::parse(p1)?;
+        Ok(self.mba.describe().to_string())
+    },
     "loweredswitch" => {
         let (mode, msg) = crate::kuna_loweredswitch::OptionLowerSwitch.apply(p1)?;
         self.recover_lowered_switch = mode.enabled();
@@ -468,6 +476,10 @@ kuna_options! { self, p1;
     "narrowret" => {
         self.narrow_ret = on_or_off(p1)?;
         Ok(format!("Narrow call result recovery turned {p1}"))
+    },
+    "pairleftover" => {
+        self.pair_leftover = on_or_off(p1)?;
+        Ok(format!("Dropping the leftover upper word of a returned pair turned {p1}"))
     },
     "regsigned" => {
         self.narrow_signed = on_or_off(p1)?;
@@ -540,6 +552,11 @@ kuna_options! { self, p1;
     },
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
+    "divsteps" => {
+        let (mode, msg) = crate::kuna_divsteps::parse_div_steps(p1)?;
+        self.div_steps = mode;
+        Ok(msg)
+    },
     "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
     "stringcalls" => {
         let (mode, msg) = crate::kuna_stringcalls::parse_string_calls(p1)?;

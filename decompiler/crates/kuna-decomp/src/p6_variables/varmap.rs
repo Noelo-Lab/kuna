@@ -3162,6 +3162,13 @@ impl MapState {
         }
     }
 
+    /// (kuna) Do only some of the `size` bytes at `start` lie in the analysis range,
+    /// the first among them? No variable of that size can be laid out there.
+    pub(crate) fn sticks_out(&self, start: uintb, size: int4) -> bool {
+        let fit = self.range.longest_fit(&Address::new(Rc::clone(&self.spaceid), start), size as u64);
+        fit > 0 && fit < size as u64
+    }
+
     /// Add a hint to the collection (C++ `addRange`, `varmap.cc:896-919`).
     ///
     /// A specific range of bytes is described for the hint.  A `None`/zero-size

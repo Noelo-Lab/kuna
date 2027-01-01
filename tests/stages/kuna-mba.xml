@@ -1,0 +1,70 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc8975f88b45fc3345f88b4dfc234df8d1e101c85dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="sum"/>
+<bytechunk space="ram" offset="0x100020" readonly="true">554889e5897dfc8975f88b45fc3345f88b4dfc83f1ff234df8d1e129c85dc3</bytechunk>
+<symbol space="ram" offset="0x100020" name="diff"/>
+<bytechunk space="ram" offset="0x100040" readonly="true">554889e5897dfc8975f88b45fc2345f88b4dfc0b4df80fafc18b4dfc8b55f883f2ff21d18b55fc83f2ff2355f80fafca01c85dc3</bytechunk>
+<symbol space="ram" offset="0x100040" name="product"/>
+<bytechunk space="ram" offset="0x100080" readonly="true">554889e5897dfc8975f88955f48b45fc3345f88b4dfc234df8d1e101c88945f08b45f00b45f48b4df0234df401c85dc3</bytechunk>
+<symbol space="ram" offset="0x100080" name="nested"/>
+<bytechunk space="ram" offset="0x1000b0" readonly="true">554889e5897dfc8b45fc83f05c8b4dfc83e15cd1e101c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000b0" name="masked"/>
+<bytechunk space="ram" offset="0x1000d0" readonly="true">554889e5897dfc8975f88b45fc25ff0000008b4df8c1e10201c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000d0" name="keep"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int sum(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int diff(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int product(unsigned int x, unsigned int y);</com>
+<com>parse line extern unsigned int nested(unsigned int x, unsigned int y, unsigned int z);</com>
+<com>parse line extern unsigned int masked(unsigned int x);</com>
+<com>parse line extern unsigned int keep(unsigned int x, unsigned int y);</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu diff</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu product</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nested</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu masked</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu keep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu sum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu diff</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu product</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nested</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu masked</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu keep</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps an addition spelled with xor and and" min="1" max="1">^  return \(x \^ y\) \+ \(x &amp; y\) \* 2;</stringmatch>
+<stringmatch name="mba prints the addition" min="1" max="1">^  return x \+ y;</stringmatch>
+<stringmatch name="mba prints the subtraction" min="1" max="1">^  return x - y;</stringmatch>
+<stringmatch name="mba prints one multiplication" min="1" max="1">^  return x \* y;</stringmatch>
+<stringmatch name="mba unfolds both layers of a nested sum" min="1" max="1">^  return x \+ y \+ z;</stringmatch>
+<stringmatch name="mba joins the two halves of a masked constant" min="1" max="1">^  return x \+ 0x5c;</stringmatch>
+<stringmatch name="ordinary masking and scaling prints alike in both passes" min="2" max="2">^  return \(x &amp; 0xff\) \+ y \* 4;</stringmatch>
+</decompilertest>

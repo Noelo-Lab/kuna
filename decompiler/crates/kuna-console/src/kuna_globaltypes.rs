@@ -122,7 +122,7 @@ pub(crate) fn reconcile(results: &mut [FuncResult]) {
         let Some(choice) = choose(results, uses) else {
             continue;
         };
-        if layout.omits(choice.declared.address) {
+        if layout.omits(&choice.declared) {
             continue;
         }
         match plan(results, uses, name, &choice) {
@@ -255,7 +255,7 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
             && !global.aggregate
             && !global.elem
             && !global.declaration.ends_with(']')
-            && global.address == first.address
+            && global.place() == first.place()
             && global.size == first.size;
         if !scalar || results[r].error.is_some() || results[r].code.is_none() {
             return None;
@@ -292,6 +292,7 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
         elem: false,
         integer: bytes_integer(first.size).is_some(),
         read_as: read.iter().map(|d| d.to_string()).collect(),
+        space: first.space.clone(),
     };
     Some(Choice {
         declared,
@@ -410,7 +411,7 @@ pub(crate) fn note(global: &GlobalInfo) -> Option<String> {
 /// The type `declaration` declares `name` at, spelled without the name:
 /// `short mode` gives `short`, `char *p` gives `char *`, and `void (*h)(int)`
 /// gives `void (*)(int)`.
-fn type_of(declaration: &str, name: &str) -> Option<String> {
+pub(crate) fn type_of(declaration: &str, name: &str) -> Option<String> {
     let (head, tail) = split_declarator(declaration, name)?;
     Some(if tail.is_empty() {
         head.trim_end().to_string()
@@ -470,13 +471,13 @@ fn identifier(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn line_starts(code: &str) -> Vec<usize> {
+pub(crate) fn line_starts(code: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(code.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
 }
 
-fn offset(starts: &[usize], position: Position) -> Option<usize> {
+pub(crate) fn offset(starts: &[usize], position: Position) -> Option<usize> {
     starts
         .get(position.line.checked_sub(1)?)?
         .checked_add(position.column)
@@ -623,6 +624,7 @@ mod tests {
             elem: false,
             integer: super::bytes_integer(size).is_some(),
             read_as: read.iter().map(|ty| format!("{ty} g")).collect(),
+            space: None,
         };
         for (size, read, flag) in [
             (2, ["short", "unsigned short"], false),

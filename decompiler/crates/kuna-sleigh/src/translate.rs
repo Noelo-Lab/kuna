@@ -135,6 +135,12 @@ impl TruncationTag {
 /// Translation engines pass back the generated pcode for an instruction to
 /// the application using this class.
 pub trait PcodeEmit {
+    /// The consumer ignores everything except direct CALL destinations
+    /// outside constant space. A translator may still emit the full stream.
+    fn only_direct_calls(&self) -> bool {
+        false
+    }
+
     /// \brief The main pcode emit method.
     ///
     /// A single pcode instruction is returned to the application via this

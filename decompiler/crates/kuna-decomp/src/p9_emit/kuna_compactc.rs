@@ -84,8 +84,14 @@ pub const RESTRUCTURE_SLUGS: [&str; 9] = [
     "else-flattened",
 ];
 
+/// The passes whose note has no slug and prints as a full `warn:` text.
+const RESTRUCTURE_PASSES: [&str; 2] = ["iteboolean: ", "paramcopyhoist: "];
+
 /// Is the stored warning `text` a structuring note `compactc` leaves out?
 pub fn is_restructure_note(text: &str) -> bool {
+    if text.strip_prefix("WARNING: ").is_some_and(|body| RESTRUCTURE_PASSES.iter().any(|pass| body.starts_with(pass))) {
+        return true;
+    }
     let slug = warning_slug(text);
     let base = match slug.rsplit_once(" x") {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,

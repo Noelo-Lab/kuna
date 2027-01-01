@@ -59,9 +59,9 @@ fn a_bad_instruction_is_a_warning_of_a_record_that_did_not_fail() {
     let image = path.to_str().unwrap();
     let bad = json!([
         {"kind": "bad-instruction", "message": "Control flow encountered bad instruction data",
-         "line": 1, "address": 0x10004},
+         "line": 1, "address": 0x10004, "address_hex": "0x10004"},
         {"kind": "bad-instruction", "message": "Bad instruction - Truncating control flow here",
-         "line": 3, "address": 0x10008},
+         "line": 3, "address": 0x10008, "address_hex": "0x10008"},
     ]);
 
     let one = document(&[&["decompile", image, "0x10004"], &RAW[..]].concat());
@@ -84,7 +84,7 @@ fn a_bad_instruction_is_a_warning_of_a_record_that_did_not_fail() {
     assert_eq!(functions[1]["warnings"], bad);
     assert_eq!(
         functions[2]["warnings"],
-        json!([{"kind": "jump-as-call", "message": "Treating indirect jump as call", "line": 3, "address": 0x1000c}])
+        json!([{"kind": "jump-as-call", "message": "Treating indirect jump as call", "line": 3, "address": 0x1000c, "address_hex": "0x1000c"}])
     );
 
     let serial = document(&[&all[..], &["--option", "protoorder", "off"]].concat());
@@ -257,7 +257,7 @@ fn both_warning_styles_report_the_same_warnings() {
     let message = "returndup: duplicated 4 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
     assert_eq!(
         placed(&doc["functions"][0])[0],
-        json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64})
+        json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64, "address_hex": "0x140001b30"})
     );
 }
 

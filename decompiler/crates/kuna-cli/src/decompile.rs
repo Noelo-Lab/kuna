@@ -1018,6 +1018,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     let mut slice: Option<String> = None;
     let mut isa: Option<ArmIsa> = None;
     let mut raw_image = false;
+    let mut has_regions = false;
     let mut base: Option<u64> = None;
     let mut max_fn_memory: Option<u64> = None;
     let mut max_fn_seconds = kuna_console::project::DEFAULT_FN_BUDGET_SECONDS;
@@ -1058,6 +1059,11 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
             }
             "--raw" => raw = true,
             "--raw-image" => raw_image = true,
+            "--raw-region" => {
+                has_regions = true;
+                forwarded.push(a.into());
+                forwarded.push(take_value(argv, &mut i, "--raw-region")?);
+            }
             "--base" => base = Some(parse_cli_address(&take_value(argv, &mut i, "--base")?)?),
             "--regions" => regions = true,
             "--slice" => slice = Some(take_value(argv, &mut i, "--slice")?),
@@ -1200,6 +1206,8 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
             return Err("--slice does not apply to --raw-image input".into());
         }
         addr = true;
+    } else if has_regions {
+        return Err("--raw-region requires --raw-image".into());
     } else if base.is_some() {
         return Err("--base requires --raw-image".into());
     }
@@ -1213,7 +1221,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .find(|(name, _)| name == "calleereginputs")
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
-    if json || apply_rust_signatures.is_some() || custom.is_some() {
+    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
         if let Some(flag) = record_flag.filter(|_| !json) {
             return Err(format!("{flag} selects --json record keys; add --json"));
         }
@@ -1230,6 +1238,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 let request = match custom {
                     _ if apply_rust_signatures.is_some() => "--apply-rust-signatures".to_string(),
                     _ if json => "--json".to_string(),
+                    _ if has_regions => "--raw-region".to_string(),
                     Some(value) => format!("--option calleereginputs {value}"),
                     None => "--json".to_string(),
                 };
@@ -1304,14 +1313,14 @@ fn usage() {
         "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--raw] [--regions] \\\n\
          \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
-         \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] \\\n\
+         \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] [--mba] \\\n\
          \x20                     [--kassert ARGS].. \\\n\
          \x20                     [--define-function S[-E][=N]|@FILE].. \\\n\
          \x20                     [--assert DIRECTIVE|@FILE].. [--assert-strict] \\\n\
          \x20                     [--types FILE.h|DIR].. [--types-cpp CC] [--svd FILE] \\\n\
          \x20                     [--isa auto|arm|thumb] [--slice ARCH] [--target T] \\\n\
          \x20                     [--sleighpath D] [--decomp-dbg P] [--max-fn-memory MiB]\n\
-         \x20                     [--max-fn-seconds N] [--raw-image --target T --base VMA]\n\
+         \x20                     [--max-fn-seconds N] [--raw-image --target T --base VMA] [--raw-region SPACE:BASE:MODE:FILE]...\n\
          \n\
          Decompile ONE function.  The target is a name, or an address with --addr\n\
          (a `0x`-prefixed target implies it); an address inside another function is\n\
@@ -1343,8 +1352,12 @@ fn usage() {
          --deobfuscate LIST selects the deobfuscation techniques (it abbreviates\n\
          --option deobfuscate LIST): `auto`, the default, lets each act where it\n\
          detects its obfuscation; `off` shows the protected code as it is; technique\n\
-         names separated by commas (`devirtualize`: VM-protected functions) run those\n\
-         alone, on this function, without waiting for their detection.\n\
+         names separated by commas (`devirtualize`: VM-protected functions, `mba`\n\
+         included; `mba` alone) run on this function without waiting for their\n\
+         detection.\n\
+         --mba (it abbreviates --option mba on) simplifies mixed boolean-arithmetic,\n\
+         `(x ^ y) + (x & y) * 2` for `x + y`, whatever LIST says; by default it runs\n\
+         only where LIST names `mba` or `devirtualize`, and --option mba off never.\n\
          --language selects the output language; omitted, it follows the binary.\n\
          --max-fn-memory MiB stops the decompile once the process doing it holds\n\
          more than MiB resident and the function added 64 MiB or more, and\n\
@@ -1361,7 +1374,7 @@ fn usage() {
          \n\
          --assert <directive | @file> (repeatable) states a fact the engine could not\n\
          derive.  The vocabulary is function, typedef, prototype, data, data-name,\n\
-         import, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
+         import, entry-register, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
          readonly, volatile, mmio-mask, bytes -- for instance `prototype login int login(char *user,char *pw)`,\n\
          `type v2 char[16]`,\n\
          `name v2 credbuf`, `readonly 0x404028+8`, `flow 0x1405 return`.\n\
@@ -1369,6 +1382,8 @@ fn usage() {
          read at <addr> is printed in; `isolate <symbol>` keeps a local from being\n\
          merged with another.\n\
          `data-name <addr> <name>` names the data at <addr> and states no type for it.\n\
+         `entry-register <func> <register> <value>` says what the register holds each\n\
+         time <func> is entered; no other function is told.\n\
          `import <slot> <name>` says the pointer word at <slot> holds the address of\n\
          the external function <name>, so a call through it is a call to <name>.\n\
          `bytes <addr> <hex|@FILE>` overlays recovered plaintext -- what a packer\n\

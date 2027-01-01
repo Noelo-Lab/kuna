@@ -116,6 +116,40 @@ fn an_x86_operand_is_the_instructions_row_and_a_text_table_is_a_pointer() {
     assert_eq!(rows(&helper), ["0x401054", "0x403000"], "the push's operand 0x401001 is not a pointer row: {helper}");
 }
 
+/// On 32-bit ARM a pointer to Thumb code holds the code's address with bit 0
+/// set. A Thumb shared object stores a table of two static Thumb functions,
+/// each word relocated by `R_ARM_RELATIVE` (`arm_static_thumb_so_le32.c`).
+/// Asked `--to` a function's entry, the walk takes that entry up and decodes
+/// it, so the slot is the function's pointer, listed `--to` the entry. Asked `--from` the table, the walk descends only
+/// from the image's entries, which reach neither static function, so nothing
+/// proves a slot names Thumb code rather than the byte at its odd address:
+/// both are listed as stored, and the note counts them.
+#[test]
+fn a_stored_thumb_pointer_is_its_functions_pointer() {
+    let so = fixture("arm_static_thumb_so_o2_le32");
+    let slots = |doc: &serde_json::Value| -> Vec<String> {
+        doc["data_refs"].as_array().unwrap().iter().map(|r| r["from_address_hex"].as_str().unwrap().to_string()).collect()
+    };
+    for (entry, slot) in [("0x234", "0x2010"), ("0x240", "0x2014")] {
+        let doc = json(&[&so, "--to", entry]);
+        assert_eq!(doc["data_refs_coverage"], "dynamic-relocations", "{doc}");
+        assert_eq!(slots(&doc), [slot], "{entry}: {doc}");
+        assert_eq!(doc["data_refs"][0]["to_address_hex"], entry, "{doc}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["xrefs", &so, "--from", "0x2010", "--json"])
+        .output()
+        .expect("run kuna xrefs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let table: serde_json::Value = serde_json::from_slice(&out.stdout).expect("xrefs JSON");
+    assert_eq!(slots(&table), ["0x2010", "0x2014"], "{table}");
+    assert_eq!(table["data_refs"][0]["to_address_hex"], "0x235", "{table}");
+    let notes = String::from_utf8_lossy(&out.stderr);
+    assert!(notes.contains("note: 2 data-held pointers listed as stored: each holds an odd address in code"), "{notes}");
+    let text = xrefs(&[&so, "--to", "0x234"]);
+    assert!(text.contains("0x2010\tpointer\ttable\n"), "{text}");
+}
+
 /// A copy of fixture `name` with `patch` applied, under cargo's scratch
 /// directory.
 fn patched(name: &str, patch: impl FnOnce(&mut Vec<u8>)) -> String {

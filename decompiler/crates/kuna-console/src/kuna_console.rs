@@ -208,13 +208,16 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "callarrayextent" => on_off(conf.call_array_extent),
         "stackstruct" => on_off(conf.stack_struct),
         "globalarrayanchor" => on_off(conf.global_array_anchor),
-        "opaquepredicate" => on_off(conf.opaque_predicate),
+        "opaquepredicate" => conf.opaque_predicate.as_str(),
+        "mba" => conf.mba.as_str(),
         "boolbranch" => if conf.bool_ret_tree { "tree" } else if conf.bool_ret { "return" } else if conf.bool_branch_keep { "keep" } else { "fold" },
         "passthrough" => if !conf.pass_through { "off" } else if conf.pass_through_imports { "on" } else { "bodies" },
         "memsetrecover" => on_off(conf.memset_recover),
         // (kuna `repstring`) Three-valued (off|on|frame), so it reports its own token.
         "repstring" => if conf.rep_string_frame { "frame" } else { on_off(conf.rep_string) },
         "stringcalls" => conf.string_calls.name(),
+        // (kuna `divsteps`) Three-valued (off|on|always), so it reports its own token.
+        "divsteps" => ["off", "on", "always"][conf.div_steps as usize],
         "rodatastring" => on_off(conf.rodata_string),
         "returnpair" => {
             if conf.return_single {
@@ -1706,6 +1709,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     // (kuna) Nor this: an import a packer stripped from the import table.
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMapDataName), &["map", "data-name"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMapEntryRegister), &["map", "entry-register"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 

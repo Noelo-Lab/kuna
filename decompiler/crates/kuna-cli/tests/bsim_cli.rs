@@ -183,6 +183,46 @@ fn concurrent_appends_preserve_both_inputs() {
     assert!(names.contains(&"prog") && names.contains(&"other"), "{doc}");
 }
 
+/// Each program runs `if (b) return ...;` and then one more instruction, which is
+/// a return, bytes that are no instruction, or an instruction without p-code.
+#[test]
+fn a_record_says_that_its_function_ran_into_bad_or_unimplemented_code() {
+    use kuna_analysis::analyzers::bsim::corpus::BsimCorpus;
+
+    const X86_64: (u8, &[u8]) = (62, &[
+        0x0f, 0xaf, 0xff, // imul edi, edi
+        0x8d, 0x44, 0x37, 0x07, // lea eax, [rdi + rsi + 7]
+        0x85, 0xf6, 0x74, 0x06, // test esi, esi; je past the return
+        0x31, 0xd0, 0x0f, 0xaf, 0xc6, 0xc3, // xor eax, edx; imul eax, esi; ret
+    ]);
+    const AARCH64: (u8, &[u8]) = (183, &[
+        0x00, 0x7c, 0x00, 0x1b, 0x00, 0x00, 0x01, 0x0b, // mul w0, w0, w0; add w0, w0, w1
+        0x81, 0x00, 0x00, 0x34, // cbz w1, past the return
+        0x00, 0x00, 0x02, 0x4a, 0x00, 0x7c, 0x01, 0x1b, // eor w0, w0, w2; mul w0, w0, w1
+        0xc0, 0x03, 0x5f, 0xd6, // ret
+    ]);
+    let scratch = tempfile::tempdir().unwrap();
+    let original = std::fs::read(binary()).unwrap();
+    for (name, (machine, body), last, unimplemented, bad_data) in [
+        ("x86-ret", X86_64, &[0xc3][..], false, false),
+        ("x86-bad", X86_64, &[0x06], false, true),
+        ("arm-ret", AARCH64, &[0xc0, 0x03, 0x5f, 0xd6], false, false),
+        ("arm-setffr", AARCH64, &[0x00, 0x90, 0x2c, 0x25], true, false),
+    ] {
+        let mut image = original.clone();
+        image[18] = machine; // e_machine
+        let code = [body, last].concat();
+        image[0x1000..0x1000 + code.len()].copy_from_slice(&code); // 0x401000
+        let bin = scratch.path().join(name);
+        std::fs::write(&bin, image).unwrap();
+        let corpus = scratch.path().join(format!("{name}.kbsm"));
+        successful(build_capped(bin.to_str().unwrap(), corpus.to_str().unwrap(), "1"));
+        let stored = BsimCorpus::load(&std::fs::read(&corpus).unwrap()).unwrap();
+        let record = stored.executables()[0].function_at(0x401000).expect(name);
+        assert_eq!((record.has_unimplemented, record.has_bad_data), (unimplemented, bad_data), "{name}");
+    }
+}
+
 #[test]
 fn a_malformed_corpus_is_reported_not_panicked_on() {
     let scratch = tempfile::tempdir().unwrap();

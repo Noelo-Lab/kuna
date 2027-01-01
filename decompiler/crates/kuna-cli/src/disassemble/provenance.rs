@@ -42,6 +42,8 @@ const NOTE_RANGES: usize = 3;
 enum Source {
     /// The file's bytes, at the range's file offset.
     File,
+    /// Decoded record payload; the text file has no linear byte offset.
+    IntelHex,
     /// Memory the segment declares and the file does not back: kuna reads zeroes.
     ZeroFill,
     /// File-backed, but a header repair rewrote these bytes; the file's own are
@@ -55,6 +57,7 @@ impl Source {
     fn as_str(self) -> &'static str {
         match self {
             Source::File => "file",
+            Source::IntelHex => "intel-hex",
             Source::ZeroFill => "zero-fill",
             Source::Repaired => "repaired",
             Source::Unknown => "unknown",
@@ -176,13 +179,21 @@ pub(super) fn of(
 
 /// A headerless image has only file-backed bytes and no object segments.
 pub(super) fn raw(base: u64, start: u64, end: u64) -> Provenance {
+    contiguous(start, end, Source::File, Some(start - base))
+}
+
+pub(super) fn intel_hex(start: u64, end: u64) -> Provenance {
+    contiguous(start, end, Source::IntelHex, None)
+}
+
+fn contiguous(start: u64, end: u64, source: Source, file_offset: Option<u64>) -> Provenance {
     let mut ranges = Vec::new();
     if start < end {
         ranges.push(Range {
             start,
             end,
-            source: Source::File,
-            file_offset: Some(start - base),
+            source,
+            file_offset,
             segment: None,
             overlaps: Vec::new(),
         });
@@ -522,6 +533,7 @@ impl Provenance {
             ("start_hex".into(), hex(s.vma)),
             ("size".into(), number(s.size)),
             ("file_offset".into(), number(s.file_offset)),
+            ("file_offset_hex".into(), hex(s.file_offset)),
             ("file_size".into(), number(s.file_size)),
             ("permissions".into(), s.perms.map_or(Json::Null, |p| Json::Str(p.spelled()))),
         ])

@@ -435,11 +435,7 @@ impl Rule for RuleSignForm {
             return 0;
         }
 
-        data.op_set_input(op, a, 0).expect("signform: opSetInput a");
-        let n = 8 * vn_size(data, a) - 1;
-        let cn = data.new_constant(4, n as uintb);
-        data.op_set_input(op, cn, 1).expect("signform: opSetInput n");
-        data.op_set_opcode(op, typeop_for(OpCode::CPUI_INT_SRIGHT));
+        crate::kuna_signform::replace_with_sign(data, op, a).expect("signform: rewrite");
         1
     }
 }
@@ -2506,6 +2502,9 @@ impl Rule for RuleIgnoreNan {
             let c = data.new_constant(1, 0);
             data.op_set_input(op, c, 0).expect("ignorenan: all const");
             return 1;
+        }
+        if data.get_arch().nan_test_explicit {
+            return 0;
         }
         let float_var = op_in(data, op, 0).expect("ignorenan: in0");
         if vn_is_free(data, float_var) {

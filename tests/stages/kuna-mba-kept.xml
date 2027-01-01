@@ -1,0 +1,23 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">4881ff011000004819c048f7d083e016c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="mark"/>
+<bytechunk space="ram" offset="0x100080" readonly="true">554889e5897dfc8975f88b45fc3345f88b4dfc234df801c82b45fc5dc3</bytechunk>
+<symbol space="ram" offset="0x100080" name="formula"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned char mark(unsigned long x);</com>
+<com>parse line extern unsigned int formula(unsigned int x, unsigned int y);</com>
+<com>option deobfuscate mba</com>
+<com>lo fu mark</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu formula</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="mba leaves a function alone that its rewrites print longer" min="1" max="1">^  return ~-\(x &lt; 0x1001\) &amp; 0x16;</stringmatch>
+<stringmatch name="mba keeps the rewrite that prints shorter" min="1" max="1">^  return y &amp; ~x;</stringmatch>
+</decompilertest>

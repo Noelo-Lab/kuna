@@ -1,0 +1,18 @@
+[[settable]]
+option = "mba"
+values = "auto|on|off"
+default = "auto"
+destructive = false
+phase = "P3"
+subphase = "simplification-quiescence"
+strength = "HARD"
+rewind = "P3"
+issue = "deobfuscate-mba"
+summary = "When mixed boolean-arithmetic is simplified: an operation respelled as a sum or product of AND/OR/XOR/NOT terms prints as the shorter expression it is proven equal to, `(x ^ y) + (x & y) * 2` as `x + y`. The CLI spells `on` as `--mba`. `auto` (the default) runs it only where the user names `mba` or `devirtualize` in `deobfuscate`; under `deobfuscate auto` it never runs, not even in a function whose virtual machine was detected, so ordinary output is unchanged. `on` runs it in every function whatever `deobfuscate` says, and `off` in none, also when `deobfuscate` names it."
+use_when = "Set `on` (`--mba`) when the output holds long sums of bitwise terms that hide a plain operation (Tigress EncodeArithmetic, O-MVLL, OLLVM substitution); the detection of virtual machines stays on beside it. Set `off` with `--deobfuscate devirtualize` to see the recovered program's arithmetic as it was respelled, or when the simplification makes a large recovered body slow. Leave `auto` on code that is not obfuscated: compilers do not write such sums, so there is nothing to gain."
+example = "option mba on"
+source_decompiler = "kuna"
+inspiration = "GreySynth: Redefining Grey-Box Deobfuscation through Context-Aware Program Synthesis, and Application to MBA (Attias, Menguy, Bellec, Bardin, Marion, ACM CCS 2026, doi:10.1145/3830454.3846695)"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "return (x ^ y) + (x & y) * 2; or another long sum of AND, OR, XOR and NOT terms where the source has one addition, subtraction, xor or multiplication|a value has a key or a stack address added and taken away again|--deobfuscate devirtualize prints other arithmetic than the virtual machine's handlers compute"

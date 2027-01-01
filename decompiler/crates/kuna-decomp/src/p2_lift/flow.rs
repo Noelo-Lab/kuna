@@ -369,6 +369,11 @@ pub trait FlowEnvironment {
     /// A PC-capture transfer to an interior the loader assigned to this function.
     fn is_ppc_pc_capture(&self, _fd: &Funcdata, _op: OpId) -> bool { false }
 
+    /// (kuna) Is the call at `site` of `dest` only a read of the PC?
+    fn pc_read(&self, _site: &Address, _dest: &Address) -> crate::kuna_pcread::PcRead {
+        crate::kuna_pcread::PcRead::No
+    }
+
     /// (kuna) GH-8817: is `op` a V850 `jmp [reg]` CALLIND to reclassify as
     /// BRANCHIND? (C++ `kunaIsV850IndirectJmp`).
     ///
@@ -1244,36 +1249,42 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     /// Returns `Ok(Some(op))` for a properly-internal branch, `Ok(None)` with the
     /// fall-thru address passed back in `res` when the relative branch is really to
     /// the next instruction, and `Err` otherwise (C++ `LowlevelError`).
-    fn find_rel_target(&self, op: OpId, res: &mut Address) -> KunaResult<Option<OpId>> {
+    fn find_rel_target(&self, op: OpId, res: &mut Address, end: Option<uintm>) -> KunaResult<Option<OpId>> {
         let o = self.data.obank().get(op).expect("find_rel_target: stale op");
         let in0 = o.get_in(0).expect("findRelTarget: BRANCH null in0 (C++ UB)");
         let addr =
             self.data.vbank().get(in0).expect("find_rel_target: stale vn").get_addr().clone();
         let id: uintm = o.get_time().wrapping_add(addr.get_offset() as uintm);
         let opaddr = o.get_addr().clone();
-        let seqnum = SeqNum::new(opaddr.clone(), id);
-        // internal branch
-        if let Some(retop) = self.data.obank().find_op(&seqnum) {
-            return Ok(Some(retop));
+        // A halt inserted earlier in this walk can already own the time just
+        // past the decoded instruction. Only original ops are local labels.
+        if end.is_some_and(|limit| id > limit) {
+            return Err(Self::bad_relative_branch(&opaddr));
         }
-        let seqnum1 = SeqNum::new(opaddr.clone(), id.wrapping_sub(1));
-        if let Some(retop) = self.data.obank().find_op(&seqnum1) {
-            // branch was indeed to next instruction
-            let retaddr = self
-                .data
-                .obank()
-                .get(retop)
-                .expect("find_rel_target: stale retop")
-                .get_addr()
-                .clone();
-            if let Some((first, size)) = self.visited_last_le_owned(&retaddr) {
-                *res = &first + size as i64;
-                // res has the fallthru addr
-                if &opaddr < res {
-                    return Ok(None);
-                }
+        if Some(id) != end {
+            let seq = SeqNum::new(opaddr.clone(), id);
+            if let Some(target) = self.data.obank().find_op(&seq) {
+                return Ok(Some(target));
             }
         }
+        if Some(id) == end || self.data.obank().find_op(&SeqNum::new(opaddr.clone(), id.wrapping_sub(1))).is_some() {
+            *res = self.relative_continuation(&opaddr)?;
+            return Ok(None);
+        }
+        Err(Self::bad_relative_branch(&opaddr))
+    }
+
+    fn relative_continuation(&self, site: &Address) -> KunaResult<Address> {
+        if let Some((first, size)) = self.visited_last_le_owned(site) {
+            let next = &first + i64::from(size);
+            if site < &next {
+                return Ok(next);
+            }
+        }
+        Err(Self::bad_relative_branch(site))
+    }
+
+    fn bad_relative_branch(opaddr: &Address) -> KunaError {
         let mut msg = String::from("Bad relative branch at instruction : (");
         if let Some(sp) = opaddr.get_space() {
             msg.push_str(sp.get_name());
@@ -1283,7 +1294,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
         let _ = opaddr.print_raw(&mut raw);
         msg.push_str(&raw);
         msg.push(')');
-        Err(KunaError::lowlevel(msg))
+        KunaError::lowlevel(msg)
     }
 
     /// Return the p-code op a BRANCH/CBRANCH refers to (C++ `branchTarget`,
@@ -1303,7 +1314,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             // only reads it back on the `Ok(None)` path, which always writes it
             // first (inside the `op->getAddr() < res` guard).
             let mut res = Address::default();
-            if let Some(retop) = self.find_rel_target(op, &mut res)? {
+            if let Some(retop) = self.find_rel_target(op, &mut res, None)? {
                 return Ok(retop);
             }
             return self.target(&res);
@@ -1612,6 +1623,22 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
         Ok(())
     }
 
+    /// Resolve a branch past the instruction before an expansion can reuse
+    /// its target time or a no-return call can discard the last original op.
+    fn xref_relative(
+        &mut self, op: OpId, end: uintm, maxtime: &mut uintm, isfallthru: &mut bool,
+    ) -> KunaResult<()> {
+        let mut next = Address::default();
+        if let Some(dest) = self.find_rel_target(op, &mut next, Some(end))? {
+            self.op_mark_start_basic(dest);
+            *maxtime = (*maxtime).max(self.data.obank().get(dest).unwrap().get_time());
+        } else {
+            self.set_direct_target(op, &next)?;
+            *isfallthru = true;
+        }
+        Ok(())
+    }
+
     /// Analyze control-flow within p-code for a single instruction (C++
     /// `xrefControlFlow`, `flow.cc:266`).
     ///
@@ -1622,7 +1649,8 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     /// the last processed op (or `None` if there were no ops).
     ///
     /// The op-creation/classification order here is **observable** (it drives the
-    /// SeqNum allocation and the basic-block start marks); transcribed exactly.
+    /// SeqNum allocation and the basic-block start marks). `end` is the first
+    /// free time at the end of translation, before any local rewrites.
     ///
     /// STUB(W4): `setupCallSpecs`/`setupCallindSpecs` (the CALL/CALLIND cases) need
     /// `FuncCallSpecs` (W4); those branches call the W4 skeletons, which return the
@@ -1631,6 +1659,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     fn xref_control_flow(
         &mut self,
         start: Option<OpId>,
+        end: uintm,
         startbasic: &mut bool,
         isfallthru: &mut bool,
     ) -> KunaResult<Option<OpId>> {
@@ -1673,17 +1702,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                 OpCode::CPUI_CBRANCH => {
                     let destaddr = self.branch_in0_addr(curop);
                     if destaddr.is_constant() {
-                        let mut fall_thru = Address::default(); // unused in CBRANCH/BRANCH
-                        if let Some(destop) = self.find_rel_target(curop, &mut fall_thru)? {
-                            self.op_mark_start_basic(destop); // target starts a block
-                            let newtime =
-                                self.data.obank().get(destop).expect("xref: stale destop").get_time();
-                            if newtime > maxtime {
-                                maxtime = newtime;
-                            }
-                        } else {
-                            *isfallthru = true; // relative branch is to end of instruction
-                        }
+                        self.xref_relative(curop, end, &mut maxtime, isfallthru)?;
                     } else if cursor.is_none()
                         && (self.data.get_size() > 0 || self.env.is_import_stub(&destaddr))
                         && self.tail_call_kind(curop, previous, &destaddr) == Some("tailcalljump")
@@ -1702,17 +1721,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                 OpCode::CPUI_BRANCH => {
                     let destaddr = self.branch_in0_addr(curop);
                     if destaddr.is_constant() {
-                        let mut fall_thru = Address::default(); // unused in CBRANCH/BRANCH
-                        if let Some(destop) = self.find_rel_target(curop, &mut fall_thru)? {
-                            self.op_mark_start_basic(destop);
-                            let newtime =
-                                self.data.obank().get(destop).expect("xref: stale destop").get_time();
-                            if newtime > maxtime {
-                                maxtime = newtime;
-                            }
-                        } else {
-                            *isfallthru = true;
-                        }
+                        self.xref_relative(curop, end, &mut maxtime, isfallthru)?;
                         if self.data.obank().get(curop).expect("xref").get_time() >= maxtime {
                             self.delete_remaining_ops(cursor)?;
                             cursor = None;
@@ -1791,7 +1800,12 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                     *startbasic = true;
                 }
                 OpCode::CPUI_RETURN => {
-                    if self.data.obank().get(curop).expect("xref").get_time() >= maxtime {
+                    // A halt after a call and other inserted ops are newer
+                    // than every label. Compare the next original op instead.
+                    let next = std::iter::successors(cursor, |&id| self.dead_next(id))
+                        .map(|id| self.data.obank().get(id).unwrap().get_time())
+                        .find(|&time| time < end);
+                    if next.is_none_or(|time| time > maxtime) {
                         self.delete_remaining_ops(cursor)?;
                         cursor = None;
                     }
@@ -1801,7 +1815,12 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                     let destaddr = self.branch_in0_addr(curop);
                     let popret = !destaddr.is_constant()
                         && self.env.pops_return_address(&destaddr);
-                    if self.env.is_ppc_pc_capture(&self.data, curop) {
+                    let site = self.data.obank().get(curop).expect("xref_control_flow: stale call op").get_addr().clone();
+                    let pc_read = self.env.pc_read(&site, &destaddr);
+                    if self.env.is_ppc_pc_capture(&self.data, curop) || pc_read.is_data() {
+                        if let Some(note) = pc_read.note() {
+                            self.data.warning(note, &site);
+                        }
                         self.follow_call_as_branch(curop, &destaddr, maxtime, &mut cursor, startbasic)?;
                     } else if !destaddr.is_constant()
                         && (popret || self.env.is_return_discarding_trampoline(&destaddr))
@@ -1818,13 +1837,6 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         // which claims it (the fragment is a known function
                         // entry precisely because it is a CALL target) and ends
                         // the caller at a synthetic tail call.
-                        let site = self
-                            .data
-                            .obank()
-                            .get(curop)
-                            .expect("call-transfer: stale call op")
-                            .get_addr()
-                            .clone();
                         let mut destbuf = String::new();
                         let _ = destaddr.print_raw(&mut destbuf);
                         let kind = if popret { "callpopret" } else { "calltrampoline" };
@@ -1927,16 +1939,14 @@ following this call as a branch"
     }
 
     /// Keep the false edge at the next instruction and call only on the taken
-    /// edge. Relative targets keep both synthetic blocks at the branch site.
+    /// edge. Only the branch to the synthetic taken block is relative.
     fn recover_conditional_tail_call(&mut self, branch: OpId, dest: &Address) -> KunaResult<()> {
         let (skip, taken, call) =
             crate::kuna_tailcalljump::conditional_tail_branches(&mut self.data, branch, dest)?;
         self.recover_tail_call(call, dest, "tailcalljump")?;
-        let halt = self.dead_next(call).expect("conditional tail: missing return");
-        let end = self.data.obank().get(halt).expect("conditional tail: stale return").get_time();
-        let from = self.data.obank().get(skip).expect("conditional tail: stale skip").get_time();
-        let target = self.data.new_constant(4, end.wrapping_add(1).wrapping_sub(from) as u64);
-        self.data.op_set_input(skip, target, 0)?;
+        let site = self.data.obank().get(branch).expect("conditional tail: stale branch").get_addr();
+        let next = self.relative_continuation(site)?;
+        self.set_direct_target(skip, &next)?;
         self.op_mark_start_basic(skip);
         self.op_mark_start_basic(taken);
         Ok(())
@@ -2041,7 +2051,8 @@ following this call as a branch"
             return None;
         }
         let site = transfer.get_addr().clone();
-        if self.data.get_override().get_flow_override(&site) != crate::overrides::flow_type::NONE
+        if self.data.shares_transfer_address(op)
+            || self.data.get_override().get_flow_override(&site) != crate::overrides::flow_type::NONE
             || self.env.stated_jump_targets(&site).is_some()
             || self.env.stated_callee_site(&self.data, &site)
         {
@@ -2408,6 +2419,7 @@ truncating the fall-through here"
             step = 1;
         }
 
+        let end_time = self.data.obank().get_uniq_id();
         // (Insert with an INVALID seqnum; the first-op seqnum is filled in below.)
         self.visited.insert(
             curaddr.clone(),
@@ -2490,7 +2502,7 @@ truncating the fall-through here"
                     }
                 }
             }
-            self.xref_control_flow(Some(firstop), startbasic, &mut isfallthru)?;
+            self.xref_control_flow(Some(firstop), end_time, startbasic, &mut isfallthru)?;
         }
 
         if isfallthru {
@@ -3375,7 +3387,7 @@ truncating the fall-through here"
                             let byte = crate::kuna_constselectjump::target_offset(value, word_size, align);
                             let target = Address::new(space.clone(), byte);
                             if self.outofbounds.contains(&target)
-                                || self.data.get_arch().get_load_image_value(&target, 1).is_err()
+                                || !self.data.get_arch().is_mapped_target(&target)
                             { return None; }
                             let limit = self.data.get_arch().max_jumptable_size as usize;
                             self.data.get_jump_table_mut(idx as int4)
@@ -4450,7 +4462,8 @@ truncating the fall-through here"
             }
         };
         let mut isfallthru = true;
-        let lastop = self.xref_control_flow(Some(firstop), &mut startbasic, &mut isfallthru)?;
+        let end = self.data.obank().get_uniq_id();
+        let lastop = self.xref_control_flow(Some(firstop), end, &mut startbasic, &mut isfallthru)?;
         let lastop = lastop.unwrap_or(firstop);
         let _ = isfallthru; // (the injection's fallthru is implied by the next op)
 
@@ -4805,7 +4818,7 @@ truncating the fall-through here"
         startbasic: &mut bool,
         isfallthru: &mut bool,
     ) -> KunaResult<Option<OpId>> {
-        self.xref_control_flow(Some(start), startbasic, isfallthru)
+        self.xref_control_flow(Some(start), self.data.obank().get_uniq_id(), startbasic, isfallthru)
     }
 
     /// Build an artificial halt (C++ `artificialHalt`).  Verification support.
