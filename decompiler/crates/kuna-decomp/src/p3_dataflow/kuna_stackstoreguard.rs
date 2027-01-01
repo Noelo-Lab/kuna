@@ -371,9 +371,24 @@ pub(super) fn cover_walk(fd: &crate::funcdata::Funcdata, guard: &mut super::heri
 /// May a LOAD that walks down read the slot `[addr, addr + size)` below its range?
 pub(super) fn falls_into(guard: &super::heritage::LoadGuard, addr: &Address, size: int4) -> bool {
     guard.falls == Some(size) && addr.get_space().is_some_and(|space| Rc::ptr_eq(space, &guard.spc)) && {
-        let below = signed_offset(&guard.spc, guard.minimum_offset) - signed_offset(&guard.spc, addr.get_offset());
-        below > 0 && below % i64::from(size) == 0 && below <= i64::from(size) * WIDE_ELEMENTS as i64
+        steps_below(signed_offset(&guard.spc, guard.minimum_offset), signed_offset(&guard.spc, addr.get_offset()), size)
     }
+}
+
+/// Does `at` lie a whole number of `size` bytes below `low`, in the window taken for a loop
+/// whose end is not known?
+fn steps_below(low: i64, at: i64, size: int4) -> bool {
+    let (below, size) = (low.abs_diff(at), u64::from(size.max(1).unsigned_abs()));
+    at < low && below % size == 0 && below / size <= WIDE_ELEMENTS as u64
+}
+
+#[cfg(test)]
+#[test]
+fn steps_below_the_start_are_counted_at_the_ends_of_the_address_space() {
+    assert!(steps_below(0, -8, 4));
+    assert!(!steps_below(0, -6, 4) && !steps_below(-8, 0, 4) && !steps_below(0, 0, 4));
+    assert!(!steps_below(i64::MAX, i64::MIN, 1));
+    assert!(steps_below(i64::MIN + 4, i64::MIN, 4));
 }
 
 /// Must the guard INDIRECT of `store` on a slot no address handed out reaches stay? An
