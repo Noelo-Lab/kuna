@@ -3247,30 +3247,51 @@ head of a vector of pointers to one scalar type (`char **`).
 
 After the calls, the results of each function that speaks join what it returns,
 all of them or none (`kuna_structflow.rs (Classes::agree)`): two callers that
-read two records of one result say it is memory, not an object. The fields a
+read two records of one result say it is memory, not an object, and its return
+type is at most the header it measured itself. An integer and a pointer at one
+offset agree, here as through an argument, so two callers that differ in no more
+share a record with the pointer. The fields a
 returned object adds are not counted against the growth cap of a reader the
 calls already joined (`kuna_structflow.rs (Spare)`), since a constructor that
 fills every field would otherwise put the union out of a thin reader's reach. A
 function that returned the object untyped takes the union as its return type
 where its own measurement makes a record by the rules for a parameter, or where
 a parameter holds the same object, and where no value but the returned ones
-lives in the variable it returns. The sweep decompiles that function again and
-then its callers, which read its new prototype.
+lives in the variable it returns.
+
+C reads a call's result at the type its callee declares: once `unsigned int *f()`
+is `struct_2 *f()`, the `f(x)[2]` a caller printed is another address and
+`long v = f(x)` is not C. Each decompile therefore files whose return type its
+printed C rests on (`kuna_structflow/uses.rs (note)`): a result it drops or only
+compares with a null rests on none, and one it converts explicitly is right
+whatever pointer it is. Under `flow` the sweep
+(`decompiler/crates/kuna-cli/src/decompile_all/return_units.rs (converge)`) then
+works in units: a function whose return changes, every function resting on that
+return, and the same again for each of those that returns the result, an address
+made from it or a union of its own. A unit is redone whole or not at all, so the
+line budget decides how many functions take a new return, never how many callers
+keep the old one. This covers a return the merge only renames, and a bound PLT
+stub, which returns what its export does. A redo can move a return nothing
+foretold; its readers are then redone with what the budget has left, or the
+function and everything printed against it go back to their first bodies.
 
 Over the 24 builds, against `flow` before this, F1 of the returns DWARF declares
-as a pointer to a struct or union rises 40.7 -> 51.1 (recall 26.3 -> 35.6,
-precision 89.2 -> 90.5), with identification F1 70.1 -> 70.2, layout F1
+as a pointer to a struct or union rises 40.7 -> 48.0 (recall 26.3 -> 32.7,
+precision 89.2 -> 89.8), with identification F1 70.1 -> 70.2, layout F1
 28.2 -> 28.1 and pointer-member F1 8.9 -> 8.9. On 44 builds it was not tuned on
-the same F1 rises 45.6 -> 52.9, 34.9 -> 40.1 and 40.1 -> 44.6 at precision 96.2
-or better. Of the returns newly typed against DWARF, two are declared
-`void *` and are that record (grep's `Pcompile`), two are `&node->next` at
-offset 0 (dpkg's `pkg_files_add_file`), and one shares its shape with another
-record (bash's `hash_create`).
+the same F1 rises 45.6 -> 49.3, 34.9 -> 38.8 and 40.1 -> 43.3 at precision 96.1
+or better. Of the returns newly typed against DWARF, two are declared `void *`
+and are that record (grep's `Pcompile` and `GEAcompile`), two are `&node->next`
+at offset 0 (dpkg's `pkg_files_add_file`), and three share their shape with
+another record (bash's `strlist_copy`).
 `kuna-cli/tests/structmerge_flow.rs` decompiles `structctor_x86_64`:
 `job_new` and `job_open`, which hands its result on, return the record `job_due`
 reads, and the caller that wrote a member neither touches writes it as
 `v1->field_0x18`; `job_code`, `job_inner` and `box_new` (an error code, a
-member's address, a tagged block read as two records) keep their types.
+member's address, a tagged block read as two records) keep their types. In
+`structstale_x86_64` callers index a result whose record their reads do not
+join, and one whose type follows another function's, and in `structbudget_x86_64`
+a function with more callers than the budget covers keeps its return type.
 
 Only a pointer passed or returned unchanged joins: `&p->member` is a record
 inside a record. Over the 24 builds only 36 of the 63 member addresses passed to

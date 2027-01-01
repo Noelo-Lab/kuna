@@ -108,7 +108,10 @@
 //!
 //! After the arguments, the results of each function that speaks join what it
 //! returns, all of them or none: where two callers read two records of one
-//! result, the function hands out memory with a header rather than an object.
+//! result, the function hands out memory with a header rather than an object,
+//! and its return type is at most the header it measured itself. Two records
+//! that differ only in an integer against a pointer at one offset agree, as
+//! they do through an argument.
 //! The claims a returned object adds are not counted against the growth cap of a
 //! reader the arguments already joined ([`Spare`]): a constructor that fills
 //! every field must not cost a thin reader the union it had. A function that
@@ -118,9 +121,15 @@
 //!
 //! # The sweep
 //!
-//! The convergence sweep then decompiles again every function naming a record
-//! that was merged away, every function whose return takes a union and their
-//! callers, callees first. A redone parameter whose own measured
+//! The convergence sweep then decompiles again the functions naming a record
+//! that was merged away and the functions whose return takes a union. C reads a
+//! call's result at the type its callee declares, so a return type changes only
+//! together with every caller whose C rests on it ([`Uses`]), and with the same
+//! of each caller that hands the result on: the sweep's line budget admits that
+//! unit whole or the function keeps what it returned
+//! (`kuna-cli/src/decompile_all/return_units.rs`).
+//!
+//! A redone parameter whose own measured
 //! layout the union contains, field for field, and whose unclaimed bytes the
 //! union lays out as the reader's own layout does ([`fits`]), is typed with
 //! the union. A reader that hands `&p->member` on (to a call, a `RETURN` or a
@@ -136,9 +145,10 @@
 //! callee is a record inside a record, which is not followed. A member is typed
 //! only with a record a parameter or a return holds, so a pointer only locals
 //! and globals carry stays a word. Only parameters and returns are retyped: a
-//! local takes the record the prototypes around it state. The sweep is one pass with the batch's line budget, so a function the
-//! budget does not reach keeps the record it had, which still exists. Like the
-//! sweep itself the merge needs one process that decompiles the whole program
+//! local takes the record the prototypes around it state. The sweep has the
+//! batch's line budget, so a function it does not reach keeps the record it had,
+//! which still exists, and one with more callers than it covers keeps what it
+//! returned. Like the sweep itself the merge needs one process that decompiles the whole program
 //! callee first: `kuna decompile`, `--jobs N`, `--stream` and `protoorder
 //! off|lock` behave as `off`.
 
@@ -295,6 +305,26 @@ pub struct Ledger {
     pub summaries: BTreeMap<Key, Summary>,
     /// Function key -> the union each merged parameter takes, by storage.
     pub decided: BTreeMap<Key, Rc<Unions>>,
+    /// The driver keeps [`Ledger::uses`], through the rounds after the merge too.
+    pub watching: bool,
+    /// Function key -> the return types the C of its latest decompile rests on.
+    pub uses: BTreeMap<Key, Uses>,
+}
+
+impl Ledger {
+    /// The type the function `k` returns, as its latest decompile prints it.
+    pub fn output(&self, k: Key) -> Option<&Rc<Datatype>> {
+        self.uses.get(&k).and_then(|u| u.output.as_ref())
+    }
+
+    /// Take the union back from the return of the function `k`, which then
+    /// returns what it returned before the merge.
+    pub fn withdraw_return(&mut self, k: Key) {
+        if let Some(u) = self.decided.get_mut(&k).filter(|u| u.returned.is_some()) {
+            let params = u.params.clone();
+            *u = Rc::new(Unions { params, returned: None });
+        }
+    }
 }
 
 /// The unions one function takes.
@@ -307,7 +337,7 @@ pub struct Unions {
 }
 
 /// The union one parameter takes.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ParamUnion {
     pub addr: Address,
     pub size: int4,
@@ -1432,7 +1462,6 @@ pub fn decide(arch: &mut Architecture) -> Stale {
     let mut decided: BTreeMap<Key, Unions> = BTreeMap::new();
     let mut replaced: BTreeSet<String> = BTreeSet::new();
     let nodes: Vec<Node> = classes.parent.keys().copied().collect();
-    let mut again: BTreeSet<Key> = BTreeSet::new();
     for node in nodes {
         let root = classes.find(node);
         let Some(t) = taken.get(&root) else { continue };
@@ -1447,16 +1476,12 @@ pub fn decide(arch: &mut Architecture) -> Stale {
                 if !speaks.contains(&callee) || classes.find(ret) != root {
                     continue;
                 }
-                let untyped = t.returns.contains(&ret);
                 let fits = |r: &Rc<Datatype>| {
                     let ul = ledger::layout_of(&t.union);
                     ul.is_some_and(|ul| takes(&ul, t.union.get_size(), r, &BTreeMap::new(), Spare::default()))
                 };
                 if let Some(r) = rec.filter(|r| fits(r)) {
                     replaced.insert(r.get_name().to_string());
-                }
-                if untyped || summaries[&callee].returned.as_ref().is_some_and(|r| r.record.is_none()) {
-                    again.insert(key);
                 }
             }
             Source::Param(j) => {
@@ -1476,9 +1501,8 @@ pub fn decide(arch: &mut Architecture) -> Stale {
                 if had.is_none() && !t.returns.contains(&node) {
                     continue;
                 }
-                match had {
-                    Some(r) => drop(replaced.insert(r.get_name().to_string())),
-                    None => drop(again.insert(key)),
+                if let Some(r) = had {
+                    replaced.insert(r.get_name().to_string());
                 }
                 let alone = summary.returned.as_ref().is_some_and(|r| r.alone);
                 decided.entry(key).or_default().returned =
@@ -1496,7 +1520,7 @@ pub fn decide(arch: &mut Architecture) -> Stale {
     }
     let returning = decided.iter().filter(|(_, u)| u.returned.is_some()).map(|(k, _)| *k).collect();
     arch.kuna_structflow.decided = decided.into_iter().map(|(k, v)| (k, Rc::new(v))).collect();
-    Stale { records: replaced.into_iter().collect(), functions: again, returning }
+    Stale { records: replaced.into_iter().collect(), returning }
 }
 
 /// What the convergence sweep decompiles again for the merge.
@@ -1504,8 +1528,6 @@ pub fn decide(arch: &mut Architecture) -> Stale {
 pub struct Stale {
     /// The records whose readers take a union instead.
     pub records: Vec<String>,
-    /// The functions that return a record they did not type, and their callers.
-    pub functions: BTreeSet<Key>,
     /// The functions whose return takes a union.
     pub returning: BTreeSet<Key>,
 }
@@ -1726,6 +1748,9 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
 pub(crate) fn trace_on() -> bool {
     std::env::var_os("KUNA_STRUCTFLOW_TRACE").is_some()
 }
+
+mod uses;
+pub use uses::{note as note_uses, same_output, Uses};
 
 #[cfg(test)]
 mod tests;

@@ -132,3 +132,38 @@ fn flow_leaves_other_returned_pointers_alone() {
         assert_eq!(ret, return_type(&off, f));
     }
 }
+
+/// C scales `f(..)[2]` by what `f` returns. `node_new` takes a record of 8
+/// bytes although its callers read two records of the result, so the two that
+/// index it as an `int *` have to be printed again; so have the callers of
+/// `rec_ensure`, whose return follows `rec_new`'s.
+#[test]
+fn flow_reprints_every_caller_of_a_function_whose_return_it_changes() {
+    let off = decompile_fixture("structstale_x86_64", Some("off"));
+    assert_eq!(return_type(&off, "node_new"), "unsigned int *", "{off}");
+    assert!(off.contains("return &node_new(a0 + 0x10,3)[2];"), "{off}");
+    assert!(off.contains("return &rec_ensure(&v1,a0)[2];"), "{off}");
+
+    let flow = decompile_fixture("structstale_x86_64", Some("flow"));
+    for f in ["node_new", "rec_new", "rec_ensure"] {
+        assert!(return_type(&flow, f).starts_with("struct_"), "{f}:\n{flow}");
+    }
+    assert!(flow.contains("return &node_new(a0 + 0x10,3)[1];"), "{flow}");
+    assert!(flow.contains("return ((int *)node_new(0x40,9))[a0 & 7];"), "{flow}");
+    assert!(flow.contains("return &rec_ensure(&v1,a0)->field_0x8;"), "{flow}");
+    assert!(flow.contains("return ((unsigned int *)rec_ensure(&v1,a0))["), "{flow}");
+}
+
+/// `slab_new` has thirty callers of a hundred lines, more than the sweep may
+/// print again, and each returns what follows the 16 bytes `slab_new` returns:
+/// it keeps that record rather than leave some of them behind.
+#[test]
+fn flow_changes_no_return_whose_callers_it_cannot_all_reprint() {
+    let (off, flow) =
+        (decompile_fixture("structbudget_x86_64", Some("off")), decompile_fixture("structbudget_x86_64", Some("flow")));
+    assert_eq!(return_type(&flow, "slab_new"), return_type(&off, "slab_new"), "{flow}");
+    let payloads = |out: &str| {
+        out.lines().filter(|l| l.trim().starts_with("return &slab_new(") && l.ends_with(")[1];")).count()
+    };
+    assert_eq!((payloads(&off), payloads(&flow)), (30, 30), "{flow}");
+}

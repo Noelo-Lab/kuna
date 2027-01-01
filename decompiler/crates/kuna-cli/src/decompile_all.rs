@@ -13,6 +13,7 @@ mod custom_reg_callers;
 mod functions_serialize;
 mod omit;
 mod result_store;
+mod return_units;
 mod tokens;
 
 pub(crate) use callee_first::decompile_callee_first;

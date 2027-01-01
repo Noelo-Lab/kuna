@@ -4273,6 +4273,18 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 code or a job, `job_inner` the address of a job's member, and `box_new` a block whose tag `put_point` and
 `put_text` read as two records. Used by `kuna-cli/tests/structmerge_flow.rs`.
 
+## structstale_x86_64, structbudget_x86_64
+
+`structstale_x86_64` (16160 bytes, SHA-256
+`6fe09a3e94402422cdf473012ef79ec1fe992a662374cb5d9ddbade3f28a1c71`) is built from `structstale_x86_64.c` with
+`gcc -O0 -fno-stack-protector -fcf-protection=none -o structstale_x86_64 structstale_x86_64.c`, and
+`structbudget_x86_64` (33256 bytes, SHA-256
+`cb6f8831aa1e7513e161b39736f6f6d837ec2588c4203994ed83c70a22468c15`) from `structbudget_x86_64.c` with
+`gcc -O2 -fno-stack-protector -fcf-protection=none -o structbudget_x86_64 structbudget_x86_64.c`, each then
+`strip --strip-debug` (symbols kept). In the first, callers index what `node_new` and `rec_ensure` return as an
+`int *`; in the second, `slab_new` has thirty callers of about a hundred lines. Used by
+`kuna-cli/tests/structmerge_flow.rs`.
+
 ### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols
 
 `crtnames_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
