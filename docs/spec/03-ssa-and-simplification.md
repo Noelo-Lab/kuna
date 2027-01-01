@@ -2649,6 +2649,21 @@ entries its guards prove reachable, so a single kept entry is not proof that
 the dispatch has one destination. This is a strict fix with no option: a
 `switch` with one `default:` arm states a selection the code does not make.
 
+**Carmel accumulator tests and delayed stores.**
+On Carmel, `kuna_carmelzero.rs` tests the low 32 bits directly when a
+40-bit accumulator shifts left eight places, passes through the signed
+limiter and shifts arithmetically right eight places before a zero test.
+Zero cannot overflow, and both limits remain nonzero after the right
+shift. This changes only the comparison, not a saved result or flags.
+
+Carmel can retire a DATA write at the start of the next iteration and
+retire the final write after the loop. When the first iteration skips
+retirement and every path out of the producing iteration reaches the
+same word or ordered pair of writes before any other memory access or
+call, `kuna_carmelstores.rs` prints the writes once, inside the loop.
+The test uses the actual entry and back-edge values. An incoming write
+or intervening load is not a license to assume an empty pipeline.
+
 **Ordered floating-point condition negation.** The shared
 `decompiler/crates/kuna-num/src/opcodes.rs (get_booleanflip)` table returns no
 single-opcode complement for `FLOAT_LESS` or `FLOAT_LESSEQUAL`: when either
@@ -2751,21 +2766,6 @@ decides the unordered case by itself, so a `c.un` comes from the source:
 `isnan(x)`, `isfinite(x)` or `fpclassify`. Dropping it before
 `c.ule x,max` sent a NaN down the finite path. The guarded folds above still
 run, and `nanignore all` still removes every test.
-
-On Carmel, `kuna_carmelzero.rs` tests the low 32 bits directly when a
-40-bit accumulator shifts left eight places, passes through the signed
-limiter and shifts arithmetically right eight places before a zero test.
-Zero cannot overflow, and both limits remain nonzero after the right
-shift. This changes only the comparison, not a saved result or flags.
-
-Carmel can retire a DATA write at the start of the next iteration and
-retire the final write after the loop. When the first iteration skips
-retirement and every path out of the producing iteration reaches the
-same word or ordered pair of writes before any other memory access or
-call, `kuna_carmelstores.rs` prints the writes once, inside the loop.
-The test uses the actual entry and back-edge values. An incoming write
-or intervening load is not a license to assume an empty pipeline.
-
 The upstream rule set is ported across eight files in C++ definition order —
 `ruleaction.cc` split at class boundaries. The map, by dominant theme (named
 rules are representative, not exhaustive; a rule's registration row in

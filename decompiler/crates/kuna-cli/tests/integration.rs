@@ -600,6 +600,8 @@ mod mapped_array_c;
 
 #[path = "mapped_decode_failure.rs"]
 mod mapped_decode_failure;
+#[path = "context_bytes.rs"]
+mod context_bytes;
 
 #[path = "mapped_flow_boundary.rs"]
 mod mapped_flow_boundary;
@@ -1326,8 +1328,6 @@ mod thumb_plt_entry;
 mod json_hex_addresses_cli;
 #[path = "project_listing_resync.rs"]
 mod project_listing_resync;
-#[path = "context_bytes.rs"]
-mod context_bytes;
 #[path = "hexagon_conditional_jump.rs"]
 mod hexagon_conditional_jump;
 
