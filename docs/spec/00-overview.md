@@ -669,7 +669,15 @@ Four front-ends drive one engine assembly:
   just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
-  `address <addr> is not mapped in this input`. A PE IAT slot
+  `address <addr> is not mapped in this input`. Address arguments are hexadecimal and
+  the numbers in `--json` output decimal, so that refusal, a name miss on such digits,
+  the one of `read`, `disassemble` and `raw-pcode`, and an empty `xrefs` answer also give
+  the decimal reading of the digits when the image maps it and not the address
+  (`decompiler/crates/kuna-console/src/kuna_decimaladdress.rs
+  (ConsoleProgram::decimal_address_hint)`). Beside each numeric address field the
+  documents carry a `0x` string under the same name with `_hex`, except in the
+  `addresses` arrays of line mappings and variables
+  (`decompiler/crates/kuna-cli/src/jsonfmt.rs (address_fields)`). A PE IAT slot
   is different:
   its pointer bytes are mapped, so body selection consults the loader's import
   ranges and returns a non-success diagnostic naming the import and slot before
