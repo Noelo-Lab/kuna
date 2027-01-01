@@ -3484,7 +3484,11 @@ order; an alias inside a symbol's mapped range keeps that symbol aliased even
 when an overlapping type-locked entry stopped propagation, and an alias more
 than `0xffff` bytes back is ignored while aliases do not propagate through
 unmapped gaps)
-gets the `nolocalalias` flag. That flag is what lets `RuleIndirectCollapse`
+gets the `nolocalalias` flag. (kuna) The alias gather ends where pointers merge, so
+the list also takes the stack addresses that LOADs read through a merged pointer
+(`kuna_storereach.rs (read_through_merges)`): `s[-2]` in a loop that starts at `&t[2]`
+reads `t[0]`, whose store was dropped as never read
+(`tests/stages/kuna-loadwalk.xml`). That flag is what lets `RuleIndirectCollapse`
 delete the per-call INDIRECT effects heritage placed on the local — without
 it every call kills every local's value. This is exactly where **`option
 aliasblock`** acts (`alias_block_level` on the architecture, default 2): a

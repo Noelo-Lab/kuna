@@ -351,6 +351,31 @@ fn walk_reaches(
             })
 }
 
+/// Start the range of an indexed LOAD at the lowest address its pointer reads. The value
+/// sets may start it at the first one, though the walk goes down. A write outside the
+/// range counts as never read.
+pub(super) fn cover_walk(fd: &crate::funcdata::Funcdata, guard: &mut super::heritage::LoadGuard) {
+    if guard.analysis_state == 0 {
+        return;
+    }
+    let Some(base) = fd.find_spacebase_input(&guard.spc) else { return };
+    let Some(walk) = store_walk(fd, guard.op, base, &guard.spc) else { return };
+    let low = signed_offset(&guard.spc, guard.minimum_offset);
+    if let Some(lowest) = walk.surely().min().filter(|&lowest| lowest < low) {
+        guard.minimum_offset = guard.spc.wrap_offset(lowest as u64);
+    }
+    let width = fd.obank().get(guard.op).and_then(|op| op.get_out()).and_then(|out| fd.vbank().get(out)).map_or(1, |out| out.get_size());
+    guard.falls = walk.falls_from(width).map(|_| width);
+}
+
+/// May a LOAD that walks down read the slot `[addr, addr + size)` below its range?
+pub(super) fn falls_into(guard: &super::heritage::LoadGuard, addr: &Address, size: int4) -> bool {
+    guard.falls == Some(size) && addr.get_space().is_some_and(|space| Rc::ptr_eq(space, &guard.spc)) && {
+        let below = signed_offset(&guard.spc, guard.minimum_offset) - signed_offset(&guard.spc, addr.get_offset());
+        below > 0 && below % i64::from(size) == 0 && below <= i64::from(size) * WIDE_ELEMENTS as i64
+    }
+}
+
 /// Must the guard INDIRECT of `store` on a slot no address handed out reaches stay? An
 /// address reaches the bytes above it. A walk down reaches those below.
 pub(super) fn keeps_walk_guard(

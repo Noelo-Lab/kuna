@@ -729,8 +729,10 @@ impl Funcdata {
         // `&mut ScopeLocal` borrow does not alias the `&self` arch read.
         if aliasyes {
             let mut alias: Vec<uintb> = state.get_alias().to_vec();
-            if !self.kuna_body().escapes.is_empty() {
-                alias.extend(self.kuna_body().escapes.iter().map(|&o| space.wrap_offset(o as uintb)));
+            let gathered = alias.len();
+            alias.extend(self.kuna_body().escapes.iter().map(|&o| space.wrap_offset(o as uintb)));
+            alias.extend(super::kuna_storereach::read_through_merges(self, &space));
+            if alias.len() != gathered {
                 alias.sort_unstable();
                 alias.dedup();
             }

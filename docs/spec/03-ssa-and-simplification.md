@@ -1444,7 +1444,10 @@ consistent iteration), and if any guard is still unresolved a full
 `WidenerFull` solve finalizes it (`heritage.rs (LoadGuard::finalize_range)`:
 a converged range of size in `(1, 0xffffff)` locks the guard —
 `analysis_state == 2` — with `highind`-grade min/max/step; a range that wraps
-past the stack parameters falls back to the whole space). A range-locked
+past the stack parameters falls back to the whole space). (kuna) A LOAD's range then
+starts no higher than the lowest address its pointer reads for certain, and one that
+walks down to an unknown end also covers up to sixteen slots of its own size below
+(`kuna_stackstoreguard.rs (cover_walk, falls_into)`). A range-locked
 store guard is what chapter [06](06-variables-and-merge.md)'s
 `MapState::addGuard` loops turn into a real array index bound, and the
 narrowed windows also shrink the merge tier's untied-call intersection test

@@ -668,6 +668,9 @@ pub struct LoadGuard {
     /// (kuna) The pointer was reloaded from a stack slot it was spilled to
     /// (`Heritage::discover_indexed_stack_pointers`).
     pub through_spill: bool,
+    /// (kuna `stackstoreguard`) The size of a LOAD whose pointer walks down to an end that
+    /// is not known (`kuna_stackstoreguard.rs (falls_into)`).
+    pub falls: Option<int4>,
 }
 
 impl LoadGuard {
@@ -684,6 +687,7 @@ impl LoadGuard {
             analysis_state: 0,
             dynamic_stack: false,
             through_spill: false,
+            falls: None,
         }
     }
 
@@ -3624,8 +3628,8 @@ impl Heritage {
             let applies = match addr.get_space() {
                 Some(s) => Rc::ptr_eq(s, &guard.spc),
                 None => false,
-            } && addr.get_offset() >= guard.minimum_offset
-                && addr.get_offset() <= guard.maximum_offset;
+            } && (addr.get_offset() >= guard.minimum_offset && addr.get_offset() <= guard.maximum_offset
+                || super::kuna_stackstoreguard::falls_into(&guard, addr, size));
             if !applies {
                 kept.push(guard);
                 continue;
@@ -6260,6 +6264,9 @@ impl Heritage {
                 }
             }
         }
+        for guard in &mut self.load_guard[load_start..] {
+            super::kuna_stackstoreguard::cover_walk(fd, guard);
+        }
     }
 
     /// Find the last PcodeOps that write to specific addresses that flow to
@@ -6479,11 +6486,13 @@ impl Heritage {
             // dead-code removal.
             for &op in &forces {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_out()) {
-                    let addr = fd.vbank().get(vn).map(|v| v.get_addr().clone());
-                    if let Some(a) = addr {
+                    let slot = fd.vbank().get(vn).map(|v| (v.get_addr().clone(), v.get_size()));
+                    if let Some((a, size)) = slot {
                         // If we are within one of the guarded ranges, consider
                         // the output address forced.
-                        if load_ranges.in_range(&a, 1) {
+                        if load_ranges.in_range(&a, 1)
+                            || self.load_guard.iter().any(|guard| super::kuna_stackstoreguard::falls_into(guard, &a, size))
+                        {
                             if let Some(v) = fd.vbank_mut().get_mut(vn) {
                                 v.set_addr_force();
                             }

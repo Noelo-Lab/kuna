@@ -71,6 +71,9 @@ use crate::varmap::{MapState, RangeHint, RangeType, COPY_CONSTANT};
 /// Widest bounded reach, in bytes; a wider index is unbounded.
 const MAX_REACH: intb = 0x100;
 
+/// Steps that a walk down may make past its start where its end is not known.
+const STEPS_DOWN: intb = 16;
+
 /// Most stack addresses one pointer may choose between.
 const MAX_PIECES: usize = 8;
 
@@ -1136,6 +1139,8 @@ pub(crate) struct PointerWalk {
     pub down: bool,
     /// The lowest and highest address it is stored through, where the loop's end tells.
     pub extent: Option<(intb, intb)>,
+    /// The entries that a way with constants alone leads to.
+    pub exact: Vec<intb>,
 }
 
 impl PointerWalk {
@@ -1149,6 +1154,19 @@ impl PointerWalk {
                 past < width || past + size > stride
             }
         })
+    }
+
+    /// The addresses that are read for certain, if the access is made at all: at the start
+    /// of a walk that makes it in every round, on a way with constants alone, and at the
+    /// known end.
+    pub fn surely(&self) -> impl Iterator<Item = intb> + '_ {
+        self.exact.iter().copied().chain(self.extent.map(|(first, _)| first))
+    }
+
+    /// Where a walk down starts whose end is not known. Only a slot of the size it steps by
+    /// right below the last one can belong to its array.
+    pub fn falls_from(&self, width: int4) -> Option<intb> {
+        (self.down && self.extent.is_none() && self.stride == width.max(1) as uintb).then(|| self.exact.first().copied())?
     }
 
     /// May the store write `[lo, lo + size)`? Without an extent it is taken to make
@@ -1198,11 +1216,20 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
     let (mut entries, mut starts) = (BTreeSet::new(), BTreeSet::new());
     let mut stride: uintb = 0;
     let (mut back, mut forward): (intb, Option<intb>) = (0, None);
-    // Each value with what the way from it to `ptr` adds, and whether that is all of it.
-    let mut seen: Vec<(VarnodeId, intb, bool)> = Vec::new();
-    let mut work: Vec<(VarnodeId, intb, bool)> = vec![(ptr, 0, true)];
-    while let Some((vn, added, all)) = work.pop() {
-        if let Some((_, before, all_before)) = seen.iter_mut().find(|known| known.0 == vn) {
+    let mut exact = BTreeSet::new();
+    // Each value with what the way from it to `ptr` adds, whether that is all of it, and
+    // the place in `seen` of the value that the way comes from.
+    let mut seen: Vec<(VarnodeId, intb, bool, usize)> = Vec::new();
+    let mut work: Vec<(VarnodeId, intb, bool, usize)> = vec![(ptr, 0, true, usize::MAX)];
+    while let Some((vn, added, all, from)) = work.pop() {
+        let here = seen.iter().position(|known| known.0 == vn).unwrap_or(seen.len());
+        // Only a way that comes round to the value itself is a step with a direction. Two
+        // ways side by side differ as well.
+        let mut above = from;
+        while above != here && above < seen.len() {
+            above = seen[above].3;
+        }
+        if let Some((_, before, all_before, parent)) = seen.get_mut(here) {
             let step = added.wrapping_sub(*before);
             stride = gcd(stride, step.unsigned_abs());
             // A step by a run-time amount tells no direction. The first way with
@@ -1211,6 +1238,9 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
                 continue;
             }
             if *all_before {
+                if above != here {
+                    continue;
+                }
                 if step > 0 {
                     forward = Some(forward.map_or(step, |known| known.min(step)));
                 } else {
@@ -1218,28 +1248,31 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
                 }
                 continue;
             }
-            (*before, *all_before) = (added, true);
+            (*before, *all_before, *parent) = (added, true, from);
         } else if seen.len() >= MAX_WALK {
             return None;
         } else {
-            seen.push((vn, added, all));
+            seen.push((vn, added, all, from));
         }
         if let Some(off) = frame_constant(fd, vn, sb) {
             starts.insert(at(off));
             entries.insert(at(off.wrapping_add(added as uintb)));
+            if all {
+                exact.insert(at(off.wrapping_add(added as uintb)));
+            }
             continue;
         }
         let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
         let (from, moved) = match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
-                work.push((op.get_in(0)?, added, all));
+                work.push((op.get_in(0)?, added, all, here));
                 continue;
             }
             // The stack pointer itself, moved by pushes: it walks no array.
             OpCode::CPUI_MULTIEQUAL if fd.vbank().get(vn)?.get_addr() == fd.vbank().get(sb)?.get_addr() => return None,
             OpCode::CPUI_MULTIEQUAL => {
                 for k in 0..op.num_input() {
-                    work.push((op.get_in(k)?, added, all));
+                    work.push((op.get_in(k)?, added, all, here));
                 }
                 continue;
             }
@@ -1265,8 +1298,11 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
                 let start = off.wrapping_add(moved.constant as uintb);
                 starts.insert(at(start));
                 entries.insert(at(start.wrapping_add(added as uintb)));
+                if all && moved.multiple == 0 {
+                    exact.insert(at(start.wrapping_add(added as uintb)));
+                }
             }
-            None => work.push((from, added.wrapping_add(moved.constant), all && moved.multiple == 0)),
+            None => work.push((from, added.wrapping_add(moved.constant), all && moved.multiple == 0, here)),
         }
     }
     if stride != 0 {
@@ -1274,7 +1310,13 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
     }
     let stride = AddrSpace::address_to_byte(stride, word);
     let down = back > 0 && forward.is_none_or(|step| back <= step);
-    (!entries.is_empty()).then(|| PointerWalk { entries: entries.into_iter().collect(), stride, down, extent: None })
+    (!entries.is_empty()).then(|| PointerWalk {
+        entries: entries.into_iter().collect(),
+        stride,
+        down,
+        extent: None,
+        exact: exact.into_iter().collect(),
+    })
 }
 
 /// [`pointer_walk`] of the pointer `store` writes through, with its extent.
@@ -1282,7 +1324,49 @@ pub(crate) fn store_walk(fd: &Funcdata, store: OpId, sb: VarnodeId, space: &Rc<A
     let op = fd.obank().get(store)?;
     let mut walk = pointer_walk(fd, op.get_in(1)?, sb, space)?;
     walk.extent = walk_extent(fd, op.get_in(1)?, op.get_parent()?, sb);
+    // The stack pointer of a parser starts at the bottom of its array: `sp[-2]` in one case
+    // of its switch is not a read at the start.
+    if walk.stride != 0 && !every_round(fd, op.get_in(1)?, op.get_parent()?) {
+        walk.exact.clear();
+    }
     Some(walk)
+}
+
+/// Does `at` run in every round of a loop, and is `ptr` a constant away from the value that
+/// the loop's header merges?
+fn every_round(fd: &Funcdata, ptr: VarnodeId, at: BlockId) -> bool {
+    let head = super::kuna_endptrbound::phi_offset(fd, ptr)
+        .and_then(|(phi, _)| fd.obank().get(fd.vbank().get(phi)?.get_def()?)?.get_parent());
+    let graph = fd.bblocks_ref();
+    head.is_some_and(|head| {
+        let block = graph.block(head);
+        let mut latches = (0..block.size_in()).map(|i| block.get_in(i)).filter(|&from| graph.dominates(head, Some(from))).peekable();
+        latches.peek().is_some() && latches.all(|latch| graph.dominates(at, Some(latch)))
+    })
+}
+
+/// The stack addresses each LOAD reads through a pointer that comes from a merge: `s[-2]`
+/// of a walk or a choice that starts at `&t[2]`, or what a walk down reads. The alias
+/// gather ends at the merge. It only knows the starts, and takes a slot below them for one
+/// that no pointer reaches.
+pub(crate) fn read_through_merges(fd: &Funcdata, space: &Rc<AddrSpace>) -> Vec<uintb> {
+    let Some(sb) = fd.find_spacebase_input(space) else { return Vec::new() };
+    let written = |at: intb, width: int4| {
+        let slot = kuna_base::address::Address::new(Rc::clone(space), space.wrap_offset(at as uintb));
+        fd.vbank().iter_loc_size_addr(width, &slot).any(|vn| fd.vbank().get(vn).is_some_and(|vn| vn.is_written()))
+    };
+    let mut found = Vec::new();
+    for load in fd.obank().iter_code(OpCode::CPUI_LOAD) {
+        let Some(op) = fd.obank().get(load).filter(|op| !op.is_dead()) else { continue };
+        let Some(width) = op.get_out().and_then(|out| fd.vbank().get(out)).map(|out| out.get_size()) else { continue };
+        let Some(walk) = store_walk(fd, load, sb, space) else { continue };
+        found.extend(walk.surely());
+        // Slots of the size read, one right below the other, may be one array.
+        if let Some(top) = walk.falls_from(width) {
+            found.extend((1..=STEPS_DOWN).map(|step| top - step * width as intb).take_while(|&at| written(at, width)));
+        }
+    }
+    found.into_iter().map(|at| space.wrap_offset(at as uintb)).collect()
 }
 
 /// The lowest and highest stack address a loop's pointer of constant step holds in block
@@ -2386,14 +2470,14 @@ mod tests {
     #[test]
     fn a_stride_leaves_the_bytes_between_its_steps_alone() {
         // 8 bytes at -0x80 and every 16 after it.
-        let walk = PointerWalk { entries: vec![-0x80], stride: 16, down: false, extent: None };
+        let walk = PointerWalk { exact: Vec::new(), entries: vec![-0x80], stride: 16, down: false, extent: None };
         assert!(walk.touches(8, -0x80, 8) && walk.touches(8, -0x20, 1));
         assert!(!walk.touches(8, -0x52, 2) && !walk.touches(8, -0x78, 8));
         assert!(walk.touches(8, -0x74, 8), "runs into the next step");
         assert!(walk.touches(8, -0x90, 4), "the pointer may also move down");
-        let still = PointerWalk { entries: vec![-0x80, -0x60], stride: 0, down: false, extent: None };
+        let still = PointerWalk { exact: Vec::new(), entries: vec![-0x80, -0x60], stride: 0, down: false, extent: None };
         assert!(still.touches(4, -0x5e, 2) && !still.touches(4, -0x70, 4));
-        assert!(PointerWalk { entries: vec![-7], stride: 1, down: false, extent: None }.touches(1, 40, 1));
+        assert!(PointerWalk { exact: Vec::new(), entries: vec![-7], stride: 1, down: false, extent: None }.touches(1, 40, 1));
     }
 
     #[test]
@@ -2411,12 +2495,12 @@ mod tests {
     #[test]
     fn a_window_holds_four_steps_however_long_they_are() {
         // The int at offset 4 of each 16 bytes.
-        let up = PointerWalk { entries: vec![-0x44], stride: 16, down: false, extent: None };
+        let up = PointerWalk { exact: Vec::new(), entries: vec![-0x44], stride: 16, down: false, extent: None };
         for step in 0..4 {
             assert!(up.may_write(4, -0x44 + 16 * step, 4, 4), "step {step}");
         }
         assert!(!up.may_write(4, -0x04, 4, 4) && !up.may_write(4, -0x54, 4, 4) && !up.may_write(4, -0x40, 4, 4));
-        let down = PointerWalk { entries: vec![-0xc], stride: 4, down: true, extent: None };
+        let down = PointerWalk { exact: Vec::new(), entries: vec![-0xc], stride: 4, down: true, extent: None };
         assert!(down.may_write(4, -0x18, 4, 4) && !down.may_write(4, -0x1c, 4, 4));
         assert!(!PointerWalk { down: false, ..down }.may_write(4, -0x10, 4, 4));
         // A known end leaves out what lies behind it.
