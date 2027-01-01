@@ -771,6 +771,19 @@ fn a_value_that_never_leaves_the_instruction_is_not_used() {
     let mut skipped = lane(c(u64::MAX, 8));
     skipped.insert(1, skip(2));
     assert!(used(skipped, old), "a constant one path skips");
+    // EVEX `vcvtps2ph xmm3,xmm2,0`: the mask is shifted to the bit of each lane first. Any op of
+    // constants is evaluated, unless its result is undefined.
+    let shifted = |opc: OpCode, bits: u64, by: u64| {
+        let mut ops = lane(c(bits, 8));
+        ops.insert(3, op(opc, u(8, 8), vec![u(8, 8), c(by, 4)]));
+        ops
+    };
+    let right = |bits: u64, by: u64| shifted(OpCode::CPUI_INT_RIGHT, bits, by);
+    assert!(!used(right(u64::MAX, 7), old) && used(right(u64::MAX, 7), 0x48), "a shifted mask of ones");
+    assert!(used(right(0x7f, 7), old) && !used(right(0x7f, 7), 0x48), "a mask shifted past the lane");
+    assert!(!used(shifted(OpCode::CPUI_INT_DIV, 9, 3), old), "a mask from a division");
+    assert!(used(shifted(OpCode::CPUI_INT_DIV, 9, 0), old), "a division by zero");
+    assert!(used(shifted(OpCode::CPUI_FLOAT_ADD, 9, 3), old), "a float sum");
     // `imul r8d,r8d,0`.
     let zero = vec![
         op(OpCode::CPUI_INT_SEXT, u(0, 8), vec![r(old, 4)]),
