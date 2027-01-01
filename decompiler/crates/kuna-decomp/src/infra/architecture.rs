@@ -4753,6 +4753,10 @@ impl Architecture {
         // (`option switchmodbound`) so `JumpBasic::recoverModel` reaches it.
         ctx.switch_modulo_bound = self.switch_modulo_bound;
         ctx.switch_extent = self.switch_extent;
+        ctx.ppc64_switch = matches!(
+            self.archid.as_str(),
+            "PowerPC:BE:64:default:default" | "PowerPC:BE:64:default:elfv2" | "PowerPC:LE:64:default:default"
+        );
         ctx.lazy_entry_starts = Rc::clone(&self.lazy_entry_starts);
         // (kuna) carry the constant-select indirect-branch gate
         // (`option constselectjump`) so `JumpTable::recoverModel` reaches it.

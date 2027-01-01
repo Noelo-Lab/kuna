@@ -3572,6 +3572,31 @@ the case targets.
    does not read them back. The function then decodes its own body only:
    0x14000a040 prints its four cases in 0.7 s.
 
+   **PowerPC64 word arguments (`switchextent`, default on).** GCC can
+   guard a switch with `cmplwi` but scale the whole argument with
+   `sldi`. The guard bounds only the low word. For an incoming r3 through
+   r10 the decompiler can assume the caller extended a word argument.
+   A signed word passing the unsigned upper bound is nonnegative too.
+   The basic model records the range on the same SSA input before it
+   selects a switch variable, so the ordinary model recovers the labels
+   and folds the guard into the default edge. This does not change the
+   argument type or its range at any other use.
+
+   Require a single entry guard and a TOC-relative table immediately after
+   the jump. Four times the input indexes a signed word added to that
+   same table address. Verify the TOC-relative address calculation before
+   trusting the folded constant in a shared image. Check the RX pages, loader
+   fixup coverage and every target before admitting the range. A locked
+   wider input, an unrelated guard, an intervening definition or a target
+   inside the table defeats this inference. The usual guarded-table limit
+   applies to distinct destinations. A case that jumps back into the
+   guard or dispatch can supply a new register value. When flow discovers
+   such an edge it keeps the known targets and an indirect fallback.
+   Turn `switchextent` off for hand-written dispatches that do not
+   follow this convention. A full-width guard works independently.
+   See `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc64guard.rs
+   (argument_guard)` and `tests/stages/kuna-ppc64-toc-switch.xml`.
+
    **The function's next table (`kuna_switchextent.rs`, `switchextent`,
    default on).** A table whose selector the compiler knows to be in range
    has no guard and a selector wider than a byte: Swift's `switch` over a

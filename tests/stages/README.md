@@ -1,8 +1,9 @@
 # Stage-model issue testcases
 
-`kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
-ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
-and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
+`kuna-ppc64-toc-switch.xml` checks that an ELFv1 low-word comparison
+bounds the full-width index of an inline table under `switchextent`.
+Turning the option off keeps the guarded computed call. The CLI tests
+check both byte orders, the six case bodies and the reference rows.
 `kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
 or store steps by two addresses. An offset of one address or an index
 scaled by four addresses is not a whole-element walk.
