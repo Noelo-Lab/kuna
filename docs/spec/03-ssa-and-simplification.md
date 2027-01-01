@@ -3781,6 +3781,98 @@ upstream's, the emitted C does not. The option governs decompilation only: raw
 p-code and the analysis tier see the user operations in every mode.
 Other targets and unrelated user operations keep their existing treatment.
 
+**(kuna) Escaped stack slots at barriers — `option slotbarrier off|sync|poll`,
+default `poll`,
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotbarrier.rs`.** Upstream
+gives a CALLOTHER no effect on storage other than its own output
+(`Heritage::callOpIndirectEffect`), so a slot whose address was stored in a
+global or passed to a call stays the function's own across a system call, a
+memory barrier or a locked instruction. A value stored ahead of one is then
+folded into every later read: `s = 1; while (s == 1) futex(&s);` prints
+`while( true )` and the code behind the loop is dropped, and the failure path of
+a compare-and-swap on such a slot is taken as impossible.
+
+Under `sync`, heritage places an `INDIRECT` of an escaped stack range at each
+operation where another agent's write can become visible, the way a call gets
+one (`kuna_slotbarrier.rs (barrier_ops)`, from `Heritage::guard_slot_barriers`).
+The operations are user operations named in one table over all processor specs
+(`kuna_slotbarrier.rs (BARRIERS)`): system and hypervisor calls, memory
+barriers, waits for an interrupt or event, and the `LOCK` and `UNLOCK` around an
+x86 atomic. Everything else, such as vector, crypto and floating-point helpers
+or `cpuid`, stays without effect, and so does a name to which a compiler spec
+gives its own p-code. An operation `guard_memory` already guards is skipped.
+
+Not every barrier guards every slot (`kuna_slotbarrier.rs (SlotBarriers::sites)`).
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotuse.rs (SlotUse)` walks
+back from each comparison and from each address memory is accessed at to the
+slots the value came from:
+
+| Barrier | Guards |
+|---|---|
+| system call | every escaped slot |
+| fence, or a wait for an event | one whose value is tested and never used as an address |
+| `LOCK`, `UNLOCK` | of those, one the function also stores a constant in |
+| any | one an atomic instruction of its own reads, or one the function waits on |
+
+A local most often escapes to a callee that fills it in, and the caller then
+counts down a reference through the pointer it got. No other agent writes that
+local, so a guard would only add a copy in front of each `LOCK`. A test that
+would fold to the stored constant is what a missing guard loses, so that one is
+kept. A check of any other slot behind a locked instruction on another object
+still takes the value from in front of it.
+
+An acquire load is a plain load with a barrier behind it on ARMv7, PowerPC,
+RISC-V, MIPS and LoongArch. No barrier stands in front of the first one, so it
+would fold to the value just stored and the first test of a wait would be lost.
+A tested read of a slot with a fence behind it in the same block, and no call or
+store in between, is guarded itself (`kuna_slotbarrier.rs (acquires)`). Where the
+function learns of another agent's write this way, or by leaving a polling loop,
+every other escaped slot is guarded too: the result of the work it waited for is
+read from one. AArch64's `ldar` and ARM's `lda` mark no barrier and lift to a
+plain LOAD, so one of those outside a loop is not covered.
+
+Only a range that an address known outside the function can reach is guarded.
+`AliasChecker` takes any stack address used as a value for a possible alias of
+all that lies above it. That is too wide here: unoptimized or volatile code keeps
+`&local` in another local and reads it back.
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotescape.rs (published)`
+follows each of those pointers through copies, arithmetic, joins and the slots it
+is kept in. It drops one that is only loaded from, stored to, compared or
+returned, or kept in a slot no published pointer reaches. A call or user
+operation that takes it, a store of it through a pointer or into a global, a
+register still holding it at a call, a use the walk does not know, and a register
+or slot nothing reads all count as leaving. A stack that grows upward keeps
+`AliasChecker`'s answer.
+
+Most specs lift the read half of a load-linked or of an atomic
+read-modify-write to a plain LOAD. `kuna_slotbarrier.rs (seed)` prints the
+instructions of LOADs after flow, only in a function where some instruction
+stores and also loads, branches or produces a constant, and records those with a
+load-linked or atomic mnemonic. Each read of an escaped slot at such an address
+is guarded too.
+
+`poll` adds the waits no instruction marks. It guards a read in a natural loop
+that holds no call, barrier or store through a pointer, never writes the slot,
+and leaves on a condition made only of that read and of values the loop does not
+change (`kuna_slotbarrier.rs (polls)`). The full-width version heritage puts
+behind a write to a part of a slot is no write of the loop. Another way round to
+the same head, a `continue`, may write the slot only if every exit of this one is
+such a condition. A compiler that took the slot for
+private would have read it once ahead of the loop, so the program asked for the
+reread. A counter in the condition ends the match. An x86 `mfence`, `lfence` or
+`pause` lifts to no p-code, so one reread behind it, outside a loop, is still
+taken as the stored value.
+
+A read has no operation later passes keep that could cause its guard, so the
+`INDIRECT` in front of it names itself as its cause
+(`kuna_slotbarrier.rs (guard_reads)`). `Funcdata::op_insert_before` does not step
+back over one and a block that holds one is not empty. A LOAD
+whose value goes on into a stack slot stays ahead of a barrier that guards a slot
+(`kuna_slotbarrier.rs (crosses_guard)`, in `ActionMarkImplied`): the guard moves
+the slot's assignment behind the barrier, and the LOAD would follow it. The walk that
+resolves the stack protector's slot (chapter 07) passes these guards without
+using up its depth. `off` restores upstream's placement.
+
 Truncation can leave hundreds of fresh SUBPIECEs of one stack or base
 register in a single pool pass. While the option is live, `RuleSelectCse`
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_1.rs (RuleSelectCse)`)

@@ -1087,6 +1087,7 @@ impl Action for ActionMarkImplied {
         let mut count = 0;
         let stores = StoreBlocks::new(data);
         let memory_ops = crate::kuna_memoryguard::memory_ops(data);
+        let barriers = crate::p3_dataflow::kuna_slotbarrier::guarding_barriers(data, &memory_ops);
         let copies = store_copies(data);
         // C++ iterates beginLoc()..endLoc(); iter_loc() is the loc-set order.
         let seeds: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
@@ -1110,7 +1111,7 @@ impl Action for ActionMarkImplied {
                 if idx == descs.len() {
                     // All descendants traced -> classify vncur.
                     count += 1; // will be marked explicit or implied
-                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops, &copies) {
+                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops, &barriers, &copies) {
                         // Merge::markImplied — the input cover-dirtying is
                         // load-bearing: Cover::rebuild walks forward through
                         // implied consumers, so an operand's Cover only grows to
@@ -1452,6 +1453,7 @@ fn check_implied_cover(
     vn: crate::context::VarnodeId,
     stores: &StoreBlocks,
     memory_ops: &[crate::context::OpId],
+    barriers: &[crate::context::OpId],
     copies: &[crate::context::OpId],
 ) -> bool {
     let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
@@ -1565,6 +1567,11 @@ fn check_implied_cover(
     }
     // (kuna `stackstoreguard`) a frame slot is read ahead of a store that may write it.
     if crate::p6_variables::kuna_slotloadorder::rereads_slot(data, vn) {
+        return false;
+    }
+    // (kuna `slotbarrier`) a load on its way into an escaped slot stays ahead of
+    // the barrier that guards the slot.
+    if load.is_some() && has_cover && crate::p3_dataflow::kuna_slotbarrier::crosses_guard(data, vn, barriers) {
         return false;
     }
     // (kuna) a load of a global holding a stored pointer stays ahead of a write;

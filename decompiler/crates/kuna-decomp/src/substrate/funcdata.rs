@@ -600,6 +600,12 @@ pub struct Funcdata {
     pub(crate) stack_object_bound_uses: std::collections::BTreeSet<(crate::kuna_stackobjects::SourcePoint, i32)>,
     pub(crate) stack_alias_holds: Option<std::collections::BTreeSet<VarnodeId>>,
     pub(crate) stack_frame_published: Option<i64>,
+    /// (kuna `slotbarrier`) Does the function hold an INDIRECT that names itself
+    /// as its cause (`kuna_slotbarrier::is_spontaneous`)?
+    pub(crate) spontaneous_indirects: bool,
+    /// (kuna `slotbarrier`) The instructions that read memory atomically
+    /// (`kuna_slotbarrier::seed`).
+    pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
     pub(crate) callee_memory: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -1227,6 +1233,8 @@ impl Funcdata {
             stack_object_bound_uses: std::collections::BTreeSet::new(),
             stack_alias_holds: None,
             stack_frame_published: None,
+            spontaneous_indirects: false,
+            atomic_reads: Default::default(),
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_tailmerge_dropped: Vec::new(),
@@ -5760,6 +5768,7 @@ impl Funcdata {
         self.stack_object_bound_uses.clear();
         self.stack_alias_holds = None;
         self.stack_frame_published = None;
+        self.spontaneous_indirects = false;
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();

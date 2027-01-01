@@ -46,6 +46,23 @@ half only. The assembly recipe is in the same fixtures directory.
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
 
+`kuna-slotbarrier-x64.xml`, `-aarch64.xml` and `-riscv.xml` check option
+`slotbarrier` (default `poll`) on a local whose address was handed out. A loop
+that waits for it behind a `dmb` or `fence` keeps its test by default and with
+`sync`, and the failure path of a compare-and-swap on it, `lock cmpxchg` or
+`lr.w`/`sc.w`, keeps its call. A loop with no barrier keeps its test only by
+default. `off` prints the loops endless and drops the call. An AES instruction or
+a counter read between a store and a read changes nothing, and neither does an
+atomic add beside a local whose address never escapes, or is only kept in
+another local.
+
+`kuna-slotbarrier-wait-riscv.xml` and `-wait-x64.xml` check the same option on
+what surrounds such a wait. An acquire load, `lw` with a `fence` behind it, keeps
+the first test of its loop; a result stored next to the flag is read again behind
+the wait; a flag cleared by a wider store is still polled; and a flag tested
+behind a `lock add` on another object keeps the test. A pointer that a call
+filled in, followed to count down a reference, prints the same in every pass.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
@@ -2520,6 +2537,12 @@ the high four bytes on a big-endian target.
 use the flag of the condition code they name, so selects and branches on several codes keep
 their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
 case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6). A NaN test before `c.ule` stays (#9).
+
+`kuna-loongarchvalues.xml` checks the values of eight LoongArch instructions: `fmax.d`
+returns the number beside a NaN, `fmadd.d` adds its third register, `fcmp.cne.d` is false
+for unordered operands and `movcf2gr` returns the flag alone, `bytepick.d` and `revh.d`
+place every byte, `ldle.d` loads eight, an `ll.d`/`sc.d` retry loop is one store, and
+`sc.w` returns whether it stored.
 
 `kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
 the loop inside it apart. Before, the condition waited for that loop and was printed as a
