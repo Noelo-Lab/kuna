@@ -1537,7 +1537,7 @@ gave, reports each directive that touched it refused, with the reason
 <command>: <reason>` at the next `print C`). A refused directive leaves the C as it
 is without it: the function is decompiled again from the start with the other
 directives (`project.rs (decompile_targets)`, `assertions.rs (refuse_unshown)`), as
-often as one of them is refused. A `type` is dropped before a `name` stated for
+often as one of them is refused, and the warnings the refused decompile left go with it. A `type` is dropped before a `name` stated for
 the same local, which may hold without it. The console undoes an edit the same way
 (`kuna-console/src/kuna_localedits.rs (redo)`): the first edit after a `decompile`
 keeps what that decompile would carry over, and the next one starts from there

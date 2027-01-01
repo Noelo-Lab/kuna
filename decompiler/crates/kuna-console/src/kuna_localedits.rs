@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
+use kuna_decomp::architecture::ArchWarning;
 use kuna_decomp::database::{DynamicSymbolSpec, SymbolId};
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::fspec::ParameterPieces;
@@ -32,6 +33,8 @@ pub struct LocalState {
     pub prior_names: PriorNames,
     /// The function's entry in `local_edit_names`.
     edit_names: Option<PriorNames>,
+    /// The function's comments, its warnings among them.
+    comments: Vec<ArchWarning>,
 }
 
 /// One edit of a local.
@@ -83,6 +86,9 @@ impl IfaceDecompData {
         if state.mapped_params.is_empty() {
             self.pending_param_maps.remove(&name);
         }
+        if let Some(prog) = self.conf.as_mut() {
+            prog.arch_mut().commentdb.replace_comments_of(&entry, state.comments.clone());
+        }
         match state.edit_names.clone() {
             Some(names) => self.local_edit_names.insert(entry, names),
             None => self.local_edit_names.remove(&entry),
@@ -102,6 +108,7 @@ impl IfaceDecompData {
             mapped_params: crate::kuna_paramasserts::carried(fd, &params),
             prior_names: self.local_names_for_rebuild(),
             edit_names: self.local_edit_names.get(fd.get_address()).cloned(),
+            comments: self.conf.as_ref().map(|prog| prog.arch().commentdb.comments_of(fd.get_address())).unwrap_or_default(),
         })
     }
 

@@ -976,6 +976,7 @@ pub fn decompile_pulled(
             });
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));
         prog.arch_mut().kuna_record_names = replay;
         let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
@@ -1037,6 +1038,7 @@ pub fn decompile_pulled(
                         break second;
                     }
                     refused.extend(unshown);
+                    prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
                     prog.arch_mut().kuna_record_names = true;
                     let again = drive(prog).result;
                     prog.arch_mut().kuna_record_names = false;
