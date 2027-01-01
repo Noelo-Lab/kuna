@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -34,7 +35,8 @@ type Path = Vec<Rc<LiftedInsn>>;
 struct Way {
     path: Path,
     known: Known,
-    entered_from: BTreeMap<u64, BTreeSet<u64>>,
+    predecessors: Vec<usize>,
+    checked: Cell<usize>,
 }
 
 pub(super) struct Tried {
@@ -66,8 +68,22 @@ enum Outcome {
 impl Walker<'_> {
     pub(super) fn cases_of(&mut self, jump: At) -> Option<Rc<Cases>> {
         let same = |way: &Way| {
-            way.entered_from == self.entered_from(&way.path)
-                && way.known == self.known_before(&way.path)
+            // Predecessors only accumulate within an exploration. A count
+            // change is therefore equivalent to a change in the set.
+            if !self
+                .predecessors(&way.path)
+                .eq(way.predecessors.iter().copied())
+            {
+                return false;
+            }
+            let changed = self.version(&way.path);
+            if way.checked.get() != changed {
+                if way.known != self.known_before(&way.path) {
+                    return false;
+                }
+                way.checked.set(changed);
+            }
+            true
         };
         let tried = self.tables.get(&jump);
         if let Some(tried) = tried.filter(|tried| tried.ways.iter().all(same)) {
@@ -85,6 +101,7 @@ impl Walker<'_> {
             ways,
             cases: cases.clone(),
         };
+        self.kept = None;
         self.tables.insert(jump, tried);
         cases
     }
@@ -101,10 +118,13 @@ impl Walker<'_> {
         changed.map(|(jump, _)| jump.0).collect()
     }
 
-    fn entered_from(&self, path: &Path) -> BTreeMap<u64, BTreeSet<u64>> {
-        let from =
-            |insn: &Rc<LiftedInsn>| Some((insn.addr, self.came_from.get(&insn.addr)?.clone()));
-        path.iter().filter_map(from).collect()
+    fn predecessors<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        path.iter()
+            .map(|insn| self.came_from.get(&insn.addr).map_or(0, BTreeSet::len))
+    }
+
+    fn version(&self, path: &Path) -> usize {
+        self.changes.get(&path[0].addr).copied().unwrap_or_default()
     }
 
     fn insns_before(&self, path: &Path) -> Option<Vec<Rc<LiftedInsn>>> {
@@ -135,7 +155,8 @@ impl Walker<'_> {
         let known = self.known_before(&path);
         let found = self.find_cases(&path, &known, jump);
         ways.push(Way {
-            entered_from: self.entered_from(&path),
+            predecessors: self.predecessors(&path).collect(),
+            checked: Cell::new(self.version(&path)),
             path: path.clone(),
             known,
         });
@@ -463,18 +484,25 @@ impl Walker<'_> {
         inputs.any(|input| input.overlaps(loc))
     }
 
-    pub(super) fn rows_kept_at(&self, here: At) -> impl Iterator<Item = RawOp> + '_ {
-        let found = self
-            .tables
-            .values()
-            .filter_map(|tried| tried.cases.as_ref());
-        let reads = found.flat_map(|cases| cases.read_at.iter().map(move |read| (cases, read)));
-        let here = reads.filter(move |(_, (at, _))| *at == here);
-        here.map(|(cases, (_, from))| RawOp {
-            opc: CPUI_COPY,
-            out: Some(cases.kept_in.clone()),
-            ins: vec![from.clone()],
-        })
+    pub(super) fn rows_kept_at(&mut self, here: At) -> impl Iterator<Item = RawOp> + '_ {
+        let kept = self.kept.get_or_insert_with(|| {
+            let mut rows = BTreeMap::<At, Vec<RawOp>>::new();
+            for cases in self
+                .tables
+                .values()
+                .filter_map(|tried| tried.cases.as_ref())
+            {
+                for (at, from) in &cases.read_at {
+                    rows.entry(*at).or_default().push(RawOp {
+                        opc: CPUI_COPY,
+                        out: Some(cases.kept_in.clone()),
+                        ins: vec![from.clone()],
+                    });
+                }
+            }
+            rows
+        });
+        kept.get(&here).into_iter().flatten().cloned()
     }
 }
 

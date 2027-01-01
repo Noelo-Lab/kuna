@@ -41,6 +41,14 @@ impl Sealed {
         &self.bits
     }
 
+    pub fn set_in(&self, sites: &[u64]) -> bool {
+        self.bits
+            .0
+            .keys()
+            .flatten()
+            .any(|atom| sites.binary_search(&atom.at.0).is_ok())
+    }
+
     pub fn is_set_again(&self, at: At) -> bool {
         let set_again = |atom: &Atom| atom.at.0 == at.0 && atom.at.1 >= at.1;
         self.sites & site(at.0) != 0 && self.bits.0.keys().flatten().any(set_again)

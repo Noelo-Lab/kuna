@@ -14,6 +14,7 @@ use super::facts::{At, Cause, Facts, Loc, Place, Reads, SetSinceDispatch, Val};
 
 mod cases;
 mod choices;
+mod dispatch;
 
 use cases::{split_by_target, Tried};
 
@@ -96,6 +97,7 @@ pub(super) struct Block {
 pub(super) struct Graph {
     pub blocks: Vec<Block>,
     pub states: usize,
+    skipped: BTreeSet<u64>,
     pub undecided_tests: usize,
     pub open_jumps: usize,
     pub rounds: Rounds,
@@ -112,7 +114,7 @@ pub(super) enum Rounds {
 impl Graph {
     pub fn instructions(&self) -> usize {
         let addresses: BTreeSet<u64> = self.blocks.iter().map(|b| b.at.0).collect();
-        addresses.len()
+        addresses.union(&self.skipped).count()
     }
 
     pub fn refusal(&self) -> Option<&'static str> {
@@ -143,6 +145,7 @@ struct Undecided {
 struct Seen {
     test: Option<At>,
     dispatched: bool,
+    skipped: Option<(u64, u64)>,
     set_anew: Vec<Loc>,
     replaced: Vec<Loc>,
     returns_with_second_left_over: Option<bool>,
@@ -323,6 +326,9 @@ pub(super) struct Walker<'a> {
     steps_left: usize,
     came_from: BTreeMap<u64, BTreeSet<u64>>,
     tables: BTreeMap<At, Tried>,
+    changes: BTreeMap<u64, usize>,
+    kept: Option<BTreeMap<At, Vec<RawOp>>>,
+    chains: dispatch::Chains,
     rooms: BTreeMap<At, u64>,
     quiet_callees: RefCell<BTreeMap<u64, bool>>,
     may_change_the_caller: Option<bool>,
@@ -359,6 +365,9 @@ impl<'a> Walker<'a> {
             steps_left: MAX_STEPS,
             came_from: BTreeMap::new(),
             tables: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            kept: None,
+            chains: dispatch::Chains::default(),
             rooms: BTreeMap::new(),
             quiet_callees: RefCell::default(),
             may_change_the_caller: None,
@@ -557,6 +566,9 @@ impl<'a> Walker<'a> {
         self.steps.clear();
         self.came_from.clear();
         self.tables.clear();
+        self.changes.clear();
+        self.kept = None;
+        self.chains = dispatch::Chains::find(self);
         let mut earlier = BTreeMap::new();
         let mut checks = NODES_AT_CHECKS.iter().peekable();
         let (mut pending, mut sweep) = (BTreeSet::new(), 0);
@@ -579,7 +591,7 @@ impl<'a> Walker<'a> {
             sweep = id + 1;
             let (at, facts) = (self.nodes[id].at, self.nodes[id].facts.clone());
             self.undecided.here = Seen::default();
-            let (_, exit) = self.step(at, facts)?;
+            let (_, exit) = self.step(at, facts, false)?;
             for (to, facts) in successors(exit) {
                 if to.1 == 0 {
                     self.came_from.entry(to.0).or_default().insert(at.0);
@@ -617,9 +629,10 @@ impl<'a> Walker<'a> {
         let key = self.key_of(at, &facts);
         match self.index.get(&(at, key.clone())) {
             Some(&id) => {
-                if self.nodes[id].facts.join(&facts) {
-                    pending.insert(id);
+                if !self.nodes[id].facts.join(&facts) {
+                    return;
                 }
+                pending.insert(id);
             }
             None => {
                 let id = self.nodes.len();
@@ -627,6 +640,10 @@ impl<'a> Walker<'a> {
                 self.nodes.push(Node { at, facts });
                 pending.insert(id);
             }
+        }
+        // Only table paths whose entry facts changed can have new inputs.
+        if at.1 == 0 && !self.tables.is_empty() {
+            *self.changes.entry(at.0).or_default() += 1;
         }
     }
 
@@ -697,12 +714,23 @@ impl<'a> Walker<'a> {
         blocks: &[Block],
         seen: &[Seen],
     ) -> usize {
-        let code_of = |from: usize| {
+        // Keep the original instruction horizon even across a shortcut. A
+        // skipped pair is one CMP and one dispatching JNZ. The latter sets
+        // the code address to the next CMP, including on the last step.
+        let code_of = |from: usize, mut left: usize| {
             let (mut at, mut code) = (from, from);
-            for _ in 0..FARTHEST_NEXT_TEST {
+            while left > 0 {
+                left -= 1;
                 let replaced = seen[at].replaced.iter().any(|r| r.overlaps(state));
                 match blocks[at].exit {
                     Exit::Jump(to) if at == from || !replaced => {
+                        if let Some((start, end)) = seen[at].skipped {
+                            let skipped = self.chains.prefix(start, end);
+                            if left < skipped.len() {
+                                return (skipped[left & !1], 0);
+                            }
+                            left -= skipped.len();
+                        }
                         if seen[at].dispatched {
                             code = to;
                         }
@@ -715,9 +743,31 @@ impl<'a> Walker<'a> {
         };
         let dispatched = (0..blocks.len()).filter(|&id| seen[id].dispatched);
         let (mut different, mut codes) = (BTreeSet::new(), BTreeSet::new());
+        let mut longest = BTreeMap::<u64, u64>::new();
         for (id, value) in dispatched.filter_map(|id| Some((id, values[id]?))) {
             different.insert(value);
-            codes.insert(code_of(id));
+            codes.insert(code_of(id, FARTHEST_NEXT_TEST));
+            let (Some((start, end)), Exit::Jump(to)) = (seen[id].skipped, &blocks[id].exit) else {
+                continue;
+            };
+            // Only the last few skipped jumps can see beyond the prefix.
+            // Earlier ones end inside it and can be counted once per chain.
+            let n = self.chains.prefix(start, end).len();
+            for distance in (1..=n.min(FARTHEST_NEXT_TEST)).step_by(2) {
+                codes.insert(code_of(*to, FARTHEST_NEXT_TEST - distance));
+            }
+            let farthest = longest.entry(start).or_default();
+            *farthest = (*farthest).max(end);
+        }
+        for (start, end) in longest {
+            let prefix = self.chains.prefix(start, end);
+            codes.extend(
+                prefix
+                    .iter()
+                    .skip(FARTHEST_NEXT_TEST)
+                    .step_by(2)
+                    .map(|&at| (at, 0)),
+            );
         }
         if 2 * codes.len() >= different.len() {
             codes.len()
@@ -740,7 +790,7 @@ impl<'a> Walker<'a> {
                 node: id,
                 ..Seen::default()
             };
-            let (ops, exit) = self.step(at, facts)?;
+            let (ops, exit) = self.step(at, facts, true)?;
             seen.push(std::mem::take(&mut self.undecided.here));
             let exit = exit.map(|(to, facts)| {
                 let id = self.index[&(to, self.key_of(to, &facts))];
@@ -775,7 +825,17 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        let mut farthest = BTreeMap::<u64, u64>::new();
+        for (start, end) in seen.iter().filter_map(|s| s.skipped) {
+            let last = farthest.entry(start).or_default();
+            *last = (*last).max(end);
+        }
+        let skipped = farthest
+            .into_iter()
+            .flat_map(|(start, end)| self.chains.prefix(start, end).iter().copied())
+            .collect();
         let graph = Graph {
+            skipped,
             states,
             undecided_tests: self.undecided.tests.intersection(&self.dispatches).count(),
             open_jumps: self.undecided.jumps.len(),
@@ -834,7 +894,12 @@ impl<'a> Walker<'a> {
         more | (self.tests.len() > known)
     }
 
-    fn step(&mut self, at: At, mut facts: Facts) -> Result<(Vec<RawOp>, Exit<Successor>), String> {
+    fn step(
+        &mut self,
+        at: At,
+        mut facts: Facts,
+        emit: bool,
+    ) -> Result<(Vec<RawOp>, Exit<Successor>), String> {
         let elsewhere = at.1 == 0 && at.0 != self.entry && self.target.is_function_entry(at.0);
         if elsewhere {
             self.may_change_the_caller = self.may_change_the_caller.map(|_| true);
@@ -848,9 +913,16 @@ impl<'a> Walker<'a> {
         while let Some(op) = insn.ops.get(i) {
             let here = (at.0, i);
             let next = after(&insn, i);
-            copied.extend(self.rows_kept_at(here));
+            // Exploration needs the transfer function only. Graph replay keeps
+            // the operations and traces the dependencies of each output.
+            if emit {
+                copied.extend(self.rows_kept_at(here));
+                self.note_flow(&facts, op, here);
+                if !matches!(op.opc, CPUI_BRANCH | CPUI_CBRANCH | CPUI_BRANCHIND) {
+                    copied.push(op.clone());
+                }
+            }
             self.note_second_return_read(&mut facts, &insn, i);
-            self.note_flow(&facts, op, here);
             self.note_changes_for_the_caller(&facts, op);
             match op.opc {
                 CPUI_BRANCH => {
@@ -864,7 +936,15 @@ impl<'a> Walker<'a> {
                             facts.results_set = SetSinceDispatch::default();
                         }
                         if holds != 0 {
-                            let to = destination(&insn, i);
+                            let mut to = destination(&insn, i);
+                            if to.1 == 0 && self.tests.contains(&here) {
+                                if let Some(selected) = self.chains.select(self, to.0, &mut facts) {
+                                    if emit && selected != to.0 {
+                                        self.undecided.here.skipped = Some((to.0, selected));
+                                    }
+                                    to.0 = selected;
+                                }
+                            }
                             return Ok((copied, Exit::Jump(leaving(to, facts))));
                         }
                     }
@@ -899,7 +979,9 @@ impl<'a> Walker<'a> {
                     if !self.jumps_through_a_pointer(&facts, &insn, i) {
                         self.undecided.jumps.insert(here);
                     }
-                    copied.push(op.clone());
+                    if emit {
+                        copied.push(op.clone());
+                    }
                     return Ok((copied, Exit::Leave));
                 }
                 CPUI_RETURN => {
@@ -910,11 +992,9 @@ impl<'a> Walker<'a> {
                     let left_over =
                         from_before || constant && facts.second_return.only_for_dispatch();
                     self.undecided.here.returns_with_second_left_over = Some(left_over);
-                    copied.push(op.clone());
                     return Ok((copied, Exit::Leave));
                 }
                 CPUI_CALL | CPUI_CALLIND => {
-                    copied.push(op.clone());
                     let called = self.call(&mut facts, &insn, i);
                     facts.results_set = SetSinceDispatch {
                         first: true,
@@ -931,7 +1011,6 @@ impl<'a> Walker<'a> {
                     if self.leaves_the_frame(&facts, op) {
                         self.work.insert(at.0);
                     }
-                    copied.push(op.clone());
                     if let Some(loc) = self.constant_stored(&facts, op) {
                         self.undecided.here.replaced.push(loc);
                     }
@@ -961,7 +1040,6 @@ impl<'a> Walker<'a> {
                     if op.opc == CPUI_LOAD && self.leaves_the_frame(&facts, op) {
                         self.work.insert(at.0);
                     }
-                    copied.push(op.clone());
                     if op.opc == CPUI_CALLOTHER {
                         self.user_operation(&mut facts, op);
                     }

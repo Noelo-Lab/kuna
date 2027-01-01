@@ -100,3 +100,67 @@ fn only_a_page_that_changes_is_copied() {
     assert_ne!(after[3], before[3]);
     assert!(matches!(facts.read(slot(8 * 63, 8)), Val::DecidedBy(_)));
 }
+
+#[test]
+fn page_order_survives_sparse_writes_and_temporary_resets() {
+    let places = [Place::Register, Place::Temporary, Place::Frame];
+    let mut random = Random(0x243f_6a88_85a3_08d3);
+    let mut pages = Pages::default();
+    let mut plain = Known::new();
+    for at in [i64::MAX, 0, i64::MIN, -1, 128, -128, -129] {
+        for place in places {
+            let key = (place, at);
+            pages.insert(key, (1, Val::Const(1)));
+            plain.insert(key, (1, Val::Const(1)));
+        }
+    }
+    for i in 0..512 {
+        let place = places[random.below(3) as usize];
+        let key = (place, random.below(u64::MAX) as i64);
+        pages.insert(key, (1, Val::Const(i)));
+        plain.insert(key, (1, Val::Const(i)));
+        assert_eq!(pages.get(key), plain.get(&key));
+        assert_eq!(listed(pages.range_from(key)), listed(plain.range(key..)));
+    }
+    let snapshot = pages.clone();
+    assert_eq!(snapshot, Pages::sharing(plain.clone(), &Pages::default()));
+    pages.forget_temporaries();
+    assert_eq!(listed(snapshot.iter()), listed(plain.iter()));
+    plain.retain(|&(place, _), _| place != Place::Temporary);
+    assert_eq!(listed(pages.iter()), listed(plain.iter()));
+    for key in plain.keys().copied().rev() {
+        pages.remove(key);
+        assert!(pages.get(key).is_none());
+    }
+    assert_eq!(pages, Pages::default());
+}
+
+#[test]
+fn sparse_store_snapshots_share_the_page_index() {
+    fn count(root: &Directory<Val>, seen: &mut BTreeSet<usize>) {
+        if let Directory::Fork { children, .. } = root {
+            if seen.insert(Rc::as_ptr(children) as usize) {
+                for child in children.iter() {
+                    count(child, seen);
+                }
+            }
+        }
+    }
+
+    const STORES: usize = 1024;
+    let mut facts = Facts::default();
+    let mut snapshots = Vec::new();
+    for i in 1..=STORES {
+        facts.write(slot(-(i as i64) << PAGE_BITS, 8), Val::Const(i as u64));
+        snapshots.push(facts.clone());
+    }
+    let mut seen = BTreeSet::new();
+    for (i, snapshot) in snapshots.iter().enumerate() {
+        count(&snapshot.known.0[Place::Frame as usize], &mut seen);
+        let at = -((i + 1) as i64) << PAGE_BITS;
+        assert_eq!(snapshot.read(slot(at, 8)), Val::Const((i + 1) as u64));
+        assert_eq!(snapshot.read(slot(at - (1 << PAGE_BITS), 8)), Val::Unknown);
+    }
+    // A dense run of 2^k page numbers needs at most k new forks per write.
+    assert!(seen.len() <= STORES * STORES.ilog2() as usize);
+}

@@ -75,3 +75,93 @@ fn a_long_chain_of_empty_blocks_is_walked_once() {
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(ends, vec![BLOCKS; BLOCKS + 1]);
 }
+
+// The original simultaneous refinement is a small oracle for cycles, ties
+// and multiple edges to the same successor.
+fn refined_by_rounds(blocks: &[Block]) -> Vec<usize> {
+    let mut numbers = BTreeMap::new();
+    let mut class: Vec<_> = blocks
+        .iter()
+        .map(|block| {
+            let fresh = numbers.len();
+            *numbers.entry(content(block)).or_insert(fresh)
+        })
+        .collect();
+    loop {
+        let mut next = BTreeMap::new();
+        let refined: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .map(|(id, block)| {
+                let targets: Vec<_> = block
+                    .exit
+                    .targets()
+                    .into_iter()
+                    .map(|&to| class[to])
+                    .collect();
+                let fresh = next.len();
+                *next.entry((class[id], targets)).or_insert(fresh)
+            })
+            .collect();
+        if refined == class {
+            return class;
+        }
+        class = refined;
+    }
+}
+
+#[test]
+fn refinement_keeps_the_order_of_every_successor() {
+    let mut seed = 0x7f4a_7c15u64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as usize % n
+    };
+    let condition = || VarnodeData {
+        space: None,
+        offset: 0,
+        size: 1,
+    };
+    for n in 0..96 {
+        let mut blocks = Vec::new();
+        for _ in 0..n {
+            let exit = match pick(8) {
+                0 => Exit::Leave,
+                1 | 2 => Exit::Branch {
+                    cond: condition(),
+                    taken: pick(n),
+                    other: pick(n),
+                },
+                3 | 4 => Exit::Switch {
+                    on: condition(),
+                    cases: vec![(3, pick(n)), (7, pick(n)), (9, pick(n))],
+                    other: pick(n),
+                },
+                _ => Exit::Jump(pick(n)),
+            };
+            blocks.push(block(exit, false));
+        }
+        assert_eq!(equal_blocks(&blocks), refined_by_rounds(&blocks));
+    }
+}
+
+#[test]
+fn differences_at_the_end_of_long_copied_paths_reach_the_start() {
+    const LENGTH: usize = 10_000;
+    let mut blocks = Vec::new();
+    for end in [0, 1, 0] {
+        for i in 0..LENGTH {
+            let mut step = block(Exit::Jump(blocks.len() + 1), false);
+            step.at.0 += i as u64;
+            blocks.push(step);
+        }
+        let mut last = block(Exit::Leave, true);
+        last.at.0 += LENGTH as u64 + end;
+        blocks.push(last);
+    }
+    let class = equal_blocks(&blocks);
+    assert_ne!(class[0], class[LENGTH + 1]);
+    assert_eq!(class[0], class[2 * (LENGTH + 1)]);
+}

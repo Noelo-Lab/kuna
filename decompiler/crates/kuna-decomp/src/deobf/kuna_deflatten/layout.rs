@@ -89,29 +89,98 @@ fn equal_blocks(blocks: &[Block]) -> Vec<usize> {
             *numbers.entry(content(block)).or_insert(fresh)
         })
         .collect();
-    let mut classes = numbers.len();
-    loop {
-        let mut numbers = BTreeMap::new();
-        let refined: Vec<usize> = blocks
-            .iter()
-            .enumerate()
-            .map(|(id, block)| {
-                let targets: Vec<usize> = block
-                    .exit
-                    .targets()
-                    .into_iter()
-                    .map(|&to| class[to])
-                    .collect();
-                let fresh = numbers.len();
-                *numbers.entry((class[id], targets)).or_insert(fresh)
-            })
-            .collect();
-        class = refined;
-        if numbers.len() == classes {
-            return class;
-        }
-        classes = numbers.len();
+    let classes = numbers.len();
+    drop(numbers);
+    if classes == blocks.len() {
+        return class;
     }
+
+    // Blocks of one class have matching exit kinds and rows. A successor's
+    // position distinguishes the arms of a branch, switch rows and the default.
+    let mut incoming = vec![Vec::new(); blocks.len()];
+    let mut by_slot = Vec::new();
+    for (id, block) in blocks.iter().enumerate() {
+        for (slot, &to) in block.exit.targets().into_iter().enumerate() {
+            incoming[to].push((slot, id));
+            if by_slot.len() == slot {
+                by_slot.push(Vec::new());
+            }
+        }
+    }
+
+    // Each class occupies one slice. Marking a predecessor moves it to the
+    // front of its slice, so splitting never scans the unmarked remainder.
+    let mut members: Vec<_> = (0..blocks.len()).collect();
+    members.sort_unstable_by_key(|&id| class[id]);
+    let mut position = vec![0; blocks.len()];
+    let mut groups = Vec::with_capacity(classes);
+    for (pos, &id) in members.iter().enumerate() {
+        position[id] = pos;
+        if groups.len() == class[id] {
+            groups.push(pos..pos);
+        }
+        groups[class[id]].end += 1;
+    }
+
+    let mut marked = vec![0; blocks.len()];
+    let (mut slots, mut touched) = (Vec::new(), Vec::new());
+    let mut next = 0;
+    while next < groups.len() {
+        // Collect the entire splitter before it can itself be split.
+        for &to in &members[groups[next].clone()] {
+            for &(slot, id) in &incoming[to] {
+                if by_slot[slot].is_empty() {
+                    slots.push(slot);
+                }
+                by_slot[slot].push(id);
+            }
+        }
+        next += 1;
+        for slot in slots.drain(..) {
+            for id in by_slot[slot].drain(..) {
+                let group = class[id];
+                if marked[group] == 0 {
+                    touched.push(group);
+                }
+                let front = groups[group].start + marked[group];
+                let pos = position[id];
+                members.swap(front, pos);
+                position[members[pos]] = pos;
+                position[id] = front;
+                marked[group] += 1;
+            }
+            for group in touched.drain(..) {
+                let range = &mut groups[group];
+                let count = std::mem::take(&mut marked[group]);
+                if count == range.len() {
+                    continue;
+                }
+                // The larger half keeps its place in the queue. Only the
+                // smaller half needs a new turn if the old class ran already.
+                let middle = range.start + count;
+                let small = if count <= range.len() / 2 {
+                    std::mem::replace(&mut range.start, middle)..middle
+                } else {
+                    middle..std::mem::replace(&mut range.end, middle)
+                };
+                for &id in &members[small.clone()] {
+                    class[id] = groups.len();
+                }
+                groups.push(small);
+            }
+        }
+    }
+
+    // Keep class numbers in first occurrence order.
+    let mut first = vec![None; groups.len()];
+    let mut fresh = 0;
+    for id in &mut class {
+        *id = *first[*id].get_or_insert_with(|| {
+            fresh += 1;
+            fresh - 1
+        });
+    }
+    class
 }
 
 pub(super) fn merged(graph: Graph) -> Vec<Block> {

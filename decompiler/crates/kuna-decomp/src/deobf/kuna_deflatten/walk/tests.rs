@@ -6,6 +6,8 @@ use kuna_base::space::{spacetype, AddrSpace, ConstantSpace};
 use super::super::super::kuna_symstate::SymImage;
 use super::*;
 
+mod dispatch;
+
 const SP: u64 = 0x20;
 const INPUT: u64 = 0x38;
 const STATE: u64 = 0x40;

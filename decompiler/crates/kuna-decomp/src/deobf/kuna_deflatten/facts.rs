@@ -154,24 +154,36 @@ fn page_of((place, at): Key) -> Key {
     (place, at >> PAGE_BITS)
 }
 
+mod directory;
+
+use directory::Directory;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Pages<V>(BTreeMap<Key, Rc<Page<V>>>);
+struct Pages<V>([Directory<V>; 3]);
 
 impl<V> Default for Pages<V> {
     fn default() -> Self {
-        Self(BTreeMap::new())
+        Self(std::array::from_fn(|_| Directory::Empty))
     }
 }
 
 impl<V: Clone + PartialEq> Pages<V> {
+    fn pages(&self) -> impl Iterator<Item = &Rc<Page<V>>> {
+        self.0.iter().flat_map(|root| root.from(i64::MIN))
+    }
+
     fn iter(&self) -> impl Iterator<Item = (&Key, &Held<V>)> {
-        let slots = self.0.values().flat_map(|page| page.iter());
-        slots.map(|(key, held)| (key, held))
+        self.pages()
+            .flat_map(|page| page.iter())
+            .map(|(key, held)| (key, held))
     }
 
     fn range_from(&self, from: Key) -> impl Iterator<Item = (&Key, &Held<V>)> {
-        let pages = self.0.range(page_of(from)..);
-        let slots = pages.flat_map(move |(_, page)| {
+        let (place, number) = page_of(from);
+        let roots = self.0[place as usize..].iter().enumerate();
+        let pages =
+            roots.flat_map(move |(i, root)| root.from(if i == 0 { number } else { i64::MIN }));
+        let slots = pages.flat_map(move |page| {
             let first = page.partition_point(|slot| slot.0 < from);
             &page[first..]
         });
@@ -180,51 +192,63 @@ impl<V: Clone + PartialEq> Pages<V> {
 
     fn overlapping(&self, loc: Loc) -> impl Iterator<Item = (Loc, &V)> {
         let first = loc.at.saturating_sub(WIDEST as i64 - 1);
-        let end = (loc.place, loc.end());
-        self.range_from((loc.place, first))
-            .take_while(move |&(&key, _)| key < end)
-            .map(|entry| (loc_of(entry), &entry.1 .1))
+        let end = loc.end();
+        let root = &self.0[loc.place as usize];
+        let pages = (first >> PAGE_BITS)..=(end.saturating_sub(1) >> PAGE_BITS);
+        pages
+            .filter_map(move |number| root.get(number))
+            .flat_map(move |page| {
+                let start = page.partition_point(|slot| slot.0 .1 < first);
+                &page[start..]
+            })
+            .take_while(move |entry| entry.0 .1 < end)
+            .map(|(key, held)| (loc_of((key, held)), &held.1))
             .filter(move |(held, _)| held.end() > loc.at)
     }
 
     fn get(&self, key: Key) -> Option<&Held<V>> {
-        let page = self.0.get(&page_of(key))?;
+        let (place, number) = page_of(key);
+        let page = self.0[place as usize].get(number)?;
         let at = page.binary_search_by_key(&key, |slot| slot.0).ok()?;
         Some(&page[at].1)
     }
 
     fn insert(&mut self, key: Key, held: Held<V>) {
-        let page = Rc::make_mut(self.0.entry(page_of(key)).or_default());
-        match page.binary_search_by_key(&key, |slot| slot.0) {
-            Ok(at) => page[at].1 = held,
-            Err(at) => page.insert(at, (key, held)),
-        }
-    }
-
-    fn remove(&mut self, key: Key) {
-        let number = page_of(key);
-        let Some(page) = self.0.get_mut(&number) else {
-            return;
-        };
-        if let Ok(at) = page.binary_search_by_key(&key, |slot| slot.0) {
-            Rc::make_mut(page).remove(at);
-            if page.is_empty() {
-                self.0.remove(&number);
+        let (place, number) = page_of(key);
+        self.0[place as usize].edit(number, |page| {
+            let page = Rc::make_mut(page);
+            match page.binary_search_by_key(&key, |slot| slot.0) {
+                Ok(at) => page[at].1 = held,
+                Err(at) => page.insert(at, (key, held)),
             }
-        }
-    }
-
-    fn retain(&mut self, mut keep: impl FnMut(&Key, &Held<V>) -> bool) {
-        self.0.retain(|_, page| {
-            if !page.iter().all(|(key, held)| keep(key, held)) {
-                Rc::make_mut(page).retain(|(key, held)| keep(key, held));
-            }
-            !page.is_empty()
         });
     }
 
+    fn remove(&mut self, key: Key) {
+        let (place, number) = page_of(key);
+        self.0[place as usize].edit(number, |page| {
+            if let Ok(at) = page.binary_search_by_key(&key, |slot| slot.0) {
+                Rc::make_mut(page).remove(at);
+            }
+        });
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Key, &Held<V>) -> bool) {
+        let mut changed = Vec::new();
+        for page in self.pages() {
+            if !page.iter().all(|(key, held)| keep(key, held)) {
+                let mut retained = page.as_ref().clone();
+                retained.retain(|(key, held)| keep(key, held));
+                changed.push((page_of(page[0].0), Rc::new(retained)));
+            }
+        }
+        for ((place, number), retained) in changed {
+            self.0[place as usize].edit(number, |page| *page = retained);
+        }
+    }
+
     fn forget_temporaries(&mut self) {
-        self.0.retain(|&(place, _), _| place != Place::Temporary);
+        self.0[Place::Temporary as usize] = Directory::Empty;
     }
 
     fn sharing(known: BTreeMap<Key, Held<V>>, old: &Self) -> Self {
@@ -232,11 +256,15 @@ impl<V: Clone + PartialEq> Pages<V> {
         for slot in known {
             split.entry(page_of(slot.0)).or_default().push(slot);
         }
-        let shared = |(number, page): (Key, Page<V>)| match old.0.get(&number) {
-            Some(held) if **held == page => (number, Rc::clone(held)),
-            _ => (number, Rc::new(page)),
-        };
-        Pages(split.into_iter().map(shared).collect())
+        let mut pages = Self::default();
+        for ((place, number), page) in split {
+            let shared = match old.0[place as usize].get(number) {
+                Some(held) if **held == page => Rc::clone(held),
+                _ => Rc::new(page),
+            };
+            pages.0[place as usize].edit(number, |slot| *slot = shared);
+        }
+        pages
     }
 }
 
@@ -333,6 +361,10 @@ impl Facts {
             Val::Const(c) => Some(Rc::new(vec![*c])),
             _ => self.choices(loc),
         }
+    }
+
+    pub fn forget_atoms_in(&mut self, sites: &[u64]) {
+        self.bits.retain(|_, (_, bits)| !bits.set_in(sites));
     }
 
     pub fn forget_atoms_set_again(&mut self, at: At) {
@@ -452,7 +484,7 @@ impl Facts {
 
     #[cfg(test)]
     pub(super) fn pages(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let pages = self.known.0.values();
+        let pages = self.known.pages();
         pages.map(|page| (Rc::as_ptr(page) as usize, page.len()))
     }
 
