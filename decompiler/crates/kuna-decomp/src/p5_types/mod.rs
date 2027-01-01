@@ -46,6 +46,7 @@ pub mod kuna_structmerge; // (kuna) merge a synthesized record with the claims o
 pub mod kuna_structflow; // (kuna) merge the records of every parameter one pointer is passed to
 pub mod kuna_structheadless; // (kuna) a closed function's parameter read only past its start is a record
 pub mod kuna_fieldtype; // (kuna) a synthesized field some access holds as a pointer is declared as that pointer
+pub mod kuna_hosttype; // (kuna) the type of a symbol as the Ghidra client can read it
 pub mod kuna_structsynth; // (kuna) synthesize a struct type from a pointer parameter's constant-offset dereferences
 pub mod kuna_sitetypelock; // (kuna) per-call-site output type lock: a client-asserted call-result type that survives to the declaration
 pub mod kuna_swiftmetaresult; // (kuna `swifttypes`) type a Swift metadata accessor call's result
