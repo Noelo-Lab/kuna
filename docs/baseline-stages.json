@@ -7858,6 +7858,8 @@
     "data:sharedslot #5: vsum may be variadic, so its call is left alone",
     "data:sharedslot #6: draw passes the rcx it never touches to a callee that reads all four registers",
     "data:sharedslot #7: a push that makes room is no read of rcx",
+    "data:sharedslot #8: reset zeroes xmm3 with vxorps, which is no read of it",
+    "data:sharedslot #9: so mode takes the r8 it reads",
     "data:short UTF-16 #1: explicit wchar_t mapping replaces narrow exact-address data",
     "data:short UTF-16 #2: the one-byte rendering is gone",
     "data:short UTF-16 #3: adjacent wide literal is preserved",

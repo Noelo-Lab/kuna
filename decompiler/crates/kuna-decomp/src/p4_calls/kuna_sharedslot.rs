@@ -182,7 +182,7 @@ fn takes(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
     computes(data, entry, addr, size)
         || data
             .kuna_callee_entry_dead(entry)
-            .is_some_and(|walk| !walk.is_complete() && walk.prefix_reads_low_byte(addr, size))
+            .is_some_and(|walk| walk.used_low_byte_before_giving_up(addr, size))
 }
 
 /// Does the recovered list of the callee at `entry` hold `[addr, addr+size)`, or its body compute

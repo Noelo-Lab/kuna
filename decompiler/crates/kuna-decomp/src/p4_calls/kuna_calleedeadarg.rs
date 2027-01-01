@@ -307,8 +307,9 @@ pub struct CalleeEntryDead {
     /// [`Self::consumed_read_bytes`] without the reads that do not show the callee
     /// using what it was handed: those of [`needs_no_value`], and those of a byte
     /// an instruction wrote behind a loop of its own, which [`skip_end`] does not
-    /// credit (x86 `bsf r8,rdx` counts zero bits in one). Read by
-    /// [`Self::uses_low_byte`].
+    /// credit (x86 `bsf r8,rdx` counts zero bits in one). Kept when the walk is
+    /// abandoned. Read by [`Self::uses_low_byte`] and
+    /// [`Self::used_low_byte_before_giving_up`].
     used_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
@@ -479,6 +480,11 @@ impl CalleeEntryDead {
     /// [`crate::p4_calls::kuna_sharedslot`] and [`crate::p4_calls::kuna_unsetarg`].
     pub fn uses_low_byte(&self, addr: &Address, size: int4) -> bool {
         self.answers() && self.low_byte(addr, size).is_some_and(|b| self.used_read_bytes.contains(&b))
+    }
+
+    /// [`Self::uses_low_byte`] of a walk that gave up, on the paths it had decoded by then.
+    pub fn used_low_byte_before_giving_up(&self, addr: &Address, size: int4) -> bool {
+        !self.complete && !self.undecodable && self.low_byte(addr, size).is_some_and(|b| self.used_read_bytes.contains(&b))
     }
 
     /// The register byte that holds the least significant byte of
@@ -1913,7 +1919,6 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.paired_read_bytes.clear();
         res.stored_below_bytes.clear();
         res.stored_top_bytes.clear();
-        res.used_read_bytes.clear();
         res.cuts.clear();
         res.opaque_cuts.clear();
         res.jumps = 0;
@@ -2169,25 +2174,112 @@ pub(crate) fn compares_with_itself(op: &RawOp) -> bool {
     )
 }
 
-/// Does op `k` of the instruction read a register without showing that it needs what it
-/// holds? A user op may not: compilers set every bit of a vector register or clear it from
-/// itself (`vpcmpeqd ymm1,ymm1,ymm1`), and `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of
-/// one that may hold nothing. Nor does a copy the instruction sets aside for a user op or for
-/// nothing: each AVX-512 instruction copies its old destination, for a mask it may not have,
-/// before it writes the new value there.
-fn needs_no_value(emit: &EntryEmit, k: usize) -> bool {
+/// What one byte of a varnode holds inside an instruction: a constant, or byte `.1` of the
+/// value op `.0` wrote, or of the register or temporary nothing in the instruction wrote
+/// before (`None`, then its space and offset). `inverted` for its complement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Constant(u8),
+    Value { from: (Option<usize>, int4, u64), inverted: bool },
+}
+
+/// What the `i`-th least significant byte of `v` holds where op `k` of the instruction reads
+/// it, followed back through the copies, extensions, truncations and complements before it.
+fn held(ops: &[RawOp], mut k: usize, v: &VarnodeData, i: u32) -> Held {
+    let (mut v, mut i, mut inverted) = (v, i, false);
+    let constant = |b: u8, inverted: bool| Held::Constant(if inverted { !b } else { b });
+    loop {
+        let space = v.space.as_ref();
+        if space.is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT) {
+            return constant(if i < 8 { (v.offset >> (8 * i)) as u8 } else { 0 }, inverted);
+        }
+        let at = |v: &VarnodeData, i: u32| {
+            let big = v.space.as_ref().is_some_and(|s| s.is_big_endian());
+            v.offset + u64::from(if big { v.size - 1 - i } else { i })
+        };
+        let byte = at(v, i);
+        let writes = |o: &RawOp| {
+            o.out.as_ref().is_some_and(|w| slot(w).0 == slot(v).0 && (w.offset..w.offset + u64::from(w.size)).contains(&byte))
+        };
+        let Some(j) = ops[..k].iter().rposition(writes) else {
+            return Held::Value { from: (None, slot(v).0, byte), inverted };
+        };
+        let (op, out) = (&ops[j], ops[j].out.as_ref().expect("the op writes the byte"));
+        let n = (0..out.size).find(|&n| at(out, n) == byte).unwrap_or(0);
+        let Some(from) = op.ins.first() else { return Held::Value { from: (Some(j), 0, u64::from(n)), inverted } };
+        i = match op.opc {
+            OpCode::CPUI_COPY => n,
+            OpCode::CPUI_INT_NEGATE => {
+                inverted = !inverted;
+                n
+            }
+            OpCode::CPUI_INT_ZEXT if n < from.size => n,
+            OpCode::CPUI_INT_ZEXT => return constant(0, inverted),
+            OpCode::CPUI_SUBPIECE if op.ins.len() == 2 && op.ins[1].offset + u64::from(n) < u64::from(from.size) => {
+                op.ins[1].offset as u32 + n
+            }
+            _ => return Held::Value { from: (Some(j), 0, u64::from(n)), inverted },
+        };
+        (v, k) = (from, j);
+    }
+}
+
+/// Is the result of op `k` of the instruction the same whatever its registers hold?
+/// [`is_value_erasing`] and [`compares_with_itself`] answer for a register the op names twice.
+/// An instruction may copy one operand aside first (`vxorps xmm2,xmm2,xmm2` is `t = xmm2`, then
+/// `xmm2 ^ t` in each lane) or complement it (`pandn xmm2,xmm2`), so the operands are followed
+/// back to what they hold. Not where the instruction branches inside itself and may have skipped
+/// a write.
+fn result_is_fixed(emit: &EntryEmit, k: usize) -> bool {
     let op = &emit.ops[k];
-    if op.opc == OpCode::CPUI_CALLOTHER {
+    if is_value_erasing(op) || compares_with_itself(op) {
         return true;
     }
-    let (Some(out), [from], OpCode::CPUI_COPY) = (op.out.as_ref(), op.ins.as_slice(), op.opc) else { return false };
+    let [a, b] = op.ins.as_slice() else { return false };
+    let each = |test: &dyn Fn(Held, Held) -> bool| {
+        !emit.internal_flow && a.size == b.size && (0..a.size).all(|i| test(held(&emit.ops, k, a, i), held(&emit.ops, k, b, i)))
+    };
+    let opposite = |x: Held, y: Held| {
+        matches!((x, y), (Held::Value { from: f, inverted: p }, Held::Value { from: g, inverted: q }) if f == g && p != q)
+    };
+    match op.opc {
+        OpCode::CPUI_INT_XOR
+        | OpCode::CPUI_INT_SUB
+        | OpCode::CPUI_INT_LESS
+        | OpCode::CPUI_INT_SLESS
+        | OpCode::CPUI_INT_LESSEQUAL
+        | OpCode::CPUI_INT_SLESSEQUAL
+        | OpCode::CPUI_INT_EQUAL
+        | OpCode::CPUI_INT_NOTEQUAL
+        | OpCode::CPUI_INT_SBORROW => each(&|x, y| x == y),
+        OpCode::CPUI_INT_AND => each(&|x, y| x == Held::Constant(0) || y == Held::Constant(0) || opposite(x, y)),
+        OpCode::CPUI_INT_OR => each(&|x, y| x == Held::Constant(0xff) || y == Held::Constant(0xff) || opposite(x, y)),
+        _ => false,
+    }
+}
+
+/// Does op `k` of the instruction read a register without showing that it needs what it
+/// holds? One whose result is fixed does not ([`result_is_fixed`]). A user op may not: compilers
+/// set every bit of a vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and
+/// `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. Nor does a copy
+/// the instruction sets aside for such ops alone, or for nothing: each AVX-512 instruction copies
+/// its old destination, for a mask it may not have, before it writes the new value there.
+fn needs_no_value(emit: &EntryEmit, k: usize) -> bool {
+    let op = &emit.ops[k];
+    if op.opc == OpCode::CPUI_CALLOTHER || result_is_fixed(emit, k) {
+        return true;
+    }
+    let (Some(out), Some(from)) = (op.out.as_ref(), op.ins.first()) else { return false };
     let meets = |a: &VarnodeData, b: &VarnodeData| {
         slot(a).0 == slot(b).0 && a.offset < b.offset + b.size as u64 && b.offset < a.offset + a.size as u64
     };
-    let rest = &emit.ops[k + 1..];
-    let aside = out.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL)
-        || rest.iter().any(|o| o.out.as_ref().is_some_and(|w| meets(w, from)));
-    aside && rest.iter().all(|o| o.opc == OpCode::CPUI_CALLOTHER || !o.ins.iter().any(|v| meets(v, out)))
+    let temporary = out.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL);
+    let aside = match op.opc {
+        OpCode::CPUI_COPY => temporary || emit.ops[k + 1..].iter().any(|o| o.out.as_ref().is_some_and(|w| meets(w, from))),
+        OpCode::CPUI_INT_NEGATE | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_SUBPIECE => temporary,
+        _ => false,
+    };
+    aside && (k + 1..emit.ops.len()).all(|j| !emit.ops[j].ins.iter().any(|v| meets(v, out)) || needs_no_value(emit, j))
 }
 
 /// Run one decoded instruction's p-code against the incoming written set.

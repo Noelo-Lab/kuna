@@ -3849,19 +3849,21 @@ classified:
   whatever `rcx` holds. Neither is an operand whose value an instruction may
   not need (`kuna_calleedeadarg.rs (needs_no_value)`: one of a user op, such as
   `vpcmpeqd ymm0,ymm0,ymm0`, or the old destination of an unmasked AVX-512
-  instruction), nor a register x86 `bsf` or `bsr` has written behind the loop
-  in its p-code. If the trial that loses was active, or the one that wins is a
-  float register whose value the caller wrote and the callee's recovered list
-  holds (its body computes with, where it stated none), the winner becomes
-  active: the slot is filled, and the arguments behind it are counted. A callee
-  known to be variadic is left alone, and so is a slot its prologue may save
-  for a `va_list`, the run of general registers it stores on entry up to the
-  last (`saved_tail`), because a caller passes a variadic `double` in both
-  registers. A callee whose own list is a sound claim of arity saves none.
-  `passthrough` claims no register for a callee that reads all four, since such
-  a run is no claim of arity, so an untouched `rcx` had no trial to choose
-  there. Where the caller writes the float register of the slot and the
-  callee's body reads the general one, `kuna_passthrough.rs
+  instruction), nor a register combined with itself so that the result is fixed
+  (`result_is_fixed`), also through a temporary: `vxorps xmm1,xmm1,xmm1` copies
+  `xmm1` aside and then xors each lane with the copy. Nor is a register x86
+  `bsf` or `bsr` has written behind the loop in its p-code. If the trial that
+  loses was active, or the one that wins is a float register whose value the
+  caller wrote and the callee's recovered list holds (its body computes with,
+  where it stated none), the winner becomes active: the slot is filled, and the
+  arguments behind it are counted. A callee known to be variadic is left alone,
+  and so is a slot its prologue may save for a `va_list`, the run of general
+  registers it stores on entry up to the last (`saved_tail`), because a caller
+  passes a variadic `double` in both registers. A callee whose own list is a
+  sound claim of arity saves none. `passthrough` claims no register for a callee
+  that reads all four, since such a run is no claim of arity, so an untouched
+  `rcx` had no trial to choose there. Where the caller writes the float register
+  of the slot and the callee's body reads the general one, `kuna_passthrough.rs
   (claim_shared_slots)` claims it, at a call no other call precedes:
   `ImageDrawLineV(dst,start,end,color)` hands its `dst` to the six-parameter
   `ImageDrawLine`. It claims none behind a slot that has no trial and no claim:
