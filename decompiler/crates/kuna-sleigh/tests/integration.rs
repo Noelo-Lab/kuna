@@ -146,3 +146,6 @@ mod sla_reuse;
 
 #[path = "operand_pieces.rs"]
 mod operand_pieces;
+
+#[path = "mips_fp_condition.rs"]
+mod mips_fp_condition;

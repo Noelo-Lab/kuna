@@ -5575,6 +5575,41 @@ block-removal primitive redirects the edge and resets structure.
 This normalization removes no computation or memory effect. The existing
 `gowritebarrier` pass independently removes the exposed runtime bookkeeping.
 
+## MIPS floating-point condition codes
+
+Before release 6 a MIPS floating-point compare writes one of eight condition
+codes and `bc1f`/`bc1t`, their likely forms, `movf` and `movt` read one.
+Condition code 0 is bit 23 of the FCSR and code n (1 to 7) is bit 24+n.
+`specs/Ghidra/Processors/MIPS/data/languages/mipsfloat.sinc` and, for
+microMIPS, `mipsmicro.sinc` build the bit number from the instruction's field:
+a compare clears and sets only that bit, and a reader tests only that bit, so
+compares on different codes stay independent. A paired-single instruction uses
+code n for the lower half and n+1 for the upper half; its compares and moves
+are ordinary p-code on the two halves, and `movn.PS`/`movz.PS` test the general
+register they name.
+
+A reader of a nonzero code masks the FCSR and compares with zero rather than
+shifting. The shifted form of code 7 is a test of bit 31, which simplification
+turns into a sign test, and the shifted forms of the others survive into the C
+when the FCSR stays live. The masked form prints the comparison for every code,
+as code 0 does.
+
+The predicates that are true for a NaN have no NaN test. "Unordered or less" is
+`!(ft <= fs)`, "unordered or less or equal" is `!(ft < fs)`, and "unordered or
+equal" is `!(fs < ft || ft < fs)`. The equivalent `fs < ft || nan(fs) ||
+nan(ft)` loses its NaN case to `nanignore` (chapter 03) while the flag is packed
+into the FCSR, which printed `c.ueq` as `==`. Release 6 `cmp.ueq`, `cmp.ne` and
+their signalling forms use the same expressions. A NaN test is then always an
+instruction the program contains, such as `c.un`, and `nanignore compare` keeps
+it on MIPS (chapter 03).
+
+On a 64-bit processor `clz` and `clo` count the low 32 bits of the register and
+sign-extend the count, and `drotrv` by s ORs the value shifted right by s with
+the value shifted left by 64-s.
+`decompiler/crates/kuna-sleigh/tests/mips_fp_condition.rs` executes these
+instructions on both byte orders and in both encodings, and
+`tests/stages/kuna-mips-fp-condition-codes.xml` checks the C.
+
 ## CIP-51 external data
 
 The CIP-51 reads and writes external data through `MOVX` in the `EXTMEM` space,
