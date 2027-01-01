@@ -4388,6 +4388,7 @@ impl Architecture {
         // BRANCHIND that is really a tail return through the return-address
         // register (the Switch-return jump-table failure mode `fail_return`).
         ctx.default_return_addr = self.default_return_addr.clone();
+        ctx.fast_call_fp = self.get_model(crate::kuna_fastcall::MODEL).cloned();
         ctx.indirect_return_addr = self
             .default_return_addr
             .clone()
