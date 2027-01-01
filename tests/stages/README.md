@@ -2543,3 +2543,9 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+
+`kuna-copiedrecord.xml` checks a record that is copied whole, changed in one member and filled by a
+call: it stays one local, and its other members are read from it after the call. Where the call gets
+the address of the other member alone, the slot stays as it was.
+
+`kuna-copiedrecord-a64.xml` checks the same record on AArch64.

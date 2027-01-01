@@ -258,7 +258,7 @@ fn peel_access(fd: &Funcdata, op: &PcodeOp) -> Option<(VarnodeId, intb)> {
 /// The value an address is computed from and its constant offset in addresses,
 /// through `COPY`, `CAST`, a non-creating `INDIRECT` and constant pointer
 /// arithmetic.
-fn peel_base(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
+pub(crate) fn peel_base(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
     let mut off: intb = 0;
     for _ in 0..MAX_COPIES {
         let v = fd.vbank().get(vn)?;
