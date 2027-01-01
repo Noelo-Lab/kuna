@@ -18,8 +18,9 @@
     the same with a locked increment in place of the branch; a method in one
     table whose callee builds another class in the object; and a caller of it.
 
-    Pass 1 (off) prints every call raw. Pass 2 (on) names each slot,
-    through the record every vftable shares, and never one table.
+    Pass 1 (off) prints every call raw. Pass 2 (on) names each slot
+    of an object that is not in the frame, through the record every vftable
+    shares, and never one table.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -76,8 +77,8 @@ c3
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLEREUSE #1: on, no function names one table: not for the first object of a stack slot, the base of a constructor, or a method whose callee rebuilds it" min="0" max="0">vftable_170002[0-9a-f]+_t</stringmatch>
-<stringmatch name="KUNA-VFTABLEREUSE #2: on, both functions with two objects in one slot type it with the shared record" min="2" max="2">^  vftable_t \*v3 \[3\];</stringmatch>
-<stringmatch name="KUNA-VFTABLEREUSE #3: on, both calls in each print through its slot" min="2" max="2">v2 = \(\*v3\[0\]->slot_0x0\)\(v3\);</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #2: a stack slot that two objects share has no type in either pass" min="4" max="4">^  unsigned long long \*v3 \[3\];</stringmatch>
+<stringmatch name="KUNA-VFTABLEREUSE #3: and its calls stay raw" min="4" max="4">v2 = \(\*(\*\(code \*\*\)|\(code \*\)\*)v3\[0\]\)\(v3\);</stringmatch>
 <stringmatch name="KUNA-VFTABLEREUSE #4: on, State::run still names the slot it calls before and after the rebuild" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x8\)\(a0\);</stringmatch>
 <stringmatch name="KUNA-VFTABLEREUSE #5: on, and its caller the slots of the object it constructed" min="1" max="1">v8 = \(\*v10->pVftable->slot_0x0\)\(v10,7\);</stringmatch>
 <stringmatch name="KUNA-VFTABLEREUSE #6: off, use_add calls the object it constructed raw" min="1" max="1">v2 = \(\*\*\(code \*\*\)\(\*v3 \+ 8\)\)\(v3,a0\);</stringmatch>

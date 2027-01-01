@@ -62,10 +62,19 @@ NI static void r_destroy(Filter *f) { f->st = -1; f->ref = 0; }
 static const FilterOps rend_ops = {r_start, r_stop, r_destroy};
 NI void rend_init(Filter *f) { f->vtbl = &filter_vtbl; f->ref = 1; f->ops = &rend_ops; f->st = 0; }
 
+// A variable that is the table on one path and the object on the other.
+void *volatile kept;
+NI int either_word(Stream *s, int k) {
+    void *p = k > 3 ? *(void **)s : (void *)s;
+    kept = p;
+    return s->read(k) + 1;
+}
+
 extern "C" int start() {
     Stream *s = new Stream(sink);
     Sink k(s);
     int r = sink_use(&k, sink);
+    r += either_word(s, sink);
     delete s;
     Cfg cfg = {"a", size, "b", size};
     Conn c = {&cfg, 0};

@@ -4298,24 +4298,26 @@ Used by `tests/stages/kuna-vftablereuse.xml`.
 ## vftablecontext_pe_x64.exe, vftablecontext_od_pe_x64.exe
 
 `vftablecontext_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
-`adadf1f738b2ea3d3ec83baba7dcbd369d340153122d94291dd1a739c79070ad`) is built from
+`b263b4262b368907cd1c177d4dd8541eaf4779a8b1286831d9c4efea682d2368`) is built from
 `vftablecontext_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x180000000`.
 `vftablecontext_od_pe_x64.exe` (4608 bytes, SHA-256
-`99c5558610c04ae07661ee003efe3d26e7c71515738f3cc1a5a1a4e0b598f155`) is the same source
+`a249ee2476f48aa4d4d3b177ff248c20ee04ef01f7c59be011c30b9d8e672fa8`) is the same source
 built with `/Od` in place of `/O2`, at `0x190000000`. Its tables hold functions that run on an object
 which does not hold that table:
 
 - `stream_ops` (`0x180002050`): `sink_use` (`0x180001000`) calls it with the sink's context, a `Stream`.
-  `s_push` (`0x1800013c0`) and `s_flush` (`0x1800013f0`) call the stream's own virtual methods.
+  `s_push` (`0x180001410`) and `s_flush` (`0x180001440`) call the stream's own virtual methods.
 - `conn_ops` (`0x180002000`): the context's first member points at plain data, which `c_avail`
-  (`0x180001240`), `c_title` (`0x180001250`) and `c_left` (`0x180001270`) read. `port_use` is at
+  (`0x180001290`), `c_title` (`0x1800012a0`) and `c_left` (`0x1800012c0`) read. `port_use` is at
   `0x180001060`.
 - `filter_vtbl` (`0x180002020`) is a filter's interface, in its first word, and `rend_ops`
-  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001300`) and `r_stop` (`0x180001320`) are
-  helpers that call the interface, and `f_state` (`0x1800012e0`) an interface method that calls helpers.
+  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001350`) and `r_stop` (`0x180001370`) are
+  helpers that call the interface, and `f_state` (`0x180001330`) an interface method that calls helpers.
 
-In the `/Od` build `s_flush` is at `0x1900015f0`, `c_avail` at `0x190001360`, `c_title` at `0x190001380`
-and `c_left` at `0x1900013d0`. Used by `tests/stages/kuna-vftablecontext.xml`.
+`either_word` (`0x1800010f0`) keeps the stream's vftable or the stream in one variable.
+
+In the `/Od` build `s_flush` is at `0x190001670`, `c_avail` at `0x1900013e0`, `c_title` at `0x190001400`
+and `c_left` at `0x190001450`. Used by `tests/stages/kuna-vftablecontext.xml`.
 
 ## ownvftable_x86_64
 
@@ -4341,6 +4343,28 @@ Used by `kuna-cli/tests/vftable_types.rs`.
 (symbols kept, no DWARF). `main` hands one owner to `owner_name` and `owner_uid`, one job to
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
+`kuna-cli/tests/structmerge_flow.rs`.
+
+## structctor_x86_64
+
+`structctor_x86_64` (16248 bytes, SHA-256
+`872804fc65b4961d355246bd9f0a4c076f32460a768ad952b5c1ab69b49c146e`) is built from `structctor_x86_64.c` with
+`gcc -O1 -fno-inline -fno-stack-protector -fcf-protection=none -o structctor_x86_64 structctor_x86_64.c`
+(symbols kept, no DWARF). `job_new` returns the job it allocated or NULL, `job_open` hands that job on, and
+`job_wait` writes a member of it `job_new` leaves alone and passes it to `job_due`. `job_code` returns an error
+code or a job, `job_inner` the address of a job's member, and `box_new` a block whose tag `put_point` and
+`put_text` read as two records. Used by `kuna-cli/tests/structmerge_flow.rs`.
+
+## structstale_x86_64, structbudget_x86_64
+
+`structstale_x86_64` (16160 bytes, SHA-256
+`6fe09a3e94402422cdf473012ef79ec1fe992a662374cb5d9ddbade3f28a1c71`) is built from `structstale_x86_64.c` with
+`gcc -O0 -fno-stack-protector -fcf-protection=none -o structstale_x86_64 structstale_x86_64.c`, and
+`structbudget_x86_64` (33256 bytes, SHA-256
+`cb6f8831aa1e7513e161b39736f6f6d837ec2588c4203994ed83c70a22468c15`) from `structbudget_x86_64.c` with
+`gcc -O2 -fno-stack-protector -fcf-protection=none -o structbudget_x86_64 structbudget_x86_64.c`, each then
+`strip --strip-debug` (symbols kept). In the first, callers index what `node_new` and `rec_ensure` return as an
+`int *`; in the second, `slab_new` has thirty callers of about a hundred lines. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
 
 ### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols

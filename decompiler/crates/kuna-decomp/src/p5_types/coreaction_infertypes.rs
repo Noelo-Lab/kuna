@@ -801,9 +801,7 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
         None => return false,
     };
     // (kuna `vftableshape`) A vftable pointer's type stays on the values voted it.
-    if !crate::kuna_vftabletype::may_cross(data, op, outvn, &newtype) {
-        return false;
-    }
+    let Some(newtype) = crate::kuna_vftabletype::crossing(data, op, outvn, newtype) else { return false };
     // (kuna `ptrdepthcap`) Refuse a candidate that keeps deepening an already
     // unsatisfiable pointer equation -- see `kuna_ptrdepth`.
     let newtype = if data.get_arch().ptrdepthcap {

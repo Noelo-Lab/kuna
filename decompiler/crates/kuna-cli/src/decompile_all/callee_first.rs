@@ -135,6 +135,8 @@ pub(crate) fn decompile_callee_first(
     // convergence sweep applies.
     prog.arch_mut().kuna_structflow = kuna_decomp::kuna_structflow::Ledger {
         recording: prog.arch().struct_merge.flows(),
+        watching: prog.arch().struct_merge.flows()
+            && prog.arch().protoorder != kuna_decomp::kuna_protoorder::ProtoOrderMode::Lock,
         ..Default::default()
     };
     let mut reads = VoidReads::default();
@@ -159,15 +161,20 @@ pub(crate) fn decompile_callee_first(
     }
     let stated = export_statements(prog);
     converge_callee_first(prog, &targets, &plan, &base, &mut slots);
-    prog.arch_mut().kuna_structflow = Default::default();
+    prog.arch_mut().kuna_structflow.recording = false;
     prog.arch_mut().kuna_callbacktype.recording = false;
     if let (Some(refs), Some(open)) = (&callback_refs, &open) {
         if prog.arch().callbacktype.is_on() {
             callback_park_round(prog, refs, open, &targets, &plan, &base, &mut slots);
         }
     }
+    let returned = prog.arch().kuna_structflow.watching.then(|| super::return_units::outputs(prog));
     converge_element_globals_callee_first(prog, &targets, &plan, &base, &mut slots);
     decompile_bound_stubs(prog, &targets, &plan, stated, &base, &mut slots);
+    if let Some(before) = returned {
+        super::return_units::follow(prog, &targets, &plan, &base, &mut slots, &before);
+    }
+    prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
@@ -490,7 +497,7 @@ const CALLEE_VOTE_ROUNDS: usize = 3;
 /// cost, so a function's printed length is what it charges. The shapes the vote
 /// exists for -- a forwarder, a getter, a comparator -- print a few lines, and
 /// those are redone on any binary.
-const CALLEE_VOTE_MAX_LINES: usize = 32;
+pub(super) const CALLEE_VOTE_MAX_LINES: usize = 32;
 
 /// (kuna `calleevote`) What the redo pass may reprint, as a share of what the
 /// first pass printed.
@@ -546,7 +553,7 @@ pub(super) fn redo_charge(code: Option<&str>) -> usize {
 }
 
 /// (kuna `calleevote`) The key the ledger files a function under.
-fn vote_key(t: &FunctionEntry) -> Option<(i32, u64)> {
+pub(super) fn vote_key(t: &FunctionEntry) -> Option<(i32, u64)> {
     Some((t.addr.get_space()?.get_index(), t.addr.get_offset()))
 }
 
@@ -930,20 +937,10 @@ fn converge_callee_first(
     if prog.arch().protoorder == kuna_decomp::kuna_protoorder::ProtoOrderMode::Lock {
         return;
     }
-    // (kuna `structmerge flow`) The records merged with the records of the
-    // values passed to them are as stale as a superseded one, and a union may
-    // supersede a record no flow reached.
-    let mut flowed = Vec::new();
-    if prog.arch().kuna_structflow.recording {
-        prog.arch_mut().kuna_structflow.recording = false;
-        flowed = kuna_decomp::kuna_structflow::decide(prog.arch_mut());
+    if prog.arch().struct_merge.flows() {
+        return super::return_units::converge(prog, targets, plan, base, slots);
     }
-    let mut stale = kuna_console::project::superseded_struct_names(prog);
-    if !flowed.is_empty() {
-        stale.extend(flowed);
-        stale.sort();
-        stale.dedup();
-    }
+    let stale = kuna_console::project::superseded_struct_names(prog);
     if stale.is_empty() {
         return;
     }
@@ -957,7 +954,7 @@ fn converge_callee_first(
         .iter()
         .filter_map(|&index| Some((slots.lines(index), vote_key(&targets[index])?)))
         .collect();
-    let mut budget = (slots.printed() * STRUCT_SWEEP_BUDGET_PCT / 100).max(STRUCT_SWEEP_MIN_LINES);
+    let mut budget = sweep_budget(slots);
     let mut spent = 0;
     let (admitted, _) = admit_within_budget(queue, &mut budget, &mut spent);
     if kuna_decomp::kuna_calleevote::trace() {
@@ -968,31 +965,7 @@ fn converge_callee_first(
             admitted.len()
         );
     }
-    // (kuna `structmerge flow`) A function the budget does not reach keeps its
-    // first body, so what it stated about its parameters and its return still
-    // holds for a caller redone against it; only a redone function's statement
-    // is forgotten. The merge names more records stale than supersession does,
-    // and a caller that lost an unredone callee's whole statement lost every
-    // parameter type it read from it.
-    let unredone = prog.arch().struct_merge.flows().then(|| {
-        let arch = prog.arch();
-        let keep = |k: &(i32, u64)| !admitted.contains(k);
-        let protos: Vec<_> =
-            arch.kuna_protoorder_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
-        let variadic: Vec<_> =
-            arch.kuna_protoorder_variadic.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
-        let rets: Vec<_> =
-            arch.kuna_callret_types.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (*k, v.clone())).collect();
-        (protos, variadic, rets)
-    });
-    kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
-    kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
-    kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);
-    if let Some((protos, variadic, rets)) = unredone {
-        prog.arch_mut().kuna_protoorder_types.extend(protos);
-        prog.arch_mut().kuna_protoorder_variadic.extend(variadic);
-        prog.arch_mut().kuna_callret_types.extend(rets);
-    }
+    forget_statements_naming(prog, &stale);
     // (kuna `pltlocal`) A bound PLT stub has only its export's statement, which
     // the forgetting above may have dropped: it is redone after every other
     // function, once the export has stated again, and keeps its first decompile
@@ -1026,13 +999,25 @@ fn converge_callee_first(
     }
 }
 
+/// The lines the convergence sweep may reprint.
+pub(super) fn sweep_budget(slots: &ResultStore) -> usize {
+    (slots.printed() * STRUCT_SWEEP_BUDGET_PCT / 100).max(STRUCT_SWEEP_MIN_LINES)
+}
+
+/// Forget every statement that names one of `names`.
+pub(super) fn forget_statements_naming(prog: &mut ConsoleProgram, names: &[String]) {
+    kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), names);
+    kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), names);
+    kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), names);
+}
+
 /// (kuna `narrowret`) Did the decompile just made of the function keyed `k`
 /// change the narrow value it states from `before`?  Outside the voidret
 /// settling no reader is decompiled again, and a reader that narrowed its call
 /// to the old statement reads a value the new one does not promise, so such a
 /// redo is not kept. A callback parked at its slot's prototype is the
 /// exception: the slot declares its return.
-fn narrow_changed(prog: &ConsoleProgram, k: (i32, u64), before: Option<&kuna_decomp::kuna_narrowret::NarrowReturn>) -> bool {
+pub(super) fn narrow_changed(prog: &ConsoleProgram, k: (i32, u64), before: Option<&kuna_decomp::kuna_narrowret::NarrowReturn>) -> bool {
     !kuna_decomp::kuna_narrowret::same_statement(before, kuna_decomp::kuna_narrowret::statement(prog.arch(), k).as_deref())
 }
 
@@ -1095,18 +1080,18 @@ fn decompile_bound_stubs(
 /// (the arity or the narrow return moved, or its C failed after it parked), a
 /// caller, a round's vote or a bound PLT stub after it reads what the bodies
 /// the run prints state.
-struct Redo {
+pub(super) struct Redo {
     /// The redo's result.
-    again: FuncResult,
+    pub(super) again: FuncResult,
     /// What the target stated before it.
-    before: kuna_decomp::kuna_protoorder::Statements,
+    pub(super) before: kuna_decomp::kuna_protoorder::Statements,
     /// The target's entry, for the trace.
     at: u64,
 }
 
 impl Redo {
     /// Decompile `target` again, after reading what it has stated.
-    fn of(
+    pub(super) fn of(
         prog: &mut ConsoleProgram,
         target: &FunctionEntry,
         park: bool,
@@ -1117,7 +1102,7 @@ impl Redo {
     }
 
     /// Keep the target's first result: put back what it stated before the redo.
-    fn discard(self, prog: &mut ConsoleProgram) {
+    pub(super) fn discard(self, prog: &mut ConsoleProgram) {
         self.before.restore(prog.arch_mut());
         if kuna_decomp::kuna_gottailcall::trace() {
             eprintln!("[gottailcall] a round dropped the redo of 0x{:x}: its statements are put back", self.at);

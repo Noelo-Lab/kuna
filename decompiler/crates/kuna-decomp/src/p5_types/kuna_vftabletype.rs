@@ -25,7 +25,9 @@
 //! is read but neither called nor compared with a function, a read past the
 //! longest recovered table or at no slot's offset, a write through the word,
 //! arithmetic on it, or an access to part of it. An object of a declared
-//! structure (debug information, a header) keeps the type its own member has.
+//! structure (debug information, a header) keeps the type its own member has, and
+//! one in the frame has no type: its first word is a stack variable, whose slot
+//! another scope's object may take over.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -36,7 +38,7 @@ use kuna_base::types::{int4, intb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::{flags, Datatype, TypeFactory, TypeField};
+use crate::dtype::{flags, type_metatype, Datatype, TypeFactory, TypeField};
 use crate::funcdata::Funcdata;
 
 /// The record every vftable pointer is typed with.
@@ -74,8 +76,6 @@ pub struct Plan {
     words: BTreeMap<Object, Word>,
     /// The values typed as a vftable pointer: loaded words and their copies.
     loads: BTreeSet<VarnodeId>,
-    /// Loaded words that share a variable with another value.
-    mixed: BTreeSet<VarnodeId>,
     /// The type of such a pointer.
     pointer: Option<Rc<Datatype>>,
 }
@@ -125,7 +125,7 @@ impl Plan {
         for object in objects.into_iter().filter(|o| !declared(data, o.0)) {
             let read = loads.remove(&object).unwrap_or_default();
             let part = |p: &(intb, intb)| p.0 < object.1 + intb::from(ptr) && object.1 < p.1;
-            let is_object = |v: VarnodeId| same_object(data, peel(data, v), object);
+            let is_object = |v: VarnodeId| peel(data, v) == object;
             let uses = all_uses(data, &read, ptr, end, &is_object);
             let whole = !parts.get(&object.0).is_some_and(|p| p.iter().any(part));
             let typed = whole && uses.is_some_and(|dispatched| dispatched || stored.contains(&object));
@@ -134,52 +134,39 @@ impl Plan {
             }
             plan.words.insert(object, Word { typed, loads: read });
         }
-        plan.in_frame(data, &facts, ptr, end);
         plan.spread(data, &facts);
         plan
     }
 
-    /// Add the copies of the typed words, and take the type off a word merged
-    /// with anything else: a merge prints as one variable, and so does a stack
-    /// slot, which may hold a spilled table now and an object later.
+    /// Add the copies of the typed words, and take the type off a word copied to or
+    /// merged with anything else, as the two may print as one variable. A stack
+    /// slot is always something else: it may hold a spilled table now and an
+    /// object later.
     fn spread(&mut self, data: &Funcdata, facts: &VftableTypes) {
-        let code = |v: VarnodeId| data.vbank().get(v)?.get_def().and_then(|d| data.obank().get(d)).map(|o| o.code());
-        let moves = |c: OpCode| matches!(c, OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT);
-        let merges = |c: OpCode| matches!(c, OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT);
-        let outs = |v: VarnodeId, wanted: &dyn Fn(OpCode) -> bool| -> Vec<VarnodeId> {
+        let moved = |v: VarnodeId| -> Vec<VarnodeId> {
             let uses = data.vbank().get(v).into_iter().flat_map(|n| n.descend_iter());
-            uses.filter_map(|id| data.obank().get(id)).filter(|o| wanted(o.code())).filter_map(|o| o.get_out()).collect()
+            uses.filter_map(|id| data.obank().get(id)).filter(|o| moves(o.code())).filter_map(|o| o.get_out()).collect()
         };
         let words = std::mem::take(&mut self.loads);
         let mut all = words.clone();
         let mut work: Vec<VarnodeId> = words.iter().copied().collect();
         while let Some(v) = work.pop() {
-            work.extend(outs(v, &moves).into_iter().filter(|&o| all.insert(o)));
-        }
-        let slot = |v: VarnodeId| data.vbank().get(v).map(|n| (n.get_addr().clone(), n.get_size()));
-        let space = |v: VarnodeId| Some(data.vbank().get(v)?.get_addr().get_space()?.get_type());
-        let in_frame = |v: VarnodeId| space(v) == Some(spacetype::IPTR_SPACEBASE);
-        let mut held: BTreeMap<u64, Vec<VarnodeId>> = BTreeMap::new();
-        if all.iter().any(|&v| in_frame(v)) {
-            for v in data.vbank().iter_loc().filter(|&v| in_frame(v)) {
-                held.entry(data.vbank().get(v).map_or(0, |n| n.get_offset())).or_default().push(v);
-            }
+            work.extend(moved(v).into_iter().filter(|&o| all.insert(o)));
         }
         loop {
             let table = |v: VarnodeId| constant(data, v).is_some_and(|t| t == 0 || facts.tables.contains(&t));
             let is_word = |v: VarnodeId| all.contains(&v) || table(v);
             let keeps = |&v: &VarnodeId| {
-                let from = data.vbank().get(v).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d));
-                let defined = words.contains(&v) && !code(v).is_some_and(merges)
-                    || from.is_some_and(|o| match o.code() {
-                        OpCode::CPUI_MULTIEQUAL => (0..o.num_input()).all(|i| o.get_in(i).is_some_and(is_word)),
-                        c => moves(c) && o.get_in(0).is_some_and(is_word),
-                    });
-                let alone = !in_frame(v)
-                    || held.get(&data.vbank().get(v).map_or(0, |n| n.get_offset())).is_some_and(|h| {
-                        h.iter().all(|&o| all.contains(&o) && slot(o) == slot(v))
-                    });
-                defined && alone && outs(v, &merges).iter().all(|o| all.contains(o))
+                let Some(vn) = data.vbank().get(v) else { return false };
+                let register = vn.get_addr().get_space().is_some_and(|s| {
+                    matches!(s.get_type(), spacetype::IPTR_PROCESSOR | spacetype::IPTR_INTERNAL) && !vn.is_addr_tied()
+                });
+                let from = vn.get_def().and_then(|d| data.obank().get(d));
+                let held = from.is_some_and(|o| match o.code() {
+                    OpCode::CPUI_MULTIEQUAL => (0..o.num_input()).all(|i| o.get_in(i).is_some_and(is_word)),
+                    c => moves(c) && o.get_in(0).is_some_and(is_word),
+                });
+                register && (held || words.contains(&v)) && moved(v).iter().all(|o| all.contains(o))
             };
             let kept: BTreeSet<VarnodeId> = all.iter().copied().filter(keeps).collect();
             if kept.len() == all.len() {
@@ -187,41 +174,7 @@ impl Plan {
             }
             all = kept;
         }
-        self.mixed = words.difference(&all).copied().collect();
         self.loads = all;
-    }
-
-    /// An object in the frame: its first word is a stack variable of its own.
-    /// Objects of different scopes share a slot, and its loads one variable, so
-    /// every value the slot has must allow the type.
-    fn in_frame(&mut self, data: &Funcdata, facts: &VftableTypes, ptr: int4, end: intb) {
-        let mut held: BTreeMap<intb, Vec<VarnodeId>> = BTreeMap::new();
-        for vn in data.vbank().iter_loc() {
-            let Some(v) = data.vbank().get(vn) else { continue };
-            let in_frame = v.get_addr().get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE);
-            if in_frame && v.get_size() == ptr {
-                held.entry(signed(v.get_offset(), ptr)).or_default().push(vn);
-            }
-        }
-        for (at, words) in held {
-            let is_object = |v: VarnodeId| {
-                let (root, off) = peel(data, v);
-                off == at && data.vbank().get(root).is_some_and(|r| r.is_spacebase())
-            };
-            let kept = |&v: &VarnodeId| {
-                let Some(op) = data.vbank().get(v).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else { return true };
-                match op.code() {
-                    OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => true,
-                    _ => constant(data, v).map_or_else(
-                        || op.code() == OpCode::CPUI_COPY && op.get_in(0).is_some_and(|i| words.contains(&i)),
-                        |t| t == 0 || facts.tables.contains(&t),
-                    ),
-                }
-            };
-            if words.iter().all(kept) && all_uses(data, &words, ptr, end, &is_object) == Some(true) {
-                self.loads.extend(words);
-            }
-        }
     }
 
     /// The words of the object at `base` that a record another function named,
@@ -240,15 +193,6 @@ impl Plan {
             .filter(|((_, off), w)| given(*off) || w.loads.iter().any(|&v| of(v).is_some_and(|t| points_at_table(&t))))
             .map(|((_, off), _)| *off)
             .collect()
-    }
-
-    /// The loaded words typed as a vftable pointer that are not one.
-    pub fn misread(&self, data: &Funcdata) -> Vec<VarnodeId> {
-        let wrong = |l: &VarnodeId| {
-            data.vbank().get(*l).is_some_and(|v| !v.is_type_lock() && points_at_table(v.get_type()))
-        };
-        let untyped = self.words.values().filter(|w| !w.typed).flat_map(|w| w.loads.iter().copied());
-        untyped.chain(self.mixed.iter().copied()).filter(wrong).collect()
     }
 
     /// Every object's base.
@@ -282,16 +226,29 @@ pub fn is_field(f: &TypeField) -> bool {
     f.name.starts_with("field_0x") || points_at_table(&f.field_type) && f.name == field_name(f.offset, &f.field_type)
 }
 
-/// May inference give `to` the type `ct` across `op`? A vftable pointer gets its
-/// type where it is loaded, and a stored table's address where it is stored. What
-/// it is copied to, merged or compared with or passed to may hold anything else.
-pub fn may_cross(data: &Funcdata, op: OpId, to: VarnodeId, ct: &Datatype) -> bool {
-    !points_at_table(ct)
-        || data.obank().get(op).is_some_and(|o| match o.code() {
-            OpCode::CPUI_LOAD => true,
-            OpCode::CPUI_STORE => constant(data, to).is_some(),
-            _ => false,
-        })
+/// The type inference may give `to` across `op` where it would give `ct`. A
+/// vftable pointer has its type by [`Plan::vote`], and a table's address where it
+/// is stored. What the pointer is copied to, merged or compared with or passed to
+/// may hold anything, and so may the other words of an object, which
+/// `vftable_t **` would make an array of: only a record's field has that address,
+/// and an object points at a plain word.
+pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> Option<Rc<Datatype>> {
+    let code = data.obank().get(op).map(|o| o.code());
+    if points_at_table(&ct) {
+        return (code == Some(OpCode::CPUI_STORE) && constant(data, to).is_some()).then_some(ct);
+    }
+    if !ct.get_ptr_to().is_some_and(|t| points_at_table(&t)) {
+        return Some(ct);
+    }
+    match code? {
+        OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD => Some(ct),
+        OpCode::CPUI_LOAD | OpCode::CPUI_STORE => {
+            let types = data.get_arch().types_rc()?;
+            let word = types.get_base(ct.get_size(), type_metatype::TYPE_UINT).ok()?;
+            types.get_type_pointer(ct.get_size(), word, 1).ok()
+        }
+        _ => None,
+    }
 }
 
 /// Is `ct` a pointer to the record of a recovered vftable?
@@ -316,13 +273,6 @@ fn declared(data: &Funcdata, base: VarnodeId) -> bool {
     })
 }
 
-/// Are `a` and `b` one object? Each use of the stack pointer may be a value of
-/// its own.
-fn same_object(data: &Funcdata, a: Object, b: Object) -> bool {
-    let frame = |o: Object| data.vbank().get(o.0).is_some_and(|v| v.is_spacebase());
-    a == b || a.1 == b.1 && frame(a) && frame(b)
-}
-
 /// Follow an address back through copies and constant offsets.
 fn peel(data: &Funcdata, mut vn: VarnodeId) -> Object {
     let mut off: intb = 0;
@@ -333,6 +283,11 @@ fn peel(data: &Funcdata, mut vn: VarnodeId) -> Object {
         vn = next;
     }
     (vn, off)
+}
+
+/// Does such an operation only hand a value on?
+fn moves(code: OpCode) -> bool {
+    matches!(code, OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
 }
 
 /// The constant `op` adds to its first input, when that is all it does.
@@ -455,7 +410,7 @@ mod tests {
 
     #[test]
     fn table_records_are_told_by_their_flag() {
-        let mut t = Datatype::new(16, crate::dtype::type_metatype::TYPE_STRUCT);
+        let mut t = Datatype::new(16, type_metatype::TYPE_STRUCT);
         t.name = ANY_TABLE.to_string();
         assert!(!is_table_record(&t), "a program's own struct of that name");
         t.flags |= flags::vftable_record;
