@@ -23,10 +23,21 @@ pub fn entry(addr: &Address) -> Option<Entry> {
 pub enum Kind {
     /// A character pointer: `char *`, `unsigned char *`, `undefined1 *`.
     BytePointer,
+    /// A parameter pointing at a non-byte integer.
+    IntegerPointer,
     /// Any other pointer, or an array, which a call passes as its address.
     Pointer,
     /// An integer, or an unknown value of 1, 2, 4 or 8 bytes.
     Integer,
+}
+
+/// For final declarations distinguish integer pointers from compatible union pointers.
+pub(crate) fn parameter_kind(ty: &Rc<Datatype>) -> Option<Kind> {
+    let k = kind(ty)?;
+    if k == Kind::Pointer && ty.get_ptr_to().is_some_and(|to| kind(&to) == Some(Kind::Integer)) {
+        return Some(Kind::IntegerPointer);
+    }
+    Some(k)
 }
 
 /// The [`Kind`] of `ty`, or `None` for one no rule here decides.
@@ -67,6 +78,8 @@ pub enum Site {
     /// `&name` of a whole byte local: it meets an integer only, since C accepts
     /// it for any character pointer.
     ByteAddressOf,
+    /// The address of a union field, not the address of its selected member.
+    UnionAddress,
     /// `&name` recorded while the printer suppresses casts (`nocastprinting`):
     /// it meets a character pointer of another spelling only, the one cast made
     /// before integers were matched.
@@ -102,6 +115,30 @@ pub struct Name {
     pub declaration: Option<String>,
 }
 
+/// A call through a field of a synthesized record
+/// ([`FieldCall`](crate::kuna_calltargettype::FieldCall)), printed
+/// `(*(void (*)(long))a0->field_0x18)(..)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldSite {
+    pub record: String,
+    pub field: String,
+    /// The field declared with the type the call is cast to,
+    /// `void (*field_0x18)(long)`, or `None` when the render printed no cast or
+    /// a definition cannot declare a field so: missing evidence, never agreement.
+    pub declaration: Option<String>,
+    /// Where the cast begins.
+    pub position: Position,
+    /// The batch dropped the cast, so its definitions must declare the field.
+    pub bare: bool,
+}
+
+impl FieldSite {
+    /// The cast the call prints, `(void (*)(long))`.
+    pub fn cast(&self) -> Option<String> {
+        Some(format!("({})", self.declaration.as_ref()?.replacen(&self.field, "", 1)))
+    }
+}
+
 /// Facts from the same successful render as the function's code. A prototype
 /// slot without a parameter stays `None`; no inferred declaration crosses a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +147,7 @@ pub struct Record {
     pub parameters: Vec<Option<Parameter>>,
     pub calls: Vec<Call>,
     pub names: Vec<Name>,
+    pub fields: Vec<FieldSite>,
 }
 
 impl Record {
@@ -121,6 +159,17 @@ impl Record {
             parameters: vec![None; slots],
             calls: Vec::new(),
             names: Vec::new(),
+            fields: fd
+                .kuna_field_calls()
+                .iter()
+                .map(|call| FieldSite {
+                    record: call.record.clone(),
+                    field: call.field.clone(),
+                    declaration: None,
+                    position: Position::default(),
+                    bare: false,
+                })
+                .collect(),
         })
     }
 
@@ -132,12 +181,15 @@ impl Record {
         for name in &mut self.names {
             name.position.line = name.position.line.saturating_sub(skip);
         }
+        for site in &mut self.fields {
+            site.position.line = site.position.line.saturating_sub(skip);
+        }
     }
 
     /// Structure renaming preserves lines, but can move later columns. The
     /// identifier edits of one text never overlap.
     pub fn renamed(&mut self, original: &str, edits: &[(usize, usize, String)]) {
-        if (self.calls.is_empty() && self.names.is_empty()) || edits.is_empty() {
+        if (self.calls.is_empty() && self.names.is_empty() && self.fields.is_empty()) || edits.is_empty() {
             return;
         }
         let mut spans: Vec<_> = edits
@@ -166,6 +218,9 @@ impl Record {
         }
         for name in &mut self.names {
             moved(&mut name.position);
+        }
+        for site in &mut self.fields {
+            moved(&mut site.position);
         }
     }
 }
@@ -211,7 +266,7 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
                 position: call.position,
                 expression: call.expression.clone(),
                 spelling: target.spelling.clone(),
-                whole: matches!(call.site, Site::Value(_)) || target.kind == Kind::Integer,
+                whole: matches!(call.site, Site::Value(_) | Site::UnionAddress) || target.kind == Kind::Integer,
             })
         })
         .collect();
@@ -224,6 +279,7 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
 /// were captured only where the cast passes the same bits. An address meets a
 /// character pointer of another spelling, or any integer; a pointer or array
 /// value meets an integer, and an integer value of the slot's width a pointer.
+/// A union field address also needs a cast for an integer pointer.
 /// The cast states the bits the call passes, so the C compiles where C would
 /// otherwise refuse the conversion.
 fn casts(call: &Call, target: &Parameter) -> bool {
@@ -231,8 +287,9 @@ fn casts(call: &Call, target: &Parameter) -> bool {
         Site::AddressOf => match target.kind {
             Kind::BytePointer => target.spelling != call.actual,
             Kind::Integer => true,
-            Kind::Pointer => false,
+            Kind::Pointer | Kind::IntegerPointer => false,
         },
+        Site::UnionAddress => matches!(target.kind, Kind::BytePointer | Kind::IntegerPointer | Kind::Integer),
         Site::ByteAddressOf => target.kind == Kind::Integer,
         Site::AddressNoCasts => target.kind == Kind::BytePointer && target.spelling != call.actual,
         Site::Value(Kind::Integer) => target.kind != Kind::Integer,
@@ -355,6 +412,8 @@ pub(crate) trait PrintedPointers {
 pub(crate) enum Emitted {
     /// The `&` this op prints.
     AddressOf(OpId),
+    /// Field token ending a union address and the start of its `&`.
+    UnionField(OpId, usize),
     /// The name or string literal this varnode prints as.
     Value(VarnodeId),
     /// The name or string literal this op prints, an array's name decaying to

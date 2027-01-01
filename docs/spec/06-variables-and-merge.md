@@ -472,7 +472,12 @@ forbids a forced merge, the machinery edits the data flow until it doesn't:
    so the forced merge goes through. The op itself trims one branch at a time,
    re-testing after each, and as a last resort trims its own output; if the
    required tests *still* fail after all trims, the sweep errors out ("Unable
-   to force merge of op"). *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
+   to force merge of op"). *(kuna)* A phi input that is the entry stack pointer
+   is always trimmed. The stack pointer has no variable of its own. Merging
+   the two would print each assignment to the phi's variable as a write to
+   the stack pointer's storage, `Register00000020` on x86-64
+   (`tests/stages/kuna-reusedargument.xml`).
+   *(kuna)* `kuna_tiedphitrim.rs` (§6.4) adds one trim
    upstream never makes: a loop head's direct read of an aliased location
    whose loop values are loaded from memory. *(kuna)* Where upstream lets that error abort the
    whole decompilation, `ActionMergeRequired` swallows it at the action
@@ -2101,6 +2106,12 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
   This is what keeps element 4+ of an indexed stack array inside the array
   instead of splitting off as a separate, never-assigned scalar when
   `RangeHint::attempt_join` compares distance against `highind`;
+  An address at the edge of the frame may be typed as a pointer to more bytes than
+  the frame has left there, such as `&slot` four bytes below the return address as an
+  `int8 *`. No variable of that type fits, and the reference printed as an undeclared
+  `&Stack…`. Its type is then left out of the hint (`varmap.rs
+  (MapState::sticks_out)`), so the bytes up to the edge become an untyped variable
+  (`tests/stages/kuna-edgeofframe.xml`).
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
 
@@ -3020,6 +3031,9 @@ comparisons read no memory; a value narrower than a pointer, or the pointer's
 difference with a stack address, is an integer and is not followed. A variable
 offset that reaches a dereference, or the pointer reaching a call, an INDIRECT,
 a store as a value, a return, or any other phi, declines the walk.
+Offsets, steps and spans are bytes: where an address names a wider unit,
+`kuna_endptrbound.rs (constant_step)` scales the constants it reads, and the rebuilt
+bound is written in address units again.
 `kuna_endptrbound.rs (controlling_bounds)` looks for the comparison that bounds
 the loop: `t == end`, `t != end`, `t < end` or `end <= t`, where `t` is the
 pointer itself or the one value every back edge carries, and `end` is a stack
@@ -3114,7 +3128,7 @@ remainder cannot reach, is also at most the divisor less one
 an index multiplied or shifted left by a constant is bounded by its operand's
 bound times that constant. A right shift (an arithmetic one of an operand below
 its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
-keep their operand's bound, and a counted
+keep their operand's bound, an `LZCOUNT` is at most its input's bit width, and a counted
 loop's counter, counting up or down, is bounded by its loop's exit test
 (`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
 reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather
@@ -3215,6 +3229,21 @@ int on = get();`) printed as `v1[10] = get()`
 `kuna-storereach-constabsorb-a64.xml`). A layout with a run that spoils the
 guard is made again without runs before the guard is narrowed or given up
 (`tests/stages/kuna-storereach-zerorun.xml`).
+
+Where an analysis with the walks of the stores (chapter 03) spoils the guard,
+the next one (`kuna_storereach.rs (StoreWalks)`)
+lays out as one array what a wider
+store through such a pointer may write: from its lowest start to the end of the
+last slot its guard keeps. The code may take the address of an inner element
+(gcc computes a wrapped pointer from `&t[3]`), which otherwise ends the array
+there (`kuna_storereach.rs (recover_backing)`). Only plain integer hints are
+joined, a slot read whole in another size
+ends the array (the stack protector's slot above an array of words), and a walk
+whose step is wider than the store, over a field of each structure, is left
+alone. The guard then holds when every start of the walk lies in an array of
+fitting elements, or one past the end of an array another start enters, and
+those arrays hold every slot the guard keeps
+(`kuna_storereach.rs (walks_arrays)`).
 
 The second is where an open range ends, which matters when the index is not
 bounded (`u.b[i]`, or a walk that starts at `&u.b[i]`). `RangeHint::attempt_join`
@@ -3683,6 +3712,11 @@ re-materialize those COPYs (`decompiler/crates/kuna-decomp/src/p6_variables/core
 still sees the binding and keeps the dynamic temporary a distinct variable.
 
 ## 6.4 kuna extensions
+
+**An integer read from a union.** A copy inserted to shorten a live range
+keeps the common integer type of the fields when every redirected reader
+copies that type or joins integers of the same width. A join can change the
+signedness, not the bits. Mixed field types do not qualify.
 
 Shipped defaults below are the `phases.toml` settable rows (mirrored into
 `decompiler/crates/kuna-decomp/src/infra/architecture.rs
@@ -4430,7 +4464,9 @@ the Win32 ABI and which kuna can already identify because `peimportcall` paints
 `Varnode::externref` over the Import Address Table. An internal callee keeps
 upstream's guess, except in a function where every call's pop is stated or
 proven by its callee's own returns: there no call reaches the guess at all
-(chapter [04](04-calls-and-prototypes.md), `ActionExtraPopSetup`). For an import the argument bytes are counted off the caller's
+(chapter [04](04-calls-and-prototypes.md), `ActionExtraPopSetup`). Nor does a call reach
+it in a function whose own returns prove every pop, and the guess for one of them wrong
+(chapter 04, `kuna_callerbalance.rs (correct_guesses)`). For an import the argument bytes are counted off the caller's
 own push run
 (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_calleepopslot.rs
 (guess_extra_pop)`): back from the return-address slot in pointer-sized steps,
@@ -4524,6 +4560,20 @@ address-tied memory retains its physical aliasing. A native byte-hash/pointer
 fixture checks that independent RAX values remain separately typed, including a
 pointer branch join, with and without a declared prototype in both stackviews
 modes.
+
+The tie covers only the values as wide as the returned one. `mergeAddrTied`
+collects every value that overlaps the register in one window, so the low half of
+an argument or of a call's result (`w0` in `x0`, `eax` in `rax`) was grouped with
+the tied variable as a piece of it, and `markInternalCopies` hid the `SUBPIECE`
+that defines the half as a copy of the variable onto itself. The half is no part of
+the variable's symbol, though: it prints under a name of its own, which nothing
+assigned, or under the name of a parameter in the same register. A storage range
+in which no value is address-tied therefore stays out of the window
+(`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_merge.rs
+(addr_tied_ranges)`): its value is a separate variable with a printed assignment,
+or a cast of the wide one (`!(int)v1`). Pinned by
+`tests/stages/kuna-returnreg-lowhalf.xml` and
+`tests/stages/kuna-returnreg-lowhalf-x64.xml`.
 
 
 ### Shared stack-object views

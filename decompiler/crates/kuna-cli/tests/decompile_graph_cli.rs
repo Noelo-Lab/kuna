@@ -60,10 +60,10 @@ fn rows(document: &str, array: &str) -> Vec<Value> {
 fn the_document_carries_the_schema_and_both_arrays() {
     let stdout = graph(&[&fixture("fauxware"), "--label", "fixture-label"]);
     let parsed: Value = serde_json::from_str(&stdout).expect("valid graph JSON");
-    assert_eq!(parsed.get("schemaVersion").and_then(Value::as_u64), Some(4));
+    assert_eq!(parsed.get("schemaVersion").and_then(Value::as_u64), Some(5));
     assert_eq!(parsed.pointer("/binary/label").and_then(Value::as_str), Some("fixture-label"));
     for key in [
-        "\"schemaVersion\": 4",
+        "\"schemaVersion\": 5",
         "\"label\": \"fixture-label\"",
         "\"analysisImageBase\": ",
         "\"functions\": [",
@@ -100,7 +100,7 @@ fn a_file_export_writes_nothing_to_stdout() {
     assert!(output.stdout.is_empty(), "file output must not mix JSON into stdout");
     let document = std::fs::read_to_string(&path).expect("exported JSON file");
     let _ = std::fs::remove_file(path);
-    assert!(document.contains("\"schemaVersion\": 4"));
+    assert!(document.contains("\"schemaVersion\": 5"));
 }
 
 /// A PE's import pointer slots are named, callable addresses in `.idata`. They

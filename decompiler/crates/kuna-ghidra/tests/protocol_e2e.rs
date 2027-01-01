@@ -907,3 +907,54 @@ fn nested_wire_bitfield_is_relative_to_its_immediate_structure() {
         assert_eq!(transform.work_list.iter().map(|node| node.bits_field.num_bits).sum::<i32>(), 64);
     }
 }
+
+// ---------------------------------------------------------------------------
+// KUNA_GHIDRA_OPTIONS through the spawned process
+// ---------------------------------------------------------------------------
+
+/// The bytes the process answers to registerProgram, setOptions and
+/// deregisterProgram.
+fn process_answers(options: Option<&str>) -> Vec<u8> {
+    let input = Wire::new()
+        .command("registerProgram")
+        .string(PSPEC)
+        .string(CSPEC)
+        .string(TSPEC)
+        .string(CORETYPES)
+        .end_command()
+        .burst(8)
+        .string(b"")
+        .burst(9)
+        .command("setOptions")
+        .string(b"0")
+        .string(&packed_optionslist())
+        .end_command()
+        .command("deregisterProgram")
+        .string(b"0")
+        .end_command();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kuna_ghidra"));
+    command.env_remove("KUNA_GHIDRA_OPTIONS").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    if let Some(options) = options {
+        command.env("KUNA_GHIDRA_OPTIONS", options);
+    }
+    let mut child = command.spawn().expect("spawn kuna_ghidra");
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &input.0).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    out.stdout
+}
+
+#[test]
+fn the_process_reads_its_options_from_the_environment() {
+    let unset = process_answers(None);
+    // A good setting is accepted silently, so the answers are those of no setting.
+    assert_eq!(process_answers(Some("")), unset);
+    assert_eq!(process_answers(Some("compactc=on")), unset);
+
+    let refused = process_answers(Some("compctc=on"));
+    assert_ne!(refused, unset);
+    let text = String::from_utf8_lossy(&refused);
+    let warning = "Warning: KUNA_GHIDRA_OPTIONS: \"compctc=on\" ignored: no such kuna option";
+    // Not on registerProgram's answer, where any message fails the program open.
+    assert_eq!(text.matches(warning).count(), 1, "{text}");
+}

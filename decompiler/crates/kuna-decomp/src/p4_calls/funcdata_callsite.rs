@@ -53,6 +53,8 @@ pub struct PendingCallFixup {
     pub body: Option<crate::p4_calls::kuna_calleearitybody::PendingBodyArgs>,
     /// The forwarded-register extension candidate (`passthrough`).
     pub pass_through: Option<crate::p4_calls::kuna_passthrough::PendingPassThrough>,
+    /// The spilled-argument candidate (`spillargtrial sibling`).
+    pub spill: Option<crate::p4_calls::kuna_siblingspill::PendingSpill>,
     /// The callee-read extension candidate (`calleereadarg`).
     pub read_arg: Option<crate::p4_calls::kuna_calleereadarg::PendingReadArg>,
     /// The tested-argument extension candidate (`importtestedarg`).
@@ -149,6 +151,11 @@ pub fn check_input_trial_use(
                 // (kuna `gostringargs`) a word of the function's own joined string input reads as that input
                 v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
+        };
+        let reloaded = {
+            let fc = data.get_call_specs(idx);
+            let t = fc.active_input().get_trial(i);
+            crate::p4_calls::kuna_restoredreturn::reloaded_argument(data, fc, vn, t.get_address(), t.get_size())
         };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
 
@@ -353,6 +360,14 @@ pub fn check_input_trial_use(
             crate::kuna_armfloatreturn::opaque_non_argument(data, idx, vn, t.get_address(), t.get_size())
         } {
             data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+        } else if !matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Value) {
+            // (kuna) A register that a context restore gives back is no argument setup.
+            let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+            if matches!(reloaded, crate::p4_calls::kuna_restoredreturn::Reloaded::Untaken) {
+                trial.mark_no_use();
+            } else {
+                trial.mark_inactive();
+            }
         } else if crate::p4_calls::kuna_stackaddrargtrial::carries_stack_address(data, vn) {
             let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
             trial.set_ancestor_realistic();
@@ -406,6 +421,7 @@ pub fn check_input_trial_use(
                     data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
                     crate::p4_calls::kuna_varargforward::narrow_undeclared_upper(data, idx, i);
                     crate::p4_calls::kuna_copiedconst::note(data, idx, i, vn);
+                    crate::p4_calls::kuna_siblingspill::note(data, idx, i, vn, maxancestor);
                 }
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,
@@ -530,6 +546,8 @@ pub fn build_input_from_trials(
     // sibling the additive rule above could read really passed one at that
     // storage.  Inert with the option off.  See [`crate::p4_calls::kuna_argclobber`].
     crate::p4_calls::kuna_argclobber::drop_clobber_tail_arg(fc, data);
+    crate::p4_calls::kuna_leftover::drop_leftover_arguments(fc, data);
+    crate::p4_calls::kuna_leftover::drop_unformatted_arguments(fc, data);
 
     let stackoffset = fc.get_stackoffset();
     let num_trials = fc.get_active_input().get_num_trials();
@@ -616,6 +634,7 @@ pub fn build_input_from_trials(
     // (kuna `importtestedarg`) And the register an undeclared import takes that
     // the caller also tests.
     let import_arg = crate::p4_calls::kuna_importtestedarg::capture(fc, data);
+    let spill = crate::p4_calls::kuna_siblingspill::capture(fc, data);
     // (kuna `swiftcall`) A call passing only a Swift `self` is, for the
     // callee-body rule, one that recovered nothing.
     let only_self = newparam.len() == 2 && {
@@ -630,6 +649,7 @@ pub fn build_input_from_trials(
             extend: None,
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }
@@ -639,6 +659,7 @@ pub fn build_input_from_trials(
             extend: crate::p4_calls::kuna_calleearitylive::capture_partial_call(fc, data),
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }
@@ -648,6 +669,7 @@ pub fn build_input_from_trials(
             extend: crate::p4_calls::kuna_calleearitylive::capture_partial_call(fc, data),
             body: None,
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }
@@ -767,8 +789,17 @@ pub fn build_output_from_trials(
         return; // Nothing is a formal output
     }
 
+    // (kuna) The callee writes the first register of the pair and leaves the second
+    // alone: it returns the first by itself, and what the caller reads in the second
+    // is older than the call.
+    let single = n == 1 || crate::kuna_rustabi::returns_first_alone(
+        data,
+        crate::kuna_rustabi::call_model(fc.proto()),
+        &finalvn,
+        fc.get_entry_address(),
+    );
     let mut deletedops: Vec<OpId> = Vec::new();
-    if n == 1 {
+    if single {
         // A single, properly justified output: move it to the CALL's output.
         let finaloutvn = finalvn[0];
         if let Some(indop) = data.vbank().get(finaloutvn).and_then(|v| v.get_def()) {

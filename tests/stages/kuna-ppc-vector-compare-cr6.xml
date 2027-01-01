@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default">
+<!--
+  gcc 15.2 -O2 -maltivec -mabi=altivec, PowerPC32: vec_all_eq, vec_any_eq,
+  vec_any_gt and vec_all_gt of two vector unsigned int, vec_all_in of two
+  vector float. Each is one vcmp*. and a read or a branch on CR6.
+  P2 SLEIGH correctness repair without an option. The record forms set CR6
+  to all-true || 0 || all-false || 0 (vcmpbfp.: 0 || 0 || all within bounds
+  || 0); without the write every predicate read an uninitialized cr6.
+-->
+<bytechunk space="ram" offset="0x10000">9421fff010421c867c6000265463cffe382100104e80002060000000600000009421fff010421c867c6000265463dffe38210010686300014e800020600000009421fff010421e86419a000c3920000191230000382100104e800020600000009421fff010421e864098000c3920000191230000382100104e800020600000009421fff010421fc67c6000265463dffe382100104e800020</bytechunk>
+<symbol space="ram" offset="0x10000" name="all_equal"/>
+<symbol space="ram" offset="0x10080" name="all_within"/>
+<symbol space="ram" offset="0x10020" name="any_equal"/>
+<symbol space="ram" offset="0x10060" name="set_if_all_greater"/>
+<symbol space="ram" offset="0x10040" name="set_if_any_greater"/>
+</binaryimage>
+<script>
+  <com>load function all_equal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function all_within</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function any_equal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function set_if_all_greater</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function set_if_any_greater</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="PPC vector compare CR6 #1: no uninitialized cr6" min="0" max="0">cr6</stringmatch>
+<stringmatch name="PPC vector compare CR6 #2: every compare result is kept" min="5" max="5">^  v2 = vectorCompare</stringmatch>
+<stringmatch name="PPC vector compare CR6 #3: vec_all_eq is an all-ones result" min="1" max="1">return SUB168\(v2,8\) == -1 &amp;&amp; SUB168\(v2,0\) == -1;</stringmatch>
+<stringmatch name="PPC vector compare CR6 #4: vec_any_eq is a nonzero result" min="1" max="1">return SUB168\(v2,8\) \|\| SUB168\(v2,0\);</stringmatch>
+<stringmatch name="PPC vector compare CR6 #5: a branch on vec_any_gt" min="1" max="1">if \(!\(!SUB168\(v2,8\) &amp;&amp; !SUB168\(v2,0\)\)\)</stringmatch>
+<stringmatch name="PPC vector compare CR6 #6: a branch on vec_all_gt" min="1" max="1">if \(!\(SUB168\(v2,8\) != -1 \|\| SUB168\(v2,0\) != -1\)\)</stringmatch>
+<stringmatch name="PPC vector compare CR6 #7: vec_all_in is a zero result" min="1" max="1">return !SUB168\(v2,8\) &amp;&amp; !SUB168\(v2,0\);</stringmatch>
+</decompilertest>

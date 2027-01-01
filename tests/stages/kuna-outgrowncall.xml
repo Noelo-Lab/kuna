@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:64:default:default">
+<!--
+    A call through a register that every case of a switch loads.
+
+    `select` keeps the switch index in a stack slot whose address it passes to
+    `get_state`. Flow first recovers one entry of the three-entry table, so the
+    first pass sees only `first` reach the call and makes it direct. The table
+    model then finds the other cases and the function is followed again. The
+    call has to be resolved again with every case in the graph: before the fix
+    it stayed `first();` for all three.
+
+    `same` has the same code, but every case loads `first`: still a direct
+    call. The last decompile states the target of `select`'s call, which the
+    restart must not forget.
+
+    Clean-room PowerPC64 code, written by hand.
+-->
+<bytechunk space="ram" offset="0x400000" readonly="true">
+7c0802a6f8010010f821ff713920000038a10070912100704800011181210070
+2b890002419d00547d2a4b78429f00057d0802a63d08000039080020794a1764
+7d2852aa7d2942147d2903a64e8004200000000c000000140000001c398800c0
+48000010398800c848000008398800d07d8903a64e80042138210090e8010010
+7c0803a64e8000207c0802a6f8010010f821ff713920000038a1007091210070
+48000089812100702b890002419d00547d2a4b78429f00057d0802a63d080000
+39080020794a17647d2852aa7d2942147d2903a64e8004200000000c00000014
+0000001c39880038480000103988003848000008398800387d8903a64e800421
+38210090e80100107c0803a64e800020386300014e800020386300024e800020
+386300034e80002090850000386000004e800020
+</bytechunk>
+<symbol space="ram" offset="0x400000" name="select"/>
+<symbol space="ram" offset="0x400088" name="same"/>
+<symbol space="ram" offset="0x400110" name="first"/>
+<symbol space="ram" offset="0x400118" name="second"/>
+<symbol space="ram" offset="0x400120" name="third"/>
+<symbol space="ram" offset="0x400128" name="get_state"/>
+</binaryimage>
+<script>
+  <com>option readonly on</com>
+  <com>lo fu select</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu select</com>
+  <com>override indirect 0x400074 second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-OUTGROWNCALL #1: each case keeps its own function" min="3" max="3">v2 = (first|second|third);</stringmatch>
+<stringmatch name="KUNA-OUTGROWNCALL #2: the call takes whichever case ran" min="1" max="1">\(\*v2\)\(\);</stringmatch>
+<stringmatch name="KUNA-OUTGROWNCALL #3: one function from every case is a direct call" min="1" max="1">^  first\(\);</stringmatch>
+<stringmatch name="KUNA-OUTGROWNCALL #4: a stated target survives the restart" min="1" max="1">^  second\(\);</stringmatch>
+</decompilertest>

@@ -80,7 +80,7 @@ impl EntrySelector {
     }
 }
 
-fn parse_number(token: &str) -> Option<u64> {
+pub(crate) fn parse_number(token: &str) -> Option<u64> {
     let token = token.trim();
     let digits = token
         .strip_prefix("0x")
@@ -118,6 +118,9 @@ pub enum EntryLookupError {
         named_entries: usize,
         /// The data object the name labels instead, when it labels one.
         data: Option<DataName>,
+        /// What the selector's digits are as a decimal address
+        /// ([`crate::engine::ConsoleProgram::decimal_address_hint`]).
+        decimal: Option<String>,
     },
     Unmapped {
         selector: String,
@@ -126,6 +129,8 @@ pub enum EntryLookupError {
         /// is unmapped but the same value added to the image base is mapped:
         /// what an RVA passed as an address looks like.
         rebased: Option<(u64, u64)>,
+        /// As [`Self::NotFound`]'s.
+        decimal: Option<String>,
     },
     Ambiguous {
         selector: String,
@@ -144,12 +149,54 @@ pub enum EntryLookupError {
 
 impl fmt::Display for EntryLookupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(f, Address::get_offset)
+    }
+}
+
+impl EntryLookupError {
+    /// Format for a front end without changing the engine addresses in the
+    /// candidate list. `typed` is the numeric input before address conversion.
+    pub fn diagnostic(mut self, prog: &crate::engine::ConsoleProgram, typed: Option<u64>) -> String {
+        let scale = |offset: &mut u64| *offset = prog.output_code_offset(*offset);
+        let selector = match &mut self {
+            Self::NotFound { selector, suggestion, data, .. } => {
+                if let Some(near) = suggestion {
+                    scale(&mut near.address);
+                }
+                if let Some(data) = data {
+                    scale(&mut data.address);
+                }
+                selector
+            }
+            Self::Unmapped { selector, rebased, .. } => {
+                if let Some((base, vma)) = rebased {
+                    scale(base);
+                    scale(vma);
+                }
+                selector
+            }
+            Self::Ambiguous { selector, .. } => selector,
+            Self::BodylessImport { selector, address, .. } => {
+                scale(address);
+                selector
+            }
+        };
+        if let Some(address) = typed {
+            *selector = format!("0x{address:x}");
+        }
+        let mut message = String::new();
+        self.render(&mut message, |addr| prog.output_address_offset(addr)).expect("writing to String");
+        message
+    }
+
+    fn render(&self, f: &mut impl fmt::Write, offset: impl Fn(&Address) -> u64) -> fmt::Result {
         match self {
             Self::NotFound {
                 selector,
                 suggestion,
                 named_entries,
                 data,
+                decimal,
             } => {
                 write!(f, "no function matches {selector:?}")?;
                 if let Some(data) = data {
@@ -158,6 +205,9 @@ impl fmt::Display for EntryLookupError {
                         write!(f, " in {section}")?;
                     }
                     return write!(f, ", not code -- `kuna read` shows its bytes");
+                }
+                if let Some(hint) = decimal {
+                    return f.write_str(hint);
                 }
                 match suggestion {
                     Some(near) => write!(
@@ -180,6 +230,7 @@ impl fmt::Display for EntryLookupError {
                 selector,
                 relocatable,
                 rebased,
+                decimal,
             } => {
                 write!(f, "address {selector} is not mapped in this input")?;
                 if let Some((base, vma)) = rebased {
@@ -187,6 +238,9 @@ impl fmt::Display for EntryLookupError {
                         f,
                         "; as an offset from the image base 0x{base:x} it is 0x{vma:x}, which is mapped"
                     )?;
+                }
+                if let Some(hint) = decimal {
+                    f.write_str(hint)?;
                 }
                 if *relocatable {
                     write!(
@@ -211,7 +265,7 @@ impl fmt::Display for EntryLookupError {
                             location.section,
                             location.offset,
                             location.section_index,
-                            candidate.addr.get_offset(),
+                            offset(&candidate.addr),
                             candidate.binding.as_deref().unwrap_or("unknown binding")
                         )?,
                         // A linked image is mapped where it was linked for, so
@@ -228,7 +282,7 @@ impl fmt::Display for EntryLookupError {
                             } else {
                                 ""
                             },
-                            candidate.addr.get_offset()
+                            offset(&candidate.addr)
                         )?,
                     }
                 }
@@ -243,7 +297,7 @@ impl fmt::Display for EntryLookupError {
                         f,
                         "{} --addr 0x{:x}",
                         if i == 0 { "" } else { "," },
-                        candidate.addr.get_offset()
+                        offset(&candidate.addr)
                     )?;
                 }
                 Ok(())

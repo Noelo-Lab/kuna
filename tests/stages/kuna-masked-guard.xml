@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Both functions test bit 3 before each store. In masked the value is
+    still in edi. In reload the first store could have changed *flags.
+
+        test edi,8; je next; mov dword [rsi],1
+    next: test edi,8; je done; mov dword [rsi+4],2
+    done: ret
+
+    The second function uses test dword [rdi],8 at both sites instead.
+
+    In poll_gate both the continuation test and the selection of the
+    store read a fixed address. The two stores each have a copy of the
+    continuation test. Do not turn this into an empty polling loop.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+f7c7080000007406c70601000000f7c7080000007407c7460402000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100040" readonly="true">
+f707080000007406c70601000000f707080000007407c7460402000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100080" readonly="true">
+f704250000500008000000743feb18
+c704250000600001000000f7042500005000080000007425
+f70425000050000800000075db
+c704250000600002000000f70425000050000800000075dbc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="masked"/>
+<symbol space="ram" offset="0x100040" name="reload"/>
+<symbol space="ram" offset="0x100080" name="poll_gate"/>
+</binaryimage>
+<script>
+  <com>parse line extern void masked(uint4 flags, uint4 *p);</com>
+  <com>parse line extern void reload(uint4 *flags, uint4 *q);</com>
+  <com>parse line extern void poll_gate(void);</com>
+  <com>lo fu masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reload</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu poll_gate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="MASKGUARD #1: one decision on the register" min="1" max="1">if \(flags &amp; 8\)</stringmatch>
+<stringmatch name="MASKGUARD #2: the two stores share the guard" min="1" max="1">if \(flags &amp; 8\) \{</stringmatch>
+<stringmatch name="MASKGUARD #3: retest after the possible alias" min="2" max="2">if \(\*flags &amp; 8\)</stringmatch>
+<stringmatch name="MASKGUARD #4: the loop stores on both values of the second poll" min="1" max="1">^\s+while \(dat_500000 &amp; 8\) \{$
+^\s+dat_600000 = \(dat_500000 &amp; 8\) \? 1 : 2;</stringmatch>
+</decompilertest>

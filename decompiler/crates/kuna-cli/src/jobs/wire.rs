@@ -15,7 +15,7 @@ use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC4";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES21";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES25";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -422,22 +422,17 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
                 | u8::from(g.direct) << 1
                 | u8::from(g.aggregate) << 2
                 | u8::from(g.elem) << 3
-                | u8::from(g.integer) << 4,
+                | u8::from(g.integer) << 4
+                | u8::from(g.space.is_some()) << 5,
         );
-    }
-    // (kuna `calltargettype`) The calls through synthesized fields, for the
-    // project header the parent writes.
-    put_u32(&mut body, r.field_calls.len() as u32);
-    for f in &r.field_calls {
-        put_str(&mut body, &f.record);
-        put_str(&mut body, &f.field);
-        match &f.declaration {
-            Some(d) => {
-                body.push(1);
-                put_str(&mut body, d);
-            }
-            None => body.push(0),
+        if let Some(space) = &g.space {
+            put_str(&mut body, &space.name);
+            put_u32(&mut body, space.unit);
         }
+    }
+    put_u32(&mut body, r.viewed_records.len() as u32);
+    for name in &r.viewed_records {
+        put_str(&mut body, name);
     }
     put_u64s(&mut body, &r.callee_hints);
     put_u32(&mut body, r.ranges.len() as u32);
@@ -699,6 +694,10 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         let declaration = r.string()?;
         let gsize = r.i64()?;
         let bits = r.u8()?;
+        let space = match bits & 32 != 0 {
+            true => Some(kuna_decomp::kuna_dataspace::DataSpace { name: r.string()?, unit: r.u32()? }),
+            false => None,
+        };
         globals.push(GlobalInfo {
             address,
             name: gname,
@@ -710,19 +709,13 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             elem: bits & 8 != 0,
             integer: bits & 16 != 0,
             read_as: Vec::new(),
+            space,
         });
     }
-    let nf = r.u32()? as usize;
-    let mut field_calls = r.sized(nf);
-    for _ in 0..nf {
-        let record = r.string()?;
-        let field = r.string()?;
-        let declaration = match r.u8()? {
-            0 => None,
-            1 => Some(r.string()?),
-            _ => return None,
-        };
-        field_calls.push(kuna_decomp::kuna_calltargettype::FieldDecl { record, field, declaration });
+    let nv = r.u32()? as usize;
+    let mut viewed_records = r.sized(nv);
+    for _ in 0..nv {
+        viewed_records.push(r.string()?);
     }
     let callee_hints = r.u64s()?;
     let nr = r.u32()? as usize;
@@ -800,7 +793,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         stack_objects,
         types,
         globals,
-        field_calls,
+        viewed_records,
         line_mappings,
         aliases,
         object_location,
@@ -856,6 +849,7 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
             kuna_decomp::kuna_pointerargs::Site::Value(kind) => 1 + kind_byte(kind),
             kuna_decomp::kuna_pointerargs::Site::ByteAddressOf => 0x80,
             kuna_decomp::kuna_pointerargs::Site::AddressNoCasts => 0x81,
+            kuna_decomp::kuna_pointerargs::Site::UnionAddress => 0x82,
         });
     }
     put_u32(out, record.names.len() as u32);
@@ -878,6 +872,21 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
             None => out.push(0),
         }
     }
+    // `bare` is the parent's: a worker reconciles nothing.
+    put_u32(out, record.fields.len() as u32);
+    for site in &record.fields {
+        put_str(out, &site.record);
+        put_str(out, &site.field);
+        match &site.declaration {
+            Some(declaration) => {
+                out.push(1);
+                put_str(out, declaration);
+            }
+            None => out.push(0),
+        }
+        put_u64(out, site.position.line as u64);
+        put_u64(out, site.position.column as u64);
+    }
 }
 
 fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
@@ -886,6 +895,7 @@ fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
         Kind::BytePointer => 0,
         Kind::Pointer => 1,
         Kind::Integer => 2,
+        Kind::IntegerPointer => 3,
     }
 }
 
@@ -895,6 +905,7 @@ fn byte_kind(byte: u8) -> Option<kuna_decomp::kuna_pointerargs::Kind> {
         0 => Some(Kind::BytePointer),
         1 => Some(Kind::Pointer),
         2 => Some(Kind::Integer),
+        3 => Some(Kind::IntegerPointer),
         _ => None,
     }
 }
@@ -935,7 +946,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Name, Parameter, Position, Record, Site};
+    use kuna_decomp::kuna_pointerargs::{Call, FieldSite, Name, Parameter, Position, Record, Site};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -963,6 +974,7 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
                 0 => Site::AddressOf,
                 0x80 => Site::ByteAddressOf,
                 0x81 => Site::AddressNoCasts,
+                0x82 => Site::UnionAddress,
                 byte => Site::Value(byte_kind(byte.checked_sub(1)?)?),
             },
         });
@@ -985,7 +997,22 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             },
         });
     }
-    Some(Some(Record { entry, parameters, calls, names }))
+    let n = r.u32()? as usize;
+    let mut fields = r.sized(n);
+    for _ in 0..n {
+        fields.push(FieldSite {
+            record: r.string()?,
+            field: r.string()?,
+            declaration: match r.u8()? {
+                0 => None,
+                1 => Some(r.string()?),
+                _ => return None,
+            },
+            position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+            bare: false,
+        });
+    }
+    Some(Some(Record { entry, parameters, calls, names, fields }))
 }
 
 fn put_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {

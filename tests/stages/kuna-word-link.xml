@@ -1,0 +1,19 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- P2: JSR R4,0x123 at word 0x8100; JR R5. R4 must hold word 0x8103,
+     not the low 16 bits of byte offset 0x10206. Expose the link as an
+     argument so the caller's C observes what the callee reads. -->
+<bytechunk space="ram" offset="0x10200" readonly="true">00040000012300af</bytechunk>
+<bytechunk space="ram" offset="0x246" readonly="true">00a7</bytechunk>
+<symbol space="ram" offset="0x10200" name="upper"/>
+<symbol space="ram" offset="0x246" name="observe"/>
+</binaryimage>
+<script>
+  <com>map param observe::0 %R4 uint2 link</com>
+  <com>load function upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Word link: JSR passes the high return word" min="1" max="1">observe\(0x8103\)</stringmatch>
+</decompilertest>

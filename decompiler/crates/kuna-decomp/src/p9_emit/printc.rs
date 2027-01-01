@@ -76,6 +76,7 @@ use kuna_base::error::KunaResult;
 use kuna_base::types::{int4, int8, uint4, uintb};
 
 use crate::dtype::{type_metatype, Datatype};
+use crate::kuna_wideliteral::negation_needs_long_suffix;
 use crate::options::{BraceStyle, NamespaceStrategy};
 use crate::prettyprint::{
     BraceStyle as EmitBraceStyle, Emit, EmitBase, EmitMarkup, EmitNoMarkup, EmitPrettyPrint,
@@ -2630,7 +2631,21 @@ impl PrintC {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
                     crate::kuna_langgo::identifier(&atom.name)
                 } else { atom.name.clone() };
-                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup)
+                self.emit.tag_field(&name, to_emit_hl(atom.highlight), atom.offset, &markup);
+                if let Some(crate::kuna_pointerargs::Emitted::UnionField(op, start)) =
+                    self.pointer_candidate.as_ref().map(|c| &c.emitted)
+                {
+                    if atom.op == Some(op_key(*op)) {
+                        let start = *start;
+                        if let (Some(mut c), PrintEmit::NoMarkup(emit), Some(record)) =
+                            (self.pointer_candidate.take(), &self.emit, self.pointer_record.as_mut())
+                        {
+                            c.call.site = crate::kuna_pointerargs::Site::UnionAddress;
+                            c.call.expression = emit.output()[start..].to_owned();
+                            record.calls.push(c.call);
+                        }
+                    }
+                }
             }
             TagType::BitFieldToken => {
                 let name = if self.out_lang == crate::kuna_lang::OutLang::Go {
@@ -2753,6 +2768,32 @@ impl PrintC {
         }) {
             self.pointer_record = None;
         }
+    }
+
+    /// Record where the cast `op` to `ct`, whose `(` and type were just printed,
+    /// begins, when it casts the target of a call through a field of a
+    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)). A
+    /// call printed twice, in a duplicated return, has a site for each.
+    fn record_field_cast(&mut self, fd: &Funcdata, op: OpId, ct: &std::rc::Rc<crate::dtype::Datatype>) {
+        let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) else { return };
+        let Some(target) = fd.obank().get(op).and_then(|o| o.get_out()) else { return };
+        let Some(call) = fd.lone_descend(target) else { return };
+        if fd.obank().get(call).and_then(|o| o.get_in(0)) != Some(target) {
+            return;
+        }
+        let Some(mut at) = fd.kuna_field_calls().iter().position(|c| c.op == call) else { return };
+        let mut position = emit.position();
+        let printed = declaration_text(ct, "", self.rt_ctx.clone()).len() + 1;
+        let Some(column) = position.column.checked_sub(printed) else { return };
+        position.column = column;
+        if record.fields.get(at).is_some_and(|site| site.position.line != 0) {
+            record.fields.push(record.fields[at].clone());
+            at = record.fields.len() - 1;
+        }
+        let Some(site) = record.fields.get_mut(at) else { return };
+        site.position = position;
+        site.declaration = crate::kuna_calltargettype::declarable_in_record(ct)
+            .then(|| declaration_text(ct, &site.field, self.rt_ctx.clone()));
     }
 
     /// Record pointer-argument facts during the next plain C render, discarding
@@ -3049,11 +3090,13 @@ impl PrintC {
         self.setup_comments(fd, arch);
         let markup = MarkupRef::none();
 
+        // The preambles belong to the function's element: the Ghidra client
+        // discards an answer that holds anything beside it.
+        let id1 = self.emit.begin_function();
         self.emit_type_definition_preamble(fd);
         self.emit_bytearray_preamble(fd);
         let mmio_definitions = self.plan_mmio_masks(fd, arch);
 
-        let id1 = self.emit.begin_function();
         // emitCommentFuncHeader(fd): the header warning comments (C++
         // printc.cc:2801) — the `Comment::warningheader` lines the analysis
         // buffered into `glb->commentdb` (e.g. "Inlined function: X").  The full
@@ -3238,12 +3281,24 @@ impl PrintC {
         op: OpId,
         vn: VarnodeId,
     ) {
+        self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        self.push_bytearray_element(access, op, vn);
+    }
+
+    /// `name[offset]`, in tokens: a markup client reads a name token as one identifier.
+    fn push_bytearray_element(&mut self, access: &crate::kuna_bytearrayc::Access, op: OpId, vn: VarnodeId) {
+        self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
         self.push_atom(&Atom::with_op_vn(
-            format!("&{}[{}]", access.name, access.offset),
+            &access.name,
             TagType::VarToken,
             crate::printlanguage::SyntaxHighlight::var_color,
             op_key(op),
             vn_key(vn),
+        ));
+        self.push_atom(&Atom::syntax(
+            access.offset.to_string(),
+            TagType::Syntax,
+            crate::printlanguage::SyntaxHighlight::const_color,
         ));
     }
 
@@ -3259,13 +3314,7 @@ impl PrintC {
         };
         if access.size == 1 {
             self.named_globals.record(fd, arch, fd.vbank().get(vn).unwrap().get_addr(), &access.name);
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(vn),
-            ));
+            self.push_bytearray_element(&access, op, vn);
             return true;
         }
         let ty = fd.vbank().get(vn).unwrap().get_type_read_facing(op).clone();
@@ -3327,13 +3376,7 @@ impl PrintC {
         self.named_globals.record(fd, arch, fd.vbank().get(out).unwrap().get_addr(), &access.name);
         if access.size == 1 {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(out),
-            ));
+            self.push_bytearray_element(&access, op, out);
             self.push_bytearray_store_value(fd, arch, op, out);
             return true;
         }
@@ -3378,7 +3421,11 @@ impl PrintC {
     /// renderer `kuna decompile-project` builds its `.h` type block with, so a
     /// preamble line and a header line for one type are one line.  A project
     /// export's bodies therefore suppress it (they include that header);
-    /// see [`crate::kuna_structdefs`].
+    /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
+    /// it, the definition the JSON `types` array lists: what this function's
+    /// own calls through a field state is cast at those calls, never declared
+    /// here (`kuna_calltargettype`); a finished batch declares the fields its
+    /// calls agree on, in this text too.
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the
@@ -3401,7 +3448,6 @@ impl PrintC {
         if types.is_empty() {
             return;
         }
-        let types = crate::kuna_calltargettype::with_declared_fields(types, fd);
         let text = render_type_definitions(&types, self.rt_ctx.clone());
         for line in text.trim_end_matches('\n').split('\n') {
             self.emit.tag_line();
@@ -3643,7 +3689,7 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        let kind = crate::kuna_pointerargs::parameter_kind(&ty).filter(|_| back.is_empty());
                         if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
@@ -5692,7 +5738,8 @@ impl PrintC {
         {
             return true;
         }
-        crate::p9_emit::kuna_stackmarkers::nonprinting(fd, op)
+        crate::kuna_entryregister::restates_shared_storage(fd, op)
+            || crate::p9_emit::kuna_stackmarkers::nonprinting(fd, op)
     }
 
     /// (kuna) Is `blk` a `0`/`1` select diamond that the S8 `iteboolean` pass
@@ -7267,6 +7314,11 @@ impl PrintC {
             (Some(a), Some(b)) if a == b => {}
             _ => return false,
         }
+        // `r[2] >>= 3` has no place for the cast that keeps the sign of an element or a field.
+        let is_cast = |(_, walk): (String, PartialWalk)| walk.finalcast.is_some() && !walk.stack.is_empty();
+        if super::kuna_piecesign::reads_sign(opc) && self.piece_walk(fd, arch, in0, op, 0, true).is_some_and(is_cast) {
+            return false;
+        }
         // Compound assignment cannot guard an overshift or cast its signed shiftee.
         if opc == OpCode::CPUI_INT_LEFT
             && self.out_lang == crate::kuna_lang::OutLang::C
@@ -7900,10 +7952,28 @@ impl PrintC {
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
+                    if self.divides_wide_signed(fd, arch, op, slot) {
+                        self.push_op(&tokens::TYPECAST, Some(op_key(op)));
+                        self.push_atom(&Atom::syntax("__int128", TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+                    }
                     self.push_vn_ir(fd, arch, v, op);
                 }
             }
         }
+    }
+
+    /// Is input `slot` an operand of a signed sixteen-byte division `op`? Every such value prints
+    /// as `unsigned __int128`, at which C would divide unsigned. An array is no operand C can cast
+    /// to it, unless it is read as a number (`*(unsigned __int128 *)v`, [`Self::wide_piece`]).
+    fn divides_wide_signed(&self, fd: &Funcdata, arch: &Architecture, op: OpId, slot: int4) -> bool {
+        let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
+        self.out_lang == crate::kuna_lang::OutLang::C
+            && !self.options.nocasts
+            && arch.types().get_size_of_pointer() == 8
+            && fd.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_INT_SDIV | OpCode::CPUI_INT_SREM))
+            && fd.vbank().get(vn).is_some_and(|v| v.get_size() == 16)
+            && (self.local_byte_array_name(fd, arch, vn).is_none()
+                || self.options.partial_access && self.wide_piece(fd, arch, vn, op, slot, true).is_some())
     }
 
     fn emit_rust_signed_text(
@@ -9014,6 +9084,7 @@ impl PrintC {
         }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
+            self.record_field_cast(fd, op, ct);
         }
         if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
             let covered = cast_ty.as_ref().filter(|_| self.out_lang == crate::kuna_lang::OutLang::C)
@@ -9298,6 +9369,38 @@ impl PrintC {
         }
     }
 
+    /// (kuna) Print the sign extension `op` of 3, 5, 6 or 7 bytes with shifts, `(int)(x << 8) >> 8`.
+    /// C has no such type: `undefined3` is an `unsigned int`, and a cast of it extends nothing.
+    fn odd_sign_extension(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, outtype: &std::rc::Rc<crate::dtype::Datatype>) -> bool {
+        use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+        if self.options.nocasts || self.out_lang != crate::kuna_lang::OutLang::C {
+            return false;
+        }
+        let Some((input, size)) = fd.obank().get(op).and_then(|op| op.get_in(0)).and_then(|vn| Some((vn, fd.vbank().get(vn)?.get_size()))) else { return false };
+        let width = outtype.get_size();
+        if !matches!(size, 3 | 5..=7) || !matches!(width, 4 | 8) {
+            return false;
+        }
+        let (Ok(signed), Ok(wide)) = (arch.types().get_base(width, TYPE_INT), arch.types().get_base(width, TYPE_UINT)) else { return false };
+        let shift = (width - size) as u64 * 8;
+        self.push_op(&tokens::SHIFT_RIGHT, Some(op_key(op)));
+        self.push_cast_open(&signed, op);
+        self.push_op(&tokens::SHIFT_LEFT, Some(op_key(op)));
+        // `undefined3` is 4 bytes in C, and `undefined5` is 8.
+        let narrow = width == 8 && size == 3;
+        if narrow {
+            self.push_cast_open(&wide, op);
+        }
+        self.push_vn_ir(fd, arch, input, op);
+        if narrow {
+            self.push_cast_close(&wide);
+        }
+        self.push_constant_ir_fmt_sign(shift, 0, op, display_format::FORCE_DEC, false);
+        self.push_cast_close(&signed);
+        self.push_constant_ir_fmt_sign(shift, 0, op, display_format::FORCE_DEC, false);
+        true
+    }
+
     /// C++ `PrintC::opIntSext` (printc.cc:819): the sign-extension analogue of
     /// [`op_int_zext_ir`] — renders as an explicit `(intN)`/`(uintN)` cast
     /// (`isSextCast`), is hidden when implied, or falls back to `SEXT(x)`.
@@ -9327,6 +9430,9 @@ impl PrintC {
                 self.push_cast_close(&outtype);
                 return;
             }
+        }
+        if strat.is_sext_cast(&outtype, &intype) && self.odd_sign_extension(fd, arch, op, &outtype) {
+            return;
         }
         if strat.is_sext_cast(&outtype, &intype) {
             if self.options.hide_exts && self.is_extension_cast_implied(fd, &strat, op, read_op) {
@@ -12120,9 +12226,14 @@ impl PrintC {
         }
 
         if allow_cast && finalcast.is_none() && !stack.is_empty() {
-            if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
-                if super::kuna_piecesign::changes_sign(value, member) {
-                    finalcast = Some(std::rc::Rc::clone(value));
+            let value = if fd.obank().get(op).is_some_and(|o| super::kuna_piecesign::reads_sign(o.code())) {
+                crate::kuna_declhightype::merged_type(fd, vn)
+            } else {
+                fd.vbank().get(vn).map(|v| std::rc::Rc::clone(v.get_type()))
+            };
+            if let (Some(member), Some(value)) = (&ct, value) {
+                if super::kuna_piecesign::changes_sign(&value, member) {
+                    finalcast = Some(value);
                 } else {
                     finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
@@ -12792,6 +12903,7 @@ impl PrintC {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
+            self.globalref.record_volatile(arch, &vaddr, size);
             kuna_global_data_name(fd, arch, &vaddr)
         } else {
             let mut s = String::new();
@@ -13781,7 +13893,18 @@ impl PrintC {
             if !valueon {
                 // Printing an ampersand.
                 let tok = self.lang_token(&tokens::ADDRESSOF);
-            self.push_op(tok, Some(op_key(op)));
+                self.push_op(tok, Some(op_key(op)));
+                // `&` prints when the member operator is pushed. The field
+                // token ends the argument before any enclosing calls close.
+                if let (Some(c), PrintEmit::NoMarkup(emit)) = (&mut self.pointer_candidate, &mut self.emit) {
+                    use crate::kuna_pointerargs::Emitted;
+                    if matches!(c.emitted, Emitted::Name(id) if id == op)
+                        && fieldtype.as_ref().is_some_and(|ty| ty.get_metatype() == crate::dtype::type_metatype::TYPE_UNION)
+                    {
+                        c.emitted = Emitted::UnionField(op, emit.output().len());
+                        c.call.position = emit.position();
+                    }
+                }
                 if flex {
                     // EMIT  &( ).name
                     self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
@@ -14366,6 +14489,19 @@ impl PrintC {
         } else {
             (false, false)
         };
+        let force_sized = force_sized
+            || self.lang().caps.integer_suffixes
+                && fd.vbank().get(vn).is_some_and(|v| {
+                    let (negated, magnitude, format) = resolve_integer_format(
+                        v.get_offset(),
+                        v.get_size(),
+                        sign,
+                        display_fmt,
+                        self.context.is_set(modifiers::FORCE_HEX),
+                        self.context.is_set(modifiers::FORCE_DEC),
+                    );
+                    v.get_size() > 4 && negation_needs_long_suffix(negated, magnitude, format)
+                });
         // C++ `sizeSuffix` (printc.cc:2412-2415): "LL" when long and int are
         // the same width, otherwise "L".
         let size_suffix = if force_sized {
@@ -15313,6 +15449,27 @@ pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
     }
 }
 
+/// (kuna) The name the printer gives the data at byte `offset` of `space` that
+/// no symbol covers. Outside the default data space it carries the space, since
+/// another memory has data at the same offset ([`crate::kuna_dataspace`]).
+pub fn data_name_in(arch: &Architecture, space: &kuna_base::space::AddrSpace, offset: u64) -> String {
+    let manage = arch.manage();
+    if manage.get_default_data_space().is_some_and(|data| data.get_index() == space.get_index()) {
+        return global_data_name(arch, offset);
+    }
+    let style = arch.kuna_name_style();
+    match crate::kuna_dataspace::qualifier(manage, space) {
+        Some(space) if style != crate::database::KunaNameStyle::Ghidra => format!("dat_{space}_{offset:x}"),
+        _ => kuna_address_data_name(style, offset),
+    }
+}
+
+/// (kuna) `<type> <name>` as the exported C declares it; an empty `name` gives
+/// the type alone, as a cast spells it.
+pub fn declaration_of(arch: &Architecture, ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str) -> String {
+    declaration_text(ct, name, RealTypeCtx::from_arch(arch, arch.print().out_lang()))
+}
+
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
 /// builder [`declarator_parts`] — the same front/name spacing rule the emit
 /// loop uses (`a `*` front glues to the identifier with no space).
@@ -15357,8 +15514,25 @@ pub(crate) fn compose_type_body(
         DatatypeKind::Struct { field, bitfield } => {
             out.push_str(&format!("struct {name} {{\n"));
             let have_bits = !bitfield.is_empty();
+            // Both lists are in memory order. A container can start before
+            // an ordinary field even though the bits it holds come after it.
+            let mut bits = bitfield.iter().enumerate().peekable();
+            let mut emit_before = |out: &mut String, limit: i64| {
+                while let Some((i, bf)) = bits.next_if(|(_, bf)| bf.bits().memory_range().start < limit) {
+                    if i == 0 {
+                        out.push_str("    /* bitfields (byte layout approximate; padding omitted) */\n");
+                    }
+                    let name = sanitize_type_name(&bf.name);
+                    out.push_str(&format!(
+                        "    {} : {};\n",
+                        field_decl_text(&bf.field_type, &name, rt.clone()),
+                        bf.num_bits
+                    ));
+                }
+            };
             let mut cur: int4 = 0;
             for f in field {
+                emit_before(&mut out, i64::from(f.offset) * 8);
                 if !have_bits && f.offset > cur {
                     out.push_str(&format!(
                         "    undefined1 _pad{:x}[{}];\n",
@@ -15373,19 +15547,8 @@ pub(crate) fn compose_type_body(
                 ));
                 cur = cur.max(f.offset + f.field_type.get_size());
             }
-            if have_bits {
-                out.push_str(
-                    "    /* bitfields (byte layout approximate; padding omitted) */\n",
-                );
-                for bf in bitfield {
-                    let bname = sanitize_type_name(&bf.name);
-                    out.push_str(&format!(
-                        "    {} : {};\n",
-                        field_decl_text(&bf.field_type, &bname, rt.clone()),
-                        bf.num_bits
-                    ));
-                }
-            } else if ct.get_size() > cur {
+            emit_before(&mut out, i64::MAX);
+            if !have_bits && ct.get_size() > cur {
                 out.push_str(&format!(
                     "    undefined1 _pad{:x}[{}];\n",
                     cur,
@@ -15602,7 +15765,6 @@ impl RealTypeCtx {
         RealTypeCtx {
             lang,
             enabled: arch.realtypes,
-            long_is_8: arch.types().get_size_of_long() == 8,
             ctypes: arch.ctypes,
             model: crate::kuna_ctypes::CDataModel::from_types(&*arch.types()),
             c_type_definition: false,
@@ -15779,10 +15941,12 @@ fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> St
 /// states names in the default data space alone.
 fn kuna_global_data_name(fd: &Funcdata, arch: &Architecture, loc: &kuna_base::address::Address) -> String {
     let index = |space: &std::rc::Rc<kuna_base::space::AddrSpace>| space.get_index();
-    if loc.get_space().map(index) == arch.manage().get_default_data_space().map(index) {
-        return body_data_name(fd, arch, loc.get_offset());
+    match loc.get_space() {
+        Some(space) if Some(index(space)) != arch.manage().get_default_data_space().map(index) => {
+            data_name_in(arch, space, loc.get_offset())
+        }
+        _ => body_data_name(fd, arch, loc.get_offset()),
     }
-    kuna_address_data_name(arch.kuna_name_style(), loc.get_offset())
 }
 
 /// [`global_data_name`] as the body of `fd` spells it: a caller's name that a
@@ -16494,7 +16658,7 @@ fn printed_integer_signedness(ct: &crate::dtype::Datatype, signed_text_byte: boo
 /// A high that coalescing left without its Symbol binding qualifies only when
 /// a member is type-locked to the carried type; input, global and reference
 /// views never do.
-fn locked_scalar_local_type(
+pub(crate) fn locked_scalar_local_type(
     fd: &Funcdata,
     high: crate::context::HighVariableId,
 ) -> Option<std::rc::Rc<crate::dtype::Datatype>> {

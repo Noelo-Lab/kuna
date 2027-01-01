@@ -268,6 +268,9 @@ I: "1"		is i=1										{ }
 # Table read/write t-flag identifies table latch register (high or low byte)
 T: t		is t										{ export t; }
 
+# The hardware stack holds a word address, not the byte offset of inst_next in p-code.
+returnWord: nextWord is epsilon [ nextWord = inst_next + 0; ] { export *[const]:2 nextWord; }
+
 # Relative instruction location with an 8K page
 shortAddr: nLoc is k13				[ nLoc = (inst_next & 0xe000) + k13; ]	{ 
 	tmp:2 = nLoc:2 >> 8;
@@ -510,9 +513,9 @@ bit: "#"b3		is b3											{ export *[const]:1 b3; }
 	srcFREG = ~(tmp & bitmask) | (tmp & ~bitmask);
 }
 
-:CALL shortAddr			is op3=0x7 & shortAddr						{
+:CALL shortAddr			is op3=0x7 & shortAddr & returnWord			{
 	# 111k kkkk kkkk kkkk
-	push(&:2 inst_next);
+	push(returnWord);
 	call shortAddr;
 }
 
@@ -657,9 +660,9 @@ bit: "#"b3		is b3											{ export *[const]:1 b3; }
 	setResultFlags(tmp);
 }
 
-:LCALL longAddr		is op8=0xb7 & longAddr					{
+:LCALL longAddr		is op8=0xb7 & longAddr & returnWord		{
 	# 1011 0111 kkkk kkkk
-	push(&:2 inst_next);
+	push(returnWord);
 	call [longAddr];
 }
 

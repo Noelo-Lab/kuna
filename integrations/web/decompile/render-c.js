@@ -8,7 +8,7 @@
 // tokens do not reproduce its text exactly falls back to the regex scanner
 // (assets/js/highlight-c.js `scan`) for that line only.
 import { scan, escapeHtml } from '../assets/js/highlight-c.js';
-import { addrHex, bare } from './addr.js';
+import { addrHex, AddressUnits, bare } from './addr.js';
 import { splitNotes } from './tags.js';
 
 const CHUNK = 256;
@@ -25,8 +25,10 @@ function signatureLine(code) {
   return first.includes('(') ? first.trim() : null;
 }
 
-function normalizeInsn(insn, entry) {
+/** An instruction row; `word_note` (addr.js `wordNote`) follows its operands wherever they are shown as text. */
+function normalizeInsn(insn, entry, units) {
   const address_hex = addrHex(insn.address_hex ?? insn.address);
+  const word_note = units.wordNote(insn.operands, insn.targets_hex);
   let offset = Number.isFinite(insn.offset) ? insn.offset : null;
   if (offset === null && address_hex && entry) {
     const d = BigInt(address_hex) - BigInt(entry);
@@ -40,7 +42,8 @@ function normalizeInsn(insn, entry) {
     bytes: (insn.bytes || '').toLowerCase(),
     mnemonic: insn.mnemonic || '',
     operands: insn.operands || '',
-    text: insn.text || [insn.mnemonic, insn.operands].filter(Boolean).join(' '),
+    text: (insn.text || [insn.mnemonic, insn.operands].filter(Boolean).join(' ')) + word_note,
+    word_note,
     file_offset: Number.isInteger(insn.file_offset) ? insn.file_offset : null,
     lines: Array.isArray(insn.lines) ? insn.lines : [],
   };
@@ -51,7 +54,8 @@ function normalizeInsn(insn, entry) {
  * a plain `decompile` document (an engine build without `inspect`): the latter
  * has no tokens and no instructions, and says so through `tokens_error` and
  * `hasInstructions`. kuna's end-of-line notes leave the code for `notes`
- * (tags.js `splitNotes`).
+ * (tags.js `splitNotes`). A global's `address_hex`, and the `global_hex` of a
+ * token naming one, become its place (addr.js `AddressUnits`).
  */
 export function normalizeInspect(result) {
   const fromInspect = !!result?.function;
@@ -60,8 +64,12 @@ export function normalizeInspect(result) {
   const address_hex = addrHex(fn.address_hex ?? fn.address);
   const split = splitNotes(fn.code ?? '', Array.isArray(fn.tokens) ? fn.tokens : []);
   const frame = fn.frame || null;
-  const { code, tokens } = rebaseStackComments(split.code, split.tokens, frameBase(frame));
+  const { code, tokens: spans } = rebaseStackComments(split.code, split.tokens, frameBase(frame));
   const notes = split.notes;
+  const units = new AddressUnits(result.target);
+  const isGlobal = (t) => t.global_hex != null || t.global != null;
+  const tokens = !units.words ? spans : spans.map((t) => (isGlobal(t)
+    ? { ...t, global_hex: units.place(t, 'global', t.global_space ?? units.dataSpace) } : t));
   return {
     source: fromInspect ? 'inspect' : 'decompile',
     name: fn.name,
@@ -79,13 +87,13 @@ export function normalizeInspect(result) {
     line_mappings: fn.line_mappings || [],
     variables: fn.variables || [],
     types: fn.types || [],
-    globals: fn.globals || [],
+    globals: !units.words ? fn.globals || [] : (fn.globals || []).map((g) => ({ ...g, address_hex: units.place(g) })),
     tokens,
     tokens_error: fn.tokens_error ?? (fromInspect || tokens.length
       ? null
       : 'no token stream: this engine build answers `decompile`, not `inspect`'),
     hasInstructions: Array.isArray(fn.instructions),
-    instructions: (fn.instructions || []).map((insn) => normalizeInsn(insn, address_hex)),
+    instructions: (fn.instructions || []).map((insn) => normalizeInsn(insn, address_hex, units)),
     instructions_truncated: !!fn.instructions_truncated,
     frame,
     stack_homes: Array.isArray(fn.stack_homes) ? fn.stack_homes : null,
@@ -462,8 +470,8 @@ function tokenHtml(t, ctx) {
   if (!callee && t.kind === 'funcname') callee = ctx.fnByName?.get(t.text)?.address_hex || null;
   let gaddr = null;
   if (t.kind === 'variable' && !Number.isInteger(t.var) && !t.decl) {
-    gaddr = addrHex(t.global_hex ?? t.global) || ctx.globalsByName?.get(t.text) || null;
-    if (!gaddr) {
+    gaddr = (ctx.words ? t.global_hex : addrHex(t.global_hex ?? t.global)) || ctx.globalsByName?.get(t.text) || null;
+    if (!gaddr && !ctx.words) {
       const m = /^dat_([0-9a-f]+)$/i.exec(t.text);
       if (m) gaddr = addrHex('0x' + m[1]);
     }

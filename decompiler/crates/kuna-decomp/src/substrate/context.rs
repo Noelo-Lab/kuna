@@ -188,6 +188,8 @@ pub struct GlobalQuery {
     has_extra_pop: bool,
     /// Whether a host front-end built the entries (see [`GlobalQuery::from_host`]).
     host: bool,
+    /// The space, first and last offset of each register the user declared as data.
+    declared_registers: Vec<(int4, u64, u64)>,
 }
 
 /// Prototype evidence attached to an exact memory slot feeding a `CALLIND`.
@@ -322,7 +324,24 @@ impl GlobalQuery {
             name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
             host: false,
+            declared_registers: Vec::new(),
         }
+    }
+
+    /// Record the registers the user declared as data, as `(space index, first, last)`.
+    pub fn with_declared_registers(mut self, storage: Vec<(int4, u64, u64)>) -> Self {
+        self.declared_registers = storage;
+        self
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        let Some(last) = addr.get_offset().checked_add((size.max(1) - 1) as u64) else { return false };
+        addr.get_space().is_some_and(|space| {
+            self.declared_registers.iter().any(|&(index, first, end)| {
+                index == space.get_index() && first <= addr.get_offset() && last <= end
+            })
+        })
     }
 
     /// Mark a snapshot a host front-end built, whose import slots are external
@@ -760,6 +779,9 @@ pub struct ArchContext {
     /// pass 0 splits into two independent pieces.  Copied from the engine
     /// `Architecture` in `build_arch_handle`; empty when the spec states none.
     pub split_records: Vec<crate::p5_types::prefersplit::PreferSplitRecord>,
+    /// (kuna) CALLOTHER ids of the operations on the separate lanes of a register
+    /// pair, for a processor that splits pairs. Hexagon names them all `v...`.
+    pub lane_userops: Vec<kuna_base::types::uintb>,
     /// The p-code OpBehavior emulation table (C++ `glb->inst[opc]->getBehavior()`),
     /// indexed by op-code.
     ///
@@ -818,6 +840,12 @@ pub struct ArchContext {
     /// resolved from the program's user ops when the handle is built.
     pub retsysreg_userops: Vec<kuna_base::types::uint4>,
     pub retsysreg_cop_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) The user ops that [`crate::p4_calls::kuna_restoredreturn`] reads.
+    pub context_restore_userops: Vec<kuna_base::types::uint4>,
+    pub context_save_userops: Vec<kuna_base::types::uint4>,
+    pub context_load_userops: Vec<kuna_base::types::uint4>,
+    pub context_store_userops: Vec<kuna_base::types::uint4>,
+    pub exception_return_userops: Vec<kuna_base::types::uint4>,
     /// Retain register trials carrying proven stack addresses.
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
@@ -921,7 +949,8 @@ pub struct ArchContext {
     /// Keep mapped global array bases separate from negative element offsets.
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (`opaquepredicate`).
-    pub opaque_predicate: bool,
+    pub opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode,
+    pub deobfuscate_mba: bool,
     /// (kuna `bytestorewidth`) Mirror of `Architecture::byte_store_width`.
     pub byte_store_width: bool,
     /// (kuna `boolbranch`) Mirror of `Architecture::bool_branch_keep`.
@@ -953,6 +982,9 @@ pub struct ArchContext {
     /// (kuna) CALLOTHER ids of the x87 integer conversions read by
     /// [`RuleX87Truncate`](crate::kuna_x87truncate::RuleX87Truncate).
     pub x87_float_to_int_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna) CALLOTHER ids of the partial operations read by
+    /// [`RuleHexFloat`](crate::kuna_hexfloat::RuleHexFloat), or none of them.
+    pub hexagon_float_userops: Vec<kuna_base::types::uint4>,
     /// SLEIGH FIST/FISTP conversion userops and their signed output widths.
     /// Resolved by name once when building the architecture snapshot.
     pub x87_integer_userops: Vec<(kuna_base::types::uint4, int4)>,
@@ -1141,6 +1173,9 @@ pub struct ArchContext {
     /// (kuna) `cachereturn`: a return register holding one memory cell's value
     /// on every path is returned.  Read by [`crate::p4_calls::kuna_cachereturn`].
     pub cache_return: bool,
+    /// (kuna) `pairleftover`: a pair whose upper word is a leftover returns its
+    /// lower register.  Read by [`crate::p4_calls::kuna_pairleftover`].
+    pub pair_leftover: bool,
     /// (kuna) `armfloatreturn` is on and the image states the ARM VFP calling
     /// convention.  Read by [`crate::p4_calls::kuna_armfloatreturn`].
     pub arm_float_return: bool,
@@ -1224,8 +1259,9 @@ pub struct ArchContext {
     pub call_overlap: int4,
     /// (kuna) predicate strength for tolerating a caller-save spill among a
     /// trial Varnode's descendants (`spillargtrial`): `0` = upstream, every
-    /// `CPUI_STORE` rejects, `1` = tolerate a store that is one half of a
-    /// spill/reload pair, `2` = tolerate any caller-frame store of the value.
+    /// `CPUI_STORE` rejects, `1` = the same, then a call through a pointer takes
+    /// back what the others through it pass, `2` = tolerate a store that is one
+    /// half of a spill/reload pair, `3` = tolerate any caller-frame store.
     /// Read by [`Funcdata::only_op_use`](crate::funcdata::Funcdata) through
     /// [`crate::p4_calls::kuna_spillargtrial::store_is_caller_save_spill`].
     pub spill_arg_trial: int4,
@@ -1277,6 +1313,8 @@ pub struct ArchContext {
     pub devectorize_reduction: bool,
     /// (kuna) `strlenscan` — collapse an inline `repnz scasb` length into `strlen`.
     pub strlen_scan: bool,
+    /// (kuna) `divsteps` — collapse TriCore divide steps into a division.
+    pub div_steps: int4,
     /// (kuna) `stdiomacro` — print glibc's inlined stdio fast paths as the call.
     pub stdio_macro: bool,
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
@@ -1638,6 +1676,9 @@ pub struct ArchContext {
     /// drop its signaling-NaN quieting
     /// ([`crate::p3_dataflow::kuna_floatquiet`]); fixtures default to off.
     pub nan_ignore_compare: bool,
+    /// (kuna) A NaN test is an instruction of its own (MIPS `c.un`), never part of an
+    /// ordered comparison's lift, so `nanignore compare` keeps it.
+    pub nan_test_explicit: bool,
     /// The data-type factory (C++ `glb->types`), shared from the real
     /// [`crate::architecture::Architecture`] through `build_arch_handle`.
     /// `ActionInferTypes` reaches `getBase`/`getTypePointer`/`down_chain` through
@@ -1872,6 +1913,9 @@ pub struct ArchContext {
     /// the `COPY #val -> reg` ops (`coreaction.cc:707`).  Empty for hand-built
     /// fixtures and when no register is tracked.
     pub tracked_sets: kuna_base::partmap::PartMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+    /// (kuna) The values of [`Self::tracked_sets`] a caller stated for the entry of the
+    /// function this handle was built for ([`crate::kuna_entryregister`]).
+    pub entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 }
 
 impl ArchContext {
@@ -1900,6 +1944,7 @@ impl ArchContext {
             x87_empty_storage: None,
             lanerecords: Vec::new(),
             split_records: Vec::new(),
+            lane_userops: Vec::new(),
             opbehaviors: Vec::new(),
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
@@ -1922,6 +1967,11 @@ impl ArchContext {
             return_single: false,
             retsysreg_userops: Vec::new(),
             retsysreg_cop_userops: Vec::new(),
+            context_restore_userops: Vec::new(),
+            context_save_userops: Vec::new(),
+            context_load_userops: Vec::new(),
+            context_store_userops: Vec::new(),
+            exception_return_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
             copied_const: true,
@@ -1976,7 +2026,8 @@ impl ArchContext {
             // registered `enabled=false` is inert there — matching the gate-off
             // unit tests.
             global_array_anchor: false,
-            opaque_predicate: false,
+            opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode::Off,
+            deobfuscate_mba: false,
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
@@ -1988,6 +2039,7 @@ impl ArchContext {
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
             x87_float_to_int_userops: Vec::new(),
+            hexagon_float_userops: Vec::new(),
             x87_integer_userops: Vec::new(),
             float_rounding_userops: Vec::new(),
             sve_cntb_userop: None,
@@ -2060,6 +2112,7 @@ impl ArchContext {
             vcall_this: true, // (kuna) option vcallthis (default on)
             pass_through_imports: false, // (kuna) option passthrough `bodies` (default), not `on`
             mixed_tail_ret: false, // (kuna) option mixedtailret (default off)
+            pair_leftover: true,
             cache_return: true, // (kuna) option cachereturn (default on)
             readonly_calls: Some(crate::p3_dataflow::heritage::READONLY_CROSS_PRODUCT),
             persist_calls: Some(crate::p3_dataflow::heritage::PERSIST_CROSS_PRODUCT),
@@ -2087,6 +2140,7 @@ impl ArchContext {
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
+            div_steps: 0, // divsteps (live value copied from the Architecture)
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)
@@ -2185,6 +2239,7 @@ impl ArchContext {
             // enabled state at registration, not this flag.
             nan_ignore_all: false,
             nan_ignore_compare: false,
+            nan_test_explicit: false,
             types: None,
             internal_strings: None,
             max_jumptable_size: 0,
@@ -2242,6 +2297,7 @@ impl ArchContext {
             nullable_literal_values: Rc::default(),
             // No tracked registers until build_arch_handle snapshots the context DB.
             tracked_sets: kuna_base::partmap::PartMap::default(),
+            entry_registers: Vec::new(),
         }
     }
 
@@ -2265,35 +2321,28 @@ impl ArchContext {
         self.tracked_sets.get_value(addr)
     }
 
-    /// Read a `sz`-byte value out of the program load image at `addr` (C++
-    /// `EmulatePcodeOp::getLoadImageValue`, `emulateutil.cc:30`): `loadFill` a
-    /// `uintb` worth of bytes, byte-swap to host order if the space endianness
-    /// differs from the host, then mask/shift to `sz`.  Drives jump-table LOAD
-    /// emulation.  Returns an error if no loader is shared (hand-built fixtures).
+    /// Read exactly the `sz` bytes a jump-table LOAD needs. Unlike C++
+    /// `EmulatePcodeOp::getLoadImageValue` (`emulateutil.cc:30`), do not
+    /// require a full `uintb` before a hole or the end of a data space.
     pub fn get_load_image_value(&self, addr: &Address, sz: int4) -> KunaResult<u64> {
-        use kuna_base::address::{byte_swap, calc_mask};
-        use kuna_base::types::HOST_ENDIAN;
-        let loader = self
-            .loader
+        self.loader
             .as_ref()
-            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?;
-        let mut buf = [0u8; 8]; // sizeof(uintb)
-        loader.borrow_mut().load_fill(&mut buf, addr)?;
-        let big = addr.is_big_endian();
-        let mut res = if HOST_ENDIAN == 1 {
-            u64::from_be_bytes(buf)
-        } else {
-            u64::from_le_bytes(buf)
-        };
-        if (HOST_ENDIAN == 1) != big {
-            res = byte_swap(res, 8);
-        }
-        if big && (sz as usize) < 8 {
-            res >>= (8 - sz as u32) * 8;
-        } else {
-            res &= calc_mask(sz);
-        }
-        Ok(res)
+            .ok_or_else(|| KunaError::lowlevel("getLoadImageValue: no load image shared"))?
+            .borrow_mut()
+            .load_value(addr, sz)
+    }
+
+    /// Can a jump lead to `addr`? As for C++ `JumpBasic::sanityCheck`, only
+    /// the first byte must be mapped, and zero-filled memory counts: code can
+    /// be copied there. The decoder checks the rest of the instruction. This
+    /// states nothing about the value there; read that with
+    /// [`Self::get_load_image_value`].
+    pub(crate) fn is_mapped_target(&self, addr: &Address) -> bool {
+        self.loader.as_ref().is_some_and(|loader| {
+            let mut loader = loader.borrow_mut();
+            loader.mapped_bytes(addr, 1)
+                .unwrap_or_else(|| loader.load_fill(&mut [0], addr).is_ok())
+        })
     }
 
     /// Borrow the data-type factory (C++ `glb->types`), if shared.
@@ -2554,6 +2603,11 @@ impl ArchContext {
     ) -> Option<(String, int4, Option<std::rc::Rc<crate::dtype::Datatype>>)> {
         self.effective_global_query(addr)
             .and_then(|gq| gq.name_for_varnode(addr, size, usepoint))
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub(crate) fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        self.effective_global_query(addr).is_some_and(|gq| gq.is_declared_register(addr, size))
     }
 
     /// The first offset and size of the smallest global Symbol whose storage
@@ -2853,6 +2907,7 @@ impl ArchContext {
         let Ok(loader) = loader.try_borrow() else { return true };
         let holds = |section: &kuna_sleigh::loadimage::LoadImageSection, addr: &Address| {
             addr.get_offset().wrapping_sub(section.address.get_offset()) < section.size
+                && addr.get_space().zip(section.address.get_space()).is_some_and(|(a, b)| Rc::ptr_eq(a, b))
         };
         loader.open_section_info();
         let mut verdict = true;
@@ -3106,6 +3161,13 @@ impl crate::database::DatabaseArch for ArchContext {
     }
     fn name_style_angr(&self) -> bool {
         self.name_style_angr
+    }
+    fn global_data_name(&self, addr: &Address) -> String {
+        let name = crate::database::kuna_global_data_name(addr);
+        match addr.get_space().and_then(|space| crate::kuna_dataspace::qualifier(&self.manage, space)) {
+            Some(space) => name.replacen('_', &format!("_{space}_"), 1),
+            None => name,
+        }
     }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the first char of the type
     /// name (the `iVar`/`uVar`/`fVar`/`pVar` prefix), empty for a nameless type.

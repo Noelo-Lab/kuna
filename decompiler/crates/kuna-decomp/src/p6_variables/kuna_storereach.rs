@@ -50,10 +50,11 @@
 //! integers or unknowns nor a 1-, 2-, 4- or 8-byte integer or unknown scalar (a
 //! bounded reach may also lie wholly in a float local), or splits or reads as
 //! an integer a float local a guarded piece lies in: the drive then analyzes a
-//! freshly built copy of the function (`withdraw_spoiled_guard`). Where a float
-//! kept the hints of a reach, the copy keeps the guard and lays every reach out
-//! as bytes; otherwise, and where that layout is spoiled too, it runs without the
-//! guard and prints the unguarded analysis (`next_guard`).
+//! freshly built copy of the function (`withdraw_spoiled_guard`), first with the
+//! array such a store may write recovered as one local (`recover_backing`). Where
+//! that layout fails too and a float kept the hints of a reach, the next copy lays
+//! every reach out as bytes; otherwise, and where that is spoiled as well, it runs
+//! without the guard and prints the unguarded analysis (`next_guard`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +163,9 @@ pub(crate) fn prepare_hints(
     let Some(sb) = fd.find_spacebase_input(space) else {
         return checks;
     };
+    if fd.stack_store_walks() == StoreWalks::LaidOut {
+        recover_backing(fd, state, space, sb);
+    }
     let cut = widen_open_hints(fd, state, space, sb);
     drop_guard_only_hints(fd, state, space);
     if !fd.get_arch().strip_stack_guard {
@@ -403,6 +407,83 @@ fn widen_open_hints(
         c.reach = reaches[&c.lo];
     }
     cut
+}
+
+/// Lay out as one array what each guarded wider-than-byte store may write and the code
+/// then reads: from the lowest stack address its pointer starts from (`pointer_walk`)
+/// to the end of the last slot a guard INDIRECT of the store keeps, or the highest start.
+///
+/// The layout otherwise ends an array at the next address the code takes, which may be
+/// that of an element (`&t[3]`, from which a circular buffer's start is computed). The
+/// slots after it would be other C objects, which the store's pointer cannot reach. Only
+/// asked for where such a layout already spoiled the guard, only for a pointer
+/// `pointer_pieces` cannot follow (`unfollowed_walk`), and only over plain integers
+/// and bare addresses: a locked, float or other typed hint, or one that crosses either
+/// edge, keeps the hints as they are.
+fn recover_backing(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, sb: VarnodeId) {
+    let mut arrays: BTreeMap<(intb, int4), intb> = BTreeMap::new();
+    for store in fd.indexed_guard_stores() {
+        let Some(op) = fd.obank().get(store).filter(|o| !o.is_dead() && o.code() == OpCode::CPUI_STORE) else { continue };
+        let width = op.get_in(2).and_then(|v| fd.vbank().get(v)).map_or(0, |v| v.get_size());
+        let (Some(block), Some(ptr), true) = (op.get_parent(), op.get_in(1), width > 1) else { continue };
+        let Some(PointerWalk { entries, stride }) = unfollowed_walk(fd, ptr, sb, space) else { continue };
+        // A field of each structure of an array: its slots are not one array.
+        if stride > width as uintb {
+            continue;
+        }
+        let (Some(&lo), Some(&last)) = (entries.first(), entries.last()) else { continue };
+        let Some(kept) = kept_slots(fd, store, block, space).into_iter().map(|(_, hi)| hi).max() else { continue };
+        let end = kept.max(last);
+        if end - lo <= MAX_REACH {
+            arrays.entry((lo, width)).and_modify(|known| *known = end.max(*known)).or_insert(end);
+        }
+    }
+    for ((lo, width), end) in arrays {
+        let hints = state.hints_mut();
+        // A slot the code reads in another size is another object, as the stack protector's
+        // is above an array of words. Its guard then fails the layout check. A wider write
+        // only fills several elements at once.
+        let end = other_reads(fd, space, width).filter(|&slot| lo < slot).fold(end, intb::min);
+        if end - lo <= width as intb || (end - lo) % width as intb != 0 {
+            continue;
+        }
+        let inside = |h: &RangeHint| h.sstart < end && lo < hint_end(h);
+        let plain = |h: &RangeHint| {
+            !h.is_type_lock()
+                && lo <= h.sstart
+                && (hint_end(h) <= end || h.range_type == RangeType::Open)
+                && matches!(
+                    h.type_.get_metatype(),
+                    type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
+                )
+        };
+        if !hints.iter().filter(|h| inside(h)).all(plain) {
+            continue;
+        }
+        let Some(first) = hints.iter().filter(|h| h.sstart == lo && h.size == width).min_by_key(|h| {
+            h.type_.get_metatype() == type_metatype::TYPE_UNKNOWN
+        }) else {
+            continue;
+        };
+        let (start, element) = (first.start, Rc::clone(&first.type_));
+        hints.retain(|h| !inside(h));
+        let last = ((end - lo) / width as intb) as int4 - 1;
+        hints.push(RangeHint::new(start, width, lo, element, 0, RangeType::Open, last));
+    }
+}
+
+/// Where the slots start that some op reads whole in a size other than `width`.
+fn other_reads<'a>(fd: &'a Funcdata, space: &'a Rc<AddrSpace>, width: int4) -> impl Iterator<Item = intb> + 'a {
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let part = |code: OpCode| matches!(code, OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_SUBPIECE);
+    fd.vbank()
+        .loc_space_ids(space)
+        .into_iter()
+        .filter_map(|vn| fd.vbank().get(vn))
+        .filter(move |v| {
+            v.get_size() != width && v.descend_iter().any(|u| fd.obank().get(u).is_some_and(|op| !part(op.code())))
+        })
+        .map(move |v| sign_extend(v.get_addr().get_offset() as intb, bits))
 }
 
 /// Record the stack ranges the code uses by name (`Funcdata::note_touched`):
@@ -959,6 +1040,15 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
         });
     if spoiled {
         fd.spoil_stack_store_guard();
+        let unfollowed = |store: &OpId| {
+            let pointer = fd.obank().get(*store).filter(|op| !op.is_dead()).and_then(|op| op.get_in(1));
+            pointer
+                .zip(fd.find_spacebase_input(&space))
+                .is_some_and(|(pointer, sb)| unfollowed_walk(fd, pointer, sb, &space).is_some())
+        };
+        if indexed.iter().any(unfollowed) {
+            fd.note_unfollowed_store();
+        }
     }
     spoiled
 }
@@ -993,7 +1083,8 @@ fn named_address(fd: &Funcdata, store: OpId, sb: VarnodeId) -> Option<uintb> {
 /// elements, makes the C index past the local (`(&v1)[a1] = 3`) or with the
 /// wrong stride. A pointer the checks cannot follow from the stack base (a
 /// choice between the frame and `alloca`'d stack) fails; a walk of variable
-/// step (`variable_walk`) is followed by `guard_shortens`. At an address of a
+/// step (`variable_walk`) is followed by `guard_shortens`, and one that enters at several
+/// addresses must enter arrays (`walks_arrays`). At an address of a
 /// choice with no index of its own, stored through as it is (`*p = x` for `p =
 /// c ? &a : &b`), one local must hold the store's bytes. A loop's pointer walk
 /// (whose arrays `guard_shortens` checks), a byte store (written through a byte
@@ -1018,7 +1109,9 @@ fn indexes_own_array(
         return true;
     }
     let Some(pieces) = pointer_pieces(fd, ptr, sb, 0) else {
-        return !comes_from(fd, ptr, sb) || variable_walk(fd, ptr, sb, 0).is_some();
+        return !comes_from(fd, ptr, sb)
+            || variable_walk(fd, ptr, sb, 0).is_some()
+            || (fd.stack_store_walks() != StoreWalks::Off && walks_arrays(fd, ptr, width, sb, space, symbols, slots));
     };
     if loop_walk(fd, ptr, 0) {
         return true;
@@ -1050,6 +1143,223 @@ fn indexes_own_array(
     })
 }
 
+/// Does a pointer enter its walk only at addresses of arrays, or one past the end of an
+/// array it also enters inside, of elements the store's `width` is made of, which between
+/// them hold every slot in `slots`? The compiler writes a wrapped pointer (`q -= n + 1` at
+/// the end of `t`) as `&t[3] - n`, so a walk may start from several addresses of one
+/// object; `p = c ? t : u` starts in one of two, and stays in the one it started in.
+fn walks_arrays(
+    fd: &Funcdata,
+    ptr: VarnodeId,
+    width: int4,
+    sb: VarnodeId,
+    space: &Rc<AddrSpace>,
+    symbols: &[(intb, intb, Rc<Datatype>)],
+    slots: Option<&Vec<(intb, intb)>>,
+) -> bool {
+    let Some(PointerWalk { entries, .. }) = pointer_walk(fd, ptr, sb, space) else { return false };
+    let arrays: Vec<(intb, intb)> = symbols
+        .iter()
+        .filter(|(s, e, ct)| {
+            entries.iter().any(|at| s <= at && at < e)
+                && ct.get_array_base().is_some_and(|el| el.get_size() > 0 && width % el.get_size() == 0)
+        })
+        .map(|&(s, e, _)| (s, e))
+        .collect();
+    entries.iter().all(|at| arrays.iter().any(|(s, e)| s <= at && at <= e))
+        && slots.is_none_or(|slots| slots.iter().all(|(lo, hi)| arrays.iter().any(|(s, e)| s <= lo && hi <= e)))
+}
+
+/// What an analysis takes from the walks of its guarded stores ([`pointer_walk`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StoreWalks {
+    /// Nothing: a pointer `pointer_pieces` cannot follow has no window of its own.
+    #[default]
+    Off,
+    /// Which slots the stores may write.
+    Followed,
+    /// The array they may write as well ([`recover_backing`]), where the layout the code
+    /// itself suggests did not hold it.
+    LaidOut,
+}
+
+/// The addresses a pointer may hold: one of `entries` moved by any multiple of `stride`,
+/// in bytes. A `stride` of 0 leaves it at an entry.
+#[derive(Clone, Debug)]
+pub(crate) struct PointerWalk {
+    pub entries: Vec<intb>,
+    pub stride: uintb,
+}
+
+impl PointerWalk {
+    /// May `width` bytes stored through the pointer touch `[lo, lo + size)`?
+    pub fn touches(&self, width: int4, lo: intb, size: int4) -> bool {
+        let (width, size) = (width.max(1) as intb, size.max(1) as intb);
+        self.entries.iter().any(|&entry| match self.stride as intb {
+            0 => entry < lo + size && lo < entry + width,
+            stride => {
+                let past = (lo - entry).rem_euclid(stride);
+                past < width || past + size > stride
+            }
+        })
+    }
+
+    /// Do `width` bytes stored one step past an entry touch `[lo, lo + size)`? A loop over
+    /// an array of structures takes at least that step, however wide the structure is.
+    pub fn steps_into(&self, width: int4, lo: intb, size: int4) -> bool {
+        let (width, size) = (width.max(1) as intb, size.max(1) as intb);
+        self.entries
+            .iter()
+            .map(|entry| entry + self.stride as intb)
+            .any(|next| next < lo + size && lo < next + width)
+    }
+}
+
+/// The walk of a pointer [`pointer_pieces`] has no answer for: its step in a loop depends
+/// on a condition or is not a constant, as in a circular buffer, or it starts from several
+/// addresses. A plain index and a walk by one constant have an answer there, and keep it.
+pub(crate) fn unfollowed_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<PointerWalk> {
+    if pointer_pieces(fd, ptr, sb, 0).is_some() {
+        return None;
+    }
+    pointer_walk(fd, ptr, sb, space)
+}
+
+/// Every stack address from which `ptr` is computed by copies, merges and additions, in
+/// order, and by what it moves from there. `None` when some way to it starts anywhere
+/// else, or when both sides of an addition come from the stack.
+pub(crate) fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<PointerWalk> {
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    // Pointer arithmetic counts the space's words, a stack offset bytes.
+    let word = space.get_word_size();
+    let at = |off: uintb| sign_extend(space.wrap_offset(AddrSpace::address_to_byte(off, word)) as intb, bits);
+    let mut entries = BTreeSet::new();
+    let mut stride: uintb = 0;
+    let mut seen = Vec::new();
+    let mut work = vec![ptr];
+    while let Some(vn) = work.pop() {
+        if seen.contains(&vn) {
+            continue;
+        }
+        if seen.len() >= MAX_WALK {
+            return None;
+        }
+        seen.push(vn);
+        if let Some(off) = frame_constant(fd, vn, sb) {
+            entries.insert(at(off));
+            continue;
+        }
+        let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
+        let (from, moved) = match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
+                work.push(op.get_in(0)?);
+                continue;
+            }
+            // The stack pointer itself, moved by pushes: it walks no array.
+            OpCode::CPUI_MULTIEQUAL if fd.vbank().get(vn)?.get_addr() == fd.vbank().get(sb)?.get_addr() => return None,
+            OpCode::CPUI_MULTIEQUAL => {
+                for k in 0..op.num_input() {
+                    work.push(op.get_in(k)?);
+                }
+                continue;
+            }
+            OpCode::CPUI_PTRADD => {
+                let scale = fd.vbank().get(op.get_in(2)?)?.get_offset();
+                (op.get_in(0)?, index_term(fd, op.get_in(1)?, 0).times(scale as intb))
+            }
+            OpCode::CPUI_PTRSUB => (op.get_in(0)?, index_term(fd, op.get_in(1)?, 0)),
+            OpCode::CPUI_INT_ADD => {
+                let (a, b) = (op.get_in(0)?, op.get_in(1)?);
+                match (comes_from(fd, a, sb), comes_from(fd, b, sb)) {
+                    (true, false) => (a, index_term(fd, b, 0)),
+                    (false, true) => (b, index_term(fd, a, 0)),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        stride = gcd(stride, moved.multiple);
+        match frame_constant(fd, from, sb) {
+            // `sp + (c - n)`: the constant names the address.
+            Some(off) => {
+                entries.insert(at(off.wrapping_add(moved.constant as uintb)));
+            }
+            None => {
+                stride = gcd(stride, moved.constant.unsigned_abs());
+                work.push(from);
+            }
+        }
+    }
+    let stride = AddrSpace::address_to_byte(stride, word);
+    (!entries.is_empty()).then(|| PointerWalk { entries: entries.into_iter().collect(), stride })
+}
+
+/// An index as `constant` plus some multiple of `multiple`.
+#[derive(Clone, Copy)]
+struct IndexTerm {
+    constant: intb,
+    multiple: uintb,
+}
+
+impl IndexTerm {
+    fn times(self, by: intb) -> Self {
+        IndexTerm { constant: self.constant.wrapping_mul(by), multiple: self.multiple.wrapping_mul(by.unsigned_abs()) }
+    }
+}
+
+fn index_term(fd: &Funcdata, vn: VarnodeId, depth: u32) -> IndexTerm {
+    let unknown = IndexTerm { constant: 0, multiple: 1 };
+    let Some(v) = fd.vbank().get(vn) else { return unknown };
+    let signed = |v: &crate::varnode::Varnode| sign_extend(v.get_offset() as intb, v.get_size() * 8 - 1);
+    if v.is_constant() {
+        return IndexTerm { constant: signed(v), multiple: 0 };
+    }
+    let Some(op) = v.get_def().and_then(|d| fd.obank().get(d)).filter(|_| depth < 12) else { return unknown };
+    let input = |k: int4| op.get_in(k).map_or(unknown, |i| index_term(fd, i, depth + 1));
+    let constant = op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant());
+    match (op.code(), constant) {
+        (OpCode::CPUI_COPY | OpCode::CPUI_CAST, _) => input(0),
+        (OpCode::CPUI_INT_ADD, _) => {
+            let (a, b) = (input(0), input(1));
+            IndexTerm { constant: a.constant.wrapping_add(b.constant), multiple: gcd(a.multiple, b.multiple) }
+        }
+        (OpCode::CPUI_INT_MULT, Some(c)) => input(0).times(signed(c)),
+        (OpCode::CPUI_INT_LEFT, Some(c)) if c.get_offset() < 32 => input(0).times(1 << c.get_offset()),
+        _ => unknown,
+    }
+}
+
+fn gcd(a: uintb, b: uintb) -> uintb {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// The values followed for one pointer by [`pointer_walk`].
+const MAX_WALK: usize = 64;
+
+/// The offset of `vn` from the stack base, in words, when it is one constant address.
+fn frame_constant(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId) -> Option<uintb> {
+    let (mut cur, mut off) = (vn, 0u64);
+    for _ in 0..12 {
+        if cur == sb {
+            return Some(off);
+        }
+        let op = fd.obank().get(fd.vbank().get(cur)?.get_def()?)?;
+        match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => {}
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
+                off = off.wrapping_add(fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset());
+            }
+            _ => return None,
+        }
+        cur = op.get_in(0)?;
+    }
+    None
+}
+
 /// The one stack address a pointer walk of variable step starts from (`p =
 /// buf; ... p += len;`), which `pointer_pieces` does not follow: a MULTIEQUAL
 /// whose inputs are that address or the MULTIEQUAL itself moved by any amount,
@@ -1063,7 +1373,8 @@ fn variable_walk(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32) -> Opt
         OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => variable_walk(fd, op.get_in(0)?, sb, depth + 1),
         OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
             let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset();
-            Some(variable_walk(fd, op.get_in(0)?, sb, depth + 1)?.wrapping_add(c))
+            let word = fd.get_arch().manage().get_stack_space()?.get_word_size();
+            Some(variable_walk(fd, op.get_in(0)?, sb, depth + 1)?.wrapping_add(AddrSpace::address_to_byte(c, word)))
         }
         OpCode::CPUI_MULTIEQUAL => {
             let mut base: Option<uintb> = None;
@@ -1087,8 +1398,13 @@ fn variable_walk(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32) -> Opt
     }
 }
 
-/// Is `vn`, through copies, casts and INDIRECTs, `phi` moved by any amount?
+/// Is `vn`, through copies, casts and INDIRECTs, `phi` moved by any amount? With the
+/// pointer walks asked for (`Funcdata::stack_store_walks`), `phi` may also be moved on
+/// every path to `vn` ([`moves_on_every_path`]).
 fn moves_from(fd: &Funcdata, vn: VarnodeId, phi: VarnodeId) -> bool {
+    if fd.stack_store_walks() != StoreWalks::Off {
+        return moves_on_every_path(fd, vn, phi);
+    }
     let strip = |mut cur: VarnodeId| {
         for _ in 0..12 {
             let Some(op) = fd
@@ -1115,6 +1431,80 @@ fn moves_from(fd: &Funcdata, vn: VarnodeId, phi: VarnodeId) -> bool {
         OpCode::CPUI_INT_ADD => (0..2).any(|k| op.get_in(k).is_some_and(|b| strip(b) == phi)),
         _ => false,
     }
+}
+
+/// Is `vn` the MULTIEQUAL output `phi` moved by any amount, on every path to it? A
+/// step may take several additions, and may depend on a condition (`q = p + 1; if
+/// (wraps) q -= n;`), as long as each way leads back to `phi` and at least one moves it.
+fn moves_on_every_path(fd: &Funcdata, vn: VarnodeId, phi: VarnodeId) -> bool {
+    let mut seen = Vec::new();
+    let (mut moved, mut reached) = (false, false);
+    let mut work = vec![vn];
+    while let Some(cur) = work.pop() {
+        if cur == phi {
+            reached = true;
+            continue;
+        }
+        // An inner loop leads back to what enters it, which is followed too.
+        if seen.contains(&cur) {
+            continue;
+        }
+        if seen.len() >= MAX_MOVES {
+            return false;
+        }
+        seen.push(cur);
+        let Some(op) = fd.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else {
+            return false;
+        };
+        let (Some(first), second) = (op.get_in(0), op.get_in(1)) else { return false };
+        match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.push(first),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..op.num_input()).filter_map(|k| op.get_in(k))),
+            OpCode::CPUI_PTRADD => {
+                moved = true;
+                work.push(first);
+            }
+            OpCode::CPUI_INT_ADD => {
+                // The pointer is the side that leads to `phi`; the other is the amount.
+                let Some(second) = second else { return false };
+                let (a, b) = (leads_to(fd, first, phi), leads_to(fd, second, phi));
+                if a == b {
+                    return false;
+                }
+                moved = true;
+                work.push(if a { first } else { second });
+            }
+            _ => return false,
+        }
+    }
+    moved && reached
+}
+
+/// The values one step of a pointer walk may pass.
+const MAX_MOVES: usize = 24;
+
+/// Does `vn` come from `phi` through copies, merges and additions? Undecided past
+/// [`MAX_MOVES`] values, which counts as yes.
+fn leads_to(fd: &Funcdata, vn: VarnodeId, phi: VarnodeId) -> bool {
+    let mut seen = Vec::new();
+    let mut work = vec![vn];
+    while let Some(cur) = work.pop() {
+        if cur == phi || seen.len() >= MAX_MOVES {
+            return true;
+        }
+        if seen.contains(&cur) {
+            continue;
+        }
+        seen.push(cur);
+        let Some(op) = fd.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else { continue };
+        let inputs = match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT | OpCode::CPUI_PTRADD => 1,
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_MULTIEQUAL => op.num_input(),
+            _ => 0,
+        };
+        work.extend((0..inputs).filter_map(|k| op.get_in(k)));
+    }
+    false
 }
 
 /// Is `vn`, through copies, casts and INDIRECTs, the output of a MULTIEQUAL:
@@ -1600,7 +1990,17 @@ pub(crate) fn pointer_pieces(
     sb: VarnodeId,
     depth: u32,
 ) -> Option<Vec<(uintb, Option<intb>)>> {
-    pieces_within(fd, vn, sb, depth, &Walk::new())
+    let mut pieces = pieces_within(fd, vn, sb, depth, &Walk::new())?;
+    // The pointer expression counts words. All consumers compare with byte
+    // offsets of stack symbols and add access widths measured in bytes.
+    let word = fd.get_arch().manage().get_stack_space()?.get_word_size();
+    if word != 1 {
+        for (base, span) in &mut pieces {
+            *base = AddrSpace::address_to_byte(*base, word);
+            *span = span.map(|n| AddrSpace::address_to_byte_int(n, word));
+        }
+    }
+    Some(pieces)
 }
 
 type Pieces = Option<Vec<(uintb, Option<intb>)>>;
@@ -1782,6 +2182,10 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32)
                     break;
                 };
                 return Some(if b >= sign_bit { mask } else { b.min(mask) });
+            }
+            (OpCode::CPUI_LZCOUNT, Some(input)) => {
+                let bits = fd.vbank().get(input).map_or(mask, |v| v.get_size() as uintb * 8);
+                return Some(if bits >= sign_bit { mask } else { mask.min(bits) });
             }
             (OpCode::CPUI_MULTIEQUAL, _) => {
                 let Some(b) = super::kuna_counterbound::counter_bound(fd, cur, at) else {
@@ -1988,7 +2392,20 @@ fn moved_from(fd: &Funcdata, vn: VarnodeId) -> VarnodeId {
 
 #[cfg(test)]
 mod tests {
-    use super::max_and;
+    use super::{max_and, PointerWalk};
+
+    #[test]
+    fn a_stride_leaves_the_bytes_between_its_steps_alone() {
+        // 8 bytes at -0x80 and every 16 after it.
+        let walk = PointerWalk { entries: vec![-0x80], stride: 16 };
+        assert!(walk.touches(8, -0x80, 8) && walk.touches(8, -0x20, 1));
+        assert!(!walk.touches(8, -0x52, 2) && !walk.touches(8, -0x78, 8));
+        assert!(walk.touches(8, -0x74, 8), "runs into the next step");
+        assert!(walk.touches(8, -0x90, 4), "the pointer may also move down");
+        let still = PointerWalk { entries: vec![-0x80, -0x60], stride: 0 };
+        assert!(still.touches(4, -0x5e, 2) && !still.touches(4, -0x70, 4));
+        assert!(PointerWalk { entries: vec![-7], stride: 1 }.touches(1, 40, 1));
+    }
 
     #[test]
     fn max_and_is_the_largest_masked_value() {
@@ -2000,5 +2417,13 @@ mod tests {
         }
         // ((i + 1) >> 1) & ~3 for i <= 62: an int element index times four.
         assert_eq!(max_and(31, 0x7fff_fffc), 28);
+    }
+
+    #[test]
+    fn a_walk_steps_into_the_next_structure_only() {
+        let walk = PointerWalk { entries: vec![-0x28], stride: 16 };
+        assert!(walk.steps_into(4, -0x18, 4));
+        assert!(!walk.steps_into(4, -0x14, 4));
+        assert!(!walk.steps_into(4, -0x08, 4));
     }
 }

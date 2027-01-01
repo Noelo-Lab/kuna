@@ -43,6 +43,7 @@ mod rust_signatures;
 mod skill;
 mod specs;
 mod strings;
+mod targets;
 mod test;
 mod unpack;
 mod xrefs;
@@ -60,6 +61,7 @@ const COMMANDS: &[(&str, CommandHandler)] = &[
     ("decompile-project", decompile_project::run),
     ("decompile-graph", decompile_graph::run),
     ("functions", decompile_all::run_functions),
+    ("targets", |args| args::report(targets::run(args))),
     ("disassemble", disassemble::run),
     ("raw-pcode", disassemble::raw_pcode::run),
     ("read", disassemble::run_read),
@@ -157,10 +159,11 @@ fn usage() {
          this CLI well, embedded in the binary, no network -- for Claude Code, Codex and OpenCode\n\
          (`--dir DIR` for other agents).  `kuna install-skill --print` shows it without installing.\n\
          \n\
-         kuna decompile <binary> [--isa auto|arm|thumb] <func|--rva OFFSET> [--addr] [--json] [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--slice ARCH] [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] [--option NAME VALUE]... [--deobfuscate auto|off|TECHNIQUE,..] [--kassert ARGS]... [--define-function S[-E][=N]|@FILE]... [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--max-fn-seconds N] [--max-fn-memory MiB] [--raw-image --target T --base VMA]\n\
-         kuna decompile-all <binary> [--isa auto|arm|thumb] [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE]... [--rva OFFSET|@FILE]... [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--coverage] [--language auto|c|rust|go] [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--raw-image --target T --base VMA (--entry|--addr VMA)...]\n\
-         kuna decompile-project <binary> [--isa auto|arm|thumb] [-o DIR] [--layout single|per-function] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE]... [--rva OFFSET|@FILE]... [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--raw-image --target T --base VMA (--entry|--addr VMA)...]\n\
-         kuna decompile-graph <binary> [--isa auto|arm|thumb] [-o FILE] [--label TEXT] [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--svd FILE]\n\
+         kuna targets <intel-hex-file> [--json]  (choose an AVR --target for the commands below)\n\
+         kuna decompile <binary> [--isa auto|arm|thumb] <func|--rva OFFSET> [--addr] [--json] [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--slice ARCH] [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] [--option NAME VALUE]... [--deobfuscate auto|off|TECHNIQUE,..] [--mba] [--kassert ARGS]... [--define-function S[-E][=N]|@FILE]... [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--max-fn-seconds N] [--max-fn-memory MiB] [--raw-image --target T --base VMA]\n\
+         kuna decompile-all <binary> [--isa auto|arm|thumb] [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE]... [--rva OFFSET|@FILE]... [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--coverage] [--language auto|c|rust|go] [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--mba] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--raw-image --target T --base VMA (--entry|--addr VMA)...]\n\
+         kuna decompile-project <binary> [--isa auto|arm|thumb] [-o DIR] [--layout single|per-function] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE]... [--rva OFFSET|@FILE]... [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--mba] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--assert DIRECTIVE|@FILE]... [--types FILE.h|DIR]... [--types-cpp CC] [--svd FILE] [--raw-image --target T --base VMA (--entry|--addr VMA)...]\n\
+         kuna decompile-graph <binary> [--isa auto|arm|thumb] [-o FILE] [--label TEXT] [--max-fn-seconds N] [--max-fn-memory MiB] [--mode auto|reliable|aggressive|fast] [--option N V]... [--deobfuscate auto|off|TECHNIQUE,..] [--mba] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--svd FILE]\n\
          kuna functions <binary> [--isa auto|arm|thumb] [--json] [--jobs N|auto] [--mode auto|reliable|aggressive|fast] [--define-function S[-E][=N]|@FILE]... [--boundaries S-E[=N]|@FILE]... [--strict-boundaries] [--raw-image --target T --base VMA (--entry|--addr VMA)...]\n\
          kuna xrefs <binary> [--isa auto|arm|thumb] (--to <name|0xaddr> | --from <name|0xaddr>) [--json] [--kind call,jump,data,read,write] [--mode auto|reliable|aggressive|fast]\n\
          kuna crypto <binary> [--isa auto|arm|thumb] [--json] [--algorithm SUBSTR] [--section NAME] [--no-xrefs]\n\
