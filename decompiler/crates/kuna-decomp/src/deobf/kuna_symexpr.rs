@@ -162,6 +162,7 @@ pub struct ExprArena {
     nodes: Vec<Expr>,
     /// (known-zero, known-one) bit masks per node.
     known: Vec<(u128, u128)>,
+    ordinary: OrdinaryValues,
     intern: BTreeMap<(ExprKind, u8), ExprId>,
     vars: Vec<VarInfo>,
     /// One variable per (kind, size): a register's initial value or a merged
@@ -234,6 +235,7 @@ impl ExprArena {
             sp_bound_notes: Vec::new(),
             nodes: Vec::new(),
             known: Vec::new(),
+            ordinary: OrdinaryValues::default(),
             intern: BTreeMap::new(),
             vars: Vec::new(),
             var_memo: BTreeMap::new(),
@@ -2859,5 +2861,7 @@ fn fold_bin(opc: OpCode, out: u8, a: u128, asz: u8, b: u128, bsz: u8) -> Option<
     })
 }
 
+mod certain;
+use certain::OrdinaryValues;
 #[cfg(test)]
 mod tests;

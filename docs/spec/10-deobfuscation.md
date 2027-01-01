@@ -607,7 +607,21 @@ through a map from each variable's differences) costs no walk of its
 expression, so the probe on every XOR into a register stays cheap. An
 identity found this way is used where the normal form's would be: load and
 store addresses, stack-pointer writes, `frame + k` rematerialization in the
-emitter. The emitter's constant folding stays with constants the normal form
+emitter.
+
+The emitter asks for more than the exploration (`kuna_symexpr/certain.rs
+(ExprArena::certain_affine)`). An identity the normal form does not show must
+also hold with every variable 0, 1, all ones, a value below 128 and a value
+below 65536, each comparison computed from its operands. Such a point is a state
+the function can be called in, so a failure is a real counterexample. The store
+then keeps its computed address, its slot counts as unknown to the dead store
+elimination, and a value stays computed. A flag that nearly every input sets,
+times 8, passed the 96 points as a constant and printed a choice between two
+slots as one slot. The exploration keeps the weaker answer, because the stricter
+one there lost code. A load the exploration placed in the usual slot therefore
+still reads that slot, and a constant found there is folded.
+
+The emitter's constant folding stays with constants the normal form
 found: folding an op whose value is constant only by this test (junk woven
 into a real value) cleans Themida output, but it also rewrote 9 of 30 Tigress
 samples' outputs in ways not verified, so it is not done. A stack-pointer write that is no variable plus a
