@@ -5603,7 +5603,8 @@ Inside a function a store needs no queue if nothing can read memory before it la
 at its own place (`land_in_place`). Where paths meet with different stores on their way, each path
 lands its own first (`land_at_joins`). A condition with a known table is
 printed as a Boolean function of its flags (`kuna_carmelcondition.rs`), and a test of a bit that is the same on
-every path is gone (`kuna_carmelbits.rs`). A conditional issue tests one enable out of a word
+every path is gone (`kuna_carmelbits.rs`). So is a branch on a condition that a branch above it
+decided, also on its negation (`kuna_carmelagain.rs`). A conditional issue tests one enable out of a word
 that holds the last few; the test follows that one alone, so that it does not keep the older ones alive
 (`kuna_carmelgates.rs`).
 

@@ -8094,6 +8094,7 @@ impl Architecture {
         if self.archid.starts_with("Carmel:") {
             rules.push(crate::p3_dataflow::kuna_carmelstores::RULE);
             rules.push(crate::p3_dataflow::kuna_carmelzero::RULE);
+            rules.push(crate::p3_dataflow::kuna_carmelagain::RULE);
             rules.push(crate::p3_dataflow::kuna_carmelbits::RULE);
             rules.push(crate::p3_dataflow::kuna_carmelgates::RULE);
             rules.push(crate::p3_dataflow::kuna_carmelcondition::RULE);

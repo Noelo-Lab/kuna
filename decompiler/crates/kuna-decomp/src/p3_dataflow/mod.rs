@@ -48,6 +48,7 @@ pub mod kuna_gostringpiece; // (kuna) a Go string argument built from two words 
 pub mod kuna_booleanmask;
 pub(crate) mod kuna_zeroshift;
 pub(crate) mod kuna_carmelstores;
+pub(crate) mod kuna_carmelagain;
 pub(crate) mod kuna_carmelbits;
 pub(crate) mod kuna_carmelcondition;
 pub(crate) mod kuna_carmelgates;

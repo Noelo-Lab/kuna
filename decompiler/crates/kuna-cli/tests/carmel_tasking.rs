@@ -332,3 +332,26 @@ fn a_function_entered_as_compiled_code_has_no_entry_state() {
     }
     std::fs::remove_file(&file).unwrap();
 }
+
+/// A conditional store on its way at the return lands with two tests: is there one, and is there a
+/// second one. With a declared global in the condition the second test stayed, and wrote to address 0.
+#[test]
+fn a_store_that_may_be_on_its_way_lands_once() {
+    // a2l = 5; a2h = 9; rep(3) block { swap the globals } rep(4) block { a0l = first_word; a0h = *b; a2h = *b }
+    // if (a0l <= 1) first_word = a0l; return { *a = a0l, three times; a2l = *b++; a0l += a2h }
+    let code = "b1840a 319412 2a0330 2bec00 b8e810 c36268 b8e811 c36260 2bec00 2bec00 9ae811 c360e2 98e810 c360e2 2bec00 2bec00 \
+        2a0430 2bec00 b8e810 c36240 2bec00 2bec00 31a608 2bec00 2bec00 2bec00 31a688 2bec00 2bec00 2bec00 8f0001 c24242 \
+        281810 2bec00 90e810 c360e2 2bd80a 2bec00 315000 2bec00 315000 2bec00 315000 2bec00 31a4a8 2bec00 120214 2bec00";
+    let bytes: Vec<u8> = code.split_whitespace().flat_map(|w| u32::from_str_radix(w, 16).unwrap().to_le_bytes()[..3].to_vec()).collect();
+    let file = common::scratch_file("carmel-lands-once", "bin");
+    std::fs::write(&file, &bytes).unwrap();
+    let (c, stderr, status) = common::run_kuna(&[
+        "decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0",
+        "--entry", "0", "--define-function", "0x0-0x30=f", "--option", "carmelc", "tasking", "--assert-strict",
+        "--assert", "prototype f int f(int *a, int *b, int c, int d)",
+        "--assert", "data [DATA,0xe810] int first_word", "--assert", "data [DATA,0xe811] int second_word",
+    ]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert!(c.contains(" <= 1)\n    first_word = ") && !c.contains("dat_0") && c.matches("if (").count() == 2, "{c}");
+}
