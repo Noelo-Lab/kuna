@@ -232,6 +232,11 @@ pub(crate) fn mapping_mode_runs(file: &object::File) -> Vec<(u64, u64, u32)> {
     runs
 }
 
+/// Where the `$a`/`$t` mapping symbols start a run ([`mapping_mode_runs`]), sorted.
+pub fn mapping_mode_starts(file: &object::File) -> Vec<u64> {
+    mapping_mode_runs(file).into_iter().map(|(start, ..)| start).collect()
+}
+
 /// The mode each defined ARM function symbol states at its address: Thumb for
 /// an odd `STT_FUNC` value and A32 for an even one (AAELF32 "Symbol Values").
 /// An odd symbol beats an even one at the same address, and the A32 half is

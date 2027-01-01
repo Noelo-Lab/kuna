@@ -14436,7 +14436,7 @@ pool word is only foldable if it **starts a decoded row**, so anything that puts
 the listing off the instruction grid vetoes every word after it. A byte the
 translator refuses is listed as a `.byte` row rather than ending the listing, and
 where the walk resumes from one is architecture-dependent
-(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, recovery_span)`).
+(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, resume_span)`).
 Advancing one byte is right where any address can start an instruction and wrong
 where they must be aligned: on ARM a refused pool word cost one byte, and the
 four rows after it started at `main+0xd5`, `+0xd9`, `+0xdd` and `+0xe1` —
@@ -14447,9 +14447,16 @@ refused byte therefore took the whole pool with it. The recovery row instead run
 which is what puts the following row back on the grid. The grid is the alignment
 every row decoded so far shares — the OR of their addresses and sizes — so an ARM
 listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a 2-byte
-row resumes on 2; an architecture that declares no instruction alignment
-(SLEIGH `define alignment=1`), or a listing with nothing decoded yet to infer a
-grid from, keeps the byte-at-a-time recovery unchanged.
+row resumes on 2. A listing with nothing decoded yet takes the grid from the
+instruction set (`instruction_grid`: the SLEIGH `define alignment`, raised to 4
+where the context selects A32, MIPS32 or PowerPC outside VLE), and an architecture
+that declares no alignment (`define alignment=1`) keeps the byte-at-a-time
+recovery. The row ends early where an instruction can start inside it: where the
+context switches the instruction set, as at Thumb code at 2 mod 4 that a `$t`
+symbol marks behind A32 data, or at a known function. An instruction that
+decodes across a switch is listed as data up to it only where an ARM `$a` or `$t`
+symbol marks the switch (`crosses_marked_switch`): the mode inferred for a stripped
+image can change inside a real A32 instruction.
 
 (kuna) The walk also has to carry its own **end of mapped memory**, because the
 load image will not stop it. `LoadImage::load_fill` answers a read that STARTS on

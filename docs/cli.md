@@ -4237,6 +4237,11 @@ rather than a `.byte 0xb8` at `0x10020` followed by rows at `0x10021`, `0x10025`
 and `0x10029` — addresses no ARM instruction can begin at. The grid is the
 alignment the rows already decoded all share, so an ARM listing of 4-byte rows
 resumes on 4 and a Thumb listing that has decoded a 2-byte row resumes on 2.
+Before the first decoded row it is what the instruction set needs: 4 on AArch64,
+A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V. A row ends early where the code
+switches between A32 and Thumb (or MIPS32 and MIPS16) or a known function starts,
+and bytes that would decode across a switch that a `$a` or `$t` mapping symbol marks
+are a `.byte` row up to it.
 In raw word-addressed images an undecoded row runs to the next CODE word.
 Staying on the grid is also what lets the literal pool below be recognized at
 all: a pool word is only folded when it starts a decoded row.
@@ -5271,7 +5276,10 @@ binary and attempt recompilation:
   the decompiler did not recover and would break the header/definition identity.
 - `<name>.asm` — labeled linear disassembly of every CODE section: labels match the `.c`
   function names, per-function `; arg:`/`; stack:` comments map decompiled variables to
-  storage, undecodable bytes as `db` lines (on a DOS program, a `; end of <name>` line
+  storage, undecodable bytes as `db` lines up to the next address an instruction can
+  start at (4-byte steps on AArch64, A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V,
+  one byte on x86, one word on a word-addressed raw image, and never past a switch
+  between A32 and Thumb; on a DOS program, a `; end of <name>` line
   where a function's flow ends short of the next label, as its `size` does; the bytes
   after it are still decoded), and a `; --- data ---` tail labeling named
   globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
