@@ -6175,6 +6175,12 @@ later reservations to retain the current backing. A proved restoration with a
 later frame observer can instead delimit a nested, aligned VLA. Both structurers
 preserve its explicit basic-block boundaries; values used afterward are captured
 at their existing definitions, not recomputed from the expired array.
+Nested reservations can end at a shared restore. A final array load may
+follow the stack adjustment, even in the next packet. Keep the scope open
+through those reads but not across a call, store or new reservation. A recovered
+switch or hardware-loop edge must stay within the same single-entry region
+or reach its exit. On TriCore and Hexagon, stacked variadic arguments below
+the array are call inputs, not part of the source array.
 Unrepresentable regions and missing lifetime proofs decline recovery rather than
 retaining loop-local storage as function-lifetime alloca.
 Lifetime graph and SSA walks are bounded. A cumulative four-million-operation

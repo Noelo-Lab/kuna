@@ -895,6 +895,17 @@ pub(crate) fn reserves_runtime_amount(fd: &Funcdata, op: OpId) -> bool {
     reserves
 }
 
+/// Is `saved` a frame word holding the native stack pointer `value` for a later
+/// restoration? Where every variadic argument goes to the stack, the outgoing
+/// words begin at that same address, so taking the save for an escape of it
+/// would reject the arguments of each call before the allocation.
+pub(crate) fn saves_stack_pointer(fd: &Funcdata, value: VarnodeId, saved: VarnodeId) -> bool {
+    fd.get_arch().stack_alloc_stacked_varargs && fd.stack_alloc_on()
+        && fd.kuna_stack_scope_holds.contains(&value) && stack_register(fd, value)
+        && fd.vbank().get(saved).zip(fd.get_arch().manage().get_stack_space()).is_some_and(|(node, stack)|
+            node.get_space().get_index() == stack.get_index())
+}
+
 /// `value` as a base plus a constant, through copies and constant adds.
 fn affine_parts(fd: &Funcdata, mut value: VarnodeId) -> (VarnodeId, i128) {
     let mut offset = 0_i128;
@@ -915,6 +926,14 @@ fn affine_parts(fd: &Funcdata, mut value: VarnodeId) -> (VarnodeId, i128) {
     (value, offset)
 }
 
+enum TailStorage<'a> {
+    // Before substituting a restored SP, a STORE still names the call's
+    // outgoing word. Heritage turns it into a fixed-frame COPY next pass,
+    // after the variadic call has already finalized its argument trials.
+    Restoring(&'a [(OpId, VarnodeId, VarnodeId)]),
+    Lowered(&'a [(VarnodeId, u64)]),
+}
+
 /// A call made with an allocation live passes its stack arguments through the
 /// lowered storage, where input recovery cannot see them: past the reservation
 /// the call has no stack offset, so heritage creates no trials. A variadic
@@ -922,8 +941,8 @@ fn affine_parts(fd: &Funcdata, mut value: VarnodeId) -> (VarnodeId, i128) {
 /// stored right above it in the call's block, contiguously, as its variadic
 /// arguments. When no argument is on the stack yet, the call's prototype model
 /// places the next variadic argument: an ABI that sends variadic arguments to
-/// the stack (Apple arm64) names the slot at the call's stack pointer.
-fn bind_variadic_tails(fd: &mut Funcdata, shifts: &[(VarnodeId, u64)]) {
+/// the stack names the slot at the call's stack pointer.
+fn bind_variadic_tails(fd: &mut Funcdata, storage: TailStorage<'_>) {
     let calls: Vec<OpId> = (0..fd.num_calls()).map(|i| fd.get_call_specs(i).get_op()).collect();
     for call in calls {
         let Some(index) = fd.get_call_specs_index(call) else { continue };
@@ -959,6 +978,7 @@ fn bind_variadic_tails(fd: &mut Funcdata, shifts: &[(VarnodeId, u64)]) {
             .filter(|&(_, pointer)| sp.is_some_and(|(base, _)| affine_parts(fd, pointer).0 == base));
         let mut slots = Vec::new();
         if let Some((space, pointer)) = load {
+            if matches!(storage, TailStorage::Restoring(_)) { continue; }
             let width = fd.vbank().get(last).map_or(0, |v| v.get_size());
             let (base, start) = affine_parts(fd, pointer);
             let space_id = number(fd, space);
@@ -968,17 +988,28 @@ fn bind_variadic_tails(fd: &mut Funcdata, shifts: &[(VarnodeId, u64)]) {
                 slot += width as i128;
             }
         } else if let Some((base, at)) = sp {
-            // The outgoing argument area is the compiler backing below the
-            // recovered object; a word above it belongs to the object.
-            // Lowering left each object pointer as `backing + shift`.
-            let Some(&(_, shift)) = shifts.iter().find(|&&(object, _)| fd.vbank().get(object).and_then(|v| v.get_def())
-                .and_then(|id| fd.obank().get(id)).is_some_and(|o| o.code() == OpCode::CPUI_INT_ADD && o.get_in(0) == Some(base)))
-            else { continue };
+            let limit = match storage {
+                TailStorage::Restoring(changes) => {
+                    if !changes.iter().any(|&(_, value, _)| affine_parts(fd, value) == (base, at)) {
+                        continue;
+                    }
+                    None
+                }
+                TailStorage::Lowered(shifts) => {
+                    // Lowering left each object pointer as backing + shift.
+                    // The outgoing area ends at the first exposed byte.
+                    let Some(&(object, shift)) = shifts.iter().find(|&&(object, _)| fd.vbank().get(object)
+                        .and_then(|v| v.get_def()).and_then(|id| fd.obank().get(id))
+                        .is_some_and(|o| o.code() == OpCode::CPUI_INT_ADD && o.get_in(0) == Some(base)))
+                    else { continue };
+                    Some(shift as i128 + first_exposed(fd, object))
+                }
+            };
             let mut space_id = None;
             // A slot is the model's stride; a promoted int fills only part of it.
             for (offset, width) in variadic_stack_slots(fd, index, op.num_input() as usize - 1) {
-                if at + offset + width as i128 > shift as i128 { break; }
-                let Some((store, size)) = stored(fd, space_id, (base, at + offset), width, false) else { break };
+                if limit.is_some_and(|end| at + offset + width as i128 > end) { break; }
+                let Some((store, size)) = stored(fd, space_id, (base, at + offset), width, limit.is_none()) else { break };
                 space_id = fd.obank().get(store).unwrap().get_in(0).and_then(|v| number(fd, v));
                 slots.push((store, size));
             }
@@ -997,13 +1028,39 @@ fn bind_variadic_tails(fd: &mut Funcdata, shifts: &[(VarnodeId, u64)]) {
     }
 }
 
+/// The lowest offset from `object` whose address leaves the function's own
+/// loads and stores, or 0. A frame without a fixed outgoing area reserves the
+/// argument words with the object, so the source pointer lies above them.
+fn first_exposed(fd: &Funcdata, object: VarnodeId) -> i128 {
+    let mut lowest = None::<i128>;
+    let mut todo = vec![(object, 0_i128)];
+    let mut seen = BTreeSet::new();
+    while let Some((value, offset)) = todo.pop() {
+        if !seen.insert(value) { continue; }
+        for id in fd.vbank().get(value).unwrap().descend_iter() {
+            let Some(op) = fd.obank().get(id).filter(|op| !op.is_dead()) else { continue };
+            let step = match op.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST => Some(0),
+                OpCode::CPUI_INT_ADD => number(fd, op.get_in(if op.get_in(0) == Some(value) { 1 } else { 0 }).unwrap()),
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE if op.get_in(1) == Some(value) && op.get_in(2) != Some(value) => continue,
+                _ => None,
+            };
+            match step.zip(op.get_out()) {
+                Some((step, out)) => todo.push((out, offset + step)),
+                None => lowest = Some(lowest.map_or(offset, |low| low.min(offset))),
+            }
+        }
+    }
+    lowest.unwrap_or(0).max(0)
+}
+
 /// Where the call's variadic arguments from position `from` on sit, as
 /// `(offset, size)` from the call's stack pointer. A call that already fills
 /// the model's register slots continues on the stack where the model says. A
 /// call short of them takes its tail from the stack's first word only on a
 /// target that passes every variadic argument on the stack (Apple arm64, by
 /// image family: the generic AArch64 model a Mach-O loads with still says
-/// registers), and only when that model's stack area begins at the stack
+/// registers; bare-metal Hexagon; TriCore), and only when that model's stack area begins at the stack
 /// pointer. The model's stack offsets are from the stack pointer at the call
 /// operation, after any return-address push, so a return address or home area
 /// in front of the stack arguments is already part of them.
@@ -1034,7 +1091,7 @@ fn variadic_stack_slots(fd: &Funcdata, index: int4, from: usize) -> Vec<(i128, i
     let Some(first_stack) = storage.iter().skip(1).position(|piece| on_stack(piece)) else { return Vec::new() };
     if from < first_stack {
         // Short of the register slots: only a target whose every variadic
-        // argument goes to the stack (Apple arm64; the loader records the
+        // argument goes to the stack (Hexagon, TriCore, Apple arm64; the loader records the
         // image family) lays the tail from the stack's first word, and only
         // when no variadic argument was recovered in a register.
         if !arch.stack_alloc_stacked_varargs || from != named || stack_base != Some(0) { return Vec::new(); }
@@ -2330,11 +2387,8 @@ pub(crate) fn scoped_region(fd: &Funcdata, start: OpId, last: BlockId) -> Result
         if !region.insert(block) {
             continue;
         }
-        if fd.bb_ops(block).into_iter().any(|id| fd.obank().get(id)
-            .is_some_and(|op| op.code() == OpCode::CPUI_BRANCHIND))
-        {
-            return Err("Native stack lifetime contains an indirect branch");
-        }
+        // A computed branch with recovered targets is a switch, or with one a
+        // plain jump: a Hexagon hardware loop returns through its start register.
         if graph.block(block).size_out() == 0 {
             if !fd.bb_op_tail(block).and_then(|id| fd.obank().get(id)).is_some_and(|op| op.code() == OpCode::CPUI_RETURN) {
                 return Err("Native stack lifetime has an exit before restoration");
@@ -2372,7 +2426,7 @@ fn after_scope_end(fd: &Funcdata, id: OpId, end: &LifetimeEnd) -> bool {
     id == end.restore || match end.boundary {
         Some(block) => fd.obank().get(id).and_then(|op| op.get_parent())
             .is_some_and(|parent| fd.bblocks_ref().dominates(block, Some(parent))),
-        None => dominates_op(fd, end.restore, id),
+        None => id != end.close && dominates_op(fd, end.close, id),
     }
 }
 
@@ -3717,6 +3771,12 @@ struct FrameOrigins {
     rule: Vec<FrameAccessRule>,
     queue: std::collections::VecDeque<usize>,
     queued: Vec<bool>,
+    // `private` without the pointers that only a call returned. A callee
+    // returns no address of this frame unless one was handed out.
+    frame: Vec<bool>,
+    returns: Vec<usize>,
+    exposed: Vec<usize>,
+    frame_exposed: bool,
 }
 
 fn frame_read_initialized(fd: &Funcdata, word: FrameWordUse, equations: &FrameEquations,
@@ -3839,7 +3899,9 @@ impl FrameOrigins {
             phi: vec![false; count], grounded: vec![false; count], native: vec![false; count], address_sized: vec![true;count],
             private: vec![false; count], non_compiler: vec![false; count], rule: vec![FrameAccessRule::Join; count],
             queue: (0..count).collect(), queued: vec![true; count],
+            frame: vec![false; count], returns: Vec::new(), exposed: Vec::new(), frame_exposed: false,
         };
+        origins.collect_exposed(fd,equations);
         for (index,&value) in equations.values.iter().enumerate() {
             origins.address_sized[index]=fd.vbank().get(value).is_none_or(|node|node.get_size()>=address_width);
         }
@@ -3908,6 +3970,7 @@ impl FrameOrigins {
                 // A declared foreign base denotes another source address
                 // region. An unclassified spacebase remains frame-capable.
                 origins.private[index] = stack_base || (node.is_spacebase() && !foreign_base);
+                origins.frame[index] = origins.private[index];
                 origins.non_compiler[index] |= !stack_base;
                 continue;
             }
@@ -3984,6 +4047,7 @@ impl FrameOrigins {
                 // call effects on frame words are separate memory transitions.
                 origins.grounded[index] = true;
                 origins.private[index] = origins.address_sized[index] && declared_scalar_output(fd,node.get_def().unwrap(),node.get_size()).is_none();
+                if origins.private[index] { origins.returns.push(index); }
                 origins.non_compiler[index] = true;
             } else if op.code() == OpCode::CPUI_INDIRECT {
                 if let Some(source)=origins.input_index(fd,equations,node.get_def().unwrap(),0) {origins.add_edge(index,source);}
@@ -3994,6 +4058,32 @@ impl FrameOrigins {
             }
         }
         origins
+    }
+
+    /// What calls, unmodeled operations and stores outside this frame receive.
+    /// A store to a known frame address hands nothing out by itself: publishing
+    /// that slot exposes the slot's own address.
+    fn collect_exposed(&mut self, fd: &Funcdata, equations: &FrameEquations) {
+        let stack=fd.get_arch().manage().get_stack_space();
+        let entry=stack.and_then(|stack|fd.find_spacebase_input(stack));
+        let memory=stack.and_then(|stack|stack.get_contain()).map(|space|space.get_index());
+        for id in fd.obank().iter_alive() {
+            let Some(op)=fd.obank().get(id).filter(|op|!op.is_dead() && !op.is_marker()) else {continue};
+            let inputs=match op.code() {
+                OpCode::CPUI_CALL|OpCode::CPUI_CALLIND|OpCode::CPUI_CALLOTHER=>1..op.num_input(),
+                OpCode::CPUI_STORE if op.get_in(1).zip(entry)
+                    .is_none_or(|(pointer,entry)|equations.delta(fd,pointer,entry).is_none())=>2..3,
+                _ if op.get_out().and_then(|value|fd.vbank().get(value)).is_some_and(|value|
+                    value.is_addr_tied() && Some(value.get_space().get_index())==memory)=>0..op.num_input(),
+                _=>continue,
+            };
+            for slot in inputs {
+                match self.input_index(fd,equations,id,slot) {
+                    Some(source)=>self.exposed.push(source),
+                    None=>self.frame_exposed=true,
+                }
+            }
+        }
     }
 
     fn enqueue(&mut self, index: usize) {
@@ -4013,10 +4103,11 @@ impl FrameOrigins {
         // pointer. Explicit native-address fragments still flow through inputs.
         let native=self.native[index] || self.address_sized[index];
         let private=self.private[index] || self.address_sized[index];
-        if native!=self.native[index] || private!=self.private[index] || !self.non_compiler[index] || !self.grounded[index] {
+        if native!=self.native[index] || private!=self.private[index] || private!=self.frame[index] || !self.non_compiler[index] || !self.grounded[index] {
             self.non_compiler[index]=true;
             self.native[index]=native;
             self.private[index]=private;
+            self.frame[index]|=private;
             self.grounded[index]=true;
             for position in 0..self.users[index].len() {self.enqueue(self.users[index][position]);}
             return true;
@@ -4025,6 +4116,27 @@ impl FrameOrigins {
     }
 
     fn settle(&mut self) {
+        loop {
+            self.drain();
+            if !self.frame_exposed && !self.exposed.iter().any(|&source|self.frame[source]) {return;}
+            let mut changed=!std::mem::replace(&mut self.frame_exposed,true);
+            if changed {
+                for index in 0..self.rule.len() {
+                    if matches!(self.rule[index],FrameAccessRule::ExternalRead(_)) {self.enqueue(index);}
+                }
+            }
+            for position in 0..self.returns.len() {
+                let index=self.returns[position];
+                if self.frame[index] {continue;}
+                self.frame[index]=true;
+                changed=true;
+                for user in 0..self.users[index].len() {self.enqueue(self.users[index][user]);}
+            }
+            if !changed {return;}
+        }
+    }
+
+    fn drain(&mut self) {
         while let Some(index) = self.queue.pop_front() {
             self.queued[index] = false;
             let inputs = &self.inputs[index];
@@ -4035,35 +4147,47 @@ impl FrameOrigins {
             };
             let native = self.native[index] || inputs.iter().any(|&input| self.native[input])
                 || matches!(self.rule[index], FrameAccessRule::ExternalRead(pointer) if self.private[pointer]);
-            let joined_private = inputs.iter().any(|&input| self.private[input]);
-            let source = |base: usize, element: usize| self.grounded[base] && self.grounded[element]
-                && self.native[base] && !self.private[base] && !self.native[element];
-            let private = self.private[index] || (grounded && match self.rule[index] {
-                FrameAccessRule::Source => false,
-                FrameAccessRule::Join => joined_private,
-                FrameAccessRule::Manipulated => native || joined_private,
-                FrameAccessRule::Align(base) => self.private[base],
-                FrameAccessRule::ExternalRead(pointer) => self.native[pointer] || self.private[pointer],
-                FrameAccessRule::Index {base,index:element,commutative} => {
-                    if source(base,element) || (commutative && source(element,base)) { false }
-                    else { native || joined_private }
+            let reaches = |marked: &[bool]| marked[index] || (grounded && {
+                let joined = inputs.iter().any(|&input| marked[input]);
+                let source = |base: usize, element: usize| self.grounded[base] && self.grounded[element]
+                    && self.native[base] && !marked[base] && !self.native[element];
+                match self.rule[index] {
+                    FrameAccessRule::Source => false,
+                    FrameAccessRule::Join => joined,
+                    FrameAccessRule::Manipulated => native || joined,
+                    FrameAccessRule::Align(base) => marked[base],
+                    // An array holds no frame address unless the function
+                    // handed one out or stored one through a pointer.
+                    FrameAccessRule::ExternalRead(pointer) => marked[pointer] || (self.native[pointer] && self.frame_exposed),
+                    FrameAccessRule::Index {base,index:element,commutative} => {
+                        if source(base,element) || (commutative && source(element,base)) { false }
+                        else { native || joined }
+                    }
                 }
             });
+            let private = reaches(&self.private);
+            let frame = reaches(&self.frame);
             let non_compiler=self.non_compiler[index] || match self.rule[index] {
                 FrameAccessRule::Align(base)=>self.non_compiler[base],
                 FrameAccessRule::Index {base,index:element,..} if self.native[base] && !self.native[element]=>self.non_compiler[base],
                 FrameAccessRule::Index {base,index:element,commutative:true} if self.native[element] && !self.native[base]=>self.non_compiler[element],
                 _=>inputs.iter().any(|&input|self.non_compiler[input]),
             };
-            let changed = non_compiler!=self.non_compiler[index] || grounded != self.grounded[index] || native != self.native[index] || private != self.private[index];
+            let changed = non_compiler!=self.non_compiler[index] || grounded != self.grounded[index] || native != self.native[index] || private != self.private[index] || frame != self.frame[index];
             self.non_compiler[index]=non_compiler;
             self.grounded[index] = grounded;
             self.native[index] = native;
             self.private[index] = private;
+            self.frame[index] = frame;
             if changed {
                 for position in 0..self.users[index].len() { self.enqueue(self.users[index][position]); }
             }
         }
+    }
+
+    fn only_returned(&self, fd: &Funcdata, equations: &FrameEquations, value: VarnodeId, site: Option<(OpId,int4)>) -> bool {
+        site.and_then(|(op,slot)|self.input_index(fd,equations,op,slot)).or_else(||equations.index.get(&value).copied())
+            .is_some_and(|index|self.grounded[index] && self.private[index] && !self.frame[index])
     }
 
     fn non_native(&self, equations: &FrameEquations, value: VarnodeId) -> bool {
@@ -4313,10 +4437,25 @@ impl FrameFacts {
         let op=fd.obank().get(id)?;
         if op.code()==OpCode::CPUI_MULTIEQUAL || !dominates_op(fd,allocation.op,id)
             || self.equations.delta(fd,value,allocation.before)!=Some(0) {return None;}
-        Some(LifetimeEnd {restore:id,join:op.get_parent()?,boundary:None,
+        Some(LifetimeEnd {restore:id,close:id,join:op.get_parent()?,boundary:None,
             address:op.get_addr().get_offset(),value})
     }
 
+
+    /// Prove each saved SP against each root once. Looking up an enclosing
+    /// restore separately per inner array repeats the saved-word graph walk.
+    fn restores(&self, fd: &Funcdata) -> Vec<(&Allocation, LifetimeEnd)> {
+        let mut restores = Vec::new();
+        for &value in &fd.kuna_stack_scope_holds {
+            if !stack_register(fd, value) { continue; }
+            for root in &self.roots {
+                if let Some(end) = self.restore_end(fd, root, value) {
+                    restores.push((root, end));
+                }
+            }
+        }
+        restores
+    }
 
     fn input_valid(&self, op: OpId, slot: int4) -> bool { !self.bad_inputs.contains(&(op,slot)) }
     fn private_at(&self, fd: &Funcdata, value: VarnodeId, site: Option<(OpId,int4)>) -> Option<bool> {
@@ -4580,6 +4719,11 @@ impl FrameFacts {
                 return delta>=0 && delta<word.size as i128;
             }
         }
+        // A callee cannot return the address of an object it never received.
+        // Saved native addresses keep the stricter rule.
+        if self.origins.only_returned(fd,&self.equations,value,site)
+            && self.origins.private_address(&self.equations,word.source)==Some(false)
+            && self.origins.non_native(&self.equations,word.source) { return false; }
         self.private_at(fd,value,site).unwrap_or(true)
     }
 
@@ -5122,6 +5266,8 @@ fn recovered_base(fd: &Funcdata, base: VarnodeId, offset: i128) -> (VarnodeId, i
 #[derive(Clone, Copy)]
 struct LifetimeEnd {
     restore: OpId,
+    /// Last operation inside the scope, including any trailing reads.
+    close: OpId,
     join: BlockId,
     boundary: Option<BlockId>,
     address: u64,
@@ -5140,13 +5286,49 @@ fn proved_restore(fd: &Funcdata, allocation: &Allocation, value: VarnodeId) -> O
             .zip(frame_offset(fd, allocation.before, &mut 4096, &mut SavedFrameQuery::default()))
             .is_some_and(|(left, right)| left == right)
     { return None; }
-    Some(LifetimeEnd { restore: id, join: op.get_parent()?, boundary: None,
+    Some(LifetimeEnd { restore: id, close: id, join: op.get_parent()?, boundary: None,
         address: op.get_addr().get_offset(), value })
 }
 
-fn source_lifetime(fd: &Funcdata, allocation: &Allocation, facts: &FrameFacts) -> Result<Option<LifetimeEnd>, &'static str> {
+/// Hexagon can schedule the final array loads in the next packet, ahead
+/// of its call but after the SP restore. Keep the read-only suffix inside
+/// the scope until the last load, never through a possible reuse of storage.
+/// All arrays released by the same restore need the same boundary.
+fn last_read_after(fd: &Funcdata, restore: OpId) -> OpId {
+    let mut close = restore;
+    let mut next = fd.obank().get(restore).unwrap().basic_neighbours().1;
+    while let Some(id) = next {
+        let op = fd.obank().get(id).unwrap();
+        if op.is_call() || op.is_flow_break()
+            || matches!(op.code(), OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER)
+            || op.get_out().is_some_and(|out| stack_register(fd, out))
+        {
+            break;
+        }
+        if op.code() == OpCode::CPUI_LOAD {
+            close = id;
+        }
+        next = op.basic_neighbours().1;
+    }
+    close
+}
+
+fn source_lifetime(
+    fd: &Funcdata, allocation: &Allocation, facts: &FrameFacts, restores: &[(&Allocation, LifetimeEnd)],
+) -> Result<Option<LifetimeEnd>, &'static str> {
     let mut end: Option<LifetimeEnd> = None;
-    for next in fd.kuna_stack_scope_holds.iter().filter_map(|&value| facts.restore_end(fd, allocation, value)) {
+    for &(outer, next) in restores {
+        // The same saved SP may match several roots. Strict dominance does
+        // not relate an operation to itself; this is still one exit.
+        if end.is_some_and(|prior| prior.restore == next.restore) { continue; }
+        // Restoring an enclosing reservation releases every array below it.
+        if outer.op != allocation.op
+            && !(dominates_op(fd, outer.op, allocation.op) && dominates_op(fd, allocation.op, next.restore)
+                && stack_upper_using(fd, allocation.before, outer.before, None, None, &mut 65536,
+                    &|value| facts.equations.value(fd, value)).is_some_and(|upper| upper <= 0))
+        {
+            continue;
+        }
         if !observes_after_restore(fd, next.restore, allocation.before, &mut 65536) { continue; }
         if let Some(previous) = end {
             if dominates_op(fd, previous.restore, next.restore) { continue; }
@@ -5156,6 +5338,7 @@ fn source_lifetime(fd: &Funcdata, allocation: &Allocation, facts: &FrameFacts) -
         }
         end = Some(next);
     }
+    if let Some(end) = end.as_mut() { end.close = last_read_after(fd, end.restore); }
     Ok(end)
 }
 
@@ -5706,9 +5889,10 @@ fn prepare(
         }
     }
     let displaced = displaced_aliases(fd, allocations, aliases);
+    let restores = facts.restores(fd);
     let mut ends = Vec::with_capacity(allocations.len());
     for allocation in allocations {
-        let end = source_lifetime(fd, allocation, facts)?;
+        let end = source_lifetime(fd, allocation, facts, &restores)?;
         if restoration_failure_before(fd, allocation, native_roots, end.as_ref(), facts).is_some() {
             return Err("Native stack lifetime has no representable source boundary; allocation recovery declined.");
         }
@@ -5808,13 +5992,21 @@ fn commit(self, fd: &mut Funcdata, allocations: &[Allocation], aliases: &[(Varno
     }
     // CFG splitting preserves native semantics and happens only after all value
     // and backing plans have succeeded.
+    let mut boundaries = BTreeMap::new();
     for end in ends.iter_mut().flatten() {
+        // Allocations released by one restore close their scopes together.
+        if let Some(&boundary) = boundaries.get(&end.close) {
+            end.boundary = Some(boundary);
+            continue;
+        }
         // Keep the inside exit join as well as the outside boundary. Removing
         // a marker-only join would move conditional exits across the scope
         // graph boundary, where edge grouping loses their conditions.
         let inside=fd.obank().get(end.restore).unwrap().get_parent().unwrap();
         fd.bblocks_mut().block_mut(inside).set_flag(crate::block::block_flags::f_stack_scope_boundary);
-        end.boundary = Some(fd.split_stack_scope_after(end.restore));
+        let boundary = fd.split_stack_scope_after(end.close);
+        boundaries.insert(end.close, boundary);
+        end.boundary = Some(boundary);
     }
     for (op, root, delta) in displaced {
         let size = fd.vbank().get(fd.obank().get(op).unwrap().get_out().unwrap()).unwrap().get_size();
@@ -6124,6 +6316,9 @@ impl Action for ActionStackAlloc {
             {substitutions.push((end.restore,end.value,allocation.before));}
         }
         let canonicalized=!substitutions.is_empty();
+        if canonicalized && fd.get_arch().stack_alloc_stacked_varargs {
+            bind_variadic_tails(fd, TailStorage::Restoring(&substitutions));
+        }
         for (restore,value,before) in substitutions {
             if fd.obank().get(restore).unwrap().code()!=OpCode::CPUI_COPY {
                 fd.op_set_opcode_code(restore,OpCode::CPUI_COPY);
@@ -6168,7 +6363,7 @@ impl Action for ActionStackAlloc {
         match materialize_allocations(fd, &facts, &aliases, width, &self.stack_definitions, &self.native, &self.alignments) {
             Ok(shifts) => {
                 self.base.count += facts.roots.len() as int4;
-                bind_variadic_tails(fd, &shifts);
+                bind_variadic_tails(fd, TailStorage::Lowered(&shifts));
                 fd.settle_stack_alloc();
             }
             Err(note) => { fd.note_stack_alloc(note.to_string()); decline(fd, ctx, Some(note)); }
@@ -6795,6 +6990,7 @@ fn scoped_lifetime_fixture_abi(width: int4, stack_return: bool, abi: u8) -> (Fun
         fd.op_insert_end(restore, blocks[2]);
         let allocation = Allocation { scale: 1, before: base, op, output, amount, base };
         let end = LifetimeEnd {
+            close: restore,
             restore, join: blocks[2], boundary: Some(blocks[3]), address: 0x1030, value,
         };
         fd.kuna_stack_scope_holds.extend([output, value]);

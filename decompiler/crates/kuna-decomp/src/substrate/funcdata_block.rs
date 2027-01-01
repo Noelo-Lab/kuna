@@ -2999,6 +2999,10 @@ impl Funcdata {
                 "Cannot (currently) nodesplit block with out flow",
             ));
         }
+        // (kuna `stackalloc`) every path out of a scope joins here.
+        if self.bblocks_ref().block(b).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return Err(KunaError::lowlevel("Cannot nodesplit the end of a native stack lifetime"));
+        }
         let size_in = self.bblocks_ref().block(b).size_in();
         if size_in <= 1 {
             return Err(KunaError::lowlevel("Cannot nodesplit block with only 1 in edge"));
@@ -3804,6 +3808,11 @@ impl Funcdata {
             self.bblocks_mut().move_out_edge(old, 0, new);
         }
         self.bblocks_mut().add_edge(old, new);
+        // The switch, with its edges, is in the second half.
+        if self.bblocks_ref().block(old).is_switch_out() {
+            self.bblocks_mut().block_mut(old).clear_flag(block_flags::f_switch_out);
+            self.bblocks_mut().block_mut(new).set_flag(block_flags::f_switch_out);
+        }
         self.bblocks_mut().block_mut(new).set_flag(block_flags::f_stack_scope_boundary);
         new
     }

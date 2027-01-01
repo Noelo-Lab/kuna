@@ -2122,6 +2122,11 @@ impl Funcdata {
                         {
                             continue;
                         }
+                        if exempt_scramble
+                            && o.get_out().is_some_and(|out| crate::p3_dataflow::kuna_stackalloc::saves_stack_pointer(self, vn, out))
+                        {
+                            continue;
+                        }
                         // (kuna stackalloc) A held copy of the stack pointer into itself
                         // is still the stack pointer, not an address taken from it.
                         let sp_copy = o.get_out().is_some_and(|out| self.kuna_stack_scope_holds.contains(&out)
