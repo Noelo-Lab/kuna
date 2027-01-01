@@ -125,7 +125,8 @@ impl IfaceDecompData {
             log.last = seq;
             return;
         }
-        let layout = self.fd.as_ref().map(Layout::of).unwrap_or_default();
+        let arch = self.conf.as_ref().map(|prog| prog.arch());
+        let layout = arch.zip(self.fd.as_ref()).map(|(arch, fd)| Layout::of(arch, fd)).unwrap_or_default();
         self.edit_log = self.local_state().map(|before| EditLog { before, layout, edits: Vec::new(), last: seq, whole: true });
     }
 

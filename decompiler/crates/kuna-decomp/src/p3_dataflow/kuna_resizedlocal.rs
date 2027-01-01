@@ -12,17 +12,54 @@
 //! narrower access ends that no other access crosses, and what is then left without a machine
 //! width (seven bytes past a one-byte local) at its aligned powers of two.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
+use crate::architecture::Architecture;
 use crate::context::{HighVariableId, VarnodeId};
 use crate::database::SymbolId;
 use crate::dtype::Datatype;
 use crate::funcdata::Funcdata;
+
+/// The width the C of the finished `fd` declares the local `sym` at. Its Symbol may own fewer bytes:
+/// it ends where another local starts, while the declaration takes the type of a pointer to the
+/// local or of its widest value. `None` where `fd` was not recorded ([`record_declared`]) or
+/// declares no such local.
+pub fn declared_width(fd: &Funcdata, sym: SymbolId) -> Option<int4> {
+    fd.kuna_declared_widths.get()?.get(&sym).copied()
+}
+
+/// Keep the widths `print`, which has printed `fd`, declared its locals at. Only the first print
+/// counts, so a directive is compared with the C before all of its batch.
+pub fn keep_declared(fd: &Funcdata, print: &crate::printc::PrintC) {
+    fd.kuna_declared_widths.get_or_init(|| {
+        let mut widths = BTreeMap::new();
+        for (high, h) in fd.high_bank().iter() {
+            let Some(width) = print.declared_local(high).and_then(|local| Some(local.ty.as_ref()?.get_size())) else { continue };
+            for sym in h.kuna_link_symbol().into_iter().chain(h.kuna_ref_symbol()) {
+                let widest = widths.entry(sym).or_insert(width);
+                *widest = width.max(*widest);
+            }
+        }
+        widths
+    });
+}
+
+/// [`keep_declared`] of a print made for it, unless there was one.
+pub fn record_declared(arch: &Architecture, fd: &Funcdata) {
+    if fd.kuna_declared_widths.get().is_some() {
+        return;
+    }
+    let _budget = crate::decompile_drive::RenderBudget::enter(arch, fd);
+    let print = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::printc::PrintC::declarations_of(arch, fd)));
+    if let Ok(print) = print {
+        keep_declared(fd, &print);
+    }
+}
 
 /// The storage and width of each stack local of `fd` whose width a `type` directive changed,
 /// for the next decompile: the ones `fd` was given that it still declares so, and the ones this
@@ -91,11 +128,12 @@ fn holds(addr: &Address, size: int4, at: &Address) -> bool {
         && at.get_offset().wrapping_sub(addr.get_offset()) < size.max(0) as u64 // cast: a non-negative size
 }
 
-/// Does `fd` hand out, or index from, the address of any of the `size` stack bytes at `addr`?
-pub fn address_taken(fd: &Funcdata, addr: &Address, size: int4) -> bool {
-    let within = |offset: u64| offset.wrapping_sub(addr.get_offset()) < size.max(0) as u64; // cast: a non-negative size
-    fd.get_scope_local().is_some_and(|scope| scope.taken_addresses().iter().any(|&offset| within(offset)))
-        || frame_addresses(fd).any(|(_, at)| holds(addr, size, &at))
+/// The first of the `size` stack bytes at `addr` whose address `fd` hands out or indexes from.
+pub fn taken_address(fd: &Funcdata, addr: &Address, size: int4) -> Option<Address> {
+    let space = addr.get_space()?;
+    let given = fd.get_scope_local().into_iter().flat_map(|scope| scope.taken_addresses().iter())
+        .map(|&offset| Address::new(Rc::clone(space), offset));
+    given.chain(frame_addresses(fd).map(|(_, at)| at)).filter(|at| holds(addr, size, at)).min_by_key(Address::get_offset)
 }
 
 /// Why the C needs an array on the stack to name the address where it ends.

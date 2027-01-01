@@ -1010,7 +1010,7 @@ pub fn decompile_pulled(
                             return None;
                         }
                     };
-                    let before = kuna_decomp::kuna_framelayout::Layout::of(&fd);
+                    let before = kuna_decomp::kuna_framelayout::Layout::of(prog.arch(), &fd);
                     let expected = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, refused);
                     replayed.clear();
                     let Some(expected) = expected else {

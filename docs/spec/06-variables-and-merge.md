@@ -1599,6 +1599,14 @@ width of the access, and the local keeps its number. One printed with a suffix,
 as the slot of a parameter `n` is (`n_1`), takes that name for its Symbol, so its
 parts do not print as the parameter.
 
+The width a local has is the one the C declares before the batch
+(`kuna_resizedlocal.rs (declared_width)`, from a print of the finished function). Its Symbol may
+own fewer bytes, as it ends where the next local starts: `long v1; fill(&v1,8);` over a Symbol of
+one byte, whose second byte is `v2`. A type narrower than the declaration is thus narrower even
+where it is wider than the Symbol, and one wider than the Symbol covers the locals after it even
+where it is as wide as the declaration; `type v1 unsigned int` there is both. A refusal names both
+widths where they differ ("Storage is 1 bytes, declared as 8, the stated type is 4").
+
 `kuna-console/src/kuna_resizelocal.rs (admit)` rejects the widths the C could
 not show:
 
@@ -1619,9 +1627,10 @@ not show:
   the variable after it (`kuna_resizedlocal.rs (array_end)`). The address of the next local,
   passed to a call, is the same number and no reason to refuse.
 
-A type of the width the C declares is no resize, whatever the widest access from there is: a
-halfword that starts a structure cleared by eight-byte stores is declared `unsigned short`, and
-`short` retypes it as any local (`kuna_hightarget.rs (declared_scalar_width)`).
+A type of the width the C declares is no resize where the Symbol owns that width or a value of the
+local has it, whatever the widest access from there is: a halfword that starts a structure cleared
+by eight-byte stores is declared `unsigned short`, and `short` retypes it as any local
+(`kuna_hightarget.rs (check_stack_width)`).
 
 None of this promises that the rest of the frame comes out as it was. The layout is recovered
 again with the resized local in it, and reads what the code does there anew: a compiler folds the
@@ -1630,7 +1639,7 @@ resize of that local can move the index to it; an array can lose the access its 
 So the result is checked. `p6_variables/kuna_framelayout.rs (Layout)` reads from the finished
 function the stack objects its values and addresses are in, and the objects each instruction's
 stack addresses point into, and `kuna-console/src/kuna_resizecheck.rs (settle)` compares the
-decompile before the resize with the one after it (`Layout::change`). Outside the bytes the local
+decompile before the resize with the one after it (`Layout::change`). A local counts at its declared width. Outside the bytes the local
 had or has, every object must have the same start and size; bytes that were part of none, because
 the C spelled their value out, may become one. Each instruction must still point into the same
 objects, with the resized local standing for those it covers, and into the whole of them. An
@@ -1638,10 +1647,15 @@ address kept in a local that is cut is followed through its parts; an instructio
 in only one of the two decompiles must use an object the other points into as well. A
 resize that fails is undone like a directive the output does not show, and the reason says what
 it changed, as in "With this width, the stack address used at 0x401151 would point into `v3` at
-stack - 0x2c rather than `v2` at stack - 0x28". Where the batch holds other edits that can change
-the frame, each resize is compared with the decompile without it, one at a time, so only those
-that fail are refused. An edit one of them stood in the way of applies only once it is gone, and
-may be a resize itself, so the check runs again after each round of refusals. It says nothing
+stack - 0x2c rather than `v2` at stack - 0x28". The whole batch is checked first, which costs no extra decompile. Where that fails, the resizes are tried by
+halves, each with those that held before it, so only those that fail are refused; where the batch
+holds other edits that can change the frame, the first comparison is with the decompile without any
+resize. An edit one of them stood in the way of applies only once it is gone, and
+may be a resize itself, so the check runs again after each round of refusals, for the edits not
+known to hold. Each try decompiles the function from the start and again with the edits. There are
+at most 64, and fewer the larger the function is (200,000 operations in all, but at least 8 tries).
+The resizes not decided by then are refused, with "With the widths of this batch, ... would change
+..., and 8 tries did not tell which directives do it; state this one alone or with fewer others". It says nothing
 about the C without the directive, which an index may already leave its array in.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is

@@ -1628,6 +1628,7 @@ pub fn unshown(
     let budget = kuna_decomp::decompile_drive::RenderBudget::enter(arch, fd);
     let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (print, text) = kuna_decomp::printc::PrintC::document_of(arch, fd);
+        kuna_decomp::kuna_resizedlocal::keep_declared(fd, &print);
         check_document(arch, &print, fd, &text, expected)
     }));
     let Ok(shown) = shown else { return Vec::new() };

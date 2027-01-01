@@ -15,10 +15,23 @@ use kuna_decomp::database::{symbol_category, SymbolId};
 use kuna_decomp::funcdata::Funcdata;
 use kuna_decomp::kuna_resizedlocal::Indexed;
 
-/// Refuse the change of the stack local `sym`, stored at `addr` in `size` bytes, to a scalar of
-/// `stated` bytes, with the reason, or allow it.
-pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, stated: int4) -> Result<(), String> {
-    let refuse = |why: String| Err(format!("Storage is {size} bytes, the stated type is {stated} and {why}"));
+use crate::kuna_hightarget::StackSlot;
+
+/// The widths a refusal to give the local in `slot` a type of `stated` bytes starts with.
+pub(crate) fn widths(slot: &StackSlot, stated: int4) -> String {
+    let StackSlot { owned, declared, .. } = *slot;
+    if owned == declared {
+        return format!("Storage is {declared} bytes, the stated type is {stated}");
+    }
+    format!("Storage is {owned} bytes, declared as {declared}, the stated type is {stated}")
+}
+
+/// Refuse the change of the stack local `sym` in `slot` to a scalar of `stated` bytes, with the
+/// reason, or allow it. Narrower is less than the C declares, as a pointer to the local reaches
+/// what it declares; wider is more than the Symbol owns, as the next byte is another local's.
+pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, slot: &StackSlot, stated: int4) -> Result<(), String> {
+    let refuse = |why: String| Err(format!("{} and {why}", widths(slot, stated)));
+    let (addr, size) = (&slot.addr, slot.declared);
     let Some(scope) = fd.get_scope_local() else { return Ok(()) };
     if scope.database().symbol(sym).mapentry.iter().any(|&entry| {
         !scope.database().entry(scope.scope_id(), entry).uselimit.empty()
@@ -26,13 +39,20 @@ pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, st
         return refuse("the local holds its slot in only part of the function".into());
     }
     if stated < size {
-        if kuna_decomp::kuna_resizedlocal::address_taken(fd, addr, size) {
-            return refuse(
-                "its address is taken, so the other bytes may be reached through it; an array or a \
-                 structure states the extent of such a local".into(),
-            );
+        if let Some(at) = kuna_decomp::kuna_resizedlocal::taken_address(fd, addr, size) {
+            let whose = match scope.containing_symbol_for_storage(&at) {
+                Some((other, _)) if other != sym => {
+                    format!("the address of `{}` among them", scope.database().symbol(other).name)
+                }
+                _ => "its address".into(),
+            };
+            return refuse(format!(
+                "{whose} is taken, so the other bytes may be reached through it; an array or a \
+                 structure states the extent of such a local"
+            ));
         }
         return match kuna_decomp::kuna_resizedlocal::indexed(fd, addr, size) {
+            None if stated > slot.owned => admit_wider(fd, sym, slot, stated),
             None => Ok(()),
             Some(Indexed::By) => refuse("it indexes a buffer on the stack, whose extent comes from its value".into()),
             Some(Indexed::Past(base)) => refuse(format!(
@@ -42,18 +62,28 @@ pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, st
             )),
         };
     }
+    admit_wider(fd, sym, slot, stated)
+}
+
+/// [`admit`] for the bytes past those the Symbol owns.
+fn admit_wider(fd: &Funcdata, sym: SymbolId, slot: &StackSlot, stated: int4) -> Result<(), String> {
+    let refuse = |why: String| Err(format!("{} and {why}", widths(slot, stated)));
+    let addr = &slot.addr;
+    let Some(scope) = fd.get_scope_local() else { return Ok(()) };
     let prior = fd.kuna_prior_names();
     let end = u128::from(addr.get_offset()) + stated.max(0) as u128; // cast: a non-negative size
     if addr.get_space().is_some_and(|space| end > u128::from(space.get_highest()) + 1) {
         return refuse("runs past the end of the stack".into());
     }
-    for (other, at, width, name) in scope.named_symbol_storage() {
+    for (other, at, owned, name) in scope.named_symbol_storage() {
         if other == sym || at.get_space().map(|space| space.get_index()) != addr.get_space().map(|space| space.get_index()) {
             continue;
         }
         let start = u128::from(at.get_offset());
+        let width = kuna_decomp::kuna_resizedlocal::declared_width(fd, other).unwrap_or(owned).max(owned);
         let stop = start + width.max(0) as u128; // cast: a non-negative size
-        if stop <= u128::from(addr.get_offset()) || end <= start {
+        // One that starts before this one is declared over it already.
+        if start < u128::from(addr.get_offset()) || end <= start {
             continue;
         }
         if scope.symbol_category(other) == symbol_category::FUNCTION_PARAMETER {
@@ -64,7 +94,7 @@ pub(crate) fn admit(fd: &Funcdata, sym: SymbolId, addr: &Address, size: int4, st
             return refuse(format!("would cover `{name}`, which another directive states"));
         }
         // An edit made before the last decompile is carried as a name or a type.
-        let edited = prior.symbol_renames.contains_key(&(at.clone(), width))
+        let edited = prior.symbol_renames.contains_key(&(at.clone(), owned))
             || prior.renames.values().any(|given| *given == name)
             || prior.retypes.contains_key(&name);
         if edited || symbol.is_type_locked() || symbol.is_name_locked() {

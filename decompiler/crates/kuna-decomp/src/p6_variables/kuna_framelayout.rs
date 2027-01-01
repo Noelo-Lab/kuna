@@ -13,6 +13,7 @@ use kuna_base::address::Address;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
+use crate::architecture::Architecture;
 use crate::context::VarnodeId;
 use crate::funcdata::Funcdata;
 
@@ -30,6 +31,12 @@ pub struct Layout {
     objects: BTreeMap<Span, String>,
     /// The objects whose addresses reach each instruction, through an index or a pointer.
     references: BTreeMap<Address, BTreeSet<Span>>,
+}
+
+impl FromIterator<(Span, String)> for Layout {
+    fn from_iter<T: IntoIterator<Item = (Span, String)>>(objects: T) -> Layout {
+        Layout { objects: objects.into_iter().collect(), references: BTreeMap::new() }
+    }
 }
 
 /// The bytes a resized local had and has.
@@ -53,7 +60,9 @@ fn describe(object: Span, name: &str) -> String {
 }
 
 impl Layout {
-    pub fn of(fd: &Funcdata) -> Layout {
+    /// The layout of the finished `fd`, with each local at the width its C declares.
+    pub fn of(arch: &Architecture, fd: &Funcdata) -> Layout {
+        crate::kuna_resizedlocal::record_declared(arch, fd);
         let Some(scope) = fd.get_scope_local() else { return Layout::default() };
         let stack = scope.get_space_id().get_index();
         let on_stack = |at: &Address| at.get_space().is_some_and(|space| space.get_index() == stack);
@@ -61,7 +70,10 @@ impl Layout {
             .named_symbol_storage()
             .into_iter()
             .filter(|(_, at, ..)| on_stack(at))
-            .map(|(symbol, at, size, name)| (symbol, ((offset(&at), offset(&at) + i64::from(size)), name)))
+            .map(|(symbol, at, size, name)| {
+                let size = crate::kuna_resizedlocal::declared_width(fd, symbol).unwrap_or(size);
+                (symbol, ((offset(&at), offset(&at) + i64::from(size)), name))
+            })
             .collect();
         let object = |at: &Address| {
             scope.containing_symbol_for_storage(at).and_then(|(symbol, _)| storage.get(&symbol)).cloned()

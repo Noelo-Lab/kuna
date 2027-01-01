@@ -891,6 +891,51 @@ fn a_resize_that_moves_an_index_is_refused() {
     }
 }
 
+/// The C declares `v1` of both functions over the eight bytes whose address it passes on, while its
+/// Symbol ends where `v2` starts. A narrower type is refused by the declared width, and a resize of
+/// `v2` by what it does to it.
+#[test]
+fn a_local_declared_wider_than_its_symbol_is_narrowed_from_there() {
+    for (function, owned) in [("second", 1), ("halves", 4)] {
+        let plain = outcomes("resizewide_x86_64", function, &[]).0;
+        for ty in ["unsigned int", "int", "unsigned short", "unsigned char"] {
+            let (code, rows) = outcomes("resizewide_x86_64", function, &[&format!("type v1 {ty}")]);
+            let detail = rows[0].1.as_deref().unwrap_or_default();
+            assert!(detail.starts_with(&format!("Storage is {owned} bytes, declared as 8, the stated type is ")), "{function} {ty}: {rows:?}");
+            assert!(detail.contains("its address is taken"), "{function} {ty}: {rows:?}");
+            assert_eq!(code, plain, "{function} {ty}");
+        }
+        let (code, rows) = outcomes("resizewide_x86_64", function, &["type v1 unsigned long"]);
+        assert_eq!(rows[0].0, "applied", "{function}: {rows:?}");
+        assert!(code.contains("  unsigned long v1; // stack") && !code.contains(" v2; // stack"), "{function}:\n{code}");
+    }
+    let plain = outcomes("resizewide_x86_64", "halves", &[]).0;
+    let (code, rows) = outcomes("resizewide_x86_64", "halves", &["type v2 unsigned short"]);
+    assert_eq!(rows[0].1.as_deref().map(|why| why.contains("With this width, `v1` at stack - 0x20 would change from 8 bytes to 4")), Some(true), "{rows:?}");
+    assert_eq!(code, plain);
+}
+
+/// Of ten resizes the two at fault are refused, whatever their order, each with its own reason.
+#[test]
+fn the_resizes_at_fault_in_a_large_batch_are_refused() {
+    let mut directives: Vec<String> = (1..=10).map(|i| format!("type v{i} unsigned short")).collect();
+    for _ in 0..2 {
+        let (code, rows) = outcomes("resizewide_x86_64", "many", &directives.iter().map(String::as_str).collect::<Vec<_>>());
+        for (directive, (status, detail)) in directives.iter().zip(&rows) {
+            let why = match directive.as_str() {
+                "type v1 unsigned short" => "its address is taken",
+                "type v2 unsigned short" => "With this width, `v1` at stack - 0x40 would change from 8 bytes to 4",
+                _ => "",
+            };
+            assert_eq!(status, if why.is_empty() { "applied" } else { "rejected" }, "{directive}: {rows:?}");
+            assert!(detail.as_deref().unwrap_or_default().contains(why), "{directive}: {rows:?}");
+        }
+        assert!(code.contains("unsigned long v1; // stack") && code.contains("unsigned int v2; // stack"), "{code}");
+        assert!((3..=10).all(|i| code.contains(&format!("  unsigned short v{i}; // stack"))), "{code}");
+        directives.reverse();
+    }
+}
+
 /// An array elsewhere in the frame keeps its extent when a local is resized: it printed as one
 /// two-byte variable, whose address went to a call that fills sixteen bytes.
 #[test]

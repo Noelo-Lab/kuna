@@ -1586,7 +1586,8 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
 type, or whose new width would change the rest of the frame, is undone, and the C you get is the one without it. Both are reported as the
-run's verdict.
+run's verdict. Finding which of many new widths to undo decompiles the function several times: where a large
+function needs too many, the widths not yet checked are undone too, and the reason asks for fewer at once.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
 `type v2 char[16]` then `name v2 credbuf` retypes and then renames, where the
