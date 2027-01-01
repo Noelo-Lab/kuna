@@ -28,6 +28,28 @@ pub(crate) fn copies_of_word(data: &Funcdata, high: crate::context::HighVariable
     }))
 }
 
+/// Does the program itself store to an untyped DATA word with `op`? Another side can change the word
+/// between two stores of one value, so the second is not redundant. The copy before a return is not
+/// the program's.
+pub(crate) fn writes_word(data: &Funcdata, op: OpId) -> bool {
+    data.obank().get(op).is_some_and(|op| op.code() == OpCode::CPUI_COPY && !op.is_return_copy()
+        && op.get_out().is_some_and(|out| joins_word(data, out)))
+}
+
+/// Is `op` a copy or a join that only carries on the word that `vn` stores to? It keeps the word itself
+/// as its input. With the stored value there, it would look like a store of its own.
+pub(crate) fn carries_word(data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
+    let Some(op) = data.obank().get(op).filter(|op| op.is_marker() || op.code() == OpCode::CPUI_COPY) else { return false };
+    op.get_out().is_some_and(|out| joins_word(data, out)
+        && data.vbank().get(out).zip(data.vbank().get(vn)).is_some_and(|(out, v)| out.get_addr() == v.get_addr()))
+}
+
+/// Is `out`, the result of a join, a word whose writes all stay by themselves? The value that the paths
+/// stored must not replace the join: it would be stored once more where the paths meet.
+pub(crate) fn joins_word(data: &Funcdata, out: VarnodeId) -> bool {
+    data.vbank().get(out).is_some_and(|v| untyped_data(data, v.get_addr(), v.get_size()))
+}
+
 /// An annotation only names an address. Use the actual read's output for
 /// width and type; never infer a read from a write or an unrelated userop.
 pub(crate) fn read_value(data: &Funcdata, vn: VarnodeId) -> Option<&crate::varnode::Varnode> {

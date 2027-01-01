@@ -11,8 +11,16 @@
 30032a 00ec2b 10e8b8 6862c3 11e8b8 4862c3 00ec2b 00ec2b 11e89a e260c3 10e892 e260c3 00ec2b 00ec2b 00ec2b 00ec2b
 00ec2b 00ec2b 00d82b 00ec2b
 </bytechunk>
+<!-- thrice: a0h to the frame and back into a0l; *0xe811 = a0l; *0xe811 = a0l; if( a0h != 1 ) *0xe811 = a0l; leave( r7 ) -->
+<bytechunk space="CODE" offset="0xc0">
+0a8431 00ec2b fcffbf 9f02c6 ff0098 9e60c3 fe0092 9e60c3 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+ff00a7 4062c3 00ec2b 00ec2b 11e890 e260c3 11e890 e260c3 00ec2b 00ec2b 01008f 6242c2 301c28 00ec2b 11e890 e260c3
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 0e582c 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
 <symbol space="CODE" offset="0" name="guarded"/>
 <symbol space="CODE" offset="0x3c" name="swap"/>
+<symbol space="CODE" offset="0xc0" name="thrice"/>
 </binaryimage>
 <script>
   <com>set track pendingReadyN 0</com>
@@ -27,6 +35,9 @@
   <com>set track pendingDA 0</com>
   <com>set track pendingOF 0</com>
   <com>set track activeMode 0</com>
+  <com>load function thrice</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>set track ecfg 0</com>
   <com>set track pstatus 0</com>
   <com>load function guarded</com>
@@ -44,4 +55,7 @@
 <stringmatch name="Carmel data writes: no value but the last is written" min="0" max="0">dat_\w+ = (?:9|dat_\w+);</stringmatch>
 <stringmatch name="Carmel data writes: a swap reads both words first" min="1" max="1">^    (?:v[0-9]+|a2[hl]?) = dat_\w+;$
 ^    (?:v[0-9]+|a2[hl]?) = dat_\w+;$</stringmatch>
+<stringmatch name="Carmel data writes: three stores of one value are three writes" min="3" max="3">^ +dat_\w+ = \w+ &gt;&gt; \(ecfg &gt;&gt; 5 &amp; 1\);$</stringmatch>
+<stringmatch name="Carmel data writes: no write where the paths meet" min="0" max="0">^  \}$
+^  dat_\w+ = \w+;$</stringmatch>
 </decompilertest>

@@ -3602,7 +3602,13 @@ For the same reason no value takes the name of such a word
 (`funcdata_merge.rs (storage_reads_unseen)`): the cover of the word does not show those
 reads, so `v = 9; if (c) v = word; word = v;` would lose the old word.
 A variable of copies of the word and joins of these holds no other value, and
-still joins it (`kuna_storecopyeffects.rs (copies_of_word)`).
+still joins it (`kuna_storecopyeffects.rs (copies_of_word)`). Where paths meet, a
+join of the values that were stored does not replace the join of the word
+(`kuna_storecopyeffects.rs (joins_word)`): it would print as one more write.
+Two stores of one value are two writes, since an interrupt handler can change the
+word between them (`kuna_storecopyeffects.rs (writes_word)`).
+A read whose value nothing uses is left out. That assumes a word that a read does
+not change, which holds for memory and not for every device register.
 
 **Retyping an op mid-rule.** A rule that rewrites an op in place usually changes
 its op-code, and the op-code is not just a tag: `set_opcode` caches the

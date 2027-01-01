@@ -1102,6 +1102,8 @@ impl MergeContext for Funcdata {
                 crate::merge::Merge::check_copy_pair(self, high, dom_op, sub_op)
             })
         );
+        let mut marked = marked;
+        marked.retain(|&op| !crate::p3_dataflow::kuna_storecopyeffects::writes_word(self, op));
         marked
     }
 

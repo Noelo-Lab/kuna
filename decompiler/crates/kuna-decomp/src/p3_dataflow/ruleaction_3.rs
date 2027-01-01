@@ -756,6 +756,7 @@ fn multi_branch(data: &Funcdata, vn: VarnodeId, out: VarnodeId, def: VarnodeId, 
     }
     if !nofunc
         && !crate::p3_dataflow::kuna_indexaliasguard::keeps_forced_join(data, out, def, vn)
+        && !crate::p3_dataflow::kuna_storecopyeffects::joins_word(data, out)
         && crate::expression::functional_equality(def, vn, data.vbank(), data.obank())
     {
         return MultiBranch::Match;
@@ -2001,6 +2002,9 @@ impl Rule for RulePropagateCopy {
             }
             let is_marker = data.obank().get(op).expect("RulePropagateCopy: stale op").is_marker();
             if is_marker && crate::p3_dataflow::kuna_globalfieldstore::keeps_store(data, vn, invn) {
+                continue;
+            }
+            if crate::p3_dataflow::kuna_storecopyeffects::carries_word(data, op, vn) {
                 continue;
             }
             if !is_marker
