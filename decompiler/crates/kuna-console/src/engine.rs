@@ -259,6 +259,13 @@ impl SymbolStream {
         self.slots_of(name).next()
     }
 
+    fn stdarg_clash(&self) -> Option<&str> {
+        kuna_decomp::kuna_varargsave::STDARG_NAMES.iter()
+            .filter_map(|name| self.lookup(name))
+            .min_by_key(|s| s.ordinal)
+            .map(|s| s.name.as_str())
+    }
+
     /// The first record of `name` sitting at `addr`, if any.
     fn lookup_at(&self, name: &str, addr: &Address) -> Option<&ProgramSymbol> {
         self.slots_of(name).find(|record| record.addr == *addr)
@@ -682,7 +689,7 @@ pub struct ConsoleProgram {
     /// so the rebuilt `Funcdata`'s `ScopeLocal` is re-seeded with each as a
     /// typelock|namelock stack symbol — the same path the console `map addr` directive
     /// uses. Real-ELF DWARF path only (empty on the XML datatest path).
-    dwarf_locals: Vec<(u64, String, Rc<kuna_decomp::dtype::Datatype>, i64)>,
+    dwarf_locals: HashMap<u64, Vec<crate::kuna_dwarfstack::Local>>,
     /// (kuna `libctypes glibc`) Did the load-time `libctypes` pass install the
     /// published glibc x86-64 field layouts on THIS image?
     ///
@@ -1297,6 +1304,11 @@ impl ConsoleProgram {
     /// raw-backend convention — the engine reports every function it found.
     pub fn function_entries(&self) -> impl Iterator<Item = (&str, &Address)> {
         self.inventory_symbols().map(|s| (s.name.as_str(), &s.addr))
+    }
+
+    /// Generated anonymous names are all `sub_<hex>` and cannot be stdarg macros.
+    pub(crate) fn stdarg_clash(&self) -> Option<&str> {
+        self.symbols.stdarg_clash()
     }
 
     /// (kuna, issue #197) The **canonical** whole-binary function enumeration:
@@ -3808,20 +3820,17 @@ impl ConsoleProgram {
         func_addr: u64,
     ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address, kuna_base::types::uint4)> {
         use kuna_decomp::varnode::varnode_flags;
+        let Some(locals) = self.dwarf_locals.get(&func_addr) else {
+            return Vec::new();
+        };
         let Some(stack) = self.arch().manage().get_stack_space() else {
             return Vec::new();
         };
         let flags = varnode_flags::typelock | varnode_flags::namelock;
-        let locals = self
-            .dwarf_locals
-            .iter()
-            .filter(|(addr, _, _, _)| *addr == func_addr)
-            .map(|(_, name, ty, off)| (name.clone(), Rc::clone(ty), *off))
-            .collect();
         crate::kuna_dwarfstack::coalesce(
             self.arch().types(),
             func_addr,
-            locals,
+            locals.clone(),
             stack.wrap_offset(u64::MAX),
         )
             .into_iter()
@@ -4276,7 +4285,13 @@ impl ConsoleProgram {
                 continue;
             }
             if analysis_pass_enabled(self.arch(), id) {
-                merged.merge(out);
+                if id == "dwarf_lines" {
+                    if let Some((_, bytes, _)) = &self.analysis_image {
+                        merged.merge(kuna_analysis::passes::run_dwarf_lines(bytes, self.arch()));
+                    }
+                } else {
+                    merged.merge(out);
+                }
             }
         }
         // (kuna, PR6 + operand_refs) Deferred decode-driven passes, run at the
@@ -5630,7 +5645,7 @@ fn empty_program(
         pending_analysis: Vec::new(),
         pending_entry_thumb: None,
         analysis_code_space: None,
-        dwarf_locals: Vec::new(),
+        dwarf_locals: HashMap::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
         libctypes_lp64_portable: false,
@@ -6693,7 +6708,7 @@ pub(crate) fn bootstrap_object(
     // XML <binaryimage> bootstrap never runs these, so the datatest parity oracle
     // is structurally untouched.
     let android_jni = crate::kuna_androidjni::load(sleigh.base().unwrap(), &bytes)?;
-    let mut pending_analysis = kuna_analysis::passes::run_default_analyses_per_pass(
+    let mut pending_analysis = kuna_analysis::passes::prepare_console_analyses(
         &bytes,
         &loader,
         sleigh.base().unwrap(),
@@ -8602,8 +8617,8 @@ fn commit_analysis_output(
     //    coordinates (the frame base plus `fbreg`); the Address is built lazily at
     //    lookup so it binds the live stack space.
     for fact in out.locals {
-        prog.dwarf_locals
-            .push((fact.func_addr, fact.name, fact.type_, fact.stack_offset));
+        prog.dwarf_locals.entry(fact.func_addr).or_default()
+            .push((fact.name, fact.type_, fact.stack_offset));
     }
 
     // 9. Source-line comments from the DWARF and CVF trace analyzers.
@@ -8613,18 +8628,17 @@ fn commit_analysis_output(
     //    `arch.commentdb` at `print C` time and `CommentSorter` places each comment
     //    in the basic block holding its instruction. `func_addr`/`addr` build their
     //    Address in the code space; a duplicate (same fad,ad,text) is dropped by
-    //    `add_comment_no_duplicate` (the script also de-dups via `appendComment`).
+    //    `extend_unique` (the script also de-dups via `appendComment`).
     //    Produced by opt-in source-line passes; empty otherwise, so
     //    the default output is byte-identical to before this arm.
-    for fact in out.comments {
-        let fad = Address::new(Rc::clone(code_space), fact.func_addr);
-        let ad = Address::new(Rc::clone(code_space), fact.addr);
-        prog.arch_mut().commentdb.add_comment_no_duplicate(
-            kuna_decomp::comment::comment_type::USER2,
-            &fad,
-            &ad,
-            &fact.text,
-        );
+    if !out.comments.is_empty() {
+        let comments = out.comments.into_iter().map(|fact| kuna_decomp::architecture::ArchWarning {
+            tp: kuna_decomp::comment::comment_type::USER2,
+            func_addr: Address::new(Rc::clone(code_space), fact.func_addr),
+            addr: Address::new(Rc::clone(code_space), fact.addr),
+            text: fact.text,
+        });
+        prog.arch_mut().commentdb.extend_unique(comments.collect());
     }
 
     // 9a. (kuna `entrymainproto`) The declarations of a PE's `main` and `WinMain`,
@@ -8939,6 +8953,45 @@ mod te_probe_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_lines_are_deferred_until_the_option_is_known() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/cet_pie_x86_64").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        let (_, pending) = prog.pending_analysis.iter().find(|(id, _)| *id == "dwarf_lines").unwrap();
+        assert!(pending.comments.is_empty());
+        let (_, bytes, _) = prog.analysis_image.as_ref().unwrap();
+        let expected = kuna_analysis::passes::run_dwarf_lines(bytes, prog.arch()).comments;
+        assert!(!expected.is_empty());
+        prog.arch_mut().analysis_dwarf_lines = true;
+        prog.commit_pending_analysis().unwrap();
+        let lines = || prog.arch().commentdb.comments().iter()
+            .filter(|c| c.tp == kuna_decomp::comment::comment_type::USER2)
+            .map(|c| (c.func_addr.get_offset(), c.addr.get_offset(), c.text.as_str()));
+        assert!(lines().eq(expected.iter().map(|c| (c.func_addr, c.addr, c.text.as_str()))));
+    }
+
+    #[test]
+    fn dwarf_locals_stay_with_their_owning_function() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/fauxware").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        prog.commit_pending_analysis().unwrap();
+        let at = prog.lookup_symbol("main").unwrap().get_offset();
+        let int = prog.arch().types().get_base(4, type_metatype::TYPE_INT).unwrap();
+        prog.dwarf_locals.insert(at, vec![("first".into(), int.clone(), -8)]);
+        prog.dwarf_locals.insert(at + 16, vec![("other".into(), int, -8)]);
+        assert_eq!(prog.dwarf_locals_for(at)[0].0, "first");
+        assert_eq!(prog.dwarf_locals_for(at + 16)[0].0, "other");
+        prog.remove_function(at).unwrap();
+        assert!(prog.dwarf_locals_for(at).is_empty());
+        assert_eq!(prog.dwarf_locals_for(at + 16)[0].0, "other");
+    }
+
     #[test]
     fn function_assertion_index_shares_only_the_selected_report_slots() {
         use crate::assertsyntax::parse_directive;
@@ -9316,6 +9369,22 @@ mod symbolstream_tests {
 
     fn names(stream: &SymbolStream) -> Vec<&str> {
         stream.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn stdarg_clash_keeps_the_first_live_registration() {
+        let sp = space();
+        let mut stream = SymbolStream::from_loader(vec![
+            sym(&sp, "va_copy", 1), sym(&sp, "va_start", 2), sym(&sp, "va_copy", 3),
+        ]);
+        assert_eq!(stream.stdarg_clash(), Some("va_copy"));
+        stream.remove_name_at("va_copy", &Address::new(sp.clone(), 1));
+        assert_eq!(stream.stdarg_clash(), Some("va_start"));
+        register(&mut stream, &sp, "va_start", 4);
+        assert_eq!(stream.stdarg_clash(), Some("va_copy"));
+        stream.remove_name("va_start");
+        stream.remove_name("va_copy");
+        assert_eq!(stream.stdarg_clash(), None);
     }
 
     /// Registering a name drops EVERY earlier record of it and appends the new

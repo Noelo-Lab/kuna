@@ -599,7 +599,10 @@ impl ConsoleProgram {
             out.tracked_regs.retain(|r| (r.func_addr & mask) != vma);
             out.entry_tracks.retain(|r| (r.func_addr & mask) != vma);
         }
-        self.dwarf_locals.retain(|(func_addr, ..)| (*func_addr & mask) != vma);
+        self.dwarf_locals.remove(&vma);
+        if has_isa_bit {
+            self.dwarf_locals.remove(&(vma | 1));
+        }
         self.pending_prototype_entries.remove(&addr);
         if let Some(odd) = &odd_addr {
             self.pending_prototype_entries.remove(odd);

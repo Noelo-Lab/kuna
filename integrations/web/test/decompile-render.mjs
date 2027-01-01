@@ -10,7 +10,7 @@ import {
   changedLines, diffLines, localDecls, storageLabel, bandOf, preambleLength, preambleTypes,
   frameBase, rebaseStack, rebaseStackComments,
 } from '../decompile/render-c.js';
-import { addrHex, signedHex } from '../decompile/addr.js';
+import { AddressUnits, addrHex, signedHex } from '../decompile/addr.js';
 import { normalizePrefs, cycle, hintsOn, DEFAULT_PREFS, loadPrefs, savePrefs } from '../decompile/prefs.js';
 import {
   formatAddr, groupRuns, linkOperands, branchArrows, renderAsm, renderInsnRows, stackOperand,
@@ -307,6 +307,64 @@ assert.deepEqual(arrows.edges, [{ from: 6, to: 11, lane: 0 }, { from: 13, to: 7,
 assert.deepEqual(arrows.rows[6], [{ lane: 0, kind: 'from', up: false }]);
 assert.deepEqual(arrows.rows[9].map((s) => s.kind), ['pass', 'pass']);
 assert.equal(branchArrows(inspectMain.instructions).lanes, 0, 'straight-line code has no arrows');
+
+// Reference layout with a linear inclusive overlap check and every pass retained.
+function referenceArrows(targets) {
+  const spans = [];
+  targets.forEach((to, from) => {
+    if (to != null && from !== to) spans.push({ from, to, lo: Math.min(from, to), hi: Math.max(from, to) });
+  });
+  spans.sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo) || a.lo - b.lo);
+  const busy = [], edges = [], rows = targets.map(() => []);
+  for (const e of spans) {
+    let lane = 0;
+    while (lane < 5 && busy[lane]?.some((b) => b.lo <= e.hi && e.lo <= b.hi)) lane++;
+    (busy[lane] ||= []).push(e);
+    edges.push({ from: e.from, to: e.to, lane });
+    for (let r = e.lo; r <= e.hi; r++) {
+      const kind = r === e.from ? 'from' : r === e.to ? 'to' : 'pass';
+      rows[r].push({ lane, kind, up: e.to < e.from });
+    }
+  }
+  return { lanes: busy.length, edges, rows };
+}
+
+for (const targets of [
+  [2, null, 4, 1, 0, 5], // endpoints touch, equal spans, self edge
+  Array.from({ length: 128 }, (_, i) => i % 2 ? null : i + 1),
+  Array.from({ length: 257 }, (_, i) => i % 2 ? 256 : null),
+  Array.from({ length: 127 }, (_, i) => (i * 37 + 3) % 127),
+]) {
+  const expected = referenceArrows(targets);
+  const hex = (i) => '0x' + (0x1000 + i * 4).toString(16);
+  for (const words of [false, true]) {
+    const instructions = targets.map((to, i) => ({
+      address_hex: hex(i), mnemonic: to == null ? 'NOP' : 'JNE', operands: to == null || words ? '' : hex(to),
+      flow: to == null ? 'fall' : 'cjump', targets_hex: to == null ? [] : [hex(to)], lines: [],
+    }));
+    assert.deepEqual(branchArrows(instructions, { words }), expected, 'raw branch rows keep all passes in order');
+    const units = new AddressUnits({ code_unit_bytes: words ? 2 : 1 });
+    const fn = { address_hex: hex(0), instructions };
+    const html = renderAsm(fn, { units });
+    const gutters = [...html.matchAll(/<span class="ag">(.*?)<\/span>/g)];
+    assert.equal(gutters.length, instructions.length);
+    gutters.forEach(([, svg], i) => {
+      const row = expected.rows[i];
+      const w = expected.lanes * 8 + 6;
+      const x = (s) => w - 6 - s.lane * 8;
+      const [shafts = '', ...heads] = Array.from(svg.matchAll(/<path d="([^"]*)"/g), (m) => m[1]);
+      const strokes = shafts.match(/M[^M]+/g) || [];
+      const ends = row.filter((s) => s.kind !== 'pass');
+      assert.deepEqual(strokes.filter((p) => p.includes('H')), ends.map((s) =>
+        `M${w} 10H${x(s)}V${(s.kind === 'from') === s.up ? 0 : 20}`));
+      assert.deepEqual(heads, row.filter((s) => s.kind === 'to').map(() => `M${w - 4} 7L${w} 10L${w - 4} 13`));
+      const vertical = strokes.filter((p) => !p.includes('H'));
+      assert.deepEqual(new Set(vertical), new Set(row.filter((s) => s.kind === 'pass').map((s) => `M${x(s)} 0V20`)));
+      if (targets.length >= 127) assert.ok(vertical.length <= 6, 'overlapping passes share a stroke');
+    });
+    assert.doesNotMatch(renderAsm(fn, { units, prefs: { asmArrows: false } }), /<svg/);
+  }
+}
 assert.deepEqual(stackOperand('dword ptr [RBP + -0x14],EDI'), { reg: 'RBP', disp: -20, start: 0, end: 23 });
 assert.equal(stackOperand('RAX,[0x2004]'), null);
 const fnByAddr = new Map([['0x1149', { name: 'add' }], ['0x1161', { name: 'sum<to>' }]]);

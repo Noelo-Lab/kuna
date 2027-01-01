@@ -200,12 +200,29 @@ pub struct ArchWarning {
 #[derive(Debug, Clone, Default)]
 pub struct CommentDatabase {
     comments: Vec<ArchWarning>,
+    by_function: std::cell::OnceCell<std::collections::HashMap<Address, Vec<usize>>>,
 }
 
 impl CommentDatabase {
     /// Construct an empty comment database.
     pub fn new() -> CommentDatabase {
         CommentDatabase::default()
+    }
+
+    /// Apply the type-independent duplicate rule once for a whole source-line batch.
+    /// Borrow the strings for the index, then move the first occurrences in order.
+    pub fn extend_unique(&mut self, batch: Vec<ArchWarning>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.comments.len() + batch.len());
+        for c in &self.comments {
+            seen.insert((&c.func_addr, &c.addr, c.text.as_str()));
+        }
+        let keep: Vec<_> = batch.iter().map(|c| seen.insert((&c.func_addr, &c.addr, c.text.as_str()))).collect();
+        drop(seen);
+        self.by_function.take();
+        self.comments.extend(batch.into_iter().zip(keep).filter_map(|(c, keep)| keep.then_some(c)));
     }
 
     /// Store a comment unless an identical (type-agnostic on the address keys,
@@ -221,18 +238,10 @@ impl CommentDatabase {
         ad: &Address,
         txt: &str,
     ) -> bool {
-        for existing in self.comments.iter() {
-            if &existing.addr == ad && &existing.func_addr == fad && existing.text == txt {
-                // Matching text, don't store it (C++ deletes newcom, returns false).
-                return false;
-            }
+        if self.for_function(fad).any(|c| &c.addr == ad && c.text == txt) {
+            return false;
         }
-        self.comments.push(ArchWarning {
-            tp,
-            func_addr: fad.clone(),
-            addr: ad.clone(),
-            text: txt.to_string(),
-        });
+        self.add_comment(tp, fad, ad, txt);
         true
     }
 
@@ -240,6 +249,9 @@ impl CommentDatabase {
     /// console `comment instr` path which — unlike the warning sink — does not
     /// de-duplicate).
     pub fn add_comment(&mut self, tp: uint4, fad: &Address, ad: &Address, txt: &str) {
+        if let Some(index) = self.by_function.get_mut() {
+            index.entry(fad.clone()).or_default().push(self.comments.len());
+        }
         self.comments.push(ArchWarning {
             tp,
             func_addr: fad.clone(),
@@ -254,22 +266,40 @@ impl CommentDatabase {
     }
 
     pub(crate) fn retain_comments(&mut self, keep: impl FnMut(&ArchWarning) -> bool) {
+        let before = self.comments.len();
         self.comments.retain(keep);
+        if before != self.comments.len() {
+            self.by_function.take();
+        }
+    }
+
+    /// Keep emission in insertion order, including unconditional duplicates.
+    pub(crate) fn for_function(&self, function: &Address) -> impl Iterator<Item = &ArchWarning> {
+        let index = self.by_function.get_or_init(|| {
+            let mut index = std::collections::HashMap::<Address, Vec<usize>>::new();
+            for (i, c) in self.comments.iter().enumerate() {
+                index.entry(c.func_addr.clone()).or_default().push(i);
+            }
+            index
+        });
+        index.get(function).into_iter().flatten().map(|&i| &self.comments[i])
     }
 
     /// The comments of `function`.
     pub fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
-        self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
+        self.for_function(function).cloned().collect()
     }
 
     /// Make `comments` the comments of `function`.
     pub fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
         self.retain_comments(|c| &c.func_addr != function);
+        self.by_function.take();
         self.comments.extend(comments);
     }
 
     /// Clear all stored comments (C++ `CommentDatabase::clear`).
     pub fn clear(&mut self) {
+        self.by_function.take();
         self.comments.clear();
     }
 }
