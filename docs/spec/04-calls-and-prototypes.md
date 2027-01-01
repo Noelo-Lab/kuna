@@ -3853,31 +3853,33 @@ classified:
   every argument register, and an instruction may name one whose value it does
   not need (`kuna_calleedeadarg.rs (needs_no_value)`: an operand of a user op,
   such as `vpcmpeqd ymm2,ymm2,ymm2`, or the old destination of an unmasked
-  AVX-512 instruction). A register x86 `bsf` or `bsr` has written behind the
-  loop in its p-code, which the walk credits to no path, is not read either. A
-  callee that stated its list has to hold the later register there and compute
-  with it once decompiled (`RecoveredTypes::used`); one that stated none has to
-  compute with it in its body (`CalleeEntryDead::uses_low_byte`) and store it
-  nowhere. It is then a hole the arguments behind it fill, and no link of the
-  chain `forceInactiveChain` counts. Where `forceNoUse` leaves no filled slot
-  behind it, it is given up again (`release_unfollowed`). A locked or variadic
+  AVX-512 instruction). One that combines a register with itself so that the
+  result is fixed does not use it (`result_is_fixed`), also through a temporary:
+  `vxorps xmm2,xmm2,xmm2` copies `xmm2` aside and then xors each lane with the
+  copy. A register x86 `bsf` or `bsr` has written behind the loop in its p-code,
+  which the walk credits to no path, is not read either. A callee that stated
+  its list has to hold the later register there and compute with it once
+  decompiled (`RecoveredTypes::used`); one that stated none has to compute with
+  it in its body (`CalleeEntryDead::uses_low_byte`) and store it nowhere. It is
+  then a hole the arguments behind it fill, and no link of the chain
+  `forceInactiveChain` counts. Where `forceNoUse` leaves no filled slot behind
+  it, it is given up again (`release_unfollowed`). A locked or variadic
   prototype, an indirect call and the hidden-return register are left alone. No
   value of the caller's is in the register, so the call passes one that nothing
   defines, an `INDIRECT` creation in front of it (`value`), and prints a local
-  with no assignment: `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long
-  v1; // rcx`. The constant 0 would read as a null pointer the source passes,
-  and the register's incoming value would give the caller a parameter for the
-  path that makes no earlier call. A Windows x64 slot is one of two registers.
-  Its general one is kept, and `xmm0` in its place where the call has no trial
-  for that one and `xmm0` holds no argument (`keep_shared`); the value passed
-  lies in the general register either way. What `xmm0` holds is not passed
-  either where another slot of the call is unset too and the value is an
-  earlier call's result or one the caller uses elsewhere (`holds_nothing`). A
-  register of the same call that the function never touches and the callee
-  ignores too holds nothing either (`holds_nothing`): MSVC's
-  `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
-  its calls. A callee that ignores its last parameters says nothing of them, so
-  those stay unprinted.
+  with no assignment: `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long v1;
+  // rcx`. The constant 0 would read as a null pointer the source passes, and
+  the register's incoming value would give the caller a parameter for the path
+  that makes no earlier call. A Windows x64 slot is one of two registers. Its
+  general one is kept, and `xmm0` in its place where the call has no trial for
+  that one and `xmm0` holds no argument (`keep_shared`); the value passed lies
+  in the general register either way. What `xmm0` holds is not passed either
+  where another slot of the call is unset too and the value is an earlier call's
+  result or one the caller uses elsewhere (`holds_nothing`). A register of the
+  same call that the function never touches and the callee ignores too holds
+  nothing either (`holds_nothing`): MSVC's `basic_string::_Reallocate_grow_by`
+  leaves one or two such slots at most of its calls. A callee that ignores its
+  last parameters says nothing of them, so those stay unprinted.
 
 Conditional-execution-affected actives set a *final-check* flag; when the
 container freezes, `funcdata_callsite.rs (final_input_check)` re-runs realism

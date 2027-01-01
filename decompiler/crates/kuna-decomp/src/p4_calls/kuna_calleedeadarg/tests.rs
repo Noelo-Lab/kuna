@@ -576,6 +576,51 @@ fn a_write_past_an_internal_skip_always_runs() {
     assert!(!walk(3), "the skip leaves the instruction");
 }
 
+/// `vxorps xmm2,xmm2,xmm2` copies an operand to a temporary and xors lane by lane, and `pandn
+/// xmm2,xmm2` complements one: zero either way, whatever xmm2 held. The same instructions on
+/// two registers use both.
+#[test]
+fn a_register_cleared_through_a_temporary_is_not_used() {
+    let space = |kind: spacetype, idx: int4, big: bool| Rc::new(kuna_base::space::AddrSpace::new(kind, "s", big, 8, 1, idx, 0, 1, 1));
+    for big in [false, true] {
+        let (reg, unique) = (space(spacetype::IPTR_PROCESSOR, 3, big), space(spacetype::IPTR_INTERNAL, 5, big));
+        let r = |off: u64, size: u32| VarnodeData { space: Some(Rc::clone(&reg)), offset: off, size };
+        let u = |off: u64, size: u32| VarnodeData { space: Some(Rc::clone(&unique)), offset: off, size };
+        let op = |opc: OpCode, out: VarnodeData, ins: Vec<VarnodeData>| RawOp { opc, out: Some(out), ins };
+        let used = |ops: Vec<RawOp>, internal_flow: bool, off: u64| {
+            let emit = EntryEmit { ops, internal_flow };
+            let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
+            let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1, false), 0x1000);
+            let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
+            step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None);
+            (off..off + 8).any(|b| res.used_read_bytes.contains(&(3, b)))
+        };
+        // The register at 0x40 xored with the one at `b`, `by` bytes along.
+        let xor = |b: u64, by: u64| {
+            vec![
+                op(OpCode::CPUI_COPY, u(0, 16), vec![r(b, 16)]),
+                op(OpCode::CPUI_INT_XOR, r(0x40, 8), vec![r(0x40, 8), u(by, 8)]),
+                op(OpCode::CPUI_INT_XOR, r(0x48, 8), vec![r(0x48, 8), u(8 - by, 8)]),
+            ]
+        };
+        assert!(!used(xor(0x40, 0), false, 0x40), "a register xored with its own copy");
+        assert!(used(xor(0x60, 0), false, 0x40) && used(xor(0x60, 0), false, 0x60), "two registers");
+        assert!(used(xor(0x40, 8), false, 0x40), "the lanes of one register crossed over");
+        assert!(used(xor(0x40, 0), true, 0x40), "a write the instruction may have skipped");
+        let andn = |b: u64| {
+            vec![
+                op(OpCode::CPUI_INT_NEGATE, u(0, 8), vec![r(0x40, 8)]),
+                op(OpCode::CPUI_INT_AND, r(0x40, 8), vec![u(0, 8), r(b, 8)]),
+            ]
+        };
+        assert!(!used(andn(0x40), false, 0x40), "a register and its complement");
+        assert!(used(andn(0x60), false, 0x40) && used(andn(0x60), false, 0x60), "the complement of another");
+        let mut kept = xor(0x40, 0);
+        kept.push(op(OpCode::CPUI_COPY, r(0x80, 8), vec![u(0, 8)]));
+        assert!(used(kept, false, 0x40), "a copy the instruction also keeps");
+    }
+}
+
 /// A processor space at manager index `index`, for hand-built summaries.
 fn processor_space(name: &str, index: int4) -> Rc<kuna_base::space::AddrSpace> {
     Rc::new(kuna_base::space::AddrSpace::new(
