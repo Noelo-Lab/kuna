@@ -8517,6 +8517,7 @@
     "data:unsetarg #7: the double an earlier call left in xmm0 is no argument",
     "data:unsetarg #8: xmm0 alone does not end the list, or move the 6 to the first place",
     "data:unsetarg #8b: and last keeps its third argument",
+    "data:unsetarg #9: a register clear zeroes with vxorps is not one it uses",
     "data:unsetarg-sysv #10: nor is a vector register set from itself",
     "data:unsetarg-sysv #10b: or named as a destination",
     "data:unsetarg-sysv #1: cond passes the three arguments it sets",
