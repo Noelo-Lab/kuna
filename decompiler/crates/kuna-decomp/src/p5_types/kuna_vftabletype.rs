@@ -234,6 +234,9 @@ pub fn is_field(f: &TypeField) -> bool {
 /// and an object points at a plain word. Nor is a loaded word an object, as the
 /// record of one with no other field would have it.
 pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> Option<Rc<Datatype>> {
+    if data.get_arch().vftables.is_none() {
+        return Some(ct);
+    }
     let code = data.obank().get(op).map(|o| o.code());
     if points_at_table(&ct) {
         return (code == Some(OpCode::CPUI_STORE) && constant(data, to).is_some()).then_some(ct);
@@ -267,14 +270,21 @@ pub fn is_table_record(ct: &Datatype) -> bool {
 }
 
 /// Does `base` point at a structure someone declared the members of, which say
-/// what the word holds?
+/// what the word holds? A union may hold such a pointer among others.
 fn declared(data: &Funcdata, base: VarnodeId) -> bool {
+    data.vbank().get(base).is_some_and(|v| points_at_declared(v.get_type()))
+}
+
+fn points_at_declared(ct: &Datatype) -> bool {
     use crate::kuna_structsynth::{points_at_named_composite, points_at_synthesized_record};
-    data.vbank().get(base).is_some_and(|v| {
-        let t = v.get_type();
-        let members = t.get_ptr_to().is_some_and(|p| !p.is_incomplete() && p.num_depend() > 0);
-        members && points_at_named_composite(t) && !points_at_synthesized_record(t) && !points_at_table(t)
-    })
+    if ct.get_metatype() == type_metatype::TYPE_PARTIALUNION {
+        return ct.get_partial_base().is_some_and(|u| points_at_declared(&u));
+    }
+    if ct.get_metatype() == type_metatype::TYPE_UNION {
+        return (0..ct.num_depend()).filter_map(|i| ct.get_depend(i)).any(|t| t.get_ptr_to().is_some() && points_at_declared(&t));
+    }
+    let members = ct.get_ptr_to().is_some_and(|p| !p.is_incomplete() && p.num_depend() > 0);
+    members && points_at_named_composite(ct) && !points_at_synthesized_record(ct) && !points_at_table(ct)
 }
 
 /// Follow an address back through copies and constant offsets.

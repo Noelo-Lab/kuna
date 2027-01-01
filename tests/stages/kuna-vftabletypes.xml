@@ -11,8 +11,8 @@
                 `p5_types/kuna_vftabletype.rs`).
     P0 assert:  `option vftableshape on|off`.
 
-    The XML wrapper only provides the harness architecture. Both passes clear
-    it and load `vftabletypes_pe_x64.exe` (source and recipe in the fixtures
+    The XML wrapper only provides the harness architecture. Passes 1 and 2
+    clear it and load `vftabletypes_pe_x64.exe` (source and recipe in the fixtures
     README): clang-cl /GR- /O2, stripped.
 
     Pass 1 (default, off) prints every virtual call raw. Pass 2 (on) types the
@@ -23,6 +23,10 @@
     callbacks `file_use` calls. The two constructors store a table there. All
     have the one record `vftable_t`, which names no table. The object `on_stack`
     has in its frame stays raw.
+
+    Pass 3 (on) loads `vftabledeclared_pe_x64.exe`, mingw-w64 gcc 15 with debug
+    info. `copy_out` and `put_in` call the methods of a declared interface held
+    in a union, which keep their names; `poke` calls an undeclared object.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -118,6 +122,20 @@ c3
   <com>load addr 0x160001050</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabledeclared_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1a0001010</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1a0001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1a0001080</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
@@ -133,4 +151,7 @@ c3
 <stringmatch name="KUNA-VFTABLETYPES #11: on, use_widget calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,1\);</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #12: on, fire calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x0\)\(a0,a1,5\);</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #13: on, file_use calls a callback with the object that holds the table" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x0\)\(a0,2\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #14: on, a declared interface in a union keeps its methods' names" min="2" max="2">lpVtbl-&gt;(Read|Release)\)\(v2.u.stream</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #15: on, a declared interface read from memory keeps its methods' names" min="1" max="1">lpVtbl-&gt;Write;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #16: on, an undeclared object beside it goes through a slot" min="1" max="1">v1 = \(\*\(vftable_t \*\*\)object\)->slot_0x8;</stringmatch>
 </decompilertest>

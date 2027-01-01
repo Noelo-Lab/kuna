@@ -4319,6 +4319,24 @@ which does not hold that table:
 In the `/Od` build `s_flush` is at `0x190001670`, `c_avail` at `0x1900013e0`, `c_title` at `0x190001400`
 and `c_left` at `0x190001450`. Used by `tests/stages/kuna-vftablecontext.xml`.
 
+## vftabledeclared_pe_x64.exe
+
+`vftabledeclared_pe_x64.exe` (14626 bytes, PE32+/x86-64, SHA-256
+`e0e8c4f11e1a494a0fe1b78b72414ff8f01c908da01195b068d2e9c6d13d3bba`) has debug info that declares a C
+interface, `Stream`, and the union that holds one. `copy_out` (`0x1a0001010`) and `put_in`
+(`0x1a0001060`) call its methods; `poke` (`0x1a0001080`) calls slot 8 of an object passed as `void *`.
+The table of `Shape`, which has no RTTI, is longer than the interface's. Built with mingw-w64 gcc 15.2
+and binutils 2.45, in the directory of the source:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -g -gdwarf-4 -gno-column-info -fdebug-prefix-map=$PWD=. \
+  -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables -ffreestanding -nostdlib \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1a0000000,--disable-dynamicbase \
+  -o vftabledeclared_pe_x64.exe vftabledeclared_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
 ## ownvftable_x86_64
 
 `ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256

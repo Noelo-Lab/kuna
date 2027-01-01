@@ -3741,8 +3741,10 @@ a slot read through the word is neither called nor compared with a function's
 address, when the word is read past the longest recovered table, between slots or
 at a computed index, or when the function writes through it, calculates with it
 or accesses a part of it. So does an object of a structure whose members debug
-information or a header declares, and an object in the frame: its first word is a
-stack variable, whose slot another scope's object may take over.
+information or a header declares, also where a union holds the pointer to it, so
+that `m.u.stream->lpVtbl->Read` keeps its name. And so does an object in the
+frame: its first word is a stack variable, whose slot another scope's object may
+take over.
 
 The type is one record for the whole program, `vftable_t`: as many code pointers
 as the longest recovered table has, named `slot_0x<off>`. It names no table and
