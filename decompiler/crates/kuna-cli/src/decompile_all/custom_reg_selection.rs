@@ -301,7 +301,9 @@ impl<F: Fn(u64, u64) -> (BTreeMap<u64, Written>, usize)> Scans<F> {
 /// Where functions start, from the bytes alone: the target of a `call rel32`
 /// that follows a return, a jump or padding, and an aligned address after
 /// `int3` padding. One `int3` can also stand inside a function, past a call
-/// that does not return, so a single one counts after a return only.
+/// that does not return, so a single one counts after a return or a jump only.
+/// A function that ends on the boundary has none after it, and there the next
+/// one counts by the frame it opens with (`push ebp; mov ebp,esp`).
 struct Starts<'a> {
     sections: &'a [(u64, &'a [u8], bool)],
     /// Each start, and whether a call has it as its target.
@@ -352,13 +354,16 @@ impl<'a> Starts<'a> {
             let to = to & 0xffff_ffff;
             self.holds(to).then_some((to, true))
         });
+        let framed = data.windows(5).enumerate().filter(|&(i, w)| {
+            (w.starts_with(&[0x55, 0x8b, 0xec]) || w == [0x8b, 0xff, 0x55, 0x8b, 0xec]) && after_code(data, i)
+        });
         let padded = (0..data.len()).filter(move |&i| {
             (base + i as u64).is_multiple_of(16) && data[i] != 0xcc && i > 0 && data[i - 1] == 0xcc && {
                 let code = data[..i].iter().rposition(|&b| b != 0xcc).map_or(0, |last| last + 1);
-                i - code >= 2 || data[..code].ends_with(&[0xc3]) || code >= 3 && data[code - 3] == 0xc2
+                i - code >= 2 || after_code(data, code)
             }
         });
-        called.chain(padded.map(move |i| (base + i as u64, false)))
+        called.chain(padded.chain(framed.map(|(i, _)| i)).map(move |i| (base + i as u64, false)))
     }
 }
 
@@ -549,13 +554,15 @@ mod tests {
         code[0x1e..0x20].copy_from_slice(&[0xc3, 0xcc]); // 0x401020: one int3 after a return
         code[0x2e..0x30].copy_from_slice(&[0x40, 0xcc]); // 0x401030: one int3 after other code
         code[0x3e..0x40].copy_from_slice(&[0xcc, 0xcc]); // 0x401040
+        code[0x4d..0x50].copy_from_slice(&[0xeb, 0xf1, 0xcc]); // 0x401050: one int3 after a jump
+        code[0x50..0x54].copy_from_slice(&[0xc3, 0x55, 0x8b, 0xec]); // 0x401051: a frame after a return
         let sections = [(0x401000, &code[..], true), (0x402000, &[0xcc; 0x40][..], false)];
         let starts = Starts::new(&sections);
         let listed: Vec<u64> = starts.all().keys().copied().collect();
-        assert_eq!(listed, [0x401010, 0x401020, 0x401040]);
+        assert_eq!(listed, [0x401010, 0x401020, 0x401040, 0x401050, 0x401051]);
         assert!(starts.called(0x401010) && !starts.called(0x401020));
         assert_eq!(starts.before(0x401035), Some((0x401020, 0x20)));
-        assert_eq!(starts.before(0x401045), Some((0x401040, 0x20)));
+        assert_eq!(starts.before(0x401045), Some((0x401040, 0x10)));
         assert_eq!(starts.before(0x401005), None);
         assert_eq!(starts.before(0x402010), None, "data holds no functions");
     }
