@@ -3177,6 +3177,9 @@ fn language_id_for(
     if let Some(id) = crate::loader::kuna_tricoretarget::language_id(file) {
         return Ok(id.into_bytes());
     }
+    if let Some(id) = crate::loader::kuna_xtensatarget::language_id(file) {
+        return Ok(id.into_bytes());
+    }
     if let Some(id) = crate::loader::kuna_mipstarget::language_id(file)? {
         return Ok(id.into_bytes());
     }
@@ -3566,6 +3569,7 @@ pub fn elf_language_ids() -> Vec<String> {
     out.extend(crate::loader::kuna_ppc64elfv2target::language_ids());
     out.extend(crate::loader::kuna_mipstarget::language_ids());
     out.extend(crate::loader::kuna_tricoretarget::language_ids());
+    out.extend(crate::loader::kuna_xtensatarget::language_ids());
     out.extend(crate::loader::kuna_mipsocteon::language_ids());
     out.extend(crate::loader::kuna_riscvzc::language_ids());
     out.sort();

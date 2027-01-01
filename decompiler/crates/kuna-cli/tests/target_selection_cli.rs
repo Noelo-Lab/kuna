@@ -156,6 +156,27 @@ fn a_hexagon_elf_needs_no_target() {
 }
 
 #[test]
+fn a_linked_xtensa_elf_needs_no_target() {
+    let linked = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/movsp_xtensa.elf");
+    let listing = successful(run("disassemble", &linked, &["0x10000", "--count", "1"]));
+    assert!(listing.contains("movsp") && listing.contains("a3, a2"), "{listing}");
+    let automatic = successful(run("decompile", &linked, &["0x10000"]));
+    assert!(automatic.contains("return a0;"), "{automatic}");
+    let explicit = successful(run("decompile", &linked, &["0x10000", "--target", "Xtensa:LE:32:default"]));
+    assert_eq!(automatic, explicit);
+    // kuna applies no Xtensa relocations.
+    let mut bytes = std::fs::read(&linked).unwrap();
+    bytes[16..18].copy_from_slice(&object::elf::ET_REL.to_le_bytes());
+    let path = common::scratch_file("xtensa-target", "o");
+    std::fs::write(&path, &bytes).unwrap();
+    let relocatable = run("decompile", &path, &["0x10000"]);
+    assert!(!relocatable.status.success());
+    let error = String::from_utf8_lossy(&relocatable.stderr);
+    assert!(error.contains("pass an explicit --target"), "{error}");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn default_target_matches_automatic_elf_and_pe_loading() {
     let code: Vec<u8> = [0xe3a00007u32, 0xe12fff1e]
         .into_iter()

@@ -4577,3 +4577,15 @@ gcc 16.2.1; 1,136 bytes, SHA-256
 SHA-256 `6f6db374eb2d84f98bd0262296bca834b94dc1180218c9fec39ade11c5b688d4`). Its functions touch
 different members of one record, so each takes it as another type. Used by
 `kuna-cli/tests/view_casts.rs`.
+
+## `movsp_xtensa.elf`: Xtensa `MOVSP` in a linked program
+
+```
+xtensa-esp32-elf-as movsp_xtensa.s -o movsp_xtensa.o
+xtensa-esp32-elf-ld -n -Ttext=0x10000 -e to_a3 movsp_xtensa.o -o movsp_xtensa.elf
+xtensa-esp32-elf-objcopy -R .xtensa.info -R .xt.prop movsp_xtensa.elf
+```
+
+GNU binutils from crosstool-NG esp-2021r2-patch5, SHA-256
+`e2688adbeedf06dfa91430cb3b1b75e5afbb9a8c34331364ee0f8fb8f6738fb5`. Used by
+`kuna-cli/tests/target_selection_cli.rs`.
