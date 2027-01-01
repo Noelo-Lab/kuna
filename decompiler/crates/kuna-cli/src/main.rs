@@ -3,6 +3,7 @@
 mod args;
 mod android_calls;
 mod armember;
+mod arm_effects;
 mod blobs;
 mod bsim;
 mod callgraph;
@@ -64,6 +65,7 @@ const COMMANDS: &[(&str, CommandHandler)] = &[
     ("targets", |args| args::report(targets::run(args))),
     ("disassemble", disassemble::run),
     ("raw-pcode", disassemble::raw_pcode::run),
+    ("arm-effects", arm_effects::run),
     ("read", disassemble::run_read),
     ("xrefs", xrefs::run),
     ("strings", strings::run),
@@ -172,6 +174,7 @@ fn usage() {
          kuna unpack <dyld_shared_cache> (--list | --image NAME [-o OUT]) [--json]\n\
          kuna strings <binary> [--isa auto|arm|thumb] [--json] [--min-length N] [--filter REGEX] [--encoding ascii|utf16|all] [--section NAME] [--no-xrefs]\n\
          kuna raw-pcode <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--count N] [--bytes N] [--follow] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
+         kuna arm-effects <elf> <function|0xentry> [--json]\n\
          kuna disassemble <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--as code|data|auto] [--count N] [--bytes N] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
          kuna read <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--bytes N] [--count N] [--json] [--raw-image --target T --base ADDRESS]   # the hexdump view of the same target\n\
          kuna decompile|decompile-all|decompile-project|functions <class|jar|dir> ...   # JVM inputs: the JVM engine (`kuna docs jvm`, `kuna catalog --engine jvm`)\n\

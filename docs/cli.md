@@ -4096,6 +4096,41 @@ A target nothing references is exit `0` with `count: 0` — an answer, not a
 failure. A name that resolves to nothing is exit `1` with the reason on stderr; a
 malformed command line is exit `2` with the usage block.
 
+## `kuna arm-effects` — A32 memory accesses across calls
+
+```sh
+kuna arm-effects program.elf helper --json
+kuna arm-effects program.elf 0x10000
+```
+
+Supply a function symbol or its exact hexadecimal entry in a linked ARM
+ELF32 executable. Both forms emit JSON. The query needs sized A32 function
+symbols and file-backed code. It does not guess extents from the next name.
+
+Each read or write carries its instruction address, width in bytes, base
+and signed byte offset relative to entry, region and direct transfer chain.
+For instance, if the caller adds four to r0 and the callee stores one byte
+at r0 plus three, the reported offset is seven. Different argument bases
+may alias. A store through an argument can also invalidate a saved link
+when the walk cannot rule out overlap. Negative SP offsets denote the
+local frame and nonnegative offsets the incoming stack.
+The chain gives the actual arguments at each transfer.
+Paths list hexadecimal instruction addresses. The `choices` array
+records conditional edges taken (true) or skipped (false) within each
+body, including branches that bypass a predicated operation. A transfer
+or access carries the choices leading up to it. The active instruction
+language must match the data byte order. BE8 inputs are rejected.
+
+Inspect `complete` first. An empty `writes` array rules out modeled writes.
+A null `writes` leaves the set open. Consult `observed_writes`, `escapes` and
+`unresolved` for partial observations. Those include possible continuations
+assuming normal, ABI-conforming returns. The analysis does not reconstruct
+pointers from fragments or follow pointers loaded from memory. It assumes
+ordinary private stack memory and nonwrapping pointer arithmetic. A missing
+body, uncertain address, unsupported operation or budget cut prevents a
+complete result. These are successful queries. Input errors exit 1 and
+usage errors exit 2.
+
 ## `kuna raw-pcode` — instruction-level SLEIGH output
 
 ```
