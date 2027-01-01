@@ -690,8 +690,13 @@ pub struct Funcdata {
     kuna_prior_names: crate::kuna_stablenames::PriorNames,
     /// One past the last default index the naming pass handed out.
     kuna_default_name_end: int4,
-    /// Whether the naming pass records [`Self::kuna_name_snapshot`].
+    /// Whether the naming pass records [`Self::kuna_name_snapshot`], and the pointer rules
+    /// [`Self::kuna_indexed`].
     kuna_record_names: bool,
+    /// (kuna `--assert`) The object each indexed stack address was given.
+    kuna_indexed: std::collections::BTreeMap<crate::kuna_resizedlocal::Index, i64>,
+    /// (kuna `--assert`) Each PTRSUB that names the object the previous decompile gave an index.
+    kuna_kept_indexes: std::collections::BTreeSet<OpId>,
     /// (kuna deobf) The recovered body the function is lifted from, when a
     /// deobfuscator recovered one; see [`Self::kuna_body`].
     kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
@@ -1245,6 +1250,8 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
+            kuna_indexed: Default::default(),
+            kuna_kept_indexes: Default::default(),
             kuna_body: None,
             kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
@@ -1599,6 +1606,26 @@ impl Funcdata {
     pub fn set_kuna_record_names(&mut self, on: bool) {
         self.kuna_record_names = on;
     }
+
+    /// (kuna `--assert`) The stack offset of the object each indexed stack address was given.
+    pub fn kuna_indexed(&self) -> &std::collections::BTreeMap<crate::kuna_resizedlocal::Index, i64> {
+        &self.kuna_indexed
+    }
+
+    pub fn kuna_record_index(&mut self, index: crate::kuna_resizedlocal::Index, object: i64) {
+        self.kuna_indexed.insert(index, object);
+    }
+
+    /// (kuna `--assert`) Does this PTRSUB name the object the previous decompile gave an index?
+    /// It stands however far the index's constant part lies from the object.
+    pub fn kuna_keeps_index(&self, op: OpId) -> bool {
+        self.kuna_kept_indexes.contains(&op)
+    }
+
+    pub fn kuna_keep_index(&mut self, op: OpId) {
+        self.kuna_kept_indexes.insert(op);
+    }
+
     /// (kuna deobf) What the stages after the flow may assume of the body
     /// and how they analyse it: a recovered body's, or [`NATIVE`]'s for a
     /// function lifted from its own bytes.

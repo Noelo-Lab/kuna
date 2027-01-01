@@ -1473,18 +1473,21 @@ pub fn has_symbol_scoped(prog: &ConsoleProgram, name: &str, single: bool) -> boo
 /// `name v2 credbuf` then `type v2 char[16]` retypes `credbuf`.  An identifier
 /// that output does not contain may name what an earlier directive renamed a
 /// local to (`crate::kuna_hightarget` has both rules).
+///
+/// A directive in `refused` keeps the outcome it has ([`refuse_unshown`]).
 pub fn apply_symbol_scoped(
     prog: &mut ConsoleProgram,
     fd: &mut Funcdata,
     name: &str,
     single: bool,
+    refused: &std::collections::BTreeSet<usize>,
 ) -> Option<Vec<Expected>> {
     let _load = prog.arch().load_scope();
     let directives = prog.local_directives();
     let mut applied_any = false;
     let mut touched: Vec<(usize, kuna_decomp::database::SymbolId, Option<Rc<Datatype>>)> = Vec::new();
     for (i, directive) in directives.iter() {
-        if !directive.body.is_symbol_scoped() || !binds_to(&directive.body, name, single) {
+        if !directive.body.is_symbol_scoped() || !binds_to(&directive.body, name, single) || refused.contains(&i) {
             continue;
         }
         let outcome = match apply_one_symbol_scoped(prog, fd, &directive.body) {
@@ -1604,6 +1607,57 @@ pub fn verify_printed(prog: &mut ConsoleProgram, fd: &Funcdata, code: &str, expe
     }
 }
 
+/// The directives a replay `fd` does not show as expected, with the reasons. The caller
+/// decompiles again without them, so that a refused directive leaves the C as it is without it.
+/// A `type` goes before the `name`s stated for the same local, which may hold without it.
+pub fn unshown(
+    arch: &kuna_decomp::architecture::Architecture,
+    fd: &Funcdata,
+    expected: &[Expected],
+    is_type: impl Fn(usize) -> bool,
+) -> Vec<(usize, String)> {
+    if expected.is_empty() || arch.print().out_lang() != kuna_decomp::kuna_lang::OutLang::C {
+        return Vec::new();
+    }
+    let budget = kuna_decomp::decompile_drive::RenderBudget::enter(arch, fd);
+    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (print, text) = kuna_decomp::printc::PrintC::document_of(arch, fd);
+        check_document(arch, &print, fd, &text, expected)
+    }));
+    let Ok(shown) = shown else { return Vec::new() };
+    if budget.error().is_some() {
+        return Vec::new();
+    }
+    let mut refused: Vec<(usize, String)> = shown
+        .into_iter()
+        .filter_map(|(i, shown)| match shown {
+            Shown::Refused(reason) => Some((i, reason)),
+            Shown::AppliedAs(_) => None,
+        })
+        .collect();
+    if refused.iter().any(|(i, _)| is_type(*i)) {
+        refused.retain(|(i, _)| is_type(*i));
+    }
+    refused
+}
+
+/// [`unshown`] for the directives of `prog`, each given its outcome.
+pub fn refuse_unshown(
+    prog: &mut ConsoleProgram,
+    fd: &Funcdata,
+    expected: &[Expected],
+) -> std::collections::BTreeSet<usize> {
+    let directives = prog.local_directives();
+    let is_type = |i: usize| matches!(directives.all.get(i).map(|d| &d.body), Some(Body::Type { .. }));
+    let refused = unshown(prog.arch(), fd, expected, is_type);
+    for (i, reason) in &refused {
+        if let Some(directive) = directives.all.get(*i) {
+            prog.set_assertion_outcome(*i, directive.refused(reason.clone()));
+        }
+    }
+    refused.into_iter().map(|(i, _)| i).collect()
+}
+
 /// Refuse each `format` directive bound to `name` that was applied and whose
 /// constant the replayed decompile `fd` does not hold in that form: the
 /// replay finds the constant again by its dataflow hash, and one it cannot
@@ -1640,7 +1694,17 @@ pub fn check_printed(
     if arch.print().out_lang() != kuna_decomp::kuna_lang::OutLang::C {
         return Vec::new();
     }
-    let print = arch.print();
+    check_document(arch, arch.print(), fd, code, expected)
+}
+
+/// [`check_printed`] for the C `code` that `print` printed.
+fn check_document(
+    arch: &kuna_decomp::architecture::Architecture,
+    print: &kuna_decomp::printc::PrintC,
+    fd: &Funcdata,
+    code: &str,
+    expected: &[Expected],
+) -> Vec<(usize, Shown)> {
     let declared = print.declared_locals();
     let mut taken: std::collections::HashSet<kuna_decomp::context::HighVariableId> = std::collections::HashSet::new();
     let mut found: Vec<Option<(String, String)>> = vec![None; expected.len()];

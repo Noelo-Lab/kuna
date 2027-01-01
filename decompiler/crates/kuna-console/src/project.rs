@@ -989,7 +989,13 @@ pub fn decompile_pulled(
         let mut replayed: Vec<crate::assertions::Expected> = Vec::new();
         let result = match step.result {
             Ok(mut fd) if replay => {
-                if let Some(expected) = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target) {
+                let mut refused = std::collections::BTreeSet::new();
+                loop {
+                    let Some(expected) =
+                        crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, &refused)
+                    else {
+                        break Ok(fd);
+                    };
                     let carried = crate::assertions::carried_symbols(&fd);
                     let carried_usepoint = crate::assertions::carried_usepoint_symbols(&fd);
                     let carried_dynamic = crate::assertions::carried_dynamic_symbols(&fd);
@@ -1001,7 +1007,7 @@ pub fn decompile_pulled(
                         crate::decompile_step::decompile_one_prefollowed(
                             arch,
                             &name,
-                            entry,
+                            entry.clone(),
                             declared,
                             &crate::decompile_step::DecompileSeed {
                                 purpose: kuna_decomp::decompile_drive::DrivePurpose::Batch,
@@ -1020,10 +1026,24 @@ pub fn decompile_pulled(
                         .result
                     };
                     prog.arch_mut().kuna_prior_names = Default::default();
-                    replayed = expected;
-                    second
-                } else {
-                    Ok(fd)
+                    // A directive the replay does not show is left out, and the function
+                    // decompiled from the start with the others.
+                    let unshown = match &second {
+                        Ok(second) => crate::assertions::refuse_unshown(prog, second, &expected),
+                        Err(_) => Default::default(),
+                    };
+                    if unshown.is_empty() {
+                        replayed = expected;
+                        break second;
+                    }
+                    refused.extend(unshown);
+                    prog.arch_mut().kuna_record_names = true;
+                    let again = drive(prog).result;
+                    prog.arch_mut().kuna_record_names = false;
+                    match again {
+                        Ok(plain) => fd = plain,
+                        failed => break failed,
+                    }
                 }
             }
             other => other,

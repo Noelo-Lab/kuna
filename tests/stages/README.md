@@ -64,6 +64,9 @@ whose neighbours are the locals the code uses there. The big-endian case checks 
 0 is the most significant. The source is `resizelocal_x86_64.c` in the fixtures directory.
 `kuna-resizelocal-crossing-x86_64.xml` and `-crossing-ppc.xml` narrow a local to two bytes
 where another two-byte store crosses its new end: each side of the store keeps its byte.
+`kuna-resizelocal-index.xml` resizes locals beside indexed arrays in clang code: an index whose
+constant is folded into the local before the array stays in the array, one inside the widened
+local stays in it, and a type no variable is left to show is undone.
 
 `kuna-lockedalias-ppc.xml` retypes locals in a realigned PowerPC frame, once at the same
 width and once at twice the width. The address the call takes is known only after the

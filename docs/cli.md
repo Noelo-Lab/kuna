@@ -917,8 +917,8 @@ width maps a locked symbol over the variable's storage at its use point, and
 can split or merge the variable. A new name that is a C keyword or a type's
 name (`name v6 int`, `name v6 uint4`) is `rejected`. A `name` or `type` whose
 local the output does not then declare under that name, or with that type, is
-reported refused (`fatal`), with the reason, never `applied`: the C came back
-without it. A local the printer had to suffix, because the name already belongs
+reported refused (`fatal`), with the reason, never `applied`: the function is
+decompiled again without it, and the C is what the other directives give. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
@@ -1545,8 +1545,8 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 `flow` override leaves C that describes a different control-flow graph than the one
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
-type leaves C that may already be reshaped by it, under the names you meant to
-replace. Both are reported as the run's verdict.
+type is undone, and the C you get is the one without it. Both are reported as the
+run's verdict.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
 `type v2 char[16]` then `name v2 credbuf` retypes and then renames, where the

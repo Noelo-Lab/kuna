@@ -608,7 +608,7 @@ impl Rule for RulePtrsubUndo {
         // TypeSpacebase, which the kuna `is_ptrsub_matching_scope` resolves via the
         // local-variable Scope (the same call ActionSetCasts::castFixupPtrsub uses).
         let read_facing = data.vn_type_read_facing(basevn, op);
-        if data.is_ptrsub_matching_scope(&read_facing, val, extra0, multiplier) {
+        if data.is_ptrsub_matching_scope(&read_facing, val, extra0, multiplier) || data.kuna_keeps_index(op) {
             return 0;
         }
         //   return 0;  -- (kuna) GH-8471

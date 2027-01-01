@@ -856,6 +856,75 @@ fn a_scalar_over_an_array_before_another_local_applies() {
     assert!(code.contains("((char *)&v1)[v4] = ") && !code.contains("v2[v4"), "{code}");
 }
 
+/// A compiler folds the constant of an index into the stack address, which then lies in the local
+/// before the array. Whichever way that local is resized, the index stays in the array; one from
+/// the local's own address stays in the local.
+#[test]
+fn an_index_keeps_its_object_beside_a_resized_local() {
+    for (function, kept, directives) in [
+        ("folded", "*(short *)&v2[v1 * 2 + -4]", &["type v3 unsigned long long"][..]),
+        ("folded", "*(short *)&v2[v1 * 2 + -4]", &["type v3 unsigned short"]),
+        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned short"]),
+        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned char"]),
+        ("shifted", "return (int)v2[v1] + ", &["type v3 unsigned char", "type v3 short"]),
+    ] {
+        let plain = outcomes("resizeindex_x86_64", function, &[]).0;
+        assert!(plain.contains(kept), "{plain}");
+        let (code, rows) = outcomes("resizeindex_x86_64", function, directives);
+        assert!(rows.iter().all(|(status, _)| status == "applied"), "{directives:?}: {rows:?}");
+        assert!(code.contains(kept) && !code.contains("&v3 + ") && !code.contains("(&v3)["), "{directives:?}:\n{code}");
+    }
+    let (code, rows) = outcomes("resizeindex_x86_64", "within", &["type v1 unsigned long long"]);
+    assert_eq!(rows[0].0, "applied", "{rows:?}");
+    assert!(code.contains("((char *)&v1)[v3] = ") && !code.contains("v2[v3"), "{code}");
+}
+
+/// A `type` the output has no variable for is refused, and the C is the one without it, on both
+/// surfaces and in the console; what was stated with it holds.
+#[test]
+fn a_refused_type_leaves_the_c_as_it_was() {
+    let binary = common::fixture("resizeindex_x86_64");
+    let run = |directives: &[&str]| {
+        let mut args = vec!["decompile", binary.as_str(), "low"];
+        for directive in directives {
+            args.extend(["--assert", directive]);
+        }
+        let (text, stderr, status) = common::run_kuna(&args);
+        args.push("--json");
+        let (doc, _, _) = common::run_kuna(&args);
+        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        let code = doc.pointer("/functions/0/code").and_then(serde_json::Value::as_str).unwrap().to_string();
+        assert_eq!(text.trim_end(), code.trim_end(), "{directives:?}: the two surfaces disagree");
+        let fatal: Vec<bool> = doc["assertions"].as_array().unwrap().iter().map(|row| row["fatal"] == true).collect();
+        (code, stderr, status, fatal)
+    };
+    let plain = run(&[]).0;
+    assert!(plain.contains("int v1; // stack - 0x8"), "{plain}");
+    let (code, stderr, status, fatal) = run(&["type v1 unsigned char"]);
+    assert_eq!((code.as_str(), status, fatal), (plain.as_str(), 1, vec![true]), "{stderr}");
+    assert!(stderr.contains("refused by the pipeline: nothing is declared as `v1` after it"), "{stderr}");
+
+    let named = run(&["name v1 val", "name a0 from"]).0;
+    for directives in [
+        ["type v1 unsigned char", "name v1 val", "name a0 from"],
+        ["name v1 val", "name a0 from", "type v1 unsigned char"],
+    ] {
+        let (code, stderr, status, fatal) = run(&directives);
+        let expected: Vec<bool> = directives.iter().map(|directive| directive.starts_with("type")).collect();
+        assert_eq!((code.as_str(), status, fatal), (named.as_str(), 1, expected), "{stderr}");
+    }
+
+    let out = console_in(
+        "resizeindex_x86_64",
+        "load function low\ndecompile\nprint C\nretype v1 unsigned char\ndecompile\nprint C\nprint C\nretype v1 unsigned int\ndecompile\nprint C",
+    );
+    let printed: Vec<&str> = out.split("> print C\n").skip(1).map(|c| c.split("\n}\n").next().unwrap()).collect();
+    assert_eq!(printed.len(), 4, "{out}");
+    assert!(printed[1] == printed[0] && printed[2] == printed[0], "{out}");
+    assert_eq!(out.matches("Rejected retype v1 unsigned char: nothing is declared as `v1` after it").count(), 1, "{out}");
+    assert!(printed[3].contains("uint4 v1; // stack - 0x8") && printed[3].contains("v1 += 0x300;"), "{out}");
+}
+
 /// The halfword that starts a structure is declared as one, though eight-byte stores clear it: a
 /// type of the declared width is no resize, and one of another width still is.
 #[test]

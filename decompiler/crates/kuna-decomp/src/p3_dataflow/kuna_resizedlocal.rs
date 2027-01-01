@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_base::space::AddrSpace;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -202,16 +201,26 @@ fn frame_address(fd: &Funcdata, value: VarnodeId) -> Option<Address> {
     }
 }
 
-/// The offset into the resized local that holds the stack byte at `offset`, where one does. An
-/// index from there is into that local, not into the nearest array.
-pub fn offset_within(fd: &Funcdata, offset: i64) -> Option<i64> {
+/// An indexed frame address as a decompile first forms it: the instruction, and the stack offset
+/// of its constant part.
+pub type Index = (Address, i64);
+
+/// The stack offset of the object `index` is into, where the previous decompile said so: of the
+/// resized local that now holds its first byte, or of that byte. The constant part alone does not
+/// tell: a compiler folds the constant of `array[i - 2]` into it, so it may lie in the local before
+/// the array, as it does for an index from that local itself.
+pub fn indexed_object(fd: &Funcdata, index: &Index) -> Option<i64> {
+    let indexed = &fd.kuna_prior_names().indexed;
+    let object = indexed.get(index).copied().or_else(|| {
+        let mut objects = indexed.iter().filter(|((_, at), _)| *at == index.1).map(|(_, &object)| object);
+        let first = objects.next()?;
+        objects.all(|object| object == first).then_some(first)
+    })?;
     let resized = &fd.kuna_prior_names().resized;
     let space = resized.first()?.0.get_space()?;
-    let word_size = space.get_word_size();
-    let byte = AddrSpace::address_to_byte(AddrSpace::byte_to_address(offset as u64, word_size), word_size); // cast: a two's complement offset
-    let at = Address::new(Rc::clone(space), space.wrap_offset(byte));
-    let (start, _) = resized.iter().find(|(start, size)| holds(start, *size, &at))?;
-    Some(at.get_offset().wrapping_sub(start.get_offset()) as i64) // cast: below the local's size
+    let at = Address::new(Rc::clone(space), space.wrap_offset(object as u64)); // cast: a two's complement offset
+    let within = resized.iter().find(|(start, size)| holds(start, *size, &at));
+    Some(within.map_or(object, |(start, _)| object.wrapping_sub(at.get_offset().wrapping_sub(start.get_offset()) as i64))) // cast: below the local's size
 }
 
 /// How an indexed frame address keeps a stack local from giving up bytes.

@@ -88,6 +88,8 @@ pub struct AddTreeState<'a> {
     is_distribute_used: bool,
     /// Suppress distribution on this pass (C++ `preventDistribution`).
     prevent_distribution: bool,
+    /// (kuna `--assert`) The object is the one the previous decompile gave this index.
+    kept: bool,
 }
 
 impl<'a> AddTreeState<'a> {
@@ -145,6 +147,7 @@ impl<'a> AddTreeState<'a> {
             valid: true,
             is_distribute_used: false,
             prevent_distribution: false,
+            kept: false,
         })
     }
 
@@ -277,12 +280,6 @@ impl<'a> AddTreeState<'a> {
                 _ => (false, 0),
             };
         }
-        if self.base_type.get_metatype() == type_metatype::TYPE_SPACEBASE {
-            // (kuna `--assert`) A local the user resized is what an index from it is into.
-            if let Some(within) = crate::kuna_resizedlocal::offset_within(self.data, off) {
-                return (true, within);
-            }
-        }
         let (type_before, off_before, el_size_before) = self.base_nearest_backward(off, 128);
         let (type_after, off_after, el_size_after) = self.base_nearest_forward(off, 128);
         if type_before < 0 && type_after < 0 {
@@ -318,6 +315,23 @@ impl<'a> AddTreeState<'a> {
         let dist_after = if off_after < 0 { (-off_after) as uintb } else { off_after as uintb };
         let newoff = if dist_after < dist_before { off_after } else { off_before };
         (true, newoff)
+    }
+
+    /// `has_matching_sub_type` for a stack address. (kuna `--assert`) Where a `type` directive
+    /// resized a local, an index stays into the object the previous decompile gave it.
+    fn indexed_local(&mut self, off: int8) -> (bool, int8) {
+        let hint = self.biggest_non_mult_coeff;
+        let index = self.data.obank().get(self.base_op).filter(|_| hint != 0).map(|op| (op.get_addr().clone(), off));
+        let kept = index.as_ref().and_then(|index| crate::kuna_resizedlocal::indexed_object(self.data, index));
+        self.kept = kept.is_some();
+        let (matched, extra) = match kept {
+            Some(object) => (true, off.wrapping_sub(object)),
+            None => self.has_matching_sub_type(off, hint),
+        };
+        if let Some(index) = index.filter(|_| matched && self.data.kuna_record_names()) {
+            self.data.kuna_record_index(index, off.wrapping_sub(extra));
+        }
+        (matched, extra)
     }
 
     /// C++ `AddTreeState::checkMultTerm(vn, op, treeCoeff)`.
@@ -519,7 +533,7 @@ impl<'a> AddTreeState<'a> {
             self.is_subtype = false;
         } else if self.base_type.get_metatype() == type_metatype::TYPE_SPACEBASE {
             let offsetbytes = AddrSpace::address_to_byte_int(self.offset as i64, word_size);
-            let (matched, extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            let (matched, extra) = self.indexed_local(offsetbytes);
             if !matched {
                 self.valid = false;
                 return;
@@ -808,6 +822,9 @@ impl<'a> AddTreeState<'a> {
             }
             if self.size != 0 {
                 self.data.op_set_stop_type_propagation(op);
+            }
+            if self.kept {
+                self.data.kuna_keep_index(op);
             }
             newop = Some(op);
             mult_node = self.data.obank().get(op).and_then(|o| o.get_out()).expect("build_tree: ptrsub out");

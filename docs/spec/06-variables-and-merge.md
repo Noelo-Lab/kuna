@@ -1534,8 +1534,16 @@ directive: it reports `applied`, with a note saying what it was printed as. A
 local not declared at all, or declared with another type than the directive
 gave, reports each directive that touched it refused, with the reason
 (`verify_printed` on the in-process path; the console prints `Rejected
-<command>: <reason>` at the next `print C`), and `kuna decompile` says the C was
-produced without it. The check also showed the console dropping every rename
+<command>: <reason>` at the next `print C`). A refused directive leaves the C as it
+is without it: the function is decompiled again from the start with the other
+directives (`project.rs (decompile_targets)`, `assertions.rs (refuse_unshown)`), as
+often as one of them is refused. A `type` is dropped before a `name` stated for
+the same local, which may hold without it. The console undoes an edit the same way
+(`kuna-console/src/kuna_localedits.rs (redo)`): the first edit after a `decompile`
+keeps what that decompile would carry over, and the next one starts from there
+without the refused edit, unless another command ran among the edits. Before, the
+directive was reported refused over C it had reshaped: `type v1 unsigned char` on
+a word whose low byte holds nothing printed three variables and no `v1`. The check also showed the console dropping every rename
 of a DWARF local: `kuna-console/src/ifacedecomp.rs (IfcDecompile)` re-seeded the
 function's DWARF locals after the Symbols it carried, at the same storage, and
 the DWARF name won; it now re-seeds only the DWARF locals the previous decompile
@@ -1586,8 +1594,8 @@ width of the access, and the local keeps its number. One printed with a suffix,
 as the slot of a parameter `n` is (`n_1`), takes that name for its Symbol, so its
 parts do not print as the parameter.
 
-`kuna-console/src/kuna_resizelocal.rs (admit)` refuses, before anything
-changes, the widths the C could not show:
+`kuna-console/src/kuna_resizelocal.rs (admit)` rejects the widths the C could
+not show:
 
 * a narrower type where the function takes the address of any byte of the
   local, or indexes from it: a pointer would reach bytes its object no longer
@@ -1608,10 +1616,17 @@ changes, the widths the C could not show:
 
 A type of the width the C declares is no resize, whatever the widest access from there is: a
 halfword that starts a structure cleared by eight-byte stores is declared `unsigned short`, and
-`short` retypes it as any local (`kuna_hightarget.rs (declared_scalar_width)`). An index from
-inside a resized local is into that local (`offset_within`): the layout otherwise takes the
-nearest array for the base of an index, and `v1[v4]` over a `v1` stated to be eight bytes wide
-printed as `v2[v4 - 8]`.
+`short` retypes it as any local (`kuna_hightarget.rs (declared_scalar_width)`).
+
+An index keeps the object it had before the resize. The stack address it starts from does not say
+which that is: a compiler folds the constant of `t[i - 2]` into the address, which then lies in
+the local before `t`, as it does for an index into that local itself. The layout takes the nearest
+array, and a resize takes arrays away: `v1[v4]` over a `v1` stated to be eight bytes wide printed
+as `v2[v4 - 8]`. A decompile a directive may follow therefore records the object of each indexed
+address, by instruction and offset (`substrate/addtreestate.rs (indexed_local)`), and the next one
+names the local that now holds the object's first byte (`kuna_resizedlocal.rs (indexed_object)`),
+however far the constant lies from it (`RulePtrsubUndo` leaves that address alone). The index is as
+right as it is without the directive.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is
 refused too (`check_covered`), as two declarations would own the same bytes. A
