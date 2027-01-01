@@ -5269,6 +5269,17 @@ operations per lift. The image limit is 64 load segments. Displacements
 are bounded to 65536 bytes either side of the root. The query refuses
 loops, support gaps and budget cuts without discarding earlier evidence.
 
+### A32 saved word query
+
+The optional `arm-effects --slot` view records caller events in execution
+order. Each root path must have a unique four-byte save of the entry
+value in a local slot, one direct call and a matching reload. The call
+projects the callee writes onto the caller's bindings. Half-open
+intervals make an adjacent byte harmless. Any intersection, unresolved
+alias, escape or incomplete effect bound prevents preservation. The
+query assesses the final SP separately from the physical load and its
+contents. It does not consume unwind records or alter return recognition.
+
 ### Raw p-code query
 
 `kuna raw-pcode` (`decompiler/crates/kuna-cli/src/disassemble/raw_pcode.rs`) lifts

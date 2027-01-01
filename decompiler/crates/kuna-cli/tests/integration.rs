@@ -98,6 +98,8 @@ mod conditional_register_lifetimes;
 
 #[path = "conditional_stack_bytes.rs"]
 mod conditional_stack_bytes;
+#[path = "arm_stack_slot.rs"]
+mod arm_stack_slot;
 #[path = "arm_effects.rs"]
 mod arm_effects;
 #[path = "arm_conditional_switch.rs"]

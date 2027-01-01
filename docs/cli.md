@@ -4131,6 +4131,28 @@ body, uncertain address, unsupported operation or budget cut prevents a
 complete result. These are successful queries. Input errors exit 1 and
 usage errors exit 2.
 
+### Checking a saved word
+
+```sh
+kuna arm-effects program.elf caller --slot r0 --json
+kuna arm-effects program.elf caller --slot lr --json
+```
+
+`--slot` takes an incoming register (r0 through r12, or lr). It asks
+whether its four stored bytes survive one direct call until a reload
+into that register. A saved LR may also be loaded into PC. Read the
+three booleans in `slot` independently. `same_location` checks the
+addresses and widths, `sp_restored` checks the final SP at return and
+`preserved` requires a matching word with no possible intervening
+clobber on any path. A false result means the fact was not established.
+
+Offsets are relative to entry SP, except `slot_from_call_sp` which is
+relative to SP in `call.arguments`. Each path gives the save, reload,
+call, intervening writes and refusal reasons. A conditional overlap on
+even one path prevents a guarantee. The check assumes normal returns
+and a private frame. It makes no prediction about the eventual return
+target or argument types.
+
 ## `kuna raw-pcode` — instruction-level SLEIGH output
 
 ```

@@ -9,9 +9,26 @@ struct State {
     steps: Vec<u64>,
     choices: Vec<bool>,
     links: std::collections::BTreeSet<i64>,
+    events: Vec<slot::Event>,
+    returned: bool,
+    open: bool,
+    escaped: bool,
 }
 
 impl State {
+    // Capture only the evidence emitted while this path was active.
+    // A fork inherits the prefix and never inherits its sibling's cuts.
+    fn collect(&mut self, report: &Report, mark: (usize, usize)) {
+        self.open |= report.unresolved[mark.0..].iter().any(|issue| {
+            !issue.chain.is_empty()
+                || !matches!(
+                    issue.reason,
+                    "unbalanced return SP" | "unverified return target"
+                )
+        });
+        self.escaped |= report.escapes.len() > mark.1;
+    }
+
     fn read(&self, v: &Node) -> Option<Origin> {
         match v.space.as_str() {
             "register" | "unique" => self
@@ -134,6 +151,13 @@ impl Walk<'_> {
             register,
             chain: chain.to_vec(),
         };
+        if self.report.slot.is_some() && chain.is_empty() {
+            state.events.push(if store {
+                slot::Event::Save(self.report.observed_writes.len())
+            } else {
+                slot::Event::Load(self.report.reads.len())
+            });
+        }
         if store {
             let private =
                 address.base == "sp" && address.offset + i64::from(width) <= entry_sp.offset;
@@ -150,7 +174,25 @@ impl Walk<'_> {
         }
     }
 
-    fn after_call(&self, state: &mut State) {
+    fn after_call(
+        &self,
+        state: &mut State,
+        chain: &[Edge],
+        site: u64,
+        target: Option<u64>,
+        first: usize,
+    ) {
+        if self.report.slot.is_some() && chain.is_empty() {
+            let arguments = ARGS.into_iter().map(|r| (r, self.reg(state, r))).collect();
+            state.events.push(slot::Event::Call(slot::Call {
+                site,
+                site_hex: format!("{site:#x}"),
+                target_hex: target.map(|a| format!("{a:#x}")),
+                target,
+                arguments,
+                writes: first..self.report.observed_writes.len(),
+            }));
+        }
         const SAVED: &[&str] = &["r4", "r5", "r6", "r7", "r8", "r10", "r11", "sp"];
         state.values.retain(|&(reg, off, _), _| {
             reg && self
@@ -206,6 +248,7 @@ impl Walk<'_> {
         }
         let mut pending = vec![(entry, initial)];
         while let Some((mut pc, mut state)) = pending.pop() {
+            let mut mark = (self.report.unresolved.len(), self.report.escapes.len());
             'path: loop {
                 if self.steps >= 256 || state.steps.contains(&pc) {
                     self.issue(chain, pc, "loop or instruction budget", None);
@@ -292,7 +335,13 @@ impl Walk<'_> {
                             }) && op.output.is_none() => {}
                         "CALLIND" => {
                             self.issue(chain, pc, "indirect call", None);
-                            self.after_call(&mut state);
+                            self.after_call(
+                                &mut state,
+                                chain,
+                                pc,
+                                None,
+                                self.report.observed_writes.len(),
+                            );
                         }
                         "BRANCHIND" if state.read(&src[0]) != Some(Origin::entry("lr")) => {
                             self.issue(chain, pc, "indirect branch", None);
@@ -306,6 +355,8 @@ impl Walk<'_> {
                                     break 'path;
                                 }
                                 self.forks += 1;
+                                state.collect(&self.report, mark);
+                                mark = (self.report.unresolved.len(), self.report.escapes.len());
                                 let mut taken = state.clone();
                                 taken.choices.push(true);
                                 state.choices.push(false);
@@ -315,7 +366,10 @@ impl Walk<'_> {
                                 {
                                     pending.push((target, taken));
                                 } else {
-                                    self.tail(&taken, pc, chain, target, entry_sp);
+                                    self.tail(&mut taken, pc, chain, target, entry_sp);
+                                    taken.collect(&self.report, mark);
+                                    mark =
+                                        (self.report.unresolved.len(), self.report.escapes.len());
                                     self.finish_path(entry, chain, taken);
                                 }
                             } else if op.opcode == "CALL" {
@@ -335,7 +389,7 @@ impl Walk<'_> {
                                 for write in &self.report.observed_writes[first..] {
                                     state.invalidate_link(write);
                                 }
-                                self.after_call(&mut state);
+                                self.after_call(&mut state, chain, pc, Some(target), first);
                                 // The ABI assumption cannot override a witnessed imbalance.
                                 if self.report.unresolved[issues..].iter().any(|i| {
                                     matches!(
@@ -351,7 +405,7 @@ impl Walk<'_> {
                                 pc = target;
                                 continue 'path;
                             } else {
-                                self.tail(&state, pc, chain, target, entry_sp);
+                                self.tail(&mut state, pc, chain, target, entry_sp);
                                 break 'path;
                             }
                         }
@@ -359,6 +413,7 @@ impl Walk<'_> {
                             if state.read(&src[0]) != Some(Origin::entry("lr")) {
                                 self.issue(chain, pc, "unverified return target", None);
                             }
+                            state.returned = true;
                             if self.reg(&state, "sp") != Some(entry_sp) {
                                 self.issue(chain, pc, "unbalanced return SP", None);
                             }
@@ -383,21 +438,33 @@ impl Walk<'_> {
                 }
                 pc += 4;
             }
+            state.collect(&self.report, mark);
             self.finish_path(entry, chain, state);
         }
     }
 
-    fn tail(&mut self, state: &State, pc: u64, chain: &[Edge], target: u64, entry_sp: Origin) {
+    fn tail(&mut self, state: &mut State, pc: u64, chain: &[Edge], target: u64, entry_sp: Origin) {
         if self.reg(state, "sp") != Some(entry_sp) {
             self.issue(chain, pc, "unbalanced tail SP", None);
         }
         if self.reg(state, "lr") != Some(Origin::entry("lr")) {
             self.issue(chain, pc, "unverified tail link", None);
         }
+        let issues = self.report.unresolved.len();
         self.transfer(state, pc, chain, target, "tail");
+        state.returned = self.report.unresolved.len() == issues;
     }
 
     fn finish_path(&mut self, entry: u64, chain: &[Edge], state: State) {
+        if chain.is_empty() {
+            if let Some(origin) = self.report.slot.as_ref().map(|slot| slot.origin) {
+                let restored =
+                    state.returned && self.reg(&state, "sp") == Some(Origin::entry("sp"));
+                let mut proof = slot::explain(origin, &state.events, &self.report, restored);
+                proof.include_cuts(state.open, state.escaped);
+                self.report.slot.as_mut().unwrap().paths.push(proof);
+            }
+        }
         self.report.paths.push(Path {
             entry,
             entry_hex: format!("{entry:#x}"),
