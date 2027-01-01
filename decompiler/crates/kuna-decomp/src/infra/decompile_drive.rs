@@ -1287,7 +1287,9 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let mut data = generate_flow_once(arch, fd, ppc32_lr, lr_branches)?;
+    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
+    crate::p8_structure::kuna_outlinecall::withdraw(arch);
+    let mut data = followed?;
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1339,6 +1341,11 @@ fn generate_flow_once(
     // (kuna `noreturn_propagate`) A no-return rule refused this function.
     if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
         fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
+    // (kuna `outline twin`) A region that repeats another function is lifted as
+    // a call to it, for this flow alone.
+    if recovered.is_none() && CONTRACT_DEPTH.with(|depth| depth.get()) == 0 {
+        crate::p8_structure::kuna_outlinecall::serve(arch, &mut fd);
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
@@ -2317,6 +2324,22 @@ fn recover_own_export(
     stated.map(|types| (key, types))
 }
 
+/// (kuna `outline twin`) What `read` takes from the prototype the function at
+/// `entry` recovers decompiled alone, without the statements other decompiles
+/// made. It mints no structure, so the ones the run numbers keep their names.
+pub(crate) fn recover_callee_prototype<T>(
+    arch: &mut Architecture,
+    entry: &Address,
+    read: impl FnOnce(&crate::fspec::FuncProto) -> Option<T>,
+) -> Option<T> {
+    let prior = std::mem::take(&mut arch.kuna_protoorder_types);
+    let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
+    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd.get_func_proto()));
+    arch.struct_synth = structures;
+    arch.kuna_protoorder_types = prior;
+    found
+}
+
 /// How a nested drive stands to the function the caller asked for.
 #[derive(Clone, Copy)]
 enum Nesting {
@@ -2771,6 +2794,10 @@ fn decompile_func_full_with_objects_inner(
         };
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
+    // (kuna `outline twin`) Which regions the flow lifts as calls.
+    if CONTRACT_DEPTH.with(|d| d.get()) == 0 {
+        crate::p8_structure::kuna_outlinecall::prepare(arch, &funcaddr);
+    }
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
                        walks: StoreWalks,

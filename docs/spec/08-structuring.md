@@ -4658,6 +4658,62 @@ one more test in the twin's loop, a tested value rewritten) and four copies that
 inside the body or after its `ret`; `decompiler/crates/kuna-cli/tests/outline_report_cli.rs`
 checks them.
 
+### Calling the twin (`outline twin`)
+
+`--option outline twin` acts on the report: where a region can be proved to do what a
+call of its twin does, the function prints that call in its place.
+`twin@<entry>` restricts it to one twin, and the report's thresholds follow as
+`twin:<min_ops>:<min_agreement>`. `p8_structure/kuna_outlinecall.rs` holds the proof
+and the lift. x86-64 only.
+
+```text
+int site_a(int a0,int a1,int a2) // warn: outline twin: 0x1264-0x1283 is now the call to clamp_mix (114 ops)
+{
+  return clamp_mix(a0,a1,a2) * 3;
+}
+```
+
+The excision above works on basic blocks and refuses a call, a store and a second
+exit. This form does not use it. It decides on the raw p-code, before the function is
+followed, and serves the flow follower other instructions for the region's first
+addresses (`kuna_sleigh::kuna_pcodeoverlay`): copies into the argument registers, `call
+twin`, and a jump to the region's exit. Every later pass sees an ordinary call, and the
+rest of the region is never reached. The overlay is up for that one flow only.
+
+* **The proof.** The matched pairs run together, the twin from its entry and the region
+  from its start, each register byte holding a named value: the caller's byte as the
+  region starts, the output of an op whose inputs were equal on both sides, a constant,
+  or nothing known. Where paths meet, bytes that were equal on both stay equal. On every
+  path a load, a store and a branch must have equal operands, a branch must lead both
+  sides to the same pair, and a call must reach the same callee with equal arguments.
+  The report's agreement score plays no part.
+* **The arguments.** The register the region first reads where the twin reads a
+  parameter holds that argument; a parameter the region takes from a constant or from
+  two registers refuses it. The call is locked to the twin's declared prototype, or to
+  the one the twin recovers when it is decompiled alone. It is refused when that
+  prototype is not where the calling convention puts it, when the twin reads a register
+  it does not list, or when it lists one the twin does not read.
+* **What lives on.** The registers the caller reads after the region come from a
+  backward pass over its body, callees included. Each must hold the twin's result, a
+  value from before the region (copied around the call) or a constant. A second value
+  the region computes refuses it. So does a second exit.
+* **The caller's own instructions.** One the scheduler put inside the region goes before
+  the call when it can trade places with every matched instruction above it, else after
+  the call when it can with every one below it. A store or a load through a register may
+  alias any other; two fixed addresses are compared. One that runs on some paths only,
+  or that belongs between two matched instructions, refuses the region.
+
+A refused region leaves the body as it is, and the header says why:
+
+```text
+warn: outline twin: 0x1527-0x155a repeats mix_of at 0x14e0 but stays: the copy uses the stack at 0x154c
+```
+
+A region that repeats the twin in the source without having been inlined from it is
+called too: the call does the same. `tests/stages/kuna-outline-twin.xml` and
+`decompiler/crates/kuna-cli/tests/outline_twin_round_trip.rs` check the calls, the
+refusals and, by running it, the printed C.
+
 A switch can itself be a loop header. In `RegionStructurer::try_switch_cases`, a
 case backedge to that same switch is an internal loop edge, not a terminal
 continue to an enclosing loop. It nominates the switch as the exit so

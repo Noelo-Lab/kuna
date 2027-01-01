@@ -108,6 +108,7 @@ impl Architecture {
         self.kuna_gottailcall = Default::default();
         // The per-image caches.
         self.kuna_callee_write_cache.clear();
+        self.kuna_outline_calls = Default::default();
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
         self.kuna_callee_dead_cache.clear();
