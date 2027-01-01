@@ -979,6 +979,7 @@ pub fn decompile_pulled(
             });
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));
         prog.arch_mut().kuna_record_names = replay;
         let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
@@ -991,8 +992,34 @@ pub fn decompile_pulled(
         // invocation keeps its current cost.
         let mut replayed: Vec<crate::assertions::Expected> = Vec::new();
         let result = match step.result {
-            Ok(mut fd) if replay => {
-                if let Some(expected) = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target) {
+            Ok(fd) if replay => {
+                let mut first = Some(fd);
+                let mut result = Err(kuna_base::error::KunaError::lowlevel("no decompile"));
+                let refused = crate::kuna_resizecheck::settle(|refused| {
+                    let plain = match first.take() {
+                        Some(fd) => Ok(fd),
+                        None => {
+                            prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
+                            prog.arch_mut().kuna_record_names = true;
+                            let plain = drive(prog).result;
+                            prog.arch_mut().kuna_record_names = false;
+                            plain
+                        }
+                    };
+                    let mut fd = match plain {
+                        Ok(fd) => fd,
+                        failed => {
+                            result = failed;
+                            return None;
+                        }
+                    };
+                    let before = kuna_decomp::kuna_framelayout::Layout::of(prog.arch(), &fd);
+                    let expected = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, refused);
+                    replayed.clear();
+                    let Some(expected) = expected else {
+                        result = Ok(fd);
+                        return None;
+                    };
                     let carried = crate::assertions::carried_symbols(&fd);
                     let carried_usepoint = crate::assertions::carried_usepoint_symbols(&fd);
                     let carried_dynamic = crate::assertions::carried_dynamic_symbols(&fd);
@@ -1004,7 +1031,7 @@ pub fn decompile_pulled(
                         crate::decompile_step::decompile_one_prefollowed(
                             arch,
                             &name,
-                            entry,
+                            entry.clone(),
                             declared,
                             &crate::decompile_step::DecompileSeed {
                                 purpose: kuna_decomp::decompile_drive::DrivePurpose::Batch,
@@ -1023,11 +1050,16 @@ pub fn decompile_pulled(
                         .result
                     };
                     prog.arch_mut().kuna_prior_names = Default::default();
+                    let run = second
+                        .as_ref()
+                        .ok()
+                        .map(|fd| crate::assertions::replayed_batch(prog, before, fd, &expected, refused));
                     replayed = expected;
-                    second
-                } else {
-                    Ok(fd)
-                }
+                    result = second;
+                    run
+                });
+                crate::assertions::refuse(prog, refused);
+                result
             }
             other => other,
         };

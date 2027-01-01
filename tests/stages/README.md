@@ -74,6 +74,23 @@ unbounded 32-bit count as well, `never` drops the 64-bit shifts' guards,
 `always` restores all three 32-bit guards, and with `armconstshift on` a
 guard-free shift of a signed literal keeps its unsigned conversion.
 
+`kuna-resizelocal-x86_64.xml`, `-aarch64.xml`, `-arm.xml` and `-mipsbe.xml` check a `retype`
+that changes a stack local's width in gcc -O0 code: four adjacent bytes a loop updates
+become one word, each update a use of its byte, and a slot written whole becomes a byte
+whose neighbours are the locals the code uses there. The big-endian case checks that byte
+0 is the most significant. The source is `resizelocal_x86_64.c` in the fixtures directory.
+`kuna-resizelocal-crossing-x86_64.xml` and `-crossing-ppc.xml` narrow a local to two bytes
+where another two-byte store crosses its new end: each side of the store keeps its byte.
+`kuna-resizelocal-index.xml` resizes locals beside indexed arrays in clang code, where the
+constant of an index is folded into the local before the array: a resize that leaves the index in
+the array holds, one that would move it to another local is undone, and so is a type no variable
+is left to show. `kuna-resizelocal-array.xml` resizes a local of a gcc frame with an array of
+records, which keeps its extent.
+
+`kuna-lockedalias-ppc.xml` retypes locals in a realigned PowerPC frame, once at the same
+width and once at twice the width. The address the call takes is known only after the
+frame's alignment folds, and the stores that only the call reads stay.
+
 `kuna-elfv1-symbolextent.xml` checks that the gap walk (`aif`) names no function
 inside the code of a sized PowerPC64 ELFv1 symbol, 28 or 24 bytes long, in both byte
 orders. It keeps a routine with no symbol, a symbol, a call target and a descriptor's

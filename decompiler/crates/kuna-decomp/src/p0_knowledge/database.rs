@@ -4558,6 +4558,11 @@ impl Database {
         // The stable sort keeps ties intact because type-locked entries block
         // propagation after their endpoint.
         entries.sort_by_key(|(_, _, curoff)| *curoff);
+        // (kuna) A locked Symbol outlives the pass, and an address handed out can come to light in
+        // a later one: upstream keeps the first verdict, and the stores only a call reads are lost.
+        for (sym, ..) in &entries {
+            self.symbols[*sym].flags &= !varnode_flags::nolocalalias;
+        }
         let space_idx_i32 = space_index as i32;
 
         let mut aliason = false;

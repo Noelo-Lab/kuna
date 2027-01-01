@@ -158,6 +158,9 @@ pub struct DirectiveSymbol {
     /// The type a `type` directive gave the whole printed variable, when it keeps
     /// the variable's width and kind (`kuna_stablenames::retypes_as_unit`).
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
+    /// The width the stack local was declared at before a `type` directive gave it a scalar
+    /// of another one (`p3_dataflow/kuna_resizedlocal.rs`).
+    pub resized: Option<int4>,
 }
 
 /// (kuna `structheadless`) Per-function state of the headless-record rule.
@@ -695,6 +698,9 @@ pub struct Funcdata {
     kuna_default_name_end: int4,
     /// Whether the naming pass records [`Self::kuna_name_snapshot`].
     kuna_record_names: bool,
+    /// (kuna `--assert`) The width each stack local is declared at; see
+    /// [`crate::kuna_resizedlocal::declared_width`].
+    pub(crate) kuna_declared_widths: std::cell::OnceCell<std::collections::BTreeMap<crate::database::SymbolId, int4>>,
     /// (kuna deobf) The recovered body the function is lifted from, when a
     /// deobfuscator recovered one; see [`Self::kuna_body`].
     kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
@@ -1255,6 +1261,7 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
+            kuna_declared_widths: Default::default(),
             kuna_body: None,
             kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
@@ -1574,6 +1581,14 @@ impl Funcdata {
         if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
             entry.retyped = true;
             entry.unit_type = unit_type;
+        }
+    }
+
+    /// (kuna `--assert`) Record that a `type` directive changed the width of
+    /// the stack local `symbol`, which was `width` before.
+    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId, width: int4) {
+        if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
+            entry.resized.get_or_insert(width);
         }
     }
 

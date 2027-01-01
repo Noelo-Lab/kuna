@@ -4388,11 +4388,16 @@ impl PrintC {
     /// [`declared_local`](Self::declared_local) say what a print of `fd` names
     /// each local while `arch`'s printer keeps its state.
     pub fn declarations_of(arch: &Architecture, fd: &Funcdata) -> PrintC {
+        Self::document_of(arch, fd).0
+    }
+
+    /// (kuna) The printer of [`declarations_of`](Self::declarations_of), with what it printed.
+    pub fn document_of(arch: &Architecture, fd: &Funcdata) -> (PrintC, String) {
         let mut print = PrintC::new();
         print.set_name(&arch.print().name);
         print.options = arch.print().options;
-        print.doc_function_full(fd, arch);
-        print
+        let text = print.doc_function_full(fd, arch);
+        (print, text)
     }
 
     /// (kuna) The highs of the last printed document that read through another
@@ -4476,7 +4481,9 @@ impl PrintC {
             declared = Some(object);
         }
 
-        if let Some(locked) = locked_scalar_local_type(fd, high) {
+        let locked = crate::kuna_resizedlocal::declared_type(fd, high)
+            .or_else(|| locked_scalar_local_type(fd, high));
+        if let Some(locked) = locked {
             type_name = type_name_for_decl(&locked, rt.clone());
             declared = Some(locked);
         }
