@@ -87,6 +87,7 @@ pub mod kuna_ppcpcread;
 pub mod kuna_pcread; // (kuna) a call of its own return address that only reads the PC
 
 pub mod kuna_indirectreturn;
+pub(crate) mod kuna_thumbreturn;
 
 pub mod kuna_nullable_reloc;
 

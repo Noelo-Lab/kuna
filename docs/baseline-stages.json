@@ -5195,6 +5195,7 @@
     "data:Thumb PC12: wide LDR reaches the fourth word",
     "data:Thumb PC8: narrow LDR reaches the first word",
     "data:Thumb control: both unrelocated returns keep their encoding",
+    "data:Thumb restored link survives a register copy",
     "data:Thumb stmia #1: the base in the list still disassembles with writeback",
     "data:Thumb stmia #2: f returns the written-back base",
     "data:Thumb stmia #3: f keeps its result",

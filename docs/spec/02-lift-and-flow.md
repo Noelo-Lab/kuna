@@ -3203,6 +3203,24 @@ classification) is a stubbed loss, so in live kuna the check always passes, and 
 recognizes a BRANCHIND whose input chains back to the saved return address —
 that is a return, not a switch (`RecoveryMode::FailReturn`).
 
+On 32-bit ARM without declared return storage, `kuna_thumbreturn.rs`
+also checks a 16-bit indirect transfer with the Thumb interworking mask.
+A bounded walk of the partial SSA must reach the incoming `lr` through
+word copies or merges whose inputs all agree. A private partial checks
+the full source register again before alignment to catch changes to the
+instruction-set bit. A call can carry an aligned, private saved word under
+the ordinary ABI. In functions with calls, the original lift must keep
+stack addresses local to stack updates and memory accesses, since the
+reduced pipeline can drop an address passed to a callee. Escapes across
+calls, unknown definitions and mixed targets leave dispatch recovery in
+charge. Direct returns, indirect calls and explicit table overrides bypass
+this additional check.
+
+When every live exit returns through the same proven carrier, return
+recovery excludes that word from inferred result candidates. This matters
+when the compiler restores the link into the normal result register.
+Locked outputs and other result registers retain their usual handling.
+
 Failure demotes: `flow.rs (FlowInfo::truncate_indirect_jump)` rewrites the
 BRANCHIND to a RETURN (`fail_return`, warning `"Treating indirect jump as
 return"`) or to a CALLIND with an artificial RETURN after it (`fail_normal`,
