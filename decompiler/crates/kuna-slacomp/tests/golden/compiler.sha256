@@ -25,9 +25,9 @@ db22e1cd2be9d4c96c1fd32a93d87e562cca50faabe5807463e1cdeca55b83b9  specs/Ghidra/P
 ecea205201328f704b229f7ac810f800fb9c8805f5de912fc308dbb4d35334ab  specs/Ghidra/Processors/MC6800/data/languages/H6309.slaspec
 d4e2cfa83ada5e9e19abcecb5fb360adf45c4b5b7b15761c1dec16d72540e82e  specs/Ghidra/Processors/NDS32/data/languages/nds32be.slaspec
 66abba4eb5f35b3e85687c43c5dd6202cc2bce04959524c49aca52a2ac2668ec  specs/Ghidra/Processors/NDS32/data/languages/nds32le.slaspec
-# SPARC fdtoi/fqtoi/fstox/fqtox destination corrections and delay-slot branch-condition snapshots.
-087e1846df849cbe332f44093bed30b1e78a66db75c085b1ff9d3c989108390a  specs/Ghidra/Processors/Sparc/data/languages/SparcV9_32.slaspec
-a724b2694d40000b078e3824f24c02d7a7b8d558bc1a5064b254bc5a5030a51a  specs/Ghidra/Processors/Sparc/data/languages/SparcV9_64.slaspec
+# SPARC fdtoi/fqtoi/fstox/fqtox destination corrections, delay-slot branch-condition snapshots and register pairs.
+a0097a4217d0336f94ca782ec85499894d7c1d789a5fc14aae09d333c0fce0fa  specs/Ghidra/Processors/Sparc/data/languages/SparcV9_32.slaspec
+c56de6a4b8246ffe20e94ca84f24ae8965ddd867c89649958b85325aa573f413  specs/Ghidra/Processors/Sparc/data/languages/SparcV9_64.slaspec
 21f6f960e061de299c8266872af3ec621f539fed8b748f5137128b19d8e87e28  specs/Ghidra/Processors/SuperH/data/languages/sh-1.slaspec
 c7482828d77dcc88a4a149bbe9283c8b2c5c08c79d605c53b48725f88aab0ce9  specs/Ghidra/Processors/SuperH4/data/languages/SuperH4_be.slaspec
 7efa49345840991995cf3ecf737ff4374e9a7251bf1acf5d75f4bcb229bca792  specs/Ghidra/Processors/SuperH4/data/languages/SuperH4_le.slaspec
