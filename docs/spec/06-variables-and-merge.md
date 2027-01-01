@@ -1653,9 +1653,9 @@ holds other edits that can change the frame, the first comparison is with the de
 resize. An edit one of them stood in the way of applies only once it is gone, and
 may be a resize itself, so the check runs again after each round of refusals, for the edits not
 known to hold. Each try decompiles the function from the start and again with the edits. There are
-at most 64, and fewer the larger the function is (200,000 operations in all, but at least 8 tries).
+at most 64, and fewer the larger the function is (200,000 operations in all, but at least 16 tries).
 The resizes not decided by then are refused, with "With the widths of this batch, ... would change
-..., and 8 tries did not tell which directives do it; state this one alone or with fewer others". It says nothing
+..., and 16 tries did not tell which directives do it; state this one alone or with fewer others". It says nothing
 about the C without the directive, which an index may already leave its array in.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is

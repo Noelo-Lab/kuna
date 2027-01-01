@@ -101,7 +101,7 @@ pub(crate) fn settle(run: impl FnMut(&BTreeSet<usize>) -> Option<Run>) -> Vec<(u
 /// The most operations [`settle`] decompiles to find the resizes at fault, and the bounds on how
 /// often it tries a part of the batch for it.
 const MOST_OPERATIONS: usize = 200_000;
-const RUNS: std::ops::RangeInclusive<usize> = 8..=64;
+const RUNS: std::ops::RangeInclusive<usize> = 16..=64;
 
 fn edits(resized: &[Resized]) -> Vec<usize> {
     resized.iter().flat_map(|resized| resized.edits.iter().copied()).collect()
@@ -269,7 +269,7 @@ mod tests {
         assert!(runs <= RUNS.start() + 1, "{runs}");
         assert_eq!(indices(&refused), last);
         assert!(indices(&refused).is_superset(&BTreeSet::from([3, 17, 30])) && refused.len() < 40, "{refused:?}");
-        assert!(refused.iter().any(|(_, why)| why.contains("8 tries did not tell which directives do it")), "{refused:?}");
+        assert!(refused.iter().any(|(_, why)| why.contains("16 tries did not tell which directives do it")), "{refused:?}");
     }
 
     #[test]
