@@ -3,7 +3,10 @@ use std::rc::Rc;
 
 use kuna_base::address::calc_mask;
 
-const MAX_CAUSES: usize = 12;
+use super::bits::{Bits, Sealed};
+
+const MAX_CAUSES: usize = 32;
+const MAX_CHOICES: usize = 8;
 const WIDEST: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,11 +72,7 @@ impl Val {
     }
 
     pub fn decided_by(causes: BTreeSet<Cause>) -> Val {
-        if causes.len() > MAX_CAUSES {
-            Val::Unknown
-        } else {
-            Val::DecidedBy(causes)
-        }
+        Val::DecidedBy(causes.into_iter().take(MAX_CAUSES).collect())
     }
 
     fn part(&self, skipped: i64, size: u8) -> Val {
@@ -106,10 +105,12 @@ impl Val {
 pub(super) struct Reads {
     settled: bool,
     other: bool,
+    pub any: bool,
 }
 
 impl Reads {
     pub fn note(&mut self, settled: bool) {
+        self.any = true;
         self.settled |= settled;
         self.other |= !settled;
     }
@@ -122,13 +123,30 @@ impl Reads {
         Reads {
             settled: self.settled && other.settled,
             other: self.other || other.other,
+            any: self.any || other.any,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SetSinceDispatch {
+    pub first: bool,
+    pub second: bool,
+}
+
+impl SetSinceDispatch {
+    fn joined(self, other: Self) -> Self {
+        Self {
+            first: self.first && other.first,
+            second: self.second || other.second,
         }
     }
 }
 
 type Key = (Place, i64);
-type Held = (u8, Val);
-type Known = BTreeMap<Key, Held>;
+type Held<V> = (u8, V);
+type Known = BTreeMap<Key, Held<Val>>;
+type Page<V> = Vec<(Key, Held<V>)>;
 
 const PAGE_BITS: u32 = 7;
 
@@ -136,16 +154,22 @@ fn page_of((place, at): Key) -> Key {
     (place, at >> PAGE_BITS)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Pages(BTreeMap<Key, Rc<Vec<(Key, Held)>>>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pages<V>(BTreeMap<Key, Rc<Page<V>>>);
 
-impl Pages {
-    fn iter(&self) -> impl Iterator<Item = (&Key, &Held)> {
+impl<V> Default for Pages<V> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<V: Clone + PartialEq> Pages<V> {
+    fn iter(&self) -> impl Iterator<Item = (&Key, &Held<V>)> {
         let slots = self.0.values().flat_map(|page| page.iter());
         slots.map(|(key, held)| (key, held))
     }
 
-    fn range_from(&self, from: Key) -> impl Iterator<Item = (&Key, &Held)> {
+    fn range_from(&self, from: Key) -> impl Iterator<Item = (&Key, &Held<V>)> {
         let pages = self.0.range(page_of(from)..);
         let slots = pages.flat_map(move |(_, page)| {
             let first = page.partition_point(|slot| slot.0 < from);
@@ -154,13 +178,22 @@ impl Pages {
         slots.map(|(key, held)| (key, held))
     }
 
-    fn get(&self, key: Key) -> Option<&Held> {
+    fn overlapping(&self, loc: Loc) -> impl Iterator<Item = (Loc, &V)> {
+        let first = loc.at.saturating_sub(WIDEST as i64 - 1);
+        let end = (loc.place, loc.end());
+        self.range_from((loc.place, first))
+            .take_while(move |&(&key, _)| key < end)
+            .map(|entry| (loc_of(entry), &entry.1 .1))
+            .filter(move |(held, _)| held.end() > loc.at)
+    }
+
+    fn get(&self, key: Key) -> Option<&Held<V>> {
         let page = self.0.get(&page_of(key))?;
         let at = page.binary_search_by_key(&key, |slot| slot.0).ok()?;
         Some(&page[at].1)
     }
 
-    fn insert(&mut self, key: Key, held: Held) {
+    fn insert(&mut self, key: Key, held: Held<V>) {
         let page = Rc::make_mut(self.0.entry(page_of(key)).or_default());
         match page.binary_search_by_key(&key, |slot| slot.0) {
             Ok(at) => page[at].1 = held,
@@ -181,7 +214,7 @@ impl Pages {
         }
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&Key, &Held) -> bool) {
+    fn retain(&mut self, mut keep: impl FnMut(&Key, &Held<V>) -> bool) {
         self.0.retain(|_, page| {
             if !page.iter().all(|(key, held)| keep(key, held)) {
                 Rc::make_mut(page).retain(|(key, held)| keep(key, held));
@@ -190,12 +223,16 @@ impl Pages {
         });
     }
 
-    fn sharing(known: Known, old: &Pages) -> Pages {
-        let mut split: BTreeMap<Key, Vec<(Key, Held)>> = BTreeMap::new();
+    fn forget_temporaries(&mut self) {
+        self.0.retain(|&(place, _), _| place != Place::Temporary);
+    }
+
+    fn sharing(known: BTreeMap<Key, Held<V>>, old: &Self) -> Self {
+        let mut split: BTreeMap<Key, Page<V>> = BTreeMap::new();
         for slot in known {
             split.entry(page_of(slot.0)).or_default().push(slot);
         }
-        let shared = |(number, page): (Key, Vec<(Key, Held)>)| match old.0.get(&number) {
+        let shared = |(number, page): (Key, Page<V>)| match old.0.get(&number) {
             Some(held) if **held == page => (number, Rc::clone(held)),
             _ => (number, Rc::new(page)),
         };
@@ -205,12 +242,16 @@ impl Pages {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Facts {
-    known: Pages,
+    known: Pages<Val>,
+    bits: Pages<Sealed>,
+    choices: Pages<Rc<Vec<u64>>>,
     frame_escaped: bool,
+    pub aligned_below: Option<i64>,
     pub second_return: Reads,
+    pub results_set: SetSinceDispatch,
 }
 
-fn loc_of((&(place, at), (size, _)): (&(Place, i64), &(u8, Val))) -> Loc {
+fn loc_of<V>((&(place, at), (size, _)): (&Key, &Held<V>)) -> Loc {
     Loc {
         place,
         at,
@@ -218,7 +259,7 @@ fn loc_of((&(place, at), (size, _)): (&(Place, i64), &(u8, Val))) -> Loc {
     }
 }
 
-fn cut_at(known: &Pages, bounds: &BTreeSet<Key>) -> Known {
+fn cut_at(known: &Pages<Val>, bounds: &BTreeSet<Key>) -> Known {
     let mut pieces = Known::new();
     for entry in known.iter() {
         let (held, val) = (loc_of(entry), &entry.1 .1);
@@ -239,20 +280,69 @@ fn cut_at(known: &Pages, bounds: &BTreeSet<Key>) -> Known {
 }
 
 impl Facts {
-    fn overlapping(&self, loc: Loc) -> impl Iterator<Item = (Loc, &Val)> {
-        let first = loc.at.saturating_sub(WIDEST as i64 - 1);
-        let end = (loc.place, loc.end());
-        self.known
-            .range_from((loc.place, first))
-            .take_while(move |&(&key, _)| key < end)
-            .map(|entry| (loc_of(entry), &entry.1 .1))
-            .filter(move |(held, _)| held.end() > loc.at)
+    pub fn bits(&self, loc: Loc) -> Option<Rc<Bits>> {
+        let (size, bits) = self.bits.get((loc.place, loc.at))?;
+        let bits = bits.bits();
+        match loc.size {
+            wanted if wanted == *size => Some(Rc::clone(bits)),
+            wanted if wanted < *size => Some(Rc::new(bits.within(calc_mask(wanted as i32)))),
+            _ => None,
+        }
+    }
+
+    pub fn set_bits(&mut self, loc: Loc, bits: Rc<Bits>) {
+        self.forget_bits(loc);
+        self.bits
+            .insert((loc.place, loc.at), (loc.size, Sealed::new(bits)));
+    }
+
+    fn forget_bits(&mut self, loc: Loc) {
+        let lost: Vec<Loc> = self.bits.overlapping(loc).map(|(held, _)| held).collect();
+        for held in lost {
+            self.bits.remove((held.place, held.at));
+        }
+    }
+
+    pub fn choices(&self, loc: Loc) -> Option<Rc<Vec<u64>>> {
+        let (size, choices) = self.choices.get((loc.place, loc.at))?;
+        if *size == loc.size {
+            return Some(Rc::clone(choices));
+        }
+        let low: BTreeSet<u64> = choices
+            .iter()
+            .map(|c| c & calc_mask(loc.size as i32))
+            .collect();
+        (loc.size < *size).then(|| Rc::new(low.into_iter().collect()))
+    }
+
+    pub fn set_choices(&mut self, loc: Loc, choices: Rc<Vec<u64>>) {
+        self.forget_choices(loc);
+        self.choices
+            .insert((loc.place, loc.at), (loc.size, choices));
+    }
+
+    fn forget_choices(&mut self, loc: Loc) {
+        let held = self.choices.overlapping(loc).map(|(held, _)| held);
+        for held in held.collect::<Vec<Loc>>() {
+            self.choices.remove((held.place, held.at));
+        }
+    }
+
+    fn possible(&self, loc: Loc, val: &Val) -> Option<Rc<Vec<u64>>> {
+        match val {
+            Val::Const(c) => Some(Rc::new(vec![*c])),
+            _ => self.choices(loc),
+        }
+    }
+
+    pub fn forget_atoms_set_again(&mut self, at: At) {
+        self.bits.retain(|_, (_, bits)| !bits.is_set_again(at));
     }
 
     pub fn read(&self, loc: Loc) -> Val {
         let (mut covered_to, mut gap) = (loc.at, false);
         let (mut constant, mut causes) = (0, BTreeSet::new());
-        for (held, val) in self.overlapping(loc) {
+        for (held, val) in self.known.overlapping(loc) {
             if held == loc {
                 return val.clone();
             }
@@ -282,11 +372,14 @@ impl Facts {
     }
 
     pub fn write(&mut self, loc: Loc, val: Val) {
+        self.forget_bits(loc);
+        self.forget_choices(loc);
         let held = self.known.get((loc.place, loc.at));
         if held.is_some_and(|(size, held)| *size == loc.size && *held == val) {
             return;
         }
         let replaced: Vec<(Loc, Val)> = self
+            .known
             .overlapping(loc)
             .map(|(held, val)| (held, val.clone()))
             .collect();
@@ -335,7 +428,16 @@ impl Facts {
             pointer_lost |= drop && key.0 == Place::Frame && held.1.points_into_frame();
             !drop
         });
+        self.bits.retain(|key, held| !lost(loc_of((key, held))));
+        self.choices.retain(|key, held| !lost(loc_of((key, held))));
         self.frame_escaped |= pointer_lost;
+    }
+
+    pub fn end_frames_below(&mut self, top: i64) {
+        let ended = |key: &Key| key.0 == Place::Frame && key.1 < top;
+        self.known.retain(|key, _| !ended(key));
+        self.bits.retain(|key, _| !ended(key));
+        self.choices.retain(|key, _| !ended(key));
     }
 
     pub fn forget_frame(&mut self) {
@@ -343,9 +445,9 @@ impl Facts {
     }
 
     pub fn forget_temporaries(&mut self) {
-        self.known
-            .0
-            .retain(|&(place, _), _| place != Place::Temporary);
+        self.known.forget_temporaries();
+        self.bits.forget_temporaries();
+        self.choices.forget_temporaries();
     }
 
     #[cfg(test)]
@@ -360,22 +462,37 @@ impl Facts {
             bounds.extend([(loc.place, loc.at), (loc.place, loc.end())]);
         }
         let (mine, theirs) = (cut_at(&self.known, &bounds), cut_at(&other.known, &bounds));
-        let mut joined = Known::new();
+        let (mut joined, mut choices) = (Known::new(), BTreeMap::new());
         for (key, entry) in mine
             .iter()
             .chain(theirs.iter().filter(|e| !mine.contains_key(e.0)))
         {
             let loc = loc_of((key, entry));
             let val = |side: &Known| side.get(key).map_or(Val::Unknown, |held| held.1.clone());
-            let val = val(&mine).joined(&val(&theirs), loc);
+            let (ours, others) = (val(&mine), val(&theirs));
+            let val = ours.joined(&others, loc);
+            if let Val::DecidedBy(_) = val {
+                let possible = self.possible(loc, &ours).zip(other.possible(loc, &others));
+                let all: Option<BTreeSet<u64>> =
+                    possible.map(|(a, b)| a.iter().chain(b.iter()).copied().collect());
+                if let Some(all) = all.filter(|all| all.len() <= MAX_CHOICES) {
+                    choices.insert(*key, (loc.size, Rc::new(all.into_iter().collect())));
+                }
+            }
             if val != Val::Unknown {
                 joined.insert(*key, (loc.size, val));
             }
         }
+        let mut bits = self.bits.clone();
+        bits.retain(|key, held| other.bits.get(*key) == Some(held));
         let joined = Facts {
             known: Pages::sharing(joined, &self.known),
+            bits,
+            choices: Pages::sharing(choices, &self.choices),
             frame_escaped: self.frame_escaped || other.frame_escaped,
+            aligned_below: self.aligned_below.max(other.aligned_below),
             second_return: self.second_return.joined(other.second_return),
+            results_set: self.results_set.joined(other.results_set),
         };
         let changed = joined != *self;
         *self = joined;

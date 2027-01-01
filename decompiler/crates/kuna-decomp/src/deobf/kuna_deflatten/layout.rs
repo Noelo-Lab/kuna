@@ -2,11 +2,16 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kuna_base::space::AddrSpace;
-use kuna_num::opcodes::OpCode::{CPUI_BRANCH, CPUI_CBRANCH};
+use kuna_num::opcodes::OpCode::{self, CPUI_BRANCH, CPUI_CBRANCH, CPUI_INT_EQUAL};
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::kuna_pcodeoverlay::{OverlayInsn, OverlayOp, PcodeOverlay};
 
+use super::facts::At;
 use super::walk::{Block, Exit, Graph};
+
+mod dead;
+
+use dead::without_dead_ops;
 
 const ENTRY: usize = 0;
 const GAP: u64 = 2;
@@ -49,21 +54,39 @@ fn past_empty_blocks(blocks: &[Block]) -> Vec<usize> {
     (0..blocks.len()).map(&mut end_of).collect()
 }
 
-fn equal_blocks(blocks: &[Block]) -> Vec<usize> {
-    let shape = |block: &Block| {
-        let exit = match block.exit {
-            Exit::Jump(_) => 0,
-            Exit::Branch { .. } => 1,
-            Exit::Leave => 2,
-        };
-        (block.at, block.ops.len(), exit)
+type Place = (Option<i32>, u64, u32);
+type OpContent = (OpCode, Option<Place>, Vec<Place>);
+type ExitContent = (u8, Option<Place>, Vec<u64>);
+
+fn place(vn: &VarnodeData) -> Place {
+    let space = vn.space.as_ref().map(|space| space.get_index());
+    (space, vn.offset, vn.size)
+}
+
+fn content(block: &Block) -> (At, Vec<OpContent>, ExitContent) {
+    let ops = block.ops.iter().map(|op| {
+        let inputs = op.ins.iter().map(place).collect();
+        (op.opc, op.out.as_ref().map(place), inputs)
+    });
+    let exit = match &block.exit {
+        Exit::Jump(_) => (0, None, Vec::new()),
+        Exit::Branch { cond, .. } => (1, Some(place(cond)), Vec::new()),
+        Exit::Leave => (2, None, Vec::new()),
+        Exit::Switch { on, cases, .. } => {
+            let rows = cases.iter().map(|case| case.0).collect();
+            (3, Some(place(on)), rows)
+        }
     };
+    (block.at, ops.collect(), exit)
+}
+
+fn equal_blocks(blocks: &[Block]) -> Vec<usize> {
     let mut numbers = BTreeMap::new();
     let mut class: Vec<usize> = blocks
         .iter()
         .map(|block| {
             let fresh = numbers.len();
-            *numbers.entry(shape(block)).or_insert(fresh)
+            *numbers.entry(content(block)).or_insert(fresh)
         })
         .collect();
     let mut classes = numbers.len();
@@ -92,7 +115,7 @@ fn equal_blocks(blocks: &[Block]) -> Vec<usize> {
 }
 
 pub(super) fn merged(graph: Graph) -> Vec<Block> {
-    let mut blocks = graph.blocks;
+    let mut blocks = without_dead_ops(graph.blocks);
     let ends = past_empty_blocks(&blocks);
     for block in &mut blocks {
         let exit = std::mem::replace(&mut block.exit, Exit::Leave);
@@ -142,6 +165,10 @@ fn chains(blocks: &[Block]) -> Vec<Vec<usize>> {
                     heads.push(*other);
                     Some(*other)
                 }
+                Exit::Switch { cases, other, .. } => {
+                    heads.extend(cases.iter().rev().map(|(_, to)| *to));
+                    Some(*other)
+                }
                 Exit::Leave => None,
             };
             at = follower.filter(|&id| !placed[id]);
@@ -155,6 +182,8 @@ fn chains(blocks: &[Block]) -> Vec<Vec<usize>> {
 
 pub(super) struct Synthetic {
     pub ram: Rc<AddrSpace>,
+    pub constants: Rc<AddrSpace>,
+    pub flag: VarnodeData,
     pub base: u64,
 }
 
@@ -216,6 +245,26 @@ impl Synthetic {
                         out: None,
                         ins: vec![self.code(address[*taken]), cond.clone()],
                     });
+                    Some(*other)
+                }
+                Exit::Switch { on, cases, other } => {
+                    for (row, to) in cases {
+                        let row = VarnodeData {
+                            space: Some(Rc::clone(&self.constants)),
+                            offset: *row,
+                            size: on.size,
+                        };
+                        ops.push(OverlayOp {
+                            opc: CPUI_INT_EQUAL,
+                            out: Some(self.flag.clone()),
+                            ins: vec![on.clone(), row],
+                        });
+                        ops.push(OverlayOp {
+                            opc: CPUI_CBRANCH,
+                            out: None,
+                            ins: vec![self.code(address[*to]), self.flag.clone()],
+                        });
+                    }
                     Some(*other)
                 }
                 Exit::Leave => None,

@@ -2194,10 +2194,18 @@ table reads have constant results. A location is tracked when
 - a computed jump depends on it, or
 - it decides at least three branches, and at least two pairs of them follow each
   other with no memory access, call or other branch between them, and without the
-  location being set to a constant in between (`Undecided::dispatch`). Two loops
+  location being set to an unrelated value in between (`Undecided::dispatch`). Two loops
   that share a counter register do not pass. A location waits while another one
   decides more of the same tests, and a processor flag never counts: it is computed
   from the state, and every other test of it would become part of the dispatcher.
+  A register that also decides tests of the program gives way to a location that
+  decides only the dispatcher's, when that location is set anew on every way from
+  those other tests to the dispatcher (`Undecided::tests_another_value_too`).
+
+A value that is one of at most eight constants keeps the list (`Facts::choices`).
+When a state is set from such a value, as by a conditional move or from a slot filled
+before the loop, the walk compares it there and follows each constant apart
+(`kuna_deflatten/walk/choices.rs`).
 
 A state chosen by arithmetic on one bit, `4 - (a & 1)`, has no branch to follow.
 The operation that yields the bit is then followed by a branch on it
@@ -2219,13 +2227,30 @@ between the paths. A repeated walk that is refused, that needs another tracked
 location or that ends with more code is dropped, and the one before it is used.
 
 **Counters.** A loop counter that starts at a constant would be tracked like a
-state, once for every value. When the walk passes 4,000 nodes it notes how many
-values each operation has produced, and at 16,000 and 64,000 the operation whose
-values have at least tripled and are the most numerous is taken for a counter: its
-result is unknown from then on, and the walk starts again
-(`Walker::fastest_counter`). The operation is what is remembered, not the register,
-because a compiler keeps the counter and the state in one register at different
-times.
+state, once for every value. When the walk passes 1,000 nodes it notes how many
+values each operation has produced. At 4,000, 16,000 and 64,000 it looks at the
+operations whose values have at least tripled. Those that read back half of their own
+results are counters. When there are none, the operation with the most values is
+taken, if it has more of them than the state (`Walker::fastest_counters`). The result
+of a counter is unknown from then on, and the walk starts again. The operation is what
+is remembered, not the register, because a compiler keeps the counter and the state in
+one register at different times.
+
+**Opaque predicates.** Bogus control flow guards junk code with a condition that
+always holds, such as `x * (x - 1) % 2 == 0`. Next to its value, a location keeps its
+bits as an XOR of ANDs of unknown inputs (`kuna_deflatten/bits.rs (Bits)`), which
+settles such a test also after the substitution pass has rewritten it. The junk is
+then never walked. An input is forgotten when its instruction runs again.
+
+**A switch of the program.** A computed jump that no state decides is resolved here,
+because the decompiler would not find the table of a copied body
+(`kuna_deflatten/walk/cases.rs`). The instructions before the jump are read backwards
+until one register decides it. Every value of that register is then tried: it leaves
+through the bounds check or reaches a target. Values that cannot occur are left out
+when a mask or the known bits exclude them, and a check of an equal register counts
+too. Where several paths meet before the jump, each of them must give an answer, and
+the answers must agree. The register is copied where it is read, and the jump becomes
+a chain of comparisons of that copy. Without a bound the jump stays open.
 
 **What is known is certain.** A store through a pointer into the frame whose offset
 is unknown forgets every frame slot, and so does a store through any unknown
@@ -2233,8 +2258,17 @@ pointer once an address in the frame was stored elsewhere or was within reach of
 call. A callee can reach such an address in any register it need not preserve, and
 anywhere in the frame above its return address, because a structure passed by value
 has no size the walk could know. A call keeps the callee-saved registers and the
-frame above its return address. Four calls differ:
+frame above its return address. An `and` that aligns the stack pointer starts a second
+part of the frame whose distance to the first is unknown, and an access that could
+reach the other part is unknown too (`Walker::slot`). Six calls differ:
 
+- A callee without branches and calls of its own, up to 48 instructions, is followed
+  with the facts of the caller (`Walker::after_a_simple_callee`), so a state set
+  through a pointer is known.
+- Any other callee is walked alone. When all its stores go to its own frame or to
+  constant addresses and it calls nothing, the caller's frame keeps its values
+  (`Walker::is_quiet`). An address it was given still counts as shared, because the
+  callee may return it.
 - A call that pushes no return address (`int 0x80`) leaves the stack pointer alone.
 - A callee that only loads its return address into a register
   (`__x86.get_pc_thunk.bx`) sets that register, callee-saved or not
@@ -2249,11 +2283,12 @@ frame above its return address. Four calls differ:
 A load is constant only from memory that is marked read-only, or from a
 pointer-sized slot of `.data.rel.ro` that holds an address inside the program
 (`SymTarget::holds_fixed_bytes`). A slot the loader fills with the address of an
-imported function holds zero in the file and stays unknown.
+imported function stays unknown.
 
 **The body** (`kuna_deflatten/layout.rs`). Every node becomes its instruction's own
-p-code. A decided branch is left out, and nothing else is: the operations that
-computed the state stay and are removed by dead-code elimination. Copies of one
+p-code. A decided branch is left out, and so is an operation whose result is never
+read (`kuna_deflatten/layout/dead.rs`), such as the comparison before that branch.
+Every register counts as read at a call, a return and a jump that leaves. Copies of one
 instruction are joined again when everything after them is alike, by partition
 refinement, so a block that several states reach is printed once. Where the walk
 reaches the entry of another function, the copy jumps to that function.
@@ -2261,8 +2296,10 @@ reaches the entry of another function, the copy jumps to that function.
 A dispatcher often leaves a table address or a state constant in `RDX`, which would
 then be printed as the upper half of a 128-bit return value. A constant in that
 register is replaced by an undefined value before the return when something read it
-and every read had a constant result (`Reads::only_for_dispatch`). That must hold at
-every return of the function: one that returns a computed value there shows that the
+and every read had a constant result (`Reads::only_for_dispatch`). So is a value the
+program has read, when the code after the last dispatch computes a new first half of
+the result and leaves the second alone (`SetSinceDispatch`). One of the two must hold
+at every return of the function: one that returns a computed value there shows that the
 register is part of the result. A constant that nothing reads stays: `xor edx, edx`
 before `ret` is how a 32-bit function returns the upper half of a 64-bit value.
 
@@ -2273,29 +2310,39 @@ The function is therefore left as it is, and the header says why, when
 - no location decides a dispatch, or fewer than three states have code of their own,
   or the states outnumber the places they lead to by more than two to one, as the
   values of a counter do (`Walker::states_with_own_code`),
-- a test of the state or a computed jump is undecided somewhere: a callee sets the
-  state through a pointer, a call's result is part of it, or the function has a
-  `switch` of its own whose index is not constant,
+- a test of the state or a computed jump is undecided somewhere: a callee that is
+  not followed may set the state through a pointer, a call's result is part of it, or
+  no bound is found for a `switch` of the program,
 - every round of the loop reads memory outside the frame or makes a call
   (`Walker::rounds`). A state machine in the source, such as a tokenizer, looks like a
   flattened function but takes its input in every round,
 - the result would hold more than five times the function's instructions and 100
   more,
 - decompiling the result fails. The body is then withdrawn
-  (`kuna_deobf.rs (withdraw)`), and the function is decompiled again from its own
-  bytes.
+  (`kuna_deobf.rs (withdraw)`), the function is decompiled again from its own bytes,
+  and the header gives the error.
 
-**Limits.** A function that aligns its stack pointer (`and rsp, -32`) has no known
-frame. A state chosen from more than two values by arithmetic is not followed. A bit
-computed ahead of the test it belongs to splits the paths where it is computed, which
-prints some conditions twice. A part the compiler moved out of the function (`.cold`)
-counts as another function and prints as a tail call. Two mistakes are shared with
-the plain output: a 32-bit callee that returns a structure and removes the hidden
+**Limits.** A state that is one of more than eight values at once is not followed. A
+function with very many states, as after OLLVM has split its blocks, can exceed the
+limits of the walk. A bit computed ahead of the test it belongs to splits the paths
+where it is computed, which prints some conditions twice. A part the compiler moved
+out of the function (`.cold`) counts as another function and prints as a tail call. In
+32-bit code the stack pointer of a rewritten loop can stay unresolved, and the calls in
+it then print without their arguments. Two mistakes are shared with the plain output: a
+32-bit callee that returns a structure and removes the hidden
 argument (`ret 4`) leaves the stack pointer off by one word unless its prototype says
 so, and `setjmp` is taken to return once.
 
+**The test set.** `scripts/deflatten_bench.py` (`python -m scripts.deflatten_bench`)
+writes random C functions with loops, early returns and inner switches, flattens them
+in six ways in the source and, with `--plugin`, through the OLLVM passes, and compiles
+them with GCC and clang at `-O0` to `-O2`. It counts the dispatchers removed, runs
+each printed function against the original on random inputs, and lists the reasons
+why a dispatcher stayed.
+
 Pinned by `tests/stages/kuna-deflatten.xml`: a compare chain, two nested jump table
 dispatchers whose counters share a register with the state, and a tokenizer that
-stays as it is. The unit tests are in
+stays as it is. `tests/stages/kuna-deflatten-switch.xml` holds a compare chain whose
+states contain three switches. The unit tests are in
 `decompiler/crates/kuna-decomp/src/deobf/kuna_deflatten/walk/tests.rs`.
 

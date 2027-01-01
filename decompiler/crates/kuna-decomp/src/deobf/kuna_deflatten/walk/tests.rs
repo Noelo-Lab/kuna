@@ -323,6 +323,220 @@ fn jump_table_is_read_for_every_state() {
     assert_eq!(graph.open_jumps, 0);
 }
 
+#[test]
+fn register_that_also_decides_other_tests_gives_way_to_the_state() {
+    let loc = |at| Loc {
+        place: Place::Register,
+        at,
+        size: 8,
+    };
+    let (state, shared) = (loc(STATE as i64), loc(RESULT as i64));
+    let dispatched = |set_on_the_way: Vec<Loc>| {
+        let tests = [(0x10, 0), (0x20, 0), (0x30, 0)];
+        let other = (0x90, 0);
+        let undecided = Undecided {
+            sites: BTreeMap::from([
+                (state, BTreeSet::from(tests)),
+                (shared, tests.into_iter().chain([other]).collect()),
+            ]),
+            in_a_row: vec![
+                (tests[0], tests[1], Vec::new()),
+                (tests[1], tests[2], Vec::new()),
+                (other, tests[0], set_on_the_way),
+            ],
+            ..Undecided::default()
+        };
+        undecided.dispatch(0, |_| true)
+    };
+    assert_eq!(dispatched(vec![state]), [state]);
+    assert_eq!(dispatched(Vec::new()), [shared]);
+}
+
+#[test]
+fn state_chosen_before_the_loop_is_compared_where_it_is_used() {
+    let choice = RESULT + 8;
+    let mut program = counting_loop();
+    program.goto_if(0x1000, CPUI_INT_EQUAL, INPUT, 0, 0x1030);
+    program.set(0x1004, choice, 3);
+    program.goto(0x1008, 0x1038);
+    program.set(0x1030, choice, 4);
+    program.goto(0x1034, 0x1038);
+    program.set(0x1038, STATE, 1);
+    program.goto(0x103c, 0x1010);
+    let chosen = vec![program.reg(choice)];
+    program.put(
+        0x1200,
+        vec![op(CPUI_COPY, Some(program.reg(STATE)), chosen)],
+    );
+    program.goto(0x1204, 0x1010);
+    let graph = walk(&program).unwrap();
+    assert_eq!(graph.refusal(), None);
+    let compared = graph.blocks.iter().filter_map(|block| match &block.exit {
+        Exit::Switch { on, cases, .. } => Some((block.at.0, on.offset, cases[0].0, cases.len())),
+        _ => None,
+    });
+    assert_eq!(compared.collect::<Vec<_>>(), [(0x1200, STATE, 3, 1)]);
+    assert_eq!(copies_of(&graph, 0x1100), 1);
+}
+
+#[test]
+fn state_read_directly_from_memory_is_known_unless_the_loader_fills_it_in() {
+    let mut program = counting_loop();
+    program.table.extend((0x6000..).zip(2u64.to_le_bytes()));
+    let slot = Program::vn(&program.ram, 0x6000, 8);
+    program.put(
+        0x1308,
+        vec![op(CPUI_COPY, Some(program.reg(STATE)), vec![slot])],
+    );
+    assert_eq!(walk(&program).unwrap().refusal(), None);
+    program.entries.insert(0x6000);
+    assert!(walk(&program).unwrap().refusal().is_some());
+}
+
+fn inner_switch(bounds_check: bool) -> Program {
+    let mut program = counting_loop();
+    let (row, to) = (RESULT + 8, RESULT + 16);
+    let low_bits = program.num(if bounds_check { u64::MAX } else { 3 });
+    let pick = vec![program.reg(INPUT), low_bits];
+    program.put(0x1300, vec![op(CPUI_INT_AND, Some(program.reg(row)), pick)]);
+    if bounds_check {
+        program.goto_if(0x1304, CPUI_INT_LESS, row, 4, 0x1310);
+        program.goto(0x1308, 0x1390);
+    } else {
+        program.goto(0x1304, 0x1310);
+    }
+    let space = program.num(3);
+    let jump = vec![
+        op(
+            CPUI_INT_MULT,
+            Some(program.reg(to)),
+            vec![program.reg(row), program.num(8)],
+        ),
+        op(
+            CPUI_INT_ADD,
+            Some(program.reg(to)),
+            vec![program.reg(to), program.num(0x6000)],
+        ),
+        op(
+            CPUI_LOAD,
+            Some(program.reg(to)),
+            vec![space, program.reg(to)],
+        ),
+        op(CPUI_BRANCHIND, None, vec![program.reg(to)]),
+    ];
+    program.put(0x1310, jump);
+    for (row, body) in [0x1340u64, 0x1390, 0x1360, 0x1390].into_iter().enumerate() {
+        let at = 0x6000 + 8 * row as u64;
+        program.table.extend((at..).zip(body.to_le_bytes()));
+    }
+    for body in [0x1340, 0x1360, 0x1390] {
+        let amount = program.num(body);
+        program.change(body, CPUI_INT_ADD, RESULT, amount);
+        program.set(body + 4, STATE, 2);
+        program.goto(body + 8, 0x1010);
+    }
+    program
+}
+
+#[test]
+fn switch_inside_a_state_becomes_a_choice_between_its_rows() {
+    for bounds_check in [false, true] {
+        let graph = walk(&inner_switch(bounds_check)).unwrap();
+        assert_eq!(graph.refusal(), None);
+        let mut switches = graph.blocks.iter().filter_map(|block| match &block.exit {
+            Exit::Switch { cases, other, .. } => Some((cases, graph.blocks[*other].at.0)),
+            _ => None,
+        });
+        let (cases, other) = switches.next_back().unwrap();
+        let cases: Vec<(u64, u64)> = cases
+            .iter()
+            .map(|&(row, to)| (row, graph.blocks[to].at.0))
+            .collect();
+        assert_eq!((cases, other), (vec![(0, 0x1340), (2, 0x1360)], 0x1390));
+        let kept = graph.blocks.iter().flat_map(|block| &block.ops);
+        assert_eq!(
+            kept.filter(|op| op.out.as_ref().is_some_and(|o| o.offset == 0x3000))
+                .count(),
+            1
+        );
+    }
+}
+
+fn rows_chosen(graph: &Graph) -> Vec<(u64, Vec<u64>)> {
+    let switches = graph.blocks.iter().filter_map(|block| match &block.exit {
+        Exit::Switch { on, cases, .. } => Some((on.offset, cases.iter().map(|c| c.0).collect())),
+        _ => None,
+    });
+    switches.collect()
+}
+
+#[test]
+fn switch_reached_along_two_checked_paths_has_the_rows_of_both() {
+    let mut program = inner_switch(true);
+    let (row, one) = (RESULT + 8, program.num(1));
+    program.goto_if(0x1300, CPUI_INT_EQUAL, INPUT, 7, 0x1320);
+    program.goto_if(0x1304, CPUI_INT_LESS, row, 3, 0x1310);
+    program.change(0x1320, CPUI_INT_ADD, RESULT, one);
+    program.goto_if(0x1324, CPUI_INT_LESS, row, 4, 0x1310);
+    program.goto(0x1328, 0x1390);
+    let graph = walk(&program).unwrap();
+    assert_eq!(graph.refusal(), None);
+    assert_eq!(rows_chosen(&graph), [(0x3000, vec![0, 2])]);
+}
+
+#[test]
+fn switch_on_a_copy_of_the_checked_value_is_bounded_by_the_check() {
+    let mut program = inner_switch(true);
+    let (row, checked) = (RESULT + 8, RESULT + 24);
+    let copies = vec![
+        op(CPUI_COPY, Some(program.reg(row)), vec![program.reg(INPUT)]),
+        op(
+            CPUI_COPY,
+            Some(program.reg(checked)),
+            vec![program.reg(INPUT)],
+        ),
+    ];
+    program.put(0x1300, vec![op(CPUI_CALL, None, vec![program.num(0x7000)])]);
+    program.goto_if(0x1304, CPUI_INT_LESS, checked, 4, 0x1310);
+    program.put(0x1008, copies);
+    program.goto(0x1004, 0x1008);
+    program.goto(0x100c, 0x1010);
+    let mut abi = abi();
+    abi.callee_saved = [SP, STATE, RESULT, INPUT, row, checked]
+        .map(|at| (at, 8))
+        .to_vec();
+    let graph = walk_with(&program, &abi).unwrap();
+    assert_eq!(rows_chosen(&graph), [(0x3000, vec![0, 2])]);
+}
+
+#[test]
+fn switch_whose_table_address_is_kept_in_the_frame_is_read() {
+    let mut program = inner_switch(true);
+    let (base, to, space) = (RESULT + 24, RESULT + 16, program.num(3));
+    let slot = vec![space.clone(), program.reg(SP), program.num(0x6000)];
+    program.put(0x1008, vec![op(CPUI_STORE, None, slot)]);
+    program.goto(0x1004, 0x1008);
+    program.goto(0x100c, 0x1010);
+    let mut jump = program.insns[&0x1310].clone();
+    jump[1].ins[1] = program.reg(base);
+    let load = vec![space, program.reg(SP)];
+    jump.insert(0, op(CPUI_LOAD, Some(program.reg(base)), load));
+    assert_eq!(jump[2].out, Some(program.reg(to)));
+    program.put(0x1310, jump);
+    assert_eq!(
+        rows_chosen(&walk(&program).unwrap()),
+        [(0x3000, vec![0, 2])]
+    );
+}
+
+#[test]
+fn switch_without_a_bound_stays_an_open_jump() {
+    let mut program = inner_switch(true);
+    program.goto(0x1304, 0x1310);
+    let graph = walk(&program).unwrap();
+    assert_eq!(graph.open_jumps, 1);
+}
+
 fn compare_before_each_jump(program: &mut Program) {
     let states = [
         (0x1010, 1, 0x1100),
@@ -431,6 +645,33 @@ fn state_in_the_frame(call: Vec<RawOp>, address_given_to_the_callee: bool) -> Pr
     program
 }
 
+fn callee_with_a_branch(stores_through: u64) -> Program {
+    let program = Program::new();
+    let mut program = state_in_the_frame(pushing_call(&program, 0x9000, 0x1304), true);
+    program.goto_if(0x9000, CPUI_INT_EQUAL, INPUT, 0, 0x9010);
+    let below = vec![program.reg(SP), program.num(8u64.wrapping_neg())];
+    let value = vec![program.num(3), program.reg(stores_through), program.num(7)];
+    let store = vec![
+        op(CPUI_INT_ADD, Some(program.reg(RESULT)), below),
+        op(CPUI_STORE, None, value),
+    ];
+    program.put(0x9004, store);
+    program.goto(0x9008, 0x9010);
+    program.put(0x9010, popping_return(&program, 0));
+    program
+}
+
+#[test]
+fn callee_that_writes_only_its_own_frame_leaves_the_state_known() {
+    let changed = |stores_through| {
+        let program = callee_with_a_branch(stores_through);
+        let graph = walk_with(&program, &abi_with_second_register()).unwrap();
+        tests_left(&graph).contains(&0x1010)
+    };
+    assert!(!changed(RESULT));
+    assert!(changed(SECOND));
+}
+
 fn abi_with_second_register() -> Abi {
     let mut abi = abi();
     abi.gprs = vec![0, SECOND, SP];
@@ -447,6 +688,135 @@ fn callee_given_the_address_of_the_state_in_a_register_may_change_it() {
     };
     assert!(changed(true));
     assert!(!changed(false));
+}
+
+#[test]
+fn simple_callee_that_sets_the_state_through_a_pointer_is_followed() {
+    let call = pushing_call(&Program::new(), 0x9000, 0x1304);
+    let mut program = state_in_the_frame(call, true);
+    let set = |program: &Program, value: VarnodeData| {
+        let ins = vec![program.num(3), program.reg(SECOND), value];
+        vec![op(CPUI_STORE, None, ins)]
+    };
+    let ret = popping_return(&program, 0);
+    program.put(0x9004, ret);
+    let ops = set(&program, program.num(2));
+    program.put(0x9000, ops);
+    let graph = walk_with(&program, &abi_with_second_register()).unwrap();
+    assert_eq!(tests_left(&graph), [0x1200]);
+    assert_eq!(copies_of(&graph, 0x9000), 0);
+    let ops = set(&program, program.reg(INPUT));
+    program.put(0x9000, ops);
+    let graph = walk_with(&program, &abi_with_second_register()).unwrap();
+    assert!(graph.refusal().is_some());
+}
+
+#[test]
+fn state_below_an_aligned_stack_pointer_is_followed() {
+    let call = pushing_call(&Program::new(), 0x9000, 0x1304);
+    let mut program = state_in_the_frame(call, false);
+    program.goto(0x1308, 0x100c);
+    let state_set_again = program.insns[&0x1104].clone();
+    program.put(0x1304, state_set_again);
+    let sp = program.reg(SP);
+    let change = |opc, by| op(opc, Some(sp.clone()), vec![sp.clone(), by]);
+    let mut first = vec![
+        change(CPUI_INT_AND, program.num(!31)),
+        change(CPUI_INT_SUB, program.num(0x40)),
+    ];
+    first.extend(program.insns[&0x1000].clone());
+    program.put(0x1000, first);
+    let graph = walk_with(&program, &abi_with_second_register()).unwrap();
+    assert_eq!(graph.refusal(), None);
+    assert!(!tests_left(&graph).contains(&0x1010));
+}
+
+#[test]
+fn slots_on_the_two_sides_of_an_alignment_stay_apart() {
+    let program = Program::new();
+    let abi = abi();
+    let walker = Walker::new(&program, &abi, &evaluate, scratch(&program), 0x1000);
+    let mut facts = Facts::default();
+    assert!(walker.slot(&facts, -0x40, 8).is_some());
+    facts.aligned_below = Some(-0x20);
+    assert!(walker.slot(&facts, -0x40, 8).is_none());
+    assert!(walker.slot(&facts, -0x20, 8).is_some());
+    assert!(walker.slot(&facts, ALIGNED_FRAME - 8, 8).is_some());
+    assert!(walker.slot(&facts, ALIGNED_FRAME - 4, 8).is_none());
+}
+
+fn junk_behind_an_opaque_predicate(one: u64) -> Program {
+    let mut program = counting_loop();
+    let (before, product) = (RESULT + 8, RESULT + 16);
+    let (x, one) = (program.reg(INPUT), program.num(one));
+    let calculate = vec![
+        op(
+            CPUI_INT_SUB,
+            Some(program.reg(before)),
+            vec![x.clone(), one],
+        ),
+        op(
+            CPUI_INT_MULT,
+            Some(program.reg(product)),
+            vec![program.reg(before), x.clone()],
+        ),
+        op(
+            CPUI_INT_AND,
+            Some(program.reg(product)),
+            vec![program.reg(product), program.num(1)],
+        ),
+    ];
+    program.put(0x1308, calculate);
+    program.goto_if(0x130c, CPUI_INT_EQUAL, product, 0, 0x1320);
+    program.put(
+        0x1310,
+        vec![op(CPUI_COPY, Some(program.reg(STATE)), vec![x])],
+    );
+    program.goto(0x1314, 0x1010);
+    program.set(0x1320, STATE, 2);
+    program.goto(0x1324, 0x1010);
+    program
+}
+
+#[test]
+fn junk_behind_a_product_that_is_always_even_is_not_followed() {
+    let graph = walk(&junk_behind_an_opaque_predicate(1)).unwrap();
+    assert_eq!(graph.refusal(), None);
+    assert_eq!(copies_of(&graph, 0x1310), 0);
+    assert_eq!(tests_left(&graph), [0x1200]);
+    let graph = walk(&junk_behind_an_opaque_predicate(2)).unwrap();
+    assert_eq!(copies_of(&graph, 0x1310), 1);
+}
+
+#[test]
+fn bits_of_a_value_read_again_in_a_loop_are_not_those_of_the_last_round() {
+    let mut program = Program::new();
+    let (old, sum) = (RESULT, RESULT + 8);
+    let copy = |program: &Program, to| {
+        vec![op(
+            CPUI_COPY,
+            Some(program.reg(to)),
+            vec![program.reg(INPUT)],
+        )]
+    };
+    let first = copy(&program, old);
+    program.put(0x1000, first);
+    let space = program.num(3);
+    let read = vec![op(
+        CPUI_LOAD,
+        Some(program.reg(INPUT)),
+        vec![space, program.num(0x7000)],
+    )];
+    program.put(0x1004, read);
+    let both = vec![program.reg(old), program.reg(INPUT)];
+    program.put(0x1008, vec![op(CPUI_INT_XOR, Some(program.reg(sum)), both)]);
+    program.goto_if(0x100c, CPUI_INT_EQUAL, sum, 0, 0x1100);
+    let again = copy(&program, old);
+    program.put(0x1010, again);
+    program.goto(0x1014, 0x1004);
+    program.finish(0x1100);
+    let graph = walk(&program).unwrap();
+    assert_eq!(tests_left(&graph), [0x100c]);
 }
 
 #[test]
@@ -538,6 +908,7 @@ fn scratch(program: &Program) -> Scratch {
         code: Rc::clone(&program.ram),
         second_return: program.reg(SECOND),
         undefined: Program::vn(&program.registers, 0x2000, 8),
+        rows: Program::vn(&program.registers, 0x3000, 8),
     }
 }
 
@@ -560,7 +931,7 @@ fn bytes_a_return_removes_with_its_address_move_the_stack_pointer() {
         let mut facts = walker.entry_facts();
         facts.write(walker.stack_pointer(), Val::FrameAddress(-0x28));
         facts.write(walker.frame_loc(-0x28, 8).unwrap(), Val::Const(0x1004));
-        assert!(walker.call(&mut facts, &call, 2));
+        assert!(walker.call(&mut facts, &call, 2) != Called::NeverReturns);
         let taken = walker.location(&program.reg(STATE)).unwrap();
         assert_eq!(facts.read(taken), Val::Const(0x1004));
         facts.read(walker.stack_pointer())
@@ -602,7 +973,7 @@ fn a_frame_address_wraps_around_at_the_width_of_a_pointer() {
     };
     let mut facts = Facts::default();
     facts.write(walker.stack_pointer(), Val::FrameAddress(0x7fff_fffc));
-    assert!(walker.call(&mut facts, &call, 2));
+    assert!(walker.call(&mut facts, &call, 2) != Called::NeverReturns);
     assert_eq!(
         facts.read(walker.stack_pointer()),
         Val::FrameAddress(-0x8000_0000)
@@ -788,6 +1159,33 @@ fn second_register_set_at_another_return_stays_returned_everywhere() {
 }
 
 #[test]
+fn value_the_program_has_read_is_not_returned_beside_a_new_first_half() {
+    let first = 0;
+    let last = |change: &dyn Fn(&mut Program)| {
+        let mut program = counting_loop();
+        let input = program.reg(INPUT);
+        let copy = op(CPUI_COPY, Some(program.reg(SECOND)), vec![input]);
+        program.put(0x1100, vec![copy]);
+        let second = program.reg(SECOND);
+        program.change(0x1300, CPUI_INT_ADD, RESULT, second);
+        let result = vec![program.reg(RESULT)];
+        let result = op(CPUI_COPY, Some(program.reg(first)), result);
+        program.put(0x1400, vec![result]);
+        program.finish(0x1404);
+        change(&mut program);
+        let graph = walk(&program).unwrap();
+        let end = graph.blocks.iter().find(|b| b.at.0 == 0x1404).unwrap();
+        end.ops.len() == 1
+    };
+    assert!(!last(&|_| {}));
+    assert!(last(&|program| {
+        let one = program.num(1);
+        program.change(0x1400, CPUI_INT_ADD, first, one);
+    }));
+    assert!(last(&|program| program.set(0x1300, RESULT, 1)));
+}
+
+#[test]
 fn constant_only_the_caller_reads_stays_returned() {
     let mut program = counting_loop();
     program.set(0x1210, SECOND, 0);
@@ -813,12 +1211,29 @@ fn dispatch_counting_every_pair(undecided: &Undecided) -> Vec<Loc> {
             sites.len() >= FEWEST_TESTS && pairs.len() + 1 >= FEWEST_TESTS
         })
         .collect();
+    let all: Vec<(&Loc, &BTreeSet<At>)> = found;
+    let mut found = all.clone();
+    for (&state, fewer) in &all {
+        found.retain(|(_, sites)| {
+            let extra: BTreeSet<At> = sites.difference(fewer).copied().collect();
+            let mut back = Vec::new();
+            for (a, b, set) in &undecided.in_a_row {
+                if extra.contains(a) && fewer.contains(b) {
+                    back.push(set.contains(&state));
+                }
+            }
+            let apart = !back.is_empty() && !back.contains(&false);
+            !(fewer.is_subset(sites) && 2 * fewer.len() >= sites.len() && apart)
+        });
+    }
     let follows_another = |sites: &BTreeSet<At>| {
         let mut larger = found.iter().filter(|(_, all)| all.len() > sites.len());
         larger.any(|(_, all)| !all.is_disjoint(sites))
     };
+    let most = found.iter().map(|(_, sites)| sites.len()).max();
     let leading = found.iter().filter(|(_, sites)| !follows_another(sites));
-    leading.map(|(&loc, _)| loc).collect()
+    let large = leading.filter(|(_, sites)| SMALLEST_SHARE * sites.len() >= most.unwrap_or(0));
+    large.map(|(&loc, _)| loc).collect()
 }
 
 #[test]
@@ -847,7 +1262,7 @@ fn a_dispatcher_is_chosen_as_if_every_pair_were_counted() {
             let set = (0..below(3) / 2).map(|_| loc(below(3))).collect();
             undecided.in_a_row.push((a, b, set));
         }
-        let found = undecided.dispatch(|_| true);
+        let found = undecided.dispatch(0, |_| true);
         assert_eq!(found, dispatch_counting_every_pair(&undecided));
         chosen += found.len();
     }

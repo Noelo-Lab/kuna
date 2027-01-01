@@ -17,7 +17,7 @@ impl Random {
     }
 }
 
-fn listed<'a>(entries: impl Iterator<Item = (&'a Key, &'a Held)>) -> Vec<(Key, Held)> {
+fn listed<'a>(entries: impl Iterator<Item = (&'a Key, &'a Held<Val>)>) -> Vec<(Key, Held<Val>)> {
     entries.map(|(&key, held)| (key, held.clone())).collect()
 }
 

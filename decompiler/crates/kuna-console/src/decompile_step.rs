@@ -204,7 +204,10 @@ fn decompile_or_withdraw(
     drive: &Drive<'_>,
 ) -> DecompileStep {
     let step = drive(arch, prefollowed);
-    if step.result.is_ok() || !kuna_decomp::kuna_deobf::withdraw(arch, entry) {
+    let Err(why) = &step.result else {
+        return step;
+    };
+    if !kuna_decomp::kuna_deobf::withdraw(arch, entry, why.explain()) {
         return step;
     }
     drop(step);

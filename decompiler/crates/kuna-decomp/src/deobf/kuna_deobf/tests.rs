@@ -28,11 +28,12 @@ fn only_the_rewritten_body_of_a_flattened_function_is_withdrawn() {
     for (by, expected) in [("devirtualize", false), ("deflatten", true)] {
         let body = RecoveredBody { by, ..RecoveredBody::with_policy(Default::default()) };
         arch.deobf_bodies.insert(at, Rc::new(body));
-        assert_eq!(withdraw(&mut arch, &entry), expected);
+        assert_eq!(withdraw(&mut arch, &entry, "too long"), expected);
         assert_eq!(arch.deobf_bodies.contains_key(&at), !expected);
-        assert_eq!(arch.deobf_withdrawn.contains(&at), expected);
+        let why = arch.deobf_withdrawn.get(&at).map(String::as_str);
+        assert_eq!(why, expected.then_some("too long"));
     }
-    assert!(!withdraw(&mut arch, &entry));
+    assert!(!withdraw(&mut arch, &entry, "again"));
 }
 
 #[test]

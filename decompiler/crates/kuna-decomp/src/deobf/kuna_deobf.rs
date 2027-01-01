@@ -197,12 +197,12 @@ pub fn after_flow(arch: &mut Architecture, fd: &Funcdata) -> bool {
     true
 }
 
-pub fn withdraw(arch: &mut Architecture, entry: &Address) -> bool {
+pub fn withdraw(arch: &mut Architecture, entry: &Address, why: &str) -> bool {
     let entry = entry.get_offset();
     let rewritten = arch.deobf_bodies.get(&entry).is_some_and(|body| body.by == super::kuna_deflatten::NAME);
     if rewritten {
         arch.deobf_bodies.remove(&entry);
-        arch.deobf_withdrawn.insert(entry);
+        arch.deobf_withdrawn.insert(entry, why.into());
     }
     rewritten
 }

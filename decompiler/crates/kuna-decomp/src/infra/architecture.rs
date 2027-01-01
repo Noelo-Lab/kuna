@@ -1011,7 +1011,7 @@ pub struct Architecture {
     /// (kuna deobf) Recovered bodies by entry offset (restarts re-flow); an
     /// option that changes what a deobfuscator recovers clears it.
     pub deobf_bodies: std::collections::BTreeMap<u64, Rc<crate::kuna_body::RecoveredBody>>,
-    pub deobf_withdrawn: std::collections::BTreeSet<u64>,
+    pub deobf_withdrawn: std::collections::BTreeMap<u64, String>,
     /// (kuna deobf) Has a flow published a header line of a deobfuscator? It
     /// stays set, so a flow scans the comments for such lines only from then on.
     pub deobf_reported: bool,
@@ -3096,7 +3096,7 @@ impl Architecture {
             mba: crate::kuna_mba::MbaMode::Off, // (kuna) option mba; reset_defaults sets the shipped default
             kuna_mba_withdrawn: false,
             deobf_bodies: std::collections::BTreeMap::new(),
-            deobf_withdrawn: std::collections::BTreeSet::new(),
+            deobf_withdrawn: std::collections::BTreeMap::new(),
             deobf_reported: false,
             devirt_vm_sections: None,
             nul_terminator: false,

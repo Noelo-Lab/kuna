@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -8,15 +9,27 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use super::super::kuna_devirtflow::Abi;
 use super::super::kuna_symemu::{classify_space, LiftedInsn, RawOp, Space, SymTarget};
-use super::facts::{At, Cause, Facts, Loc, Place, Reads, Val};
+use super::bits::{Atom, Bits};
+use super::facts::{At, Cause, Facts, Loc, Place, Reads, SetSinceDispatch, Val};
+
+mod cases;
+mod choices;
+
+use cases::{split_by_target, Tried};
 
 const FEWEST_TESTS: usize = 3;
 const FEWEST_STATES: usize = 3;
 const MAX_ROUNDS: usize = 24;
-const NODES_AT_CHECKS: [usize; 3] = [4_000, 16_000, 64_000];
+const SMALLEST_SHARE: usize = 2;
+const NODES_AT_CHECKS: [usize; 4] = [1_000, 4_000, 16_000, 64_000];
 const FEWEST_COUNTS: usize = 32;
-const MAX_STEPS: usize = 400_000;
+const MAX_STEPS: usize = 300_000;
 const FARTHEST_NEXT_TEST: usize = 64;
+const LONGEST_SIMPLE_CALLEE: usize = 48;
+const LONGEST_QUIET_CALLEE: usize = 2_000;
+const LARGEST_FRAME: i64 = 1 << 24;
+const ALIGNED_FRAME: i64 = -(1 << 30);
+const COARSEST_ALIGNMENT: u64 = 1 << 12;
 const HARMLESS_OPERATIONS: [&str; 4] = ["LOCK", "UNLOCK", "XACQUIRE", "XRELEASE"];
 
 pub(super) type Evaluate<'a> = dyn Fn(OpCode, u32, u32, &[u64]) -> Option<u64> + 'a;
@@ -26,6 +39,11 @@ pub(super) enum Exit<T> {
     Branch {
         cond: VarnodeData,
         taken: T,
+        other: T,
+    },
+    Switch {
+        on: VarnodeData,
+        cases: Vec<(u64, T)>,
         other: T,
     },
     Leave,
@@ -40,6 +58,11 @@ impl<T> Exit<T> {
                 taken: f(taken),
                 other: f(other),
             },
+            Exit::Switch { on, cases, other } => Exit::Switch {
+                on,
+                cases: cases.into_iter().map(|(row, to)| (row, f(to))).collect(),
+                other: f(other),
+            },
             Exit::Leave => Exit::Leave,
         }
     }
@@ -48,6 +71,9 @@ impl<T> Exit<T> {
         match self {
             Exit::Jump(to) => vec![to],
             Exit::Branch { taken, other, .. } => vec![taken, other],
+            Exit::Switch { cases, other, .. } => {
+                cases.iter().map(|(_, to)| to).chain([other]).collect()
+            }
             Exit::Leave => Vec::new(),
         }
     }
@@ -117,7 +143,7 @@ struct Undecided {
 struct Seen {
     test: Option<At>,
     dispatched: bool,
-    set_to_constants: Vec<Loc>,
+    set_anew: Vec<Loc>,
     replaced: Vec<Loc>,
     returns_with_second_left_over: Option<bool>,
     flow: Vec<Flow>,
@@ -149,44 +175,96 @@ impl Seen {
 }
 
 impl Undecided {
-    fn dispatch(&self, may_be_a_state: impl Fn(&Loc) -> bool) -> Vec<Loc> {
+    fn tests_of_one_value<'a>(
+        &'a self,
+        loc: Loc,
+        sites: &'a BTreeSet<At>,
+    ) -> impl Iterator<Item = (At, At)> + 'a {
+        let same_value = self.in_a_row.iter().filter(move |(a, b, set)| {
+            let reset = set.iter().any(|s| s.overlaps(loc));
+            !reset && sites.contains(a) && sites.contains(b)
+        });
+        same_value.map(|&(a, b, _)| (a, b))
+    }
+
+    fn tests_another_value_too(
+        &self,
+        sites: &BTreeSet<At>,
+        state: Loc,
+        tests_of_the_state: &BTreeSet<At>,
+    ) -> bool {
+        if sites.len() == tests_of_the_state.len() || !sites.is_superset(tests_of_the_state) {
+            return false;
+        }
+        let extra = |at: &At| sites.contains(at) && !tests_of_the_state.contains(at);
+        let back = self.in_a_row.iter();
+        let mut back = back
+            .filter(|(a, b, _)| extra(a) && tests_of_the_state.contains(b))
+            .peekable();
+        let sets_the_state = |set: &[Loc]| set.iter().any(|s| s.overlaps(state));
+        back.peek().is_some() && back.all(|(_, _, set)| sets_the_state(set))
+    }
+
+    fn dispatch(&self, known_tests: usize, may_be_a_state: impl Fn(&Loc) -> bool) -> Vec<Loc> {
         let dispatches = |loc: Loc, sites: &BTreeSet<At>| {
             if sites.len() < FEWEST_TESTS {
                 return false;
             }
-            let same_value = self.in_a_row.iter().filter(|(a, b, set)| {
-                let reset = set.iter().any(|s| s.overlaps(loc));
-                !reset && sites.contains(a) && sites.contains(b)
-            });
             let mut pairs = BTreeSet::new();
-            let mut distinct = same_value.filter(|&&(a, b, _)| pairs.insert((a, b)));
+            let same_value = self.tests_of_one_value(loc, sites);
+            let mut distinct = same_value.filter(|&pair| pairs.insert(pair));
             distinct.nth(FEWEST_TESTS - 2).is_some()
         };
         let possible = self.sites.iter().filter(|(loc, _)| may_be_a_state(loc));
-        let found: Vec<(&Loc, &BTreeSet<At>)> = possible
+        let mut found: Vec<(&Loc, &BTreeSet<At>)> = possible
             .filter(|(&loc, sites)| dispatches(loc, sites))
             .collect();
+        let all = found.clone();
+        found.retain(|(_, sites)| {
+            let mut narrower = all
+                .iter()
+                .filter(|(_, fewer)| SMALLEST_SHARE * fewer.len() >= sites.len());
+            !narrower.any(|(&loc, fewer)| self.tests_another_value_too(sites, loc, fewer))
+        });
         let follows_another = |sites: &BTreeSet<At>| {
             let mut larger = found.iter().filter(|(_, all)| all.len() > sites.len());
             larger.any(|(_, all)| !all.is_disjoint(sites))
         };
         let leading = found.iter().filter(|(_, sites)| !follows_another(sites));
-        leading.map(|(&loc, _)| loc).collect()
+        let most = found.iter().map(|(_, sites)| sites.len()).max();
+        let most = most.unwrap_or(0).max(known_tests);
+        let large = leading.filter(|(_, sites)| SMALLEST_SHARE * sites.len() >= most);
+        large.map(|(&loc, _)| loc).collect()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Called {
+    Followed,
+    Returns,
+    NeverReturns,
 }
 
 #[derive(Default)]
 struct Step {
     values: BTreeSet<u64>,
-    in_place: bool,
+    inputs: BTreeSet<u64>,
 }
 
+impl Step {
+    fn feeds_itself(&self) -> bool {
+        2 * self.values.intersection(&self.inputs).count() >= self.values.len()
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Scratch {
     pub flag: VarnodeData,
     pub constants: Rc<AddrSpace>,
     pub code: Rc<AddrSpace>,
     pub second_return: VarnodeData,
     pub undefined: VarnodeData,
+    pub rows: VarnodeData,
 }
 
 impl Scratch {
@@ -231,6 +309,7 @@ pub(super) struct Walker<'a> {
     scratch: Scratch,
     entry: u64,
     tracked: Vec<Loc>,
+    states: BTreeSet<Loc>,
     forks: BTreeSet<At>,
     tests: BTreeSet<At>,
     counters: BTreeSet<At>,
@@ -241,6 +320,12 @@ pub(super) struct Walker<'a> {
     undecided: Undecided,
     dispatches: BTreeSet<At>,
     work: BTreeSet<u64>,
+    steps_left: usize,
+    came_from: BTreeMap<u64, BTreeSet<u64>>,
+    tables: BTreeMap<At, Tried>,
+    rooms: BTreeMap<At, u64>,
+    quiet_callees: RefCell<BTreeMap<u64, bool>>,
+    may_change_the_caller: Option<bool>,
 }
 
 type Successor = (At, Facts);
@@ -260,6 +345,7 @@ impl<'a> Walker<'a> {
             scratch,
             entry,
             tracked: Vec::new(),
+            states: BTreeSet::new(),
             forks: BTreeSet::new(),
             tests: BTreeSet::new(),
             counters: BTreeSet::new(),
@@ -270,7 +356,52 @@ impl<'a> Walker<'a> {
             undecided: Undecided::default(),
             dispatches: BTreeSet::new(),
             work: BTreeSet::new(),
+            steps_left: MAX_STEPS,
+            came_from: BTreeMap::new(),
+            tables: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            quiet_callees: RefCell::default(),
+            may_change_the_caller: None,
         }
+    }
+
+    fn is_quiet(&self, callee: u64) -> bool {
+        if self.may_change_the_caller.is_some() {
+            return false;
+        }
+        if let Some(&known) = self.quiet_callees.borrow().get(&callee) {
+            return known;
+        }
+        let scratch = self.scratch.clone();
+        let mut inside = Walker::new(self.target, self.abi, self.evaluate, scratch, callee);
+        inside.steps_left = LONGEST_QUIET_CALLEE;
+        inside.may_change_the_caller = Some(false);
+        let explored = matches!(inside.explore(), Ok(None));
+        let quiet = explored && inside.may_change_the_caller == Some(false);
+        self.quiet_callees.borrow_mut().insert(callee, quiet);
+        quiet
+    }
+
+    fn note_changes_for_the_caller(&mut self, facts: &Facts, op: &RawOp) {
+        let Some(may_change) = self.may_change_the_caller else {
+            return;
+        };
+        let outside = match op.opc {
+            CPUI_CALL | CPUI_CALLIND | CPUI_BRANCHIND => true,
+            CPUI_CALLOTHER => op.out.is_none() && !self.is_harmless(op),
+            CPUI_STORE => match self.value(facts, &op.ins[1]) {
+                Val::FrameAddress(at) => at + op.ins[2].size as i64 > 0,
+                Val::Const(_) => false,
+                _ => true,
+            },
+            _ => false,
+        };
+        self.may_change_the_caller = Some(may_change || outside);
+    }
+
+    fn is_harmless(&self, op: &RawOp) -> bool {
+        let name = self.target.userop_name(op.ins[0].offset);
+        name.is_some_and(|name| HARMLESS_OPERATIONS.contains(&name.as_str()))
     }
 
     pub fn run(&mut self) -> Result<Graph, String> {
@@ -302,8 +433,8 @@ impl<'a> Walker<'a> {
     }
 
     fn round(&mut self) -> Result<Option<(Graph, Vec<Seen>)>, String> {
-        if let Some(counter) = self.explore()? {
-            self.counters.insert(counter);
+        if let Some(counters) = self.explore()? {
+            self.counters.extend(counters);
             return Ok(None);
         }
         let found = self.graph()?;
@@ -361,18 +492,31 @@ impl<'a> Walker<'a> {
         self.steps.iter().map(counted).collect()
     }
 
-    fn fastest_counter(&self, earlier: &BTreeMap<At, usize>) -> Option<At> {
+    fn fastest_counters(&self, earlier: &BTreeMap<At, usize>) -> Option<Vec<At>> {
         let grew = |at: &At, now: usize| now >= 3 * earlier.get(at).copied().unwrap_or(1);
         let growing = self
             .steps
             .iter()
-            .map(|(at, step)| (at, step.values.len(), step.in_place))
+            .map(|(at, step)| (at, step.values.len(), step.feeds_itself()))
             .filter(|&(at, count, _)| count >= FEWEST_COUNTS && grew(at, count));
-        let most = growing.clone().map(|(_, count, _)| count).max()?;
-        growing
-            .filter(|&(_, count, _)| 4 * count >= 3 * most)
-            .max_by_key(|&(_, count, in_place)| (in_place, count))
-            .map(|(at, ..)| *at)
+        let feeding = growing.clone().filter(|&(_, _, feeds_itself)| feeds_itself);
+        if let Some(most) = feeding.clone().map(|(_, count, _)| count).max() {
+            let fastest = feeding.filter(|&(_, count, _)| 4 * count >= 3 * most);
+            return Some(fastest.map(|(at, ..)| *at).collect());
+        }
+        let states = self.states.iter().map(|&state| self.values_held_in(state));
+        let states = states.max().unwrap_or(0);
+        let one = growing.max_by_key(|&(_, count, _)| count)?;
+        (one.1 > states).then(|| vec![*one.0])
+    }
+
+    fn values_held_in(&self, loc: Loc) -> usize {
+        let held = self.nodes.iter().map(|node| node.facts.read(loc));
+        let constants = held.filter_map(|val| match val {
+            Val::Const(c) => Some(c),
+            _ => None,
+        });
+        constants.collect::<BTreeSet<u64>>().len()
     }
 
     fn entry_facts(&self) -> Facts {
@@ -400,23 +544,46 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn explore(&mut self) -> Result<Option<At>, String> {
+    fn first_return(&self) -> Loc {
+        Loc {
+            at: self.abi.return_reg as i64,
+            ..self.stack_pointer()
+        }
+    }
+
+    fn explore(&mut self) -> Result<Option<Vec<At>>, String> {
         self.nodes.clear();
         self.index.clear();
         self.steps.clear();
+        self.came_from.clear();
+        self.tables.clear();
         let mut earlier = BTreeMap::new();
         let mut checks = NODES_AT_CHECKS.iter().peekable();
-        let mut pending = BTreeSet::new();
+        let (mut pending, mut sweep) = (BTreeSet::new(), 0);
         let entry = (self.entry, 0);
         self.arrive(entry, self.entry_facts(), &mut pending);
-        for _ in 0..MAX_STEPS {
-            let Some(id) = pending.pop_first() else {
-                return Ok(None);
+        while self.steps_left > 0 {
+            self.steps_left -= 1;
+            let ahead = pending.range(sweep..).next().or(pending.first());
+            let Some(id) = ahead.copied() else {
+                let changed = self.jumps_with_other_cases_now();
+                if changed.is_empty() {
+                    return Ok(None);
+                }
+                let nodes = self.nodes.iter().enumerate();
+                let again = nodes.filter(|(_, node)| changed.contains(&node.at.0));
+                pending.extend(again.map(|(id, _)| id));
+                continue;
             };
+            pending.remove(&id);
+            sweep = id + 1;
             let (at, facts) = (self.nodes[id].at, self.nodes[id].facts.clone());
             self.undecided.here = Seen::default();
             let (_, exit) = self.step(at, facts)?;
             for (to, facts) in successors(exit) {
+                if to.1 == 0 {
+                    self.came_from.entry(to.0).or_default().insert(at.0);
+                }
                 self.arrive(to, facts, &mut pending);
             }
             if checks
@@ -424,9 +591,9 @@ impl<'a> Walker<'a> {
                 .is_some()
             {
                 if !earlier.is_empty() {
-                    let counter = self.fastest_counter(&earlier);
-                    if counter.is_some() {
-                        return Ok(counter);
+                    let counters = self.fastest_counters(&earlier);
+                    if counters.is_some() {
+                        return Ok(counters);
                     }
                 }
                 if checks.peek().is_none() {
@@ -503,12 +670,12 @@ impl<'a> Walker<'a> {
         let next_test = |from: usize| {
             let (mut at, mut set) = (from, Vec::new());
             for _ in 0..FARTHEST_NEXT_TEST {
-                set.extend(&seen[at].set_to_constants);
+                set.extend(&seen[at].set_anew);
                 match blocks[at].exit {
                     _ if self.work.contains(&blocks[at].at.0) => return None,
                     Exit::Jump(to) => at = to,
                     Exit::Branch { .. } => return seen[at].test.map(|test| (test, set)),
-                    Exit::Leave => return None,
+                    Exit::Switch { .. } | Exit::Leave => return None,
                 }
             }
             None
@@ -610,7 +777,7 @@ impl<'a> Walker<'a> {
         }
         let graph = Graph {
             states,
-            undecided_tests: self.undecided.tests.len(),
+            undecided_tests: self.undecided.tests.intersection(&self.dispatches).count(),
             open_jumps: self.undecided.jumps.len(),
             rounds: self.rounds(&blocks),
             blocks,
@@ -624,9 +791,15 @@ impl<'a> Walker<'a> {
     }
 
     fn note_choice(&mut self, to: Option<Loc>, val: &Val) {
-        let (Some(to), Val::DecidedBy(causes)) = (to, val) else {
-            return;
-        };
+        let Some(to) = to else { return };
+        let derived = |cause: &Cause| matches!(cause, Cause::Merge(loc) if loc.overlaps(to));
+        if !val
+            .causes()
+            .is_some_and(|causes| causes.iter().any(derived))
+        {
+            self.undecided.here.set_anew.push(to);
+        }
+        let Val::DecidedBy(causes) = val else { return };
         let mut states = self.tracked.iter().filter(|&&loc| !self.is_flag(loc));
         if states.any(|state| state.overlaps(to)) {
             self.undecided.choosing.extend(flags_among(causes));
@@ -635,15 +808,13 @@ impl<'a> Walker<'a> {
 
     fn track_more(&mut self) -> bool {
         let may_be_a_state = |loc: &Loc| !self.is_flag(*loc) && !self.tracked.contains(loc);
-        let dispatch = self.undecided.dispatch(may_be_a_state);
-        let Undecided {
-            sites,
-            mut wanted,
-            choosing,
-            ..
-        } = std::mem::take(&mut self.undecided);
+        let dispatch = self.undecided.dispatch(self.tests.len(), may_be_a_state);
+        let undecided = std::mem::take(&mut self.undecided);
+        let (mut wanted, choosing) = (undecided.wanted.clone(), &undecided.choosing);
+        let known_states = self.states.len();
+        self.states.extend(&dispatch);
         wanted.extend(dispatch.into_iter().map(Cause::Merge));
-        let mut more = false;
+        let mut more = self.states.len() > known_states;
         for cause in wanted {
             more |= match cause {
                 Cause::Flag(at) => choosing.contains(&at) && self.forks.insert(at),
@@ -656,8 +827,9 @@ impl<'a> Walker<'a> {
         }
         let known = self.tests.len();
         let states = self.tracked.iter().filter(|&&loc| !self.is_flag(loc));
-        let tests = states.filter_map(|loc| sites.get(loc)).flatten();
-        let tests: Vec<At> = tests.copied().collect();
+        let tested = states.filter_map(|loc| Some((*loc, undecided.sites.get(loc)?)));
+        let tests = tested.flat_map(|(loc, sites)| undecided.tests_of_one_value(loc, sites));
+        let tests: Vec<At> = tests.flat_map(|(a, b)| [a, b]).collect();
         self.tests.extend(tests);
         more | (self.tests.len() > known)
     }
@@ -665,17 +837,21 @@ impl<'a> Walker<'a> {
     fn step(&mut self, at: At, mut facts: Facts) -> Result<(Vec<RawOp>, Exit<Successor>), String> {
         let elsewhere = at.1 == 0 && at.0 != self.entry && self.target.is_function_entry(at.0);
         if elsewhere {
+            self.may_change_the_caller = self.may_change_the_caller.map(|_| true);
             return Ok((vec![self.scratch.go_to(at.0)], Exit::Leave));
         }
         let unreadable = |_| format!("the instruction at {:#x} could not be read", at.0);
         let insn = self.target.lift(at.0).map_err(unreadable)?;
+        facts.forget_atoms_set_again(at);
         let mut copied = Vec::new();
         let mut i = at.1;
         while let Some(op) = insn.ops.get(i) {
             let here = (at.0, i);
             let next = after(&insn, i);
+            copied.extend(self.rows_kept_at(here));
             self.note_second_return_read(&mut facts, &insn, i);
             self.note_flow(&facts, op, here);
+            self.note_changes_for_the_caller(&facts, op);
             match op.opc {
                 CPUI_BRANCH => {
                     return Ok((copied, Exit::Jump(leaving(destination(&insn, i), facts))));
@@ -685,6 +861,7 @@ impl<'a> Walker<'a> {
                         if self.tests.contains(&here) {
                             self.dispatches.insert(here);
                             self.undecided.here.dispatched = true;
+                            facts.results_set = SetSinceDispatch::default();
                         }
                         if holds != 0 {
                             let to = destination(&insn, i);
@@ -692,7 +869,7 @@ impl<'a> Walker<'a> {
                         }
                     }
                     val => {
-                        self.note_undecided_test(here, &val);
+                        self.note_undecided_test(&facts, here, &val);
                         let cond = op.ins[1].clone();
                         let to = destination(&insn, i);
                         return Ok((copied, self.branch(cond, to, next, facts)));
@@ -703,9 +880,20 @@ impl<'a> Walker<'a> {
                     if let Val::Const(to) = val {
                         self.dispatches.insert(here);
                         self.undecided.here.dispatched = true;
+                        facts.results_set = SetSinceDispatch::default();
                         return Ok((copied, Exit::Jump(leaving((to, 0), facts))));
                     }
                     let causes = val.causes().unwrap_or_default();
+                    if let Some(found) = self.cases_of(here).filter(|_| causes.is_empty()) {
+                        let (cases, other) = split_by_target(&found.rows);
+                        let to = |to: u64| leaving((to, 0), facts.clone());
+                        let exit = Exit::Switch {
+                            on: found.kept_in.clone(),
+                            cases: cases.into_iter().map(|(row, at)| (row, to(at))).collect(),
+                            other: to(other),
+                        };
+                        return Ok((copied, exit));
+                    }
                     self.undecided.choosing.extend(flags_among(&causes));
                     self.undecided.wanted.extend(causes);
                     if !self.jumps_through_a_pointer(&facts, &insn, i) {
@@ -717,15 +905,25 @@ impl<'a> Walker<'a> {
                 CPUI_RETURN => {
                     let second = self.location(&self.scratch.second_return);
                     let constant = second.is_some_and(|loc| facts.read(loc).is_constant());
-                    let left_over = constant && facts.second_return.only_for_dispatch();
+                    let set = facts.results_set;
+                    let from_before = facts.second_return.any && set.first && !set.second;
+                    let left_over =
+                        from_before || constant && facts.second_return.only_for_dispatch();
                     self.undecided.here.returns_with_second_left_over = Some(left_over);
                     copied.push(op.clone());
                     return Ok((copied, Exit::Leave));
                 }
                 CPUI_CALL | CPUI_CALLIND => {
-                    self.work.insert(at.0);
                     copied.push(op.clone());
-                    if !self.call(&mut facts, &insn, i) {
+                    let called = self.call(&mut facts, &insn, i);
+                    facts.results_set = SetSinceDispatch {
+                        first: true,
+                        second: true,
+                    };
+                    if called != Called::Followed {
+                        self.work.insert(at.0);
+                    }
+                    if called == Called::NeverReturns {
                         return Ok((copied, Exit::Leave));
                     }
                 }
@@ -735,14 +933,29 @@ impl<'a> Walker<'a> {
                     }
                     copied.push(op.clone());
                     if let Some(loc) = self.constant_stored(&facts, op) {
-                        self.undecided.here.set_to_constants.push(loc);
                         self.undecided.here.replaced.push(loc);
                     }
-                    if let Val::FrameAddress(at) = self.value(&facts, &op.ins[1]) {
-                        let stored = self.value(&facts, &op.ins[2]);
-                        self.note_choice(self.frame_loc(at, op.ins[2].size), &stored);
+                    let slot = self.slot_at(&facts, &op.ins[1], op.ins[2].size);
+                    let stored = self.value(&facts, &op.ins[2]);
+                    let choices = self.choices_stored(&facts, op);
+                    if let (Some(slot), Some(choices)) = (slot, &choices) {
+                        if self.states.contains(&slot) {
+                            self.undecided.here.replaced.push(slot);
+                            let exit = self.one_by_one(slot, &op.ins[2], choices, next, &facts);
+                            return Ok((copied, exit));
+                        }
                     }
+                    self.note_choice(slot, &stored);
+                    let bits = self.bits_of(&mut facts, &op.ins[2], here, 2);
                     self.store(&mut facts, op);
+                    if let (Some(slot), Some(bits)) = (slot, bits) {
+                        if !stored.is_constant() && !stored.points_into_frame() {
+                            facts.set_bits(slot, bits);
+                        }
+                    }
+                    if let (Some(slot), Some(choices)) = (slot, choices) {
+                        facts.set_choices(slot, choices.results());
+                    }
                 }
                 _ => {
                     if op.opc == CPUI_LOAD && self.leaves_the_frame(&facts, op) {
@@ -756,7 +969,15 @@ impl<'a> Walker<'a> {
                         i += 1;
                         continue;
                     };
-                    let val = self.counted(op, here, self.result(&facts, op, here));
+                    if let Some(old_top) = self.aligned_from(&facts, op) {
+                        facts.end_frames_below(old_top);
+                        facts.aligned_below = Some(old_top);
+                        facts.write(self.stack_pointer(), Val::FrameAddress(ALIGNED_FRAME));
+                        i += 1;
+                        continue;
+                    }
+                    let (val, bits) = self.outcome(&mut facts, op, here);
+                    let val = self.counted(&facts, op, here, val);
                     let splits = self.forks.contains(&here)
                         && val == Val::DecidedBy(BTreeSet::from([Cause::Flag(here)]));
                     if splits {
@@ -769,15 +990,27 @@ impl<'a> Walker<'a> {
                         }
                         return Ok((copied, exit));
                     }
-                    if val.is_constant() {
-                        let set = self.location(out);
-                        self.undecided.here.set_to_constants.extend(set);
-                        if !self.changes_in_place(op) {
-                            self.undecided.here.replaced.extend(set);
+                    let to = self.location(out);
+                    if val.is_constant() && !self.changes_in_place(op) {
+                        self.undecided.here.replaced.extend(to);
+                    }
+                    let chosen = matches!(val, Val::DecidedBy(_));
+                    let choices = self.choices_computed(&facts, op).filter(|_| chosen);
+                    if let (Some(to), Some(choices)) = (to, &choices) {
+                        if self.states.contains(&to) {
+                            self.undecided.here.replaced.push(to);
+                            let exit = self.one_by_one(to, out, choices, next, &facts);
+                            return Ok((copied, exit));
                         }
                     }
-                    self.note_choice(self.location(out), &val);
+                    self.note_choice(to, &val);
                     self.assign(&mut facts, out, val);
+                    if let (Some(to), Some(bits)) = (to, bits) {
+                        facts.set_bits(to, bits);
+                    }
+                    if let (Some(to), Some(choices)) = (to, choices) {
+                        facts.set_choices(to, choices.results());
+                    }
                 }
             }
             i += 1;
@@ -805,14 +1038,20 @@ impl<'a> Walker<'a> {
         out.is_some_and(|out| inputs.any(|from| from.overlaps(out)))
     }
 
-    fn counted(&mut self, op: &RawOp, here: At, val: Val) -> Val {
+    fn counted(&mut self, facts: &Facts, op: &RawOp, here: At, val: Val) -> Val {
         if self.counters.contains(&here) && !val.points_into_frame() {
             return Val::Unknown;
         }
         if let (Val::Const(c), false) = (&val, matches!(op.opc, CPUI_COPY | CPUI_LOAD)) {
+            let named = op.ins.iter().filter(|vn| space_of(vn) != Space::Const);
+            let inputs: Vec<Val> = named.map(|vn| self.value(facts, vn)).collect();
+            let inputs = inputs.iter().filter_map(|val| match val {
+                Val::Const(input) if input != c => Some(*input),
+                _ => None,
+            });
             let step = self.steps.entry(here).or_default();
             step.values.insert(*c);
-            step.in_place = op.ins.first() == op.out.as_ref();
+            step.inputs.extend(inputs);
         }
         val
     }
@@ -850,20 +1089,23 @@ impl<'a> Walker<'a> {
                 CPUI_CALL | CPUI_CALLIND | CPUI_RETURN => false,
                 CPUI_CBRANCH => self.value(facts, &op.ins[1]).is_constant(),
                 CPUI_BRANCHIND => self.value(facts, &op.ins[0]).is_constant(),
-                _ => self.result(facts, op, (insn.addr, i)).is_constant(),
+                _ => self.outcome(facts, op, (insn.addr, i)).0.is_constant(),
             };
             facts.second_return.note(settled);
         }
         if written(op) {
             facts.second_return = Reads::default();
+            facts.results_set.second = true;
+        }
+        let result = op.out.as_ref().and_then(|out| self.location(out));
+        if result.is_some_and(|out| out.overlaps(self.first_return())) && !self.changes_in_place(op)
+        {
+            facts.results_set.first = true;
         }
     }
 
     fn note_flow(&mut self, facts: &Facts, op: &RawOp, here: At) {
-        let in_the_frame = |ptr: &VarnodeData, size: u32| match self.value(facts, ptr) {
-            Val::FrameAddress(at) => self.frame_loc(at, size),
-            _ => None,
-        };
+        let in_the_frame = |ptr: &VarnodeData, size: u32| self.slot_at(facts, ptr, size);
         let to = match op.opc {
             CPUI_STORE => in_the_frame(&op.ins[1], op.ins[2].size),
             _ => op.out.as_ref().and_then(|out| self.location(out)),
@@ -881,7 +1123,7 @@ impl<'a> Walker<'a> {
         self.undecided.here.flow.push(Flow { from, to });
     }
 
-    fn note_undecided_test(&mut self, here: At, val: &Val) {
+    fn note_undecided_test(&mut self, facts: &Facts, here: At, val: &Val) {
         self.undecided.here.test = Some(here);
         if self.tests.contains(&here) {
             self.undecided.tests.insert(here);
@@ -892,6 +1134,10 @@ impl<'a> Walker<'a> {
         }
         for cause in causes {
             if let Cause::Merge(loc) = cause {
+                let choices = facts.choices(*loc);
+                if choices.is_some_and(|choices| choices.len() < FEWEST_STATES) {
+                    continue;
+                }
                 let sites = self.undecided.sites.entry(*loc).or_default();
                 sites.insert(here);
             }
@@ -920,6 +1166,10 @@ impl<'a> Walker<'a> {
                 Val::Unknown
             };
         }
+        if space_of(vn) == Space::Ram {
+            let fixed = self.image_constant(vn.offset, vn.size);
+            return fixed.map_or(Val::Unknown, Val::Const);
+        }
         self.location(vn)
             .map_or(Val::Unknown, |loc| facts.read(loc))
     }
@@ -941,17 +1191,103 @@ impl<'a> Walker<'a> {
         })
     }
 
-    fn constant_stored(&self, facts: &Facts, op: &RawOp) -> Option<Loc> {
-        match (self.value(facts, &op.ins[1]), self.value(facts, &op.ins[2])) {
-            (Val::FrameAddress(at), Val::Const(_)) => self.frame_loc(at, op.ins[2].size),
+    fn slot(&self, facts: &Facts, at: i64, size: u32) -> Option<Loc> {
+        let aligned = (ALIGNED_FRAME - LARGEST_FRAME..ALIGNED_FRAME + LARGEST_FRAME).contains(&at);
+        let apart = match facts.aligned_below {
+            Some(_) if aligned => at + size as i64 <= ALIGNED_FRAME,
+            Some(old_top) => at >= old_top,
+            None => true,
+        };
+        self.frame_loc(at, size).filter(|_| apart)
+    }
+
+    fn slot_at(&self, facts: &Facts, ptr: &VarnodeData, size: u32) -> Option<Loc> {
+        match self.value(facts, ptr) {
+            Val::FrameAddress(at) => self.slot(facts, at, size),
             _ => None,
+        }
+    }
+
+    fn constant_stored(&self, facts: &Facts, op: &RawOp) -> Option<Loc> {
+        let constant = self.value(facts, &op.ins[2]).is_constant();
+        let slot = self.slot_at(facts, &op.ins[1], op.ins[2].size);
+        slot.filter(|_| constant)
+    }
+
+    fn bits_of(
+        &self,
+        facts: &mut Facts,
+        vn: &VarnodeData,
+        here: At,
+        input: usize,
+    ) -> Option<Rc<Bits>> {
+        if vn.size > 8 {
+            return None;
+        }
+        if let Val::Const(c) = self.value(facts, vn) {
+            return Some(Rc::new(Bits::constant(c)));
+        }
+        let loc = self.location(vn);
+        if let Some(known) = loc.and_then(|loc| facts.bits(loc)) {
+            return Some(known);
+        }
+        let atom = Atom {
+            at: here,
+            input: Some(input),
+        };
+        let bits = Rc::new(Bits::of(atom, calc_mask(vn.size as i32)));
+        if let Some(loc) = loc {
+            facts.set_bits(loc, Rc::clone(&bits));
+        }
+        Some(bits)
+    }
+
+    fn bits_loaded(&self, facts: &mut Facts, op: &RawOp, here: At, size: u32) -> Rc<Bits> {
+        let slot = self.slot_at(facts, &op.ins[1], size);
+        if let Some(known) = slot.and_then(|slot| facts.bits(slot)) {
+            return known;
+        }
+        let atom = Atom {
+            at: here,
+            input: None,
+        };
+        let bits = Rc::new(Bits::of(atom, calc_mask(size as i32)));
+        if let Some(slot) = slot {
+            facts.set_bits(slot, Rc::clone(&bits));
+        }
+        bits
+    }
+
+    fn outcome(&self, facts: &mut Facts, op: &RawOp, here: At) -> (Val, Option<Rc<Bits>>) {
+        let val = self.result(facts, op, here);
+        let out = op.out.as_ref().map_or(0, |vn| vn.size);
+        if val.is_constant() || val.points_into_frame() || out > 8 {
+            return (val, None);
+        }
+        let bits = if op.opc == CPUI_LOAD {
+            Some(self.bits_loaded(facts, op, here, out))
+        } else {
+            let inputs = op.ins.iter().enumerate();
+            let inputs: Option<Vec<Rc<Bits>>> = inputs
+                .map(|(input, vn)| self.bits_of(facts, vn, here, input))
+                .collect();
+            let atom = Atom {
+                at: here,
+                input: None,
+            };
+            let width = op.ins.first().map_or(0, |vn| vn.size);
+            inputs.map(|inputs| Rc::new(Bits::result(op.opc, out, width, &inputs, atom)))
+        };
+        match bits.as_ref().and_then(|bits| bits.as_constant()) {
+            Some(settled) => (Val::Const(settled), None),
+            None => (val, bits),
         }
     }
 
     fn store(&self, facts: &mut Facts, op: &RawOp) {
         let (ptr, val) = (self.value(facts, &op.ins[1]), self.value(facts, &op.ins[2]));
         match ptr {
-            Val::FrameAddress(at) => match self.frame_loc(at, op.ins[2].size) {
+            Val::FrameAddress(at) => match self.slot(facts, at, op.ins[2].size) {
                 Some(loc) => facts.write(loc, val),
                 None => facts.forget_frame(),
             },
@@ -970,7 +1306,7 @@ impl<'a> Walker<'a> {
     fn load(&self, facts: &Facts, op: &RawOp, size: u32) -> Val {
         match self.value(facts, &op.ins[1]) {
             Val::FrameAddress(at) => self
-                .frame_loc(at, size)
+                .slot(facts, at, size)
                 .map_or(Val::Unknown, |loc| facts.read(loc)),
             Val::Const(at) => self
                 .image_constant(at, size)
@@ -984,7 +1320,9 @@ impl<'a> Walker<'a> {
     fn image_constant(&self, at: u64, size: u32) -> Option<u64> {
         let mut bytes = [0u8; 8];
         let bytes = bytes.get_mut(..size as usize)?;
-        if !self.target.holds_fixed_bytes(at, size) || !self.target.read_bytes(at, bytes) {
+        let filled_by_the_loader = self.target.is_function_entry(at);
+        let fixed = !filled_by_the_loader && self.target.holds_fixed_bytes(at, size);
+        if !fixed || !self.target.read_bytes(at, bytes) {
             return None;
         }
         Some(
@@ -1047,12 +1385,85 @@ impl<'a> Walker<'a> {
             .map(|register| (register, popped))
     }
 
+    fn after_a_simple_callee(&self, facts: &Facts, callee: u64) -> Option<(Facts, Called)> {
+        let writes_the_frame = |facts: &Facts, op: &RawOp| {
+            op.opc == CPUI_STORE && self.value(facts, &op.ins[1]).points_into_frame()
+        };
+        let Val::FrameAddress(returns_at) = facts.read(self.stack_pointer()) else {
+            return None;
+        };
+        let (mut facts, mut at, mut writes) = (facts.clone(), callee, false);
+        for _ in 0..LONGEST_SIMPLE_CALLEE {
+            facts.forget_temporaries();
+            let insn = self.target.lift(at).ok()?;
+            at += insn.len as u64;
+            for (i, op) in insn.ops.iter().enumerate() {
+                match op.opc {
+                    CPUI_RETURN => {
+                        facts.forget_temporaries();
+                        let Val::FrameAddress(sp) = facts.read(self.stack_pointer()) else {
+                            return None;
+                        };
+                        if facts.read(self.first_return()).points_into_frame() {
+                            facts.let_frame_escape();
+                        }
+                        facts.forget(|loc| {
+                            loc.place == Place::Register && !self.survives_a_call(loc)
+                        });
+                        facts.end_frames_below(sp);
+                        let called = if writes {
+                            Called::Followed
+                        } else {
+                            Called::Returns
+                        };
+                        return (sp > returns_at).then_some((facts, called));
+                    }
+                    CPUI_BRANCH if space_of(&op.ins[0]) != Space::Const => at = op.ins[0].offset,
+                    CPUI_BRANCH | CPUI_CBRANCH | CPUI_BRANCHIND | CPUI_CALL | CPUI_CALLIND
+                    | CPUI_CALLOTHER => return None,
+                    CPUI_STORE => {
+                        let slot = self.slot_at(&facts, &op.ins[1], op.ins[2].size);
+                        writes |= writes_the_frame(&facts, op)
+                            && slot.is_none_or(|slot| slot.at > returns_at);
+                        self.store(&mut facts, op);
+                    }
+                    _ => {
+                        let here = (insn.addr, i);
+                        let val = match self.result(&facts, op, here) {
+                            Val::DecidedBy(causes) if causes.contains(&Cause::Flag(here)) => {
+                                Val::Unknown
+                            }
+                            val => val,
+                        };
+                        self.assign(&mut facts, op.out.as_ref()?, val);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn aligned_from(&self, facts: &Facts, op: &RawOp) -> Option<i64> {
+        let sp = self.stack_pointer();
+        let to = op.out.as_ref().and_then(|out| self.location(out));
+        if op.opc != CPUI_INT_AND || to != Some(sp) || facts.aligned_below.is_some() {
+            return None;
+        }
+        let (from, mask) = (self.value(facts, &op.ins[0]), self.value(facts, &op.ins[1]));
+        let (Val::FrameAddress(at), Val::Const(mask)) = (from, mask) else {
+            return None;
+        };
+        let cleared = !mask & calc_mask(sp.size as i32);
+        let aligns = cleared < COARSEST_ALIGNMENT && (cleared + 1).is_power_of_two();
+        aligns.then_some(at)
+    }
+
     fn displaced(&self, at: i64, by: i64) -> i64 {
         let unused = 64 - 8 * self.abi.ptr_size as u32;
         (at.wrapping_add(by) << unused) >> unused
     }
 
-    fn call(&self, facts: &mut Facts, insn: &LiftedInsn, i: usize) -> bool {
+    fn call(&self, facts: &mut Facts, insn: &LiftedInsn, i: usize) -> Called {
         let op = &insn.ops[i];
         let callee = match self.value(facts, &op.ins[0]) {
             _ if op.opc == CPUI_CALL => Some(op.ins[0].offset),
@@ -1060,7 +1471,7 @@ impl<'a> Walker<'a> {
             _ => None,
         };
         if callee.is_some_and(|at| self.target.noreturn_function(at)) {
-            return false;
+            return Called::NeverReturns;
         }
         let sp = facts.read(self.stack_pointer());
         let pushed = insn.ops[..i].iter().any(|op| op.opc == CPUI_STORE);
@@ -1076,13 +1487,17 @@ impl<'a> Walker<'a> {
             self.assign(facts, &register, address);
             let left = Val::FrameAddress(self.displaced(at, popped));
             facts.write(self.stack_pointer(), left);
-            return true;
+            return Called::Followed;
+        }
+        if let Some((after, called)) = callee.and_then(|at| self.after_a_simple_callee(facts, at)) {
+            *facts = after;
+            return called;
         }
         self.give_away_registers(facts, pushed);
         if facts.frame_holds_its_own_address(back_at.unwrap_or(i64::MIN)) {
             facts.let_frame_escape();
         }
-        if facts.frame_escaped() {
+        if facts.frame_escaped() && !callee.is_some_and(|at| self.is_quiet(at)) {
             facts.forget_frame();
         }
         let callees_end = back_at.unwrap_or(i64::MAX);
@@ -1098,7 +1513,7 @@ impl<'a> Walker<'a> {
             (None, _) => sp,
         };
         facts.write(self.stack_pointer(), sp);
-        true
+        Called::Returns
     }
 
     fn give_away_registers(&self, facts: &mut Facts, by_convention: bool) {
@@ -1117,9 +1532,7 @@ impl<'a> Walker<'a> {
     }
 
     fn user_operation(&self, facts: &mut Facts, op: &RawOp) {
-        let name = self.target.userop_name(op.ins[0].offset);
-        let harmless = name.is_some_and(|name| HARMLESS_OPERATIONS.contains(&name.as_str()));
-        let changes_registers = op.out.is_none() && !harmless;
+        let changes_registers = op.out.is_none() && !self.is_harmless(op);
         if changes_registers {
             self.give_away_registers(facts, false);
         }
@@ -1242,6 +1655,9 @@ fn successors(exit: Exit<Successor>) -> Vec<Successor> {
     match exit {
         Exit::Jump(to) => vec![to],
         Exit::Branch { taken, other, .. } => vec![taken, other],
+        Exit::Switch { cases, other, .. } => {
+            cases.into_iter().map(|(_, to)| to).chain([other]).collect()
+        }
         Exit::Leave => Vec::new(),
     }
 }
@@ -1263,6 +1679,8 @@ fn settled_by_one_side(op: &RawOp, vals: &[Val]) -> Option<u64> {
     let has = |c: u64| vals.contains(&Val::Const(c));
     match op.opc {
         CPUI_INT_XOR | CPUI_INT_SUB | CPUI_BOOL_XOR if same => Some(0),
+        CPUI_INT_LESS | CPUI_INT_SLESS | CPUI_INT_SBORROW | CPUI_INT_NOTEQUAL if same => Some(0),
+        CPUI_INT_EQUAL if same => Some(1),
         CPUI_INT_AND | CPUI_INT_MULT | CPUI_BOOL_AND if has(0) => Some(0),
         CPUI_BOOL_OR if has(1) => Some(1),
         _ => None,

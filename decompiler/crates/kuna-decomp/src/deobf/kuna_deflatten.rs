@@ -11,6 +11,7 @@ use super::kuna_symemu::SymTarget;
 use crate::architecture::Architecture;
 use crate::funcdata::Funcdata;
 
+mod bits;
 mod facts;
 mod layout;
 mod walk;
@@ -21,6 +22,8 @@ use walk::{Scratch, Walker};
 pub const NAME: &str = "deflatten";
 
 const SCRATCH_OFFSET: u64 = 0x4000;
+const UNDEFINED_OFFSET: u64 = 0x10;
+const ROWS_OFFSET: u64 = 0x1000;
 const MAX_GROWTH: usize = 5;
 const SMALL_FUNCTION: usize = 100;
 
@@ -41,10 +44,11 @@ impl Deobfuscator for Deflatten {
             return None;
         }
         let entry = fd.get_address().get_offset();
-        let found = if arch.deobf_withdrawn.contains(&entry) {
-            Err("the rewritten function could not be decompiled".into())
-        } else {
-            deflattened(arch, entry)
+        let found = match arch.deobf_withdrawn.get(&entry) {
+            Some(why) => Err(format!(
+                "the rewritten function could not be decompiled ({why})"
+            )),
+            None => deflattened(arch, entry),
         };
         found
             .map_err(|why| {
@@ -81,16 +85,22 @@ fn deflattened(arch: &Architecture, entry: u64) -> Result<RecoveredBody, String>
         .iter()
         .find_map(|name| translate.probe_register_varnode(name.as_bytes()))
         .ok_or("no second return register")?;
+    let flag = VarnodeData {
+        space: Some(Rc::clone(temporaries)),
+        offset: injected as u64 + SCRATCH_OFFSET,
+        size: 1,
+    };
     let scratch = Scratch {
-        flag: VarnodeData {
-            space: Some(Rc::clone(temporaries)),
-            offset: injected as u64 + SCRATCH_OFFSET,
-            size: 1,
-        },
+        flag: flag.clone(),
         constants: Rc::clone(constants),
         code: target.code_space(),
         undefined: VarnodeData {
-            offset: past_all_registers(arch) + second_return.offset,
+            offset: flag.offset + UNDEFINED_OFFSET,
+            size: second_return.size,
+            ..flag.clone()
+        },
+        rows: VarnodeData {
+            offset: past_all_registers(arch) + ROWS_OFFSET,
             ..second_return.clone()
         },
         second_return,
@@ -102,6 +112,8 @@ fn deflattened(arch: &Architecture, entry: u64) -> Result<RecoveredBody, String>
     let states = graph.states;
     let synthetic = Synthetic {
         ram: target.code_space(),
+        constants: Rc::clone(constants),
+        flag,
         base: target.synthetic_base(layout::room(&graph)),
     };
     let instructions = graph.instructions();

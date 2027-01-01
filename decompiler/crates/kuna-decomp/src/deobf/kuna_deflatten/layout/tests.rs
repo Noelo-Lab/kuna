@@ -32,6 +32,32 @@ fn empty_blocks_lead_to_the_block_that_ends_their_chain() {
 }
 
 #[test]
+fn copies_with_other_operations_or_other_cases_stay_apart() {
+    let on = |size| VarnodeData {
+        space: None,
+        offset: 0,
+        size,
+    };
+    let choice = |row| {
+        let exit = Exit::Switch {
+            on: on(4),
+            cases: vec![(row, 5)],
+            other: 5,
+        };
+        block(exit, true)
+    };
+    let mut blocks: Vec<Block> = [1, 2, 1].map(choice).into_iter().collect();
+    blocks.push(block(Exit::Jump(5), false));
+    blocks.push(block(Exit::Jump(5), false));
+    blocks[4].ops[0].out = Some(on(8));
+    blocks.push(block(Exit::Leave, true));
+    let class = equal_blocks(&blocks);
+    assert_eq!(class[0], class[2]);
+    assert_ne!(class[0], class[1]);
+    assert_ne!(class[3], class[4]);
+}
+
+#[test]
 fn a_cycle_of_empty_blocks_is_entered_and_not_left() {
     let into_the_cycle = empty_jumps([1, 2, 3, 4, 2, 1, 4]);
     assert_eq!(past_empty_blocks(&into_the_cycle), [2, 2, 2, 3, 4, 2, 4]);

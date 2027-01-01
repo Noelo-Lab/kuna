@@ -60,5 +60,6 @@ fn a_rewritten_body_that_fails_in_a_later_round_is_withdrawn() {
 
     assert_eq!(rounds.into_inner(), [true, true, false]);
     assert!(step.result.is_ok());
-    assert!(arch.deobf_withdrawn.contains(&at));
+    let why = arch.deobf_withdrawn.get(&at).map(String::as_str);
+    assert_eq!(why, Some("the rewritten body does not decompile"));
 }
