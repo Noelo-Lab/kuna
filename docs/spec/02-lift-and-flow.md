@@ -43,6 +43,11 @@ reaches the architecture only through the
 live implementation is
 `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (ArchFlowEnv)`.
 
+For large single-root acyclic graphs with long joins,
+`substrate/block/kuna_dag_dominators.rs` processes predecessors in topological
+order. A binary ancestor table finds the common dominator at each join.
+Small graphs, cycles, multiple roots and cheap joins use the iterative solver.
+
 Instruction and byte queries over a headerless raw image use the caller's
 SLEIGH language and file mapping without adding function entry points. Their
 walks and mapping checks use byte offsets; input and reported CODE addresses
@@ -2909,6 +2914,8 @@ a two-input stack-pointer `MULTIEQUAL` whose back edge subtracts the page
 constant and whose loop exit compares against a stack-relative limit — and
 rewrites the phi to the value the exit comparison pins:
 `INT_ADD(SP_in, limit_const - page)`. Inert on functions without a probe loop.
+The rule checks the output register and width before looking up the stack
+input. Both must match the architecture's spacebase register exactly.
 
 **(kuna) V850 indirect branch — `option v850indirectbranch`, default on, V850-gated,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_v850indbranch.rs

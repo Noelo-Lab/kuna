@@ -8640,6 +8640,13 @@ every other binary's pass list is byte-identical to before the pass existed):
 
 ## 1.5 Entry discovery
 
+When many dynamic callbacks need names, the collector searches the sorted
+list of retained entries by address. It also accepts unsorted input. When
+publishing merged results, the first name at an address wins. Only the
+first source for that same address and spelling supplies its origin. The
+relocatable object loader likewise preserves the first symbol record at
+each address when indexing aliases.
+
 Function discovery decides what exists at all, so it is deliberately layered from
 free-and-exact to speculative:
 
@@ -14662,6 +14669,14 @@ threshold; `call abort` followed by padding, invisible to the evidence predicate
 which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
+
+The first two sweeps need no reverse index. If a third is needed, it records
+the addresses each unresolved judgment consulted but did not yet know to be
+terminal. A new fact wakes those judgments in the original address order.
+Higher addresses can use the fact in the same sweep. Lower addresses wait
+until the next sweep. This includes dependencies through jumps, fall-through
+and exception landing pads. The final withdrawal of catchable loops still
+runs after propagation.
 
 In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that

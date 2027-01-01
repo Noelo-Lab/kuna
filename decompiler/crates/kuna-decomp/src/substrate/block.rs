@@ -3716,6 +3716,12 @@ impl BlockGraph {
     /// control-flow (C++ `BlockGraph::calcForwardDominator`, `block.cc:1958`).
     /// Assumes the blocks are in reverse post-order (reflected in `index`).
     pub fn calc_forward_dominator(&mut self, graph_id: BlockId, rootlist: &[BlockId]) {
+        if !kuna_dag_dominators::calculate(self, graph_id, rootlist) {
+            self.calc_forward_dominator_iterative(graph_id, rootlist);
+        }
+    }
+
+    fn calc_forward_dominator_iterative(&mut self, graph_id: BlockId, rootlist: &[BlockId]) {
         let listlen = self.arena[graph_id].list.len();
         if listlen == 0 {
             return;
@@ -4382,6 +4388,8 @@ pub fn pcodeop_compare_order(
     }
     0
 }
+
+mod kuna_dag_dominators;
 
 #[cfg(test)]
 mod tests;

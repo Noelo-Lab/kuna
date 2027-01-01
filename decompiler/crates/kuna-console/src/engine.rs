@@ -6817,12 +6817,9 @@ pub(crate) fn bootstrap_object(
             size: section.size,
         })
         .collect();
+    let relocations = relocation_lookup(loader.reloc_symbols());
     for symbol in &mut symbols {
-        if let Some(info) = loader
-            .reloc_symbols()
-            .iter()
-            .find(|info| info.vma == symbol.addr.get_offset())
-        {
+        if let Some(info) = relocations(symbol.addr.get_offset()) {
             symbol.object_location = match (
                 info.section_index,
                 info.section_name.as_ref(),
@@ -6843,6 +6840,7 @@ pub(crate) fn bootstrap_object(
             };
         }
     }
+    drop(relocations);
     // The data half of the same symbol tables (`STT_OBJECT`), read here for the
     // same reason — the loader is about to be moved into the engine. Installed at
     // the analysis commit, after DWARF and the detected strings have claimed their
@@ -7177,6 +7175,59 @@ fn park_dwarf_prototypes(
 /// is `(request, ...)`.
 fn declares_import(pieces: &PrototypePieces) -> bool {
     pieces.kuna_library_table && pieces.name != "ptrace"
+}
+
+/// Several symbol spellings may share storage. Keep the loader's first
+/// record at each address, including its binding and undefined flag.
+fn relocation_lookup<'a>(
+    records: &'a [kuna_analysis::loader::reloc_object::RelocSymbolInfo],
+) -> impl Fn(u64) -> Option<&'a kuna_analysis::loader::reloc_object::RelocSymbolInfo> + 'a {
+    let mut by_address = HashMap::new();
+    if records.len() > 8 {
+        by_address.reserve(records.len());
+        for info in records {
+            by_address.entry(info.vma).or_insert(info);
+        }
+    }
+    move |addr| {
+        if by_address.is_empty() {
+            records.iter().find(|info| info.vma == addr)
+        } else {
+            by_address.get(&addr).copied()
+        }
+    }
+}
+
+/// Read the first name at an address and the first origin for that exact
+/// spelling. Merging analyzer outputs does not guarantee sorted addresses.
+fn entry_name_lookup<'a>(
+    names: &'a [(u64, String)],
+    sources: &'a [(u64, String, NameSource)],
+) -> impl Fn(u64) -> Option<(&'a str, NameSource)> + 'a {
+    let mut by_address = HashMap::new();
+    if !names.is_empty() && names.len() + sources.len() > 8 {
+        by_address.reserve(names.len());
+        for (addr, name) in names {
+            by_address.entry(*addr).or_insert((name.as_str(), None));
+        }
+        for (addr, name, source) in sources {
+            if let Some((chosen, origin)) = by_address.get_mut(addr) {
+                if *chosen == name.as_str() && origin.is_none() {
+                    *origin = Some(*source);
+                }
+            }
+        }
+    }
+    move |addr| {
+        if by_address.is_empty() {
+            let (_, name) = names.iter().find(|(a, _)| *a == addr)?;
+            let source = sources.iter().find(|(a, n, _)| *a == addr && n == name);
+            Some((name.as_str(), source.map_or(NameSource::Composed, |s| s.2)))
+        } else {
+            let &(name, source) = by_address.get(&addr)?;
+            Some((name, source.unwrap_or(NameSource::Composed)))
+        }
+    }
 }
 
 fn commit_analysis_output(
@@ -7624,6 +7675,7 @@ fn commit_analysis_output(
     } else {
         std::collections::HashSet::new()
     };
+    let entry_name = entry_name_lookup(&out.entry_names, &out.entry_name_sources);
     for &vma in &out.entries {
         if lazy_funcs && !eager.contains(&vma) && prog.arch().name_style_angr
             && !named_placeholders.contains(&vma) && prog.thumb_normalized(vma) == vma
@@ -7635,18 +7687,8 @@ fn commit_analysis_output(
         // An `entry_names` name is one an analysis composes (`_INIT_<n>`, `main`
         // found from the start code) unless `entry_name_sources` states its
         // source (`machomain`'s `LC_MAIN` convention); the rest are placeholders.
-        let (name, origin) = out
-            .entry_names
-            .iter()
-            .find(|(a, _)| *a == vma)
-            .map(|(_, n)| {
-                let source = out
-                    .entry_name_sources
-                    .iter()
-                    .find(|(a, named, _)| *a == vma && named == n)
-                    .map_or(NameSource::Composed, |&(_, _, source)| source);
-                (n.clone(), NameOrigin::new(source))
-            })
+        let (name, origin) = entry_name(vma)
+            .map(|(name, source)| (name.to_owned(), NameOrigin::new(source)))
             .unwrap_or_else(|| (prog.arch().name_function(&addr), NameOrigin::new(NameSource::Placeholder)));
         let type_code = prog.arch().types().get_type_code()?;
         let min_size = prog.arch().min_funcsymbol_size;
@@ -7662,6 +7704,7 @@ fn commit_analysis_output(
         prog.register_symbol(&name, addr, origin);
     }
 
+    drop(entry_name);
     prog.anonymous_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     prog.anonymous_entries.dedup_by_key(|entry| entry.0);
     prog.anonymous_symbols.take();
@@ -8958,6 +9001,39 @@ mod tests {
         assert!(std::rc::Rc::ptr_eq(&first.all, &next.all));
         prog.set_assertions(Vec::new());
         assert!(prog.local_directives().slots.is_empty());
+    }
+
+    #[test]
+    fn relocation_lookup_preserves_the_first_alias() {
+        use kuna_analysis::loader::reloc_object::RelocSymbolInfo;
+        let rows: Vec<_> = (0..20).map(|i| RelocSymbolInfo {
+            name: format!("fn_{i}"), vma: i % 4, section_index: None, section_name: None,
+            section_offset: None, binding: format!("binding_{i}"), undefined: i >= 4,
+        }).collect();
+        for records in [&rows[..7], &rows[..], &rows[..0]] {
+            let lookup = super::relocation_lookup(records);
+            for addr in 0..6 {
+                assert_eq!(lookup(addr), records.iter().find(|r| r.vma == addr));
+            }
+        }
+    }
+
+    #[test]
+    fn entry_name_and_origin_match_the_same_first_spelling() {
+        use super::NameSource;
+        let mut names = vec![(3, "main".to_owned()), (3, "alias".to_owned()), (1, "ctor".to_owned())];
+        let origins = [
+            (3, "alias".to_owned(), NameSource::SymbolTable),
+            (3, "main".to_owned(), NameSource::LcMainConvention),
+            (3, "main".to_owned(), NameSource::Declared),
+        ];
+        for extra in [0, 20] {
+            names.extend((0..extra).map(|i| (100 + i, format!("init_{i}"))));
+            let lookup = super::entry_name_lookup(&names, &origins);
+            assert_eq!(lookup(3), Some(("main", NameSource::LcMainConvention)));
+            assert_eq!(lookup(1), Some(("ctor", NameSource::Composed)));
+            assert_eq!(lookup(99), None);
+        }
     }
 
     /// Folded functions state their entry's prototype only where they agree:
