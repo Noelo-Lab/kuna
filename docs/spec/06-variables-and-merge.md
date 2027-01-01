@@ -894,6 +894,12 @@ non-overflowing byte ranges (`kuna_globalorder.rs (write_moves)`). Unknown
 pointers remain possible aliases. Chapter 03 preserves the copies that would
 otherwise disappear into a forced marker merge before this phase.
 
+For a value that a LOAD, a call or a plain COPY defines, only an operation that may
+access the global counts, and it counts in every block between the definition and the
+store (`kuna_globalorder.rs (passes_access)`). `v1 = *a0; x = a2; y = v2;` with `v2`
+the old `x` used to print `y = x; v1 = *a0; x = a2;`, which loads the new `y` when
+`a0` points there.
+
 For `t = gi * 2 + b; x = *p; gi = t; return x + t * 100;`, joining the
 computation into the global used to print `gi = a1 + gi * 2; v1 = *a0;`
 (issue #871). With `gi = 4`, `p = &gi` and `b = 1`, that returns 909 where the

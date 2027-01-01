@@ -115,7 +115,9 @@ ca2630 00ec2b
 <stringmatch name="Carmel slot history: the later pop is on the new level" min="1" max="1">^  next_levelLsa1 = 2;$</stringmatch>
 <stringmatch name="Carmel slot history: the earlier pop is on the old level" min="1" max="1">^  next_levelLsa2 = 1;$</stringmatch>
 <stringmatch name="Carmel slot history: the old start of the new level is first" min="1" max="1">^  next_heldLsa1 = lsa2;$</stringmatch>
-<stringmatch name="Carmel slot history: the old start of the old level is second" min="1" max="1">^  next_heldLsa2 = lsa;$</stringmatch>
+<stringmatch name="Carmel slot history: save the old start before changing levels" min="1" max="1">^  v1 = lsa;$
+^  pstatus = 0x1a;$</stringmatch>
+<stringmatch name="Carmel slot history: the old start of the old level is second" min="1" max="1">^  next_heldLsa2 = v1;$</stringmatch>
 <stringmatch name="Carmel slot history: the level itself has landed" min="1" max="1">^  next_statusAge = 8;$</stringmatch>
 <stringmatch name="Carmel slot history: the push without a transfer reads the same word" min="1" max="1">^  return lsa2;$</stringmatch>
 <stringmatch name="Carmel slot history: the status before a fourth-clock pop still reaches the end check" min="1" max="1">^  next_heldStatus1 = (0x19|25);$</stringmatch>
