@@ -1,6 +1,7 @@
 //! Command dispatch for the kuna CLI.
 
 mod args;
+mod batch;
 mod android_calls;
 mod armember;
 mod blobs;
@@ -94,6 +95,19 @@ fn main() -> ExitCode {
         paths::SLACOMP_SUBCOMMAND => return kuna_slacomp::slacompmain::main(args[1..].to_vec()),
         _ => {}
     }
+    // A load option inside a walk must not select an image or an archive
+    // member for the entire batch before the raw-pcode parser sees it.
+    if sub == "raw-pcode" {
+        if let Some(split) = args.iter().position(|arg| arg == "--batch") {
+            if let Some(flag) = args[split + 1..].iter().find(|arg| {
+                arg.starts_with("--") && !matches!(arg.as_str(),
+                    "--walk" | "--addr" | "--count" | "--bytes" | "--noreturn" | "--help")
+            }) {
+                eprintln!("error: unexpected --walk option {flag}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     if let Some(code) = managed::dispatch(managed::ENGINES, sub, &args[2..]) {
         return ExitCode::from(code as u8);
     }
@@ -118,7 +132,10 @@ fn main() -> ExitCode {
         }
     };
     loadtime::export_image_selection(&rest);
-    followimages::apply(sub, &mut rest, follow_limit);
+    if let Err(e) = followimages::apply(sub, &mut rest, follow_limit) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     let rest = rest.as_slice();
     runtime_hints::note_for_invocation(sub, rest);
     let code = match sub {

@@ -3613,6 +3613,7 @@ apply to `kuna functions` — which never spawns a pool — exactly as they do t
 ```bash
 kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
+kuna xrefs ./a.out --json --batch --to authenticate --to 0x1030 --to main
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
 kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
@@ -3624,6 +3625,13 @@ sites, branches, and data references — and `--from` returns what the target
 references: its callees, the functions it tail-jumps to, and the data it touches.
 The two directions and the per-row `kind` mirror the DecLib CLI's
 `xref_to`/`xref_from`, so an agent that knows one knows this.
+
+Use `--batch --json` with one or more `--to` requests on the same object
+image. The ISA, slice, target, mode, options and kind filter apply to
+every lookup. Use a fixed dyld cache selection (`--image` with all required
+images or `--follow-images 0`). This mode rejects `--from` and Intel HEX.
+A lookup that needs a scoped PPC32 PIC import proof reports an item error
+and must be run separately. See [batch results](#batch-results) below.
 
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
@@ -4195,6 +4203,29 @@ unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
 appear in the text header and in a JSON `assumptions` array sorted by site
 (`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
 is absent without contracts.
+
+For several walks, put the image, `--follow --json` and shared load options
+(including ISA, slice, language, mode, definitions and raw image mapping)
+before `--batch`. Start each request with `--walk` and a name, address or
+range. Only that walk gets its `--addr`, `--count`, `--bytes` and `--noreturn`
+flags. A Thumb pointer changes the context for one walk.
+
+```bash
+kuna raw-pcode ./a.out --follow --json --batch --walk main --count 8 --walk 0x401000 --bytes 32
+```
+
+### Batch results
+
+Both commands stream a JSON object with a `results` array in request order,
+including duplicates. Choose a member explicitly with `--member NAME` for
+multi-object archives. Each item has a zero-based `index`, the original
+`request` operand, numeric `status`, an `error` string or null, and `result`
+containing the single-query JSON. A failed lookup has a null result. A
+decode error keeps its partial graph. Diagnostics also go to stderr.
+Image-wide hints appear once per load. The process exits 0 if all requests
+succeed, or 1 after reporting all items if any fail. A shared input error
+can prevent the entire batch.
+Invalid command syntax exits 2 before any answers are written.
 
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 

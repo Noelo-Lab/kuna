@@ -5280,3 +5280,14 @@ decompiler's flow unchanged.
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.
+
+For `xrefs --batch` and `raw-pcode --batch`, the CLI emits one ordered JSON
+result per request as it finishes. A batch owns the image and scopes decode
+context to each lookup. Raw walks share one program per load policy,
+retaining the bounded load and its full-inventory fallback. Each gets its
+own window, limits, contracts and work queue. Reference queries share the
+inventory and data-pointer map. The ordinary reference walk considers
+executable seeds before any focus request, even if they fail to decode.
+Reuse its index only when every candidate is such a seed. Otherwise build
+a private focused index so another query cannot add code, alter ownership
+or supply evidence for a call outside executable sections.

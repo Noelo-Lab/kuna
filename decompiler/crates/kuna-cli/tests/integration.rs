@@ -341,6 +341,8 @@ mod avr_hex;
 mod disassemble_cli;
 #[path = "raw_noreturn.rs"]
 mod raw_noreturn;
+#[path = "batch_queries.rs"]
+mod batch_queries;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;
