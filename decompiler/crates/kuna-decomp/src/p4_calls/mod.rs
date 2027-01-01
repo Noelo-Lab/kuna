@@ -62,6 +62,8 @@ pub mod kuna_reloadarg; // (kuna) a register reloaded from the caller's frame is
 pub mod kuna_directalias; // (kuna) a direct access at a known stack offset aliases only the bytes it touches
 pub mod kuna_returnuncomputed;
 pub mod kuna_spillargtrial;
+pub mod kuna_heldvalue; // (kuna) which value a register holds before heritage folds the frame
+pub mod kuna_siblingspill; // (kuna `spillargtrial sibling`) a spilled argument another call through the pointer passes
 pub mod kuna_stackaddrargtrial;
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
