@@ -26,10 +26,11 @@ fn every_barrier_is_a_user_operation_of_some_spec() {
     let specs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs/Ghidra/Processors");
     let mut names = BTreeSet::new();
     declared(&specs, &mut names);
-    let missing: Vec<_> = BARRIERS.iter().filter(|name| !names.contains(**name)).collect();
+    let listed: Vec<&str> = BARRIERS.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+    let missing: Vec<_> = listed.iter().filter(|name| !names.contains(**name)).collect();
     assert!(missing.is_empty(), "declared by no spec: {missing:?}");
-    let unique: BTreeSet<_> = BARRIERS.iter().collect();
-    assert_eq!(unique.len(), BARRIERS.len(), "a barrier is listed twice");
+    let unique: BTreeSet<_> = listed.iter().collect();
+    assert_eq!(unique.len(), listed.len(), "a barrier is listed twice");
 }
 
 #[test]

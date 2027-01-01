@@ -3782,6 +3782,35 @@ x86 atomic. Everything else, such as vector, crypto and floating-point helpers
 or `cpuid`, stays without effect, and so does a name to which a compiler spec
 gives its own p-code. An operation `guard_memory` already guards is skipped.
 
+Not every barrier guards every slot (`kuna_slotbarrier.rs (SlotBarriers::sites)`).
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotuse.rs (SlotUse)` walks
+back from each comparison and from each address memory is accessed at to the
+slots the value came from:
+
+| Barrier | Guards |
+|---|---|
+| system call | every escaped slot |
+| fence, or a wait for an event | one whose value is tested and never used as an address |
+| `LOCK`, `UNLOCK` | of those, one the function also stores a constant in |
+| any | one an atomic instruction of its own reads, or one the function waits on |
+
+A local most often escapes to a callee that fills it in, and the caller then
+counts down a reference through the pointer it got. No other agent writes that
+local, so a guard would only add a copy in front of each `LOCK`. A test that
+would fold to the stored constant is what a missing guard loses, so that one is
+kept. A check of any other slot behind a locked instruction on another object
+still takes the value from in front of it.
+
+An acquire load is a plain load with a barrier behind it on ARMv7, PowerPC,
+RISC-V, MIPS and LoongArch. No barrier stands in front of the first one, so it
+would fold to the value just stored and the first test of a wait would be lost.
+A tested read of a slot with a fence behind it in the same block, and no call or
+store in between, is guarded itself (`kuna_slotbarrier.rs (acquires)`). Where the
+function learns of another agent's write this way, or by leaving a polling loop,
+every other escaped slot is guarded too: the result of the work it waited for is
+read from one. AArch64's `ldar` and ARM's `lda` mark no barrier and lift to a
+plain LOAD, so one of those outside a loop is not covered.
+
 Only a range that an address known outside the function can reach is guarded.
 `AliasChecker` takes any stack address used as a value for a possible alias of
 all that lies above it. That is too wide here: unoptimized or volatile code keeps
@@ -3805,7 +3834,10 @@ is guarded too.
 `poll` adds the waits no instruction marks. It guards a read in a natural loop
 that holds no call, barrier or store through a pointer, never writes the slot,
 and leaves on a condition made only of that read and of values the loop does not
-change (`kuna_slotbarrier.rs (polls)`). A compiler that took the slot for
+change (`kuna_slotbarrier.rs (polls)`). The full-width version heritage puts
+behind a write to a part of a slot is no write of the loop. Another way round to
+the same head, a `continue`, may write the slot only if every exit of this one is
+such a condition. A compiler that took the slot for
 private would have read it once ahead of the loop, so the program asked for the
 reread. A counter in the condition ends the match. An x86 `mfence`, `lfence` or
 `pause` lifts to no p-code, so one reread behind it, outside a loop, is still

@@ -64,13 +64,13 @@ pub fn published(fd: &Funcdata, checker: &AliasChecker, stack: &Rc<AddrSpace>) -
 }
 
 /// The stack Varnodes of the function by offset.
-struct Slots {
+pub(super) struct Slots {
     at: BTreeMap<uintb, Vec<VarnodeId>>,
     widest: uintb,
 }
 
 impl Slots {
-    fn new(fd: &Funcdata, stack: &Rc<AddrSpace>) -> Slots {
+    pub(super) fn new(fd: &Funcdata, stack: &Rc<AddrSpace>) -> Slots {
         let mut slots = Slots { at: BTreeMap::new(), widest: 1 };
         for id in fd.vbank().iter_loc() {
             let Some(v) = fd.vbank().get(id).filter(|v| Rc::ptr_eq(v.get_space(), stack)) else { continue };
@@ -81,7 +81,7 @@ impl Slots {
     }
 
     /// The Varnodes that share a byte with `[offset, offset+size)`.
-    fn overlapping<'a>(&'a self, fd: &'a Funcdata, offset: uintb, size: int4) -> impl Iterator<Item = VarnodeId> + 'a {
+    pub(super) fn overlapping<'a>(&'a self, fd: &'a Funcdata, offset: uintb, size: int4) -> impl Iterator<Item = VarnodeId> + 'a {
         let last = offset.saturating_add(size as uintb - 1);
         self.at
             .range(offset.saturating_sub(self.widest - 1)..=last)

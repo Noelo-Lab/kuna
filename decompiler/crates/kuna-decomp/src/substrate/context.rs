@@ -1459,7 +1459,7 @@ pub struct ArchContext {
     /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at calls.
     pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
     /// The barrier user operations the language declares; empty under `off`.
-    pub slot_barrier_userops: Vec<kuna_base::types::uint4>,
+    pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
     /// The Octeon atomic, reservation and ordering operations the language

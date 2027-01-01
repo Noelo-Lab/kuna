@@ -56,6 +56,13 @@ a counter read between a store and a read changes nothing, and neither does an
 atomic add beside a local whose address never escapes, or is only kept in
 another local.
 
+`kuna-slotbarrier-wait-riscv.xml` and `-wait-x64.xml` check the same option on
+what surrounds such a wait. An acquire load, `lw` with a `fence` behind it, keeps
+the first test of its loop; a result stored next to the flag is read again behind
+the wait; a flag cleared by a wider store is still polled; and a flag tested
+behind a `lock add` on another object keeps the test. A pointer that a call
+filled in, followed to count down a reference, prints the same in every pass.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot

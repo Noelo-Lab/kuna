@@ -7,6 +7,7 @@ pub mod heritage;
 pub(crate) mod kuna_memoryguard;
 pub(crate) mod kuna_slotbarrier;
 pub(crate) mod kuna_slotescape;
+pub(crate) mod kuna_slotuse;
 pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
 pub mod kuna_entryregister; // (kuna) register values stated for one function's entry

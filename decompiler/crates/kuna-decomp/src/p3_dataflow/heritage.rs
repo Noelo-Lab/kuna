@@ -1926,12 +1926,13 @@ impl Heritage {
             return;
         }
         let memory_ops = self.memory_ops.get_or_insert_with(|| super::kuna_memoryguard::memory_ops(fd));
-        let (barriers, shared) = self.slot_barriers.sites(fd, memory_ops, addr, size, read);
-        if barriers.is_empty() && shared.is_empty() {
+        if !self.slot_barriers.any(fd, memory_ops) {
             return;
         }
         let Some(spc) = addr.get_space().map(Rc::clone) else { return };
         if self.protostack_is_aliased(fd, &spc, addr.get_offset(), size) && self.slot_is_published(fd, &spc, addr, size) {
+            let memory_ops = self.memory_ops.as_deref().unwrap_or_default();
+            let (barriers, shared) = self.slot_barriers.sites(fd, memory_ops, &spc, addr, size, read);
             super::kuna_memoryguard::guard(fd, &barriers, fl, addr, size, write);
             super::kuna_slotbarrier::guard_reads(fd, &shared, fl, addr, size, write);
         }
