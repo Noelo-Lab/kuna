@@ -668,6 +668,12 @@ pub struct LoadGuard {
     /// (kuna) The pointer was reloaded from a stack slot it was spilled to
     /// (`Heritage::discover_indexed_stack_pointers`).
     pub through_spill: bool,
+    /// (kuna `stackstoreguard`) The size of a LOAD whose pointer walks down to an end that
+    /// is not known (`kuna_stackstoreguard.rs (falls_into)`).
+    pub falls: Option<int4>,
+    /// (kuna) The LOAD's pointer is a choice of fixed addresses that are not neighbours, so
+    /// the range runs from one object to another.
+    pub choice: bool,
 }
 
 impl LoadGuard {
@@ -684,6 +690,8 @@ impl LoadGuard {
             analysis_state: 0,
             dynamic_stack: false,
             through_spill: false,
+            falls: None,
+            choice: false,
         }
     }
 
@@ -853,7 +861,7 @@ mod heritage_flags {
 /// Path-traversal configuration flags for the indexed-stack-pointer DFS (C++
 /// `Heritage::StackNode` anonymous enum).  Carried for the load/store guard
 /// discovery — `// STUB(W4)`.
-mod stacknode_flags {
+pub(super) mod stacknode_flags {
     #![allow(non_upper_case_globals)]
     #![allow(dead_code)]
     use kuna_base::types::uint4;
@@ -3624,8 +3632,8 @@ impl Heritage {
             let applies = match addr.get_space() {
                 Some(s) => Rc::ptr_eq(s, &guard.spc),
                 None => false,
-            } && addr.get_offset() >= guard.minimum_offset
-                && addr.get_offset() <= guard.maximum_offset;
+            } && (addr.get_offset() >= guard.minimum_offset && addr.get_offset() <= guard.maximum_offset
+                || super::kuna_stackstoreguard::falls_into(&guard, addr, size));
             if !applies {
                 kept.push(guard);
                 continue;
@@ -5857,7 +5865,7 @@ impl Heritage {
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
         let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
-        let mut states = SpillStates::default();
+        let mut states = SpillStates::new(spc.offset_bits());
         let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
         let new_stores = self.store_guard.len();
 
@@ -6260,6 +6268,9 @@ impl Heritage {
                 }
             }
         }
+        for guard in &mut self.load_guard[load_start..] {
+            super::kuna_stackstoreguard::cover_walk(fd, guard);
+        }
     }
 
     /// Find the last PcodeOps that write to specific addresses that flow to
@@ -6479,11 +6490,13 @@ impl Heritage {
             // dead-code removal.
             for &op in &forces {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_out()) {
-                    let addr = fd.vbank().get(vn).map(|v| v.get_addr().clone());
-                    if let Some(a) = addr {
+                    let slot = fd.vbank().get(vn).map(|v| (v.get_addr().clone(), v.get_size()));
+                    if let Some((a, size)) = slot {
                         // If we are within one of the guarded ranges, consider
                         // the output address forced.
-                        if load_ranges.in_range(&a, 1) {
+                        if load_ranges.in_range(&a, 1)
+                            || self.load_guard.iter().any(|guard| super::kuna_stackstoreguard::falls_into(guard, &a, size))
+                        {
                             if let Some(v) = fd.vbank_mut().get_mut(vn) {
                                 v.set_addr_force();
                             }

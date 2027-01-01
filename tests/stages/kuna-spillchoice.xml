@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Unoptimized code keeps a pointer in the frame that is a choice between two structures.
+    The distance between them is not the length of an array: taken for one, it began at a
+    member in the middle of the first structure and cut that one short, although the C
+    still read the members behind.
+
+    gcc 15 -O0 -fno-stack-protector -fcf-protection=none -fno-pie, .text at 0x100000:
+
+        struct row { unsigned long in, out, total, avail; _Bool neg; unsigned long used, all; _Bool low; };
+        static void get(struct row *a, struct row *b) {
+            a->in = b->out = 1; a->out = b->in = 2; a->total = b->avail = 3; a->avail = b->total = 4;
+            a->neg = 0; b->neg = 1; a->used = b->all = 5; a->all = b->used = 6; a->low = 1; b->low = 0; }
+        static int put(int first, unsigned long a, unsigned long b, unsigned long c) { return first + (int)(a ^ b ^ c); }
+        int rows(int n, int w) {
+            struct row a, b, *p = 0;
+            int i, r = 0;
+            get(&a, &b);
+            for (i = 0; i < n; i++) {
+                p = w ? &a : &b;
+                r += put(p->low, p->total, p->in, p->out);
+                r += put(p->neg, p->avail, p->in, p->all);
+            }
+            return r; }
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`LoadGuard::choice`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e548897df8488975f0488b45f048c7400801000000488b45f0488b5008
+488b45f8488910488b45f048c70002000000488b45f0488b10488b45f8488950
+08488b45f048c7401803000000488b45f0488b5018488b45f848895010488b45
+f048c7401004000000488b45f0488b5010488b45f848895018488b45f8c64020
+00488b45f0c6402001488b45f048c7403005000000488b45f0488b5030488b45
+f848895028488b45f048c7402806000000488b45f0488b5028488b45f8488950
+30488b45f8c6403801488b45f0c6403800905dc3554889e5897dfc488975f048
+8955e848894de0488b45f089c2488b45e831d0488b55e031d089c28b45fc01d0
+5dc3554889e54881eca000000089bd6cffffff89b568ffffff48c745f8000000
+00c745f000000000488d9570ffffff488d45b04889d64889c7e8c2feffffc745
+f400000000eb7a83bd68ffffff00740a488d45b0488945f8eb0b488d8570ffff
+ff488945f8488b45f8488b4808488b45f8488b10488b45f8488b7010488b45f8
+0fb640380fb6c089c7e846ffffff0145f0488b45f8488b4830488b45f8488b10
+488b45f8488b7018488b45f80fb640200fb6c089c7e81affffff0145f08345f4
+018b45f43b856cffffff0f8c77ffffff8b45f0c9c3
+</bytechunk>
+<symbol space="ram" offset="0x100102" name="rows"/>
+</binaryimage>
+<script>
+  <com>lo fu rows</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLCHOICE #1: both structures keep their eight words" min="2" max="2"> v[0-9]+ \[8\];</stringmatch>
+<stringmatch name="SPILLCHOICE #2: the last word is read" min="1" max="1">&amp;v[0-9]+\[7\];$</stringmatch>
+</decompilertest>

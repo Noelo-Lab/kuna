@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop reads an array through a pointer that starts at its third element, also below
+    that (`s[-2]`). The search for addresses handed out ends where the pointers of the loop
+    merge. It knew the third element only, so the two stores below it counted as never read
+    and were dropped without a warning.
+
+    gcc 15 -O1 -fno-stack-protector -fno-tree-vectorize, .text at 0x100000:
+
+        int neg(int n, int style, const char *arg) {
+            int o[12], q[12], *d = o, *s = q + 2;
+            q[0] = style; q[1] = n; q[2] = 3; q[3] = 4; q[4] = 5; q[5] = 6;
+            q[6] = n; q[7] = 8; q[8] = 9; q[9] = 1; q[10] = style; q[11] = 2;
+            do { d[0] = s[-2]; d[1] = s[-1]; d[2] = s[0]; d[3] = s[1]; s += 4; d += 4; }
+            while (d != o + 12);
+            return use(n, arg, o); }
+
+    Stage / sub-stage: P6 stack layout (`kuna_storereach.rs (read_through_merges)`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+f30f1efa4883ec6889f04889d6890424897c2404c744240803000000c744240c
+04000000c744241005000000c744241406000000897c2418c744241c08000000
+c744242009000000c74424240100000089442428c744242c02000000488d4c24
+08488d442430448b41f8448900448b41fc44894004448b0144894008448b4104
+4489400c4883c1104883c010488d5424604839d075d0488d542430e800000000
+4883c468c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="neg"/>
+</binaryimage>
+<script>
+  <com>lo fu neg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOADWALK #1: the first element is stored" min="1" max="1">^\s*v[0-9]+\[0\] = a1;$</stringmatch>
+<stringmatch name="LOADWALK #2: so is the second" min="1" max="1">^\s*v[0-9]+\[1\] = a0;$</stringmatch>
+<stringmatch name="LOADWALK #3: the loop reads them" min="1" max="1">\[-2\];$</stringmatch>
+</decompilertest>

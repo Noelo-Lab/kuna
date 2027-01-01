@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    One loop fills an array of the frame, the next one stack that was just allocated, both
+    through a pointer kept in the frame. The array is read after the loops. A store into the
+    allocated stack reaches no slot of the frame.
+
+    gcc 15 -O0 -fno-stack-protector -fcf-protection=none -fno-pie -fno-tree-vectorize
+    -fno-tree-slp-vectorize, .text at 0x100000:
+
+        unsigned mix(unsigned in, int n) {
+            unsigned t[4], *q, *p, *r; int i;
+            t[0] = 50; t[1] = 51; t[2] = 52; t[3] = 53;
+            q = __builtin_alloca(n * 4 + 4);
+            p = t; for (i = 0; i < n; i++) { *p = in + i; p++; }
+            r = q; for (i = 0; i <= n; i++) { *r = in * 3 + i; r++; }
+            return t[0] + 3 * t[1] + 5 * t[2] + 7 * t[3] + 11 * q[n] + 13 * q[0]; }
+
+    Stage / sub-stage: P3 heritage guards (`kuna_spillstoreguard.rs (prune)`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e54883ec40897dcc8975c8c745d032000000c745d433000000c745d834
+000000c745dc350000008b45c883c001c1e0024898488d5008b8100000004883
+e8014801d0bf10000000ba0000000048f7f7486bc0104889c14881e100f0ffff
+4889e24829ca4839d474124881ec0010000048838c24f80f000000ebe94889c2
+81e2ff0f00004829d44889c281e2ff0f00004885d2741025ff0f00004883e808
+4801e0488308004889e04883c00f48c1e80448c1e004488945e0488d45d04889
+45f8c745ec00000000eb178b55ec8b45cc01c2488b45f88910488345f8048345
+ec018b45ec3b45c87ce1488b45e0488945f0c745ec00000000eb1d8b55cc89d0
+01c001c28b45ec01c2488b45f08910488345f0048345ec018b45ec3b45c87edb
+8b4dd08b55d889d0c1e0028d34108b55d489d001c001d001f001c18b45c84898
+488d148500000000488b45e04801d08b1089d0c1e00201d001c08d34108b55dc
+89d0c1e00329d001f001c1488b45e08b1089d001c001d0c1e00201d001c8c9c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="mix"/>
+</binaryimage>
+<script>
+  <com>lo fu mix</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLALLOCA #1: the array is read after the loop" min="1" max="1">return .*v[0-9]+\[0\] \+ v[0-9]+\[1\] \* 3 \+ v[0-9]+\[2\] \* 5 \+ v[0-9]+\[3\] \* 7</stringmatch>
+<stringmatch name="SPILLALLOCA #2: no slot has an address without a variable" min="0" max="0">Stack[0-9a-f]{8}</stringmatch>
+</decompilertest>

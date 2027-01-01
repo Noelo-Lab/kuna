@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="MIPS:LE:32:default:default">
+<!--
+    A loop copies 48 bytes from one frame array to another in steps of 16. It ends by a
+    test on the pointer it reads through. How far the pointer it writes through goes is
+    known from how often that test lets the loop go round.
+
+    From cat of Debian's coreutils 9.1-1 for mipsel, sub_52c0, where gcc inlined:
+
+        char *quotearg_n_style (int n, enum quoting_style s, char const *arg)
+        {
+          struct quoting_options const o = quoting_options_from_style (s);
+          return quotearg_n_options (n, arg, SIZE_MAX, &o);
+        }
+
+    Were the store taken to make one step more, its array would run into the one the loop
+    reads. That one was then declared as several variables that the pointer cannot reach.
+
+    The last two calls, of __stack_chk_fail and abort through the GOT, do not return, so
+    the script states where the function ends.
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`stackstoreguard`).
+-->
+<bytechunk space="ram" offset="0x52c0" readonly="true">
+02001c3c202e9c2721e0990378ffbd272510a0002528c0008000b0af0a000324
+8481908f1000bcaf8400bfaf5000a0af5400a0af5800a0af5c00a0af6000a0af
+6400a0af6800a0af6c00a0af7000a0af7400a0af7800a0af0000068e7c00a6af
+1f0043101c00a7274c00a2af7c00a6274c00a2272518e00000004b8c10006324
+10004224f4ff4a8cf8ff498cfcff488cf0ff6bacf4ff6aacf8ff69acf6ff4614
+fcff68ac2080998f744a3927c1fd1104ffff06247c00a48f0000038e05008314
+1000bc8f8400bf8f8000b08f0800e0038800bd276881998f09f8200300000000
+c480998f09f8200300000000
+</bytechunk>
+</binaryimage>
+<script>
+  <com>function bounds 0x52c0 0x53ac as quotearg_n_style</com>
+  <com>lo fu quotearg_n_style</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WALKROUNDS #1: the array the loop writes ends before the one it reads" min="1" max="1">^\s*(unsigned )?int4 v[0-9]+ \[12\];</stringmatch>
+<stringmatch name="WALKROUNDS #2: the array the loop reads is one object with the guard behind it" min="1" max="1">^\s*(unsigned )?int4 v[0-9]+ \[13\];</stringmatch>
+<stringmatch name="WALKROUNDS #3: its last element is set in it" min="1" max="1">^\s*v[0-9]+\[0xb\] = 0;$</stringmatch>
+</decompilertest>

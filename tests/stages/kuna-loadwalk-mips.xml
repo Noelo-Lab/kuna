@@ -1,0 +1,40 @@
+<decompilertest>
+<binaryimage arch="MIPS:LE:32:default:default">
+<!--
+    A loop reads an array through a pointer that starts at its third element, also below
+    that (`s[-2]`). The search for addresses handed out ends where the pointers of the loop
+    merge. It knew the third element only, so the two stores below it counted as never read
+    and were dropped without a warning.
+
+    clang 21 -O1 for mipsel, without unrolling and vectorizing, .text at 0x100000:
+
+        int neg(int n, int style, const char *arg) {
+            int o[12], q[12], *d = o, *s = q + 2;
+            q[0] = style; q[1] = n; q[2] = 3; q[3] = 4; q[4] = 5; q[5] = 6;
+            q[6] = n; q[7] = 8; q[8] = 9; q[9] = 1; q[10] = style; q[11] = 2;
+            do { d[0] = s[-2]; d[1] = s[-1]; d[2] = s[0]; d[3] = s[1]; s += 4; d += 4; }
+            while (d != o + 12);
+            return use(n, arg, o); }
+
+    Stage / sub-stage: P6 stack layout (`kuna_storereach.rs (read_through_merges)`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+88ffbd277400bfaf2510c0000800012409000324010006241400a72703000824
+0400092405000a2406000b2402000c244000acaf3c00a5af3800a6af3400a3af
+3000a1af2c00a4af2800abaf2400aaaf2000a9af1c00a8af1800a4af1400a5af
+3800e3244400a6270800c5240800e724f8ffe18cf8ffa1acfcffe18cfcffa1ac
+0000e18c0000a1ac1000a1241000e8240400e78c0400a7ac25282000f4ff0315
+253800010000000c252840007400bf8f0800e0037800bd27
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="neg"/>
+</binaryimage>
+<script>
+  <com>lo fu neg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOADWALK MIPS #1: the first element is stored" min="1" max="1">^\s*v[0-9]+\[0\] = a1;$</stringmatch>
+<stringmatch name="LOADWALK MIPS #2: so is the second" min="1" max="1">^\s*v[0-9]+\[1\] = a0;$</stringmatch>
+<stringmatch name="LOADWALK MIPS #3: the loop reads them" min="1" max="1">\[-2\];$</stringmatch>
+</decompilertest>

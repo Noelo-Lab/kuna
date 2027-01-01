@@ -3004,7 +3004,7 @@ can prove that every dereference through the pointer lands in `[start, end)`.
 The candidates are the `MULTIEQUAL`s that some LOAD or STORE reads through,
 possibly plus constants. `kuna_endptrbound.rs (walk_loop)` requires the phi to
 head a natural loop: every input arriving on an edge from a block the phi's
-block dominates (a back edge) is the phi plus one positive constant `step`,
+block dominates (a back edge) is the phi plus one constant `step`,
 every other input is one stack address `start`, and the loop body is the header
 plus every block that reaches a back-edge source without passing the header.
 Casts and copies are looked through; an INDIRECT is not, anywhere, because the
@@ -3076,6 +3076,20 @@ of `ActionRestructureVarnode` so the next inference pass types it. The rebuilt
 the alias gather still hands later layouts an open hint there and the rewrite
 never changes the layout that justified it. `option endptrbound off` restores
 the neighbour-bound layout.
+
+A walk down (`for (p = &buf[n - 1]; p >= buf; p--)`) is held to the same
+conditions. The compiler compares with the address one step before the buffer,
+which belongs to another local, or to none; `controlling_bounds` takes `t ==
+stop`, `t != stop`, `stop < t`, `t <= stop`, and `t < first`. The range is then
+from one step above `stop` to one step above `start`. When every dereference
+lies one step below the pointer (`*--p`), the walk enters one past the last
+element and `stop` is the first element itself. `rebase_bounds` writes such an
+entry as `&buf[n]` and a stop before the buffer as `&buf[-1]`; nothing in the
+frame marks the end of the buffer here, so an array that starts at the walk's
+first element and runs on past its last is enough. In either direction the next
+element may also be read in the same round (`x = p[-1]` before `p--`) if the
+exit test on the stepped pointer strictly dominates that read
+(`tests/stages/kuna-downwalk.xml`).
 
 **An indexed store's slots are one local (kuna `stackstoreguard`).** The
 stack STORE guard of chapter 03 (`stackstoreguard`) keeps an
@@ -3213,11 +3227,10 @@ lays out as one array what a wider
 store through such a pointer may write: from its lowest start to the end of the
 last slot its guard keeps. The code may take the address of an inner element
 (gcc computes a wrapped pointer from `&t[3]`), which otherwise ends the array
-there (`kuna_storereach.rs (recover_backing)`). Only plain integer hints are
+there (`kuna_storereach.rs (recover_backing)`). A walk down is laid out from the
+lowest slot its guard keeps. Only plain integer hints are
 joined, a slot read whole in another size
-ends the array (the stack protector's slot above an array of words), and a walk
-whose step is wider than the store, over a field of each structure, is left
-alone. The guard then holds when every start of the walk lies in an array of
+ends the array (the stack protector's slot above an array of words). The guard then holds when every start of the walk lies in an array of
 fitting elements, or one past the end of an array another start enters, and
 those arrays hold every slot the guard keeps
 (`kuna_storereach.rs (walks_arrays)`).
@@ -3471,7 +3484,11 @@ order; an alias inside a symbol's mapped range keeps that symbol aliased even
 when an overlapping type-locked entry stopped propagation, and an alias more
 than `0xffff` bytes back is ignored while aliases do not propagate through
 unmapped gaps)
-gets the `nolocalalias` flag. That flag is what lets `RuleIndirectCollapse`
+gets the `nolocalalias` flag. (kuna) The alias gather ends where pointers merge, so
+the list also takes the stack addresses that LOADs read through a merged pointer
+(`kuna_storereach.rs (read_through_merges)`): `s[-2]` in a loop that starts at `&t[2]`
+reads `t[0]`, whose store was dropped as never read
+(`tests/stages/kuna-loadwalk.xml`). That flag is what lets `RuleIndirectCollapse`
 delete the per-call INDIRECT effects heritage placed on the local — without
 it every call kills every local's value. This is exactly where **`option
 aliasblock`** acts (`alias_block_level` on the architecture, default 2): a

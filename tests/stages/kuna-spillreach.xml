@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop writes an array through a pointer kept in the frame, as often as its argument
+    says. Each of the eight elements is set before the loop and read after it. None may
+    print as the constant from before, however far from the start it lies. Only `up` is
+    decompiled; a walk down is not covered.
+
+    gcc 15 -O0 -fno-stack-protector -fcf-protection=none -fno-pie -fno-tree-vectorize
+    -fno-tree-slp-vectorize, .text at 0x100000 (the loop of `down` is written as a
+    decrement before the store):
+
+        void up(int in, int n, int *out) {
+            int t[8], *p, i;
+            t[0] = 50; t[1] = 51; t[2] = 52; t[3] = 53; t[4] = 54; t[5] = 55; t[6] = 56; t[7] = 57;
+            p = t;
+            for (i = 0; i < n; i++) { *p = in + i; p++; }
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3];
+            out[4] = t[4]; out[5] = t[5]; out[6] = t[6]; out[7] = t[7]; }
+        void down(int in, int n, int *out) {
+            int t[8], *p, i;
+            t[0] = 50; t[1] = 51; t[2] = 52; t[3] = 53; t[4] = 54; t[5] = 55; t[6] = 56; t[7] = 57;
+            p = t + 8;
+            for (i = 0; i < n; i++) { p -= 1; *p = in + i; }
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3];
+            out[4] = t[4]; out[5] = t[5]; out[6] = t[6]; out[7] = t[7]; }
+
+    Stage / sub-stage: P3 heritage guards (`kuna_spillstoreguard.rs (prune)`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e5897dcc8975c8488955c0c745d032000000c745d433000000c745d834
+000000c745dc35000000c745e036000000c745e437000000c745e838000000c7
+45ec39000000488d45d0488945f8c745f400000000eb178b55cc8b45f401c248
+8b45f88910488345f8048345f4018b45f43b45c87ce18b55d0488b45c0891048
+8b45c0488d50048b45d48902488b45c0488d50088b45d88902488b45c0488d50
+0c8b45dc8902488b45c0488d50108b45e08902488b45c0488d50148b45e48902
+488b45c0488d50188b45e88902488b45c0488d501c8b45ec8902905dc3554889
+e5897dcc8975c8488955c0c745d032000000c745d433000000c745d834000000
+c745dc35000000c745e036000000c745e437000000c745e838000000c745ec39
+000000488d45d04883c020488945f8c745f400000000eb1748836df8048b55cc
+8b45f401c2488b45f889108345f4018b45f43b45c87ce18b55d0488b45c08910
+488b45c0488d50048b45d48902488b45c0488d50088b45d88902488b45c0488d
+500c8b45dc8902488b45c0488d50108b45e08902488b45c0488d50148b45e489
+02488b45c0488d50188b45e88902488b45c0488d501c8b45ec8902905dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="up"/>
+</binaryimage>
+<script>
+  <com>lo fu up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLREACH #1: all eight are set before the loop" min="8" max="8"> = 0x3[2-9];$</stringmatch>
+<stringmatch name="SPILLREACH #2: the first element is read after the loop" min="1" max="1">^  \*(?:a2|v[0-9]+) = v[0-9]+(?:\[0\])?;$</stringmatch>
+<stringmatch name="SPILLREACH #3: so are the other seven" min="7" max="7">^  (?:a2|v[0-9]+)\[[1-7]\] = v[0-9]+(?:\[[0-9]\])?;$</stringmatch>
+</decompilertest>

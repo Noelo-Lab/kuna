@@ -1408,7 +1408,8 @@ before the pass placed its guards, and the rerun after renaming found them too
 late for the ranges already renamed: a direct write that only such a LOAD reads
 was removed as dead. The states written to a slot are therefore joined, to the
 lowest offset and the union of the traversal flags
-(`kuna_spillstate.rs (SpillStates)`), and the walk is repeated, its guards and
+(`kuna_spillstate.rs (SpillStates)`; two different plain addresses, as unoptimized
+code writes for `p = t;` and `p++;`, make a pointer that moves), and the walk is repeated, its guards and
 spill records taken back, while a slot was walked with less than its join. A
 slot written in one state is walked once, as before. Of 999 Tigress
 `Virtualize` samples this accounts for 63 of the 83 whose printed C computed
@@ -1444,7 +1445,10 @@ consistent iteration), and if any guard is still unresolved a full
 `WidenerFull` solve finalizes it (`heritage.rs (LoadGuard::finalize_range)`:
 a converged range of size in `(1, 0xffffff)` locks the guard —
 `analysis_state == 2` — with `highind`-grade min/max/step; a range that wraps
-past the stack parameters falls back to the whole space). A range-locked
+past the stack parameters falls back to the whole space). (kuna) A LOAD's range then
+starts no higher than the lowest address its pointer reads for certain, and one that
+walks down to an unknown end also covers up to sixteen slots of its own size below
+(`kuna_stackstoreguard.rs (cover_walk, falls_into)`). A range-locked
 store guard is what chapter [06](06-variables-and-merge.md)'s
 `MapState::addGuard` loops turn into a real array index bound, and the
 narrowed windows also shrink the merge tier's untied-call intersection test
@@ -2134,15 +2138,36 @@ analyzes the function once more with the walks of its stores
 (`kuna_storereach.rs (pointer_walk)`) is every stack address the pointer may
 start from, found through copies, merges and additions, and the greatest common
 divisor of its steps; there is none when the pointer may also start anywhere
-else, or is the stack pointer itself. Each start then opens a window, which
-also reaches the walk's next step however wide the structures it steps over
-are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
-reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that
+else, or is the stack pointer itself. A constant on the way is part of the
+address. It is a step only as the difference between two ways to one value, as
+around a loop. Each start then opens a window that counts steps of the walk
+(`PointerWalk::may_write`), and a slot that no multiple of the stride
+reaches keeps no `INDIRECT` (`PointerWalk::touches`). It replaces the range of the
+value sets, which may end after two steps of a loop and still be called final. A
+pointer that is a choice of fixed addresses, with no step or index, may write
+only those: its guards need no second analysis
+(`kuna_stackstoreguard.rs (StoreReach)`). If the layout of that
 analysis does not hold the array the walk stays in, one more analysis lays it
 out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
 dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
 walk by one constant are, does not ask for the second analysis by itself
-(`tests/stages/kuna-walkstoreguard.xml`).
+(`tests/stages/kuna-walkstoreguard.xml`), with two exceptions: one that steps
+over more than the store writes (a field of each structure of an array), and one
+that steps down, unless it stores bytes. It is made only for a slot whose value
+is read after the store (`kuna_storereach.rs (is_read)`). The first window has only the four elements, or the sixteen,
+above the start. Its constant steps say whether a walk goes down: it only steps
+back, or steps back no farther than forward. A longer step back, or a step by a
+run-time amount, is that of a circular buffer, which returns to a start.
+Its window has as many steps below each start. Where the loop has one step and its end is known, the
+window is exactly what it writes (`kuna_storereach.rs (walk_extent)`): by the
+address the loop stops at (`endptrbound`, chapter 06), or by how often an exit
+test on a counter lets it go round (`kuna_counterbound.rs (loop_visits)`). The
+counter may be another pointer of the loop, tested for inequality with an address a
+constant away from where it starts. An
+address handed out reaches only the bytes above it, so `RuleIndirectCollapse`
+would drop the `INDIRECT`s below the start again;
+`kuna_stackstoreguard.rs (keeps_walk_guard)` keeps those such a walk may write
+(`tests/stages/kuna-downwalk.xml`).
 
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
@@ -2176,8 +2201,8 @@ base with the stack pointer's full width on byte-addressed stacks, and retains
 only guards overlapping that proven destination. Wrapping pointer arithmetic
 uses the stack mask, but a memory access crossing the address-space boundary
 is left to the existing policy. It removes
-guards on other slots, and all guards for pointers whose destination remains
-unresolved, including MULTIEQUALs and call effects. Removal repeats until no
+guards on other slots, and all guards for pointers that come from a call or from
+outside the frame. Removal repeats until no
 more destinations resolve, so an unrelated provisional guard cannot prevent
 a later spilled pointer from resolving. Closed frames with at least sixteen
 spills can prefilter ranges using a whole-function proof: every located write
@@ -2192,6 +2217,16 @@ The retained guards keep later reads
 linked to the write through its conversion to a located COPY; they do not
 change the general indexed-store policy. Like the other pointer guards, this
 repair is disabled by `indexaliasguard off`.
+A STORE whose pointer moves in a loop has no constant
+destination here. Its guards stay for the slots its walk may write (`kuna_storereach.rs (store_walk)`,
+`tests/stages/kuna-spillwalk.xml`). Where the end of the loop is not known, that is every slot the
+walk itself does not rule out by its direction or stride (`PointerWalk::may_reach`,
+`tests/stages/kuna-spillreach.xml`). A pointer that
+comes from the stack pointer after this moved by a run-time amount has no walk: it lies in
+allocated stack (`tests/stages/kuna-spillalloca.xml`). The slot the pointer comes from loses its guard only where the
+pointer passes that guard on its way round the loop. A gap between the slots, or one of
+another size, does not show where an object ends. A walk down is left to the existing policy: its
+start is one past its array, which prints as the next variable.
 
 **Seeding dead-code elimination.** `ActionDeadCode` records whether any
 value stays automatically live after applying stack holds and clearing
