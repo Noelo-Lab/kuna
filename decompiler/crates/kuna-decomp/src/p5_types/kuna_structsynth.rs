@@ -316,6 +316,25 @@ impl Kinds {
 }
 
 impl Slot {
+    /// Record one access; the widest decides what the slot holds.
+    fn note(&mut self, width: int4, ctype: Option<Rc<Datatype>>, value: Option<VarnodeId>) {
+        if width < self.width {
+            return;
+        }
+        if width > self.width {
+            self.width = width;
+            self.seen = Kinds::default();
+            self.ctype = ctype.clone();
+            self.accesses.clear();
+        }
+        if let Some(t) = ctype.as_deref() {
+            self.seen.note(t);
+        }
+        if value.is_some() {
+            self.accesses.push((ctype, value));
+        }
+    }
+
     /// The bytes are read both as a float and as something else: a union member.
     fn reinterpreted(&self) -> bool {
         self.seen.float && (self.seen.signed || self.seen.unsigned || self.seen.other)
@@ -359,6 +378,9 @@ struct Evidence {
     /// `(offset, width)` of every access the prune dropped: bytes this
     /// function touched without claiming a field for them.
     unclaimed: Vec<(intb, int4)>,
+    /// (kuna `vftableshape`) The widest access a field can hold at an offset
+    /// whose widest access no field can: one vector store clears two members.
+    narrow: BTreeMap<intb, Slot>,
     /// Offset -> `(width, value)` of every `LOAD` through this base, pruned or
     /// not: the values a nested record is measured on.
     loads: BTreeMap<intb, Vec<(int4, VarnodeId)>>,
@@ -402,21 +424,13 @@ impl Evidence {
     /// [`crate::kuna_fieldtype`] can read what every access of the widest width says.
     fn record_access(&mut self, off: intb, width: int4, ctype: Option<Rc<Datatype>>, value: Option<VarnodeId>) {
         let slot = self.slots.entry(off).or_default();
-        if width < slot.width {
+        if width > slot.width && lays_out(off, slot.width) && !lays_out(off, width) {
+            self.narrow.insert(off, slot.clone());
+        } else if width < slot.width && lays_out(off, width) && !lays_out(off, slot.width) {
+            self.narrow.entry(off).or_default().note(width, ctype, value);
             return;
         }
-        if width > slot.width {
-            slot.width = width;
-            slot.seen = Kinds::default();
-            slot.ctype = ctype.clone();
-            slot.accesses.clear();
-        }
-        if let Some(t) = ctype.as_deref() {
-            slot.seen.note(t);
-        }
-        if value.is_some() {
-            slot.accesses.push((ctype, value));
-        }
+        slot.note(width, ctype, value);
     }
 
     /// [`Evidence::record_access`] for an access with no value.
@@ -443,6 +457,9 @@ impl Evidence {
             slot.seen.float |= theirs.seen.float;
             slot.seen.other |= theirs.seen.other;
             slot.accesses.extend(theirs.accesses.iter().cloned());
+        }
+        for (off, theirs) in other.narrow.iter() {
+            self.narrow.entry(*off).or_insert_with(|| theirs.clone());
         }
         self.dynamic_offset |= other.dynamic_offset;
         self.integer_use |= other.integer_use;
@@ -486,12 +503,21 @@ impl Evidence {
     /// What is left is naturally aligned and power-of-two wide, and two such
     /// ranges either nest or are disjoint, so the surviving layout cannot
     /// overlap at all: one sweep in offset order decides it.
+    ///
+    /// An object with a vftable pointer keeps the member under a dropped access.
     fn prune(&mut self) {
         let mut dropped: Vec<(intb, int4)> = Vec::new();
+        let mut wide: Vec<(intb, int4)> = Vec::new();
+        if self.polymorphic {
+            for (off, s) in std::mem::take(&mut self.narrow) {
+                if let Some(w) = self.slots.get(&off).map(|w| w.width).filter(|&w| !lays_out(off, w)) {
+                    self.slots.insert(off, s);
+                    wide.push((off, w));
+                }
+            }
+        }
         self.slots.retain(|off, s| {
-            let keep = FIELD_WIDTHS.contains(&s.width)
-                && s.width as i64 % i64::from(self.unit.max(1)) == 0
-                && off.rem_euclid(s.width as intb) == 0;
+            let keep = lays_out(*off, s.width) && s.width as i64 % i64::from(self.unit.max(1)) == 0;
             if !keep {
                 dropped.push((*off, s.width));
             }
@@ -508,7 +534,14 @@ impl Evidence {
         for (off, _) in dropped.iter() {
             self.slots.remove(off);
         }
+        dropped.append(&mut wide);
         self.unclaimed = dropped;
+    }
+
+    /// Does the function access something behind the last field?
+    fn reaches_past_fields(&self) -> bool {
+        let end = self.slots.iter().next_back().map_or(0, |(o, s)| o.saturating_add(s.width as intb));
+        self.unclaimed.iter().any(|(o, _)| *o >= end)
     }
 
     /// Where the last byte this function accessed through the base ends.
@@ -527,6 +560,11 @@ impl Evidence {
         let raw = self.slots.iter().filter(|(_, s)| s.reinterpreted()).map(|(o, s)| (*o, s.width));
         self.unclaimed.iter().copied().chain(raw).map(|(o, w)| (clamp(o), w)).collect()
     }
+}
+
+/// Can a field of a C structure hold `width` bytes at `off`?
+fn lays_out(off: intb, width: int4) -> bool {
+    FIELD_WIDTHS.contains(&width) && off.rem_euclid(width as intb) == 0
 }
 
 /// Bytes per address in the space the `LOAD` or `STORE` `op` accesses. Constants
@@ -1104,9 +1142,10 @@ fn synthesize(data: &mut Funcdata) -> bool {
     let family = if flows { returned::family(data, &raw) } else { None };
     let vftables = crate::kuna_vftabletype::Plan::of(data);
     for (base, e) in by_creation(data, &raw) {
-        let mut e = e.pruned();
+        let mut e = e.clone();
         let (mut bases, mut returned) = (vec![*base], false);
         e.polymorphic = vftables.field(*base, 0).is_some();
+        e.prune();
         let mistyped = vftables.mistyped(data, *base);
         e.released = !mistyped.is_empty();
         if !accepts(data, *base, &e, &raw) {
@@ -1639,7 +1678,7 @@ fn accepts_layout(data: &Funcdata, e: &Evidence, lone: bool, headless: bool) -> 
     if lone && is_lone_field(e) {
         return true;
     }
-    if e.polymorphic && e.slots.contains_key(&0) {
+    if e.polymorphic && e.slots.contains_key(&0) && !e.reaches_past_fields() {
         return true;
     }
     // Two distinct offsets is the minimum evidence for a layout; a lone field at

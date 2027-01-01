@@ -31,6 +31,12 @@
     Pass 4 (on) loads `vftablepast_pe_x64.exe`, mingw-w64 gcc 15, stripped. A
     constructor clears 32 bytes behind the last member it stores on its own.
     They are not the vftable pointer of a second object, `a0[1].pVftable`.
+
+    Passes 5 and 6 (on) load `vftablewide_pe_x64.exe` (mingw-w64 gcc 15) and
+    `vftablewide_pe_x86.exe` (clang-cl), stripped. The constructors clear two
+    members with one store, of 16 and 8 bytes, and then set the first, which is
+    a member of the record too. `Blank` only clears them: a record of its vftable
+    pointer alone would end before them, so it gets none.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -148,6 +154,34 @@ c3
   <com>load addr 0x1b0001100</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablewide_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1c0001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1c0001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1c00010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablewide_pe_x86.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1d01080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1d010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1d010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
@@ -168,4 +202,8 @@ c3
 <stringmatch name="KUNA-VFTABLETYPES #16: on, an undeclared object beside it goes through a slot" min="1" max="1">v1 = \(\*\(vftable_t \*\*\)object\)->slot_0x8;</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #17: on, no second object is made of the bytes behind a record" min="0" max="0">\[1\]\.pVftable</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #18: on, the bytes behind the record are cleared by address" min="2" max="2">\(\w+\)a0 \+ 0x[45]0</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #19: on, x64, the member under a 16-byte store is a field" min="2" max="2">^  a0-&gt;field_0x8 = (a1|"name");</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #20: on, x64, no record ends before a member only a wide store reaches" min="1" max="1">\*a0 = \(?.*vftable_1c0002020;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #21: on, x86, the member under an 8-byte store is a field" min="2" max="2">^  a0-&gt;field_0x4 = (a1|"name");</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #22: on, x86, no record ends before a member only a wide store reaches" min="1" max="1">\*a0 = \(?.*vftable_1d02010;</stringmatch>
 </decompilertest>

@@ -4360,6 +4360,31 @@ x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-ta
 
 Used by `tests/stages/kuna-vftabletypes.xml`.
 
+## vftablewide_pe_x64.exe, vftablewide_pe_x86.exe
+
+`vftablewide_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`883c71f5f5f1358f0d76d11afa6b1b76e1a363d3597b48dce7d194313344a0de`) and `vftablewide_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`c0714100f3987864e73648bcd911e64d0c9a44ce5fb6215480d1b3a6241e68c5`), stripped, are both built from
+`vftablewide.cpp`. The constructors of `Sized` (`0x1c0001160`, `0x1d01080`) and `Named` (`0x1c0001120`,
+`0x1d010a0`) clear two members with one store of 16 or 8 bytes and then set the first. `Blank`'s
+(`0x1c00010f0`, `0x1d010c0`) only clears them. Built with mingw-w64 gcc 15.2 and binutils 2.45, and with
+clang-cl and lld-link 21:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1c0000000,--disable-dynamicbase \
+  -o vftablewide_pe_x64.exe vftablewide.cpp -lgcc
+
+clang-cl --target=i686-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablewide.cpp \
+  /Fovftablewide_pe_x86.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /safeseh:no /Brepro \
+  /base:0x1d00000 /out:vftablewide_pe_x86.exe vftablewide_pe_x86.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
 ## ownvftable_x86_64
 
 `ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256

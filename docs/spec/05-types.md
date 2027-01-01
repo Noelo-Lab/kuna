@@ -3783,10 +3783,21 @@ word as a vftable pointer where this function reads data through it.
 
 A record can be shorter than its object. An access behind it would print as a
 member of a second object, `a0[1].pVftable = 0`, where the word may hold anything.
-`release_mistyped` takes off a record that another function gave and that this
-happens to, and `addtreestate.rs` and `crossing` do not make an array element of
-a constant offset behind a record with a vftable pointer: the access keeps its
-plain address, `(long long)a0 + 0x40`.
+So no array element is made of a constant offset behind a record with a vftable
+pointer (`addtreestate.rs`, `crossing`), and the access keeps its plain address,
+`(long long)a0 + 0x40`. `release_mistyped` takes off a record that another
+function gave and that this happens to. A record that only the vftable pointer is the
+reason for must reach the last offset the function accesses, or it is not made.
+An array element made before the pointer had its type stays, so an address that the
+function passes on may print as `&a0[1]`, or as `(long long)&a0[1].pVftable + v1`
+with a variable index, and a counter that shares its variable with an object as
+`(long long)&v1->pVftable + 1`. None of these reads or writes the word.
+Where a constructor clears two members with one wide store and then sets the
+first, no field can hold the store, and `prune` keeps the member under it:
+`a0->field_0x8 = a1`.
+
+Every class has a vftable pointer, so it is no typed pointer when the ledger
+decides whether two layouts are one record (`ledger.rs (key_of)`).
 
 A slot holds a different method in each class's table, so `calltargettype`
 declares it with no type and each call through it keeps its cast.
