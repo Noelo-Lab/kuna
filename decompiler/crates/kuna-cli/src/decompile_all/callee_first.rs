@@ -933,33 +933,43 @@ fn converge_callee_first(
     // (kuna `structmerge flow`) The records merged with the records of the
     // values passed to them are as stale as a superseded one, and a union may
     // supersede a record no flow reached.
-    let mut flowed = Vec::new();
+    let mut flowed = kuna_decomp::kuna_structflow::Stale::default();
     if prog.arch().kuna_structflow.recording {
         prog.arch_mut().kuna_structflow.recording = false;
         flowed = kuna_decomp::kuna_structflow::decide(prog.arch_mut());
     }
     let mut stale = kuna_console::project::superseded_struct_names(prog);
-    if !flowed.is_empty() {
-        stale.extend(flowed);
+    if !flowed.records.is_empty() {
+        stale.extend(flowed.records);
         stale.sort();
         stale.dedup();
     }
-    if stale.is_empty() {
+    if stale.is_empty() && flowed.functions.is_empty() {
         return;
     }
     let names = kuna_console::project::TypeNames::new(&stale);
     let naming: BTreeSet<usize> = plan
         .iter()
         .map(|&(index, _)| index)
-        .filter(|&index| slots.get(index).is_some_and(|r| names.named_by(&r)))
+        .filter(|&index| {
+            vote_key(&targets[index]).is_some_and(|k| flowed.functions.contains(&k))
+                || slots.get(index).is_some_and(|r| names.named_by(&r))
+        })
         .collect();
-    let queue = naming
+    // (kuna `structmerge flow`) The functions that take a record as their return
+    // come first, within a quarter of the budget: every caller's redo reads what
+    // they state.
+    let (first, mut queue): (Vec<_>, Vec<_>) = naming
         .iter()
         .filter_map(|&index| Some((slots.lines(index), vote_key(&targets[index])?)))
-        .collect();
+        .partition(|(_, k)| flowed.returning.contains(k));
     let mut budget = (slots.printed() * STRUCT_SWEEP_BUDGET_PCT / 100).max(STRUCT_SWEEP_MIN_LINES);
     let mut spent = 0;
-    let (admitted, _) = admit_within_budget(queue, &mut budget, &mut spent);
+    let mut share = budget / 4;
+    let (mut admitted, rest) = admit_within_budget(first, &mut share, &mut spent);
+    budget = budget.saturating_sub(spent);
+    queue.extend(rest);
+    admitted.extend(admit_within_budget(queue, &mut budget, &mut spent).0);
     if kuna_decomp::kuna_calleevote::trace() {
         eprintln!(
             "[structsweep] {} superseded, {} functions name one, {} redone, {spent} lines",

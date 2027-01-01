@@ -4261,6 +4261,16 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
 
+## structctor_x86_64
+
+`structctor_x86_64` (16248 bytes, SHA-256
+`872804fc65b4961d355246bd9f0a4c076f32460a768ad952b5c1ab69b49c146e`) is built from `structctor_x86_64.c` with
+`gcc -O1 -fno-inline -fno-stack-protector -fcf-protection=none -o structctor_x86_64 structctor_x86_64.c`
+(symbols kept, no DWARF). `job_new` returns the job it allocated or NULL, `job_open` hands that job on, and
+`job_wait` writes a member of it `job_new` leaves alone and passes it to `job_due`. `job_code` returns an error
+code or a job, `job_inner` the address of a job's member, and `box_new` a block whose tag `put_point` and
+`put_text` read as two records. Used by `kuna-cli/tests/structmerge_flow.rs`.
+
 ### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols
 
 `crtnames_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256

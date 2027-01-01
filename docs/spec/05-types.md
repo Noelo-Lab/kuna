@@ -3226,10 +3226,56 @@ decompiles `structnest_x86_64`, where a job's `own` member becomes a pointer to
 the owner's merged record and a node's `parent` member the node record's own
 pointer.
 
-Only a pointer passed unchanged joins: `&p->member` is a record inside a
-record, and a returned pointer is not followed. Over the 24 builds only 36 of
-the 63 member addresses passed to a parameter with a record pointed at the
-record DWARF declares there, too weak to follow. Only parameters are retyped.
+**(kuna) The record a function returns (`structmerge flow`).** What a function
+returns is the object its callers get. A constructor returns the record it
+allocated, or a null where the allocation failed, so the value it returns is a
+phi, which is no base for `structsynth`. Under `flow` the values behind that phi
+-- the results of calls, loaded pointers and the null, and nothing else -- are
+measured as one base (`kuna_structsynth/returned.rs (family)`). Nothing is typed
+on that measurement alone: it is filed in the summary with every result of a
+direct call and what the caller reads of it
+(`kuna_structsynth/returned.rs (note_result)`). A function speaks for its result
+(`kuna_structflow.rs (speaking)`) where every value it returns is a null or one
+the summary names, and it returns a synthesized record, filed a measurement, or
+only hands on what functions that speak return. An allocator measures nothing of
+what it returns, so its callers share nothing. An error code, a `-1`, a static
+object, `&p->member` or an element of an array is not named, and a function that
+returns one on some path says nothing. A measurement of one field does not
+speak either, since a tag in front of any object looks like that, nor do
+pieces of text put together in a buffer (nothing wider than a halfword) or the
+head of a vector of pointers to one scalar type (`char **`).
+
+After the calls, the results of each function that speaks join what it returns,
+all of them or none (`kuna_structflow.rs (Classes::agree)`): two callers that
+read two records of one result say it is memory, not an object. The fields a
+returned object adds are not counted against the growth cap of a reader the
+calls already joined (`kuna_structflow.rs (Spare)`), since a constructor that
+fills every field would otherwise put the union out of a thin reader's reach. A
+function that returned the object untyped takes the union as its return type
+where its own measurement makes a record by the rules for a parameter, or where
+a parameter holds the same object, and where no value but the returned ones
+lives in the variable it returns. The sweep decompiles that function again and
+then its callers, which read its new prototype.
+
+Over the 24 builds, against `flow` before this, F1 of the returns DWARF declares
+as a pointer to a struct or union rises 40.7 -> 51.1 (recall 26.3 -> 35.6,
+precision 89.2 -> 90.5), with identification F1 70.1 -> 70.2, layout F1
+28.2 -> 28.1 and pointer-member F1 8.9 -> 8.9. On 44 builds it was not tuned on
+the same F1 rises 45.6 -> 52.9, 34.9 -> 40.1 and 40.1 -> 44.6 at precision 96.2
+or better. Of the returns newly typed against DWARF, two are declared
+`void *` and are that record (grep's `Pcompile`), two are `&node->next` at
+offset 0 (dpkg's `pkg_files_add_file`), and one shares its shape with another
+record (bash's `hash_create`).
+`kuna-cli/tests/structmerge_flow.rs` decompiles `structctor_x86_64`:
+`job_new` and `job_open`, which hands its result on, return the record `job_due`
+reads, and the caller that wrote a member neither touches writes it as
+`v1->field_0x18`; `job_code`, `job_inner` and `box_new` (an error code, a
+member's address, a tagged block read as two records) keep their types.
+
+Only a pointer passed or returned unchanged joins: `&p->member` is a record
+inside a record. Over the 24 builds only 36 of the 63 member addresses passed to
+a parameter with a record pointed at the record DWARF declares there, too weak
+to follow. Only parameters and returns are retyped.
 The sibling shape rule stays off under `flow`. Like the sweep, the merge needs
 one process that decompiles the whole program callee first: `kuna decompile`,
 `--jobs N`, `--stream` and `protoorder off|lock` behave as `off`.
