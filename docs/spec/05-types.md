@@ -3685,11 +3685,11 @@ An object is a value and a constant offset from it. What is typed, and with what
   over the stack slot, a call builds another object in the storage, and nothing in
   the function that reads the word shows either. Proving it takes a proof for
   every call between the two, and few calls in real programs have one, so no table
-  is named here. Any other value stored over the word ends the tie, and an object into whose word a function stores both a table and
-  another nonzero value gets no type for it. An object in the frame is followed
-  through the stack variable its first word is, and every read of one stack
-  address counts as one object, since they print as one variable: where one of
-  them is not tied, none is typed.
+  is named here. Any other value stored over the word ends the tie, and an object
+  into whose word a function stores both a table and another nonzero value gets no
+  type for it. An object in the frame is followed through the stack variable its
+  first word is, and every read of one stack address counts as one object, since
+  they print as one variable: where one of them is not tied, none is typed.
 - an object whose word the function compares with a table's address: the shared
   record. MSVC's profile-guided build tests the word against the likeliest
   table and dispatches on the other branch through any of them.
@@ -3716,8 +3716,8 @@ object's pointer takes the type.
 
 `structsynth` names the field `pVftable` (`pVftable_0x<off>` for a secondary
 base), and synthesizes a record for an object whose vftable pointer is the only
-field the function reads. Such a record names a class, so it must not reach an
-object the function does not tie to that table. A callee's parameter type does
+field the function reads. Such a record says that a vftable is there, and may say
+which, so it must not reach an object the function does not tie to that table. A callee's parameter type does
 reach it: a function that calls a virtual method on a parameter and then
 constructs another object in its place would take the constructor's record for
 both. `kuna_structsynth.rs (release_mistyped)` takes the record off a base whose
