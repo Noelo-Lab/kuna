@@ -123,13 +123,14 @@
 //! Default-**on**: this only ever REMOVES an argument, and only against a decoded
 //! body that contradicts it. Flip `off` to restore the pre-option rendering.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use kuna_base::address::Address;
+use kuna_base::address::{calc_mask, Address};
 use kuna_base::marshal::ElementId;
 use kuna_base::space::spacetype;
 use kuna_base::types::{int4, uint4};
+use kuna_num::opbehavior::{FloatFormatProvider, OpBehavior};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 
@@ -2259,74 +2260,102 @@ fn result_is_fixed(emit: &EntryEmit, k: usize) -> bool {
     }
 }
 
-/// The constant each op of the instruction computes whatever its registers hold, if it does:
-/// from constants alone, or a product or an `and` with zero. x86 selects lane 0 of an unmasked
-/// EVEX `vmovsd` or `vcvtss2sd` with a mask of all ones, `new * bit + old * !bit`. None where the
-/// instruction branches inside itself and may have skipped a write.
-fn constants(emit: &EntryEmit) -> Vec<Option<u64>> {
-    if emit.internal_flow {
-        return vec![None; emit.ops.len()];
+thread_local! {
+    /// The engine's evaluator of each op-code ([`zero_products`]). It knows no float format, so
+    /// it declines the float ops.
+    static EVALUATORS: Vec<Option<Rc<dyn OpBehavior>>> = {
+        struct NoFloats;
+        impl FloatFormatProvider for NoFloats {
+            fn get_float_format(&self, _size: i32) -> Option<&kuna_num::float::FloatFormat> {
+                None
+            }
+        }
+        let mut table = Vec::new();
+        let none: Rc<dyn FloatFormatProvider> = Rc::new(NoFloats);
+        kuna_num::opbehavior::register_instructions(&mut table, &none);
+        table
+    };
+}
+
+/// The value of an op whose inputs all hold the constants `values`, if it fits 8 bytes and the
+/// engine's evaluator gives one.
+fn evaluated(op: &RawOp, out: u32, values: &[u64]) -> Option<u64> {
+    // A load from the constant space gives the address itself.
+    if op.opc == OpCode::CPUI_LOAD {
+        let space = op.ins[0].space.as_ref()?;
+        return values.get(1).copied().filter(|_| space.get_index() as u64 == op.ins[0].offset);
     }
-    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
+    // Wider than 8 bytes, only what an evaluator of 8 bytes still gets right: a value is then
+    // one whose upper bytes are zero.
+    let widens = op.opc == OpCode::CPUI_INT_SEXT && op.ins[0].size <= 8;
+    let bitwise = matches!(
+        op.opc,
+        OpCode::CPUI_COPY
+            | OpCode::CPUI_INT_ZEXT
+            | OpCode::CPUI_INT_AND
+            | OpCode::CPUI_INT_OR
+            | OpCode::CPUI_INT_XOR
+            | OpCode::CPUI_SUBPIECE
+    );
+    let narrow = out <= 8 && op.ins.iter().all(|v| v.size <= 8);
+    if !narrow && !widens && !bitwise {
+        return None;
+    }
+    let (size, of) = (out as i32, op.ins[0].size as i32);
+    let n = EVALUATORS.with(|table| {
+        let behavior = table.get(op.opc as usize)?.as_ref().filter(|b| !b.is_special())?;
+        match *values {
+            [a] if behavior.is_unary() => behavior.evaluate_unary(size, of, a).ok(),
+            [a, b] if !behavior.is_unary() => behavior.evaluate_binary(size, of, a, b).ok(),
+            _ => None,
+        }
+    })?;
+    (!widens || out <= 8 || n >> 63 == 0).then_some(n & calc_mask(size))
+}
+
+/// Which ops of the instruction multiply or mask a value with zero, so that the value does not
+/// count, where constants of the instruction compute the zero. x86 selects lane 0 of an unmasked
+/// EVEX `vmovsd` or `vcvtss2sd`, and every lane of `vcvtps2ph`, with a mask of all ones:
+/// `new * bit + old * !bit`. None where the instruction branches inside itself and may have
+/// skipped a write.
+fn zero_products(emit: &EntryEmit) -> Vec<bool> {
+    let mut zeros = vec![false; emit.ops.len()];
+    let drops = |op: &RawOp| matches!(op.opc, OpCode::CPUI_INT_MULT | OpCode::CPUI_INT_AND);
+    let literal = |v: &VarnodeData| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    let starts = |op: &RawOp| op.out.is_some() && op.ins.iter().all(literal) || drops(op) && op.ins.iter().any(literal);
+    if emit.internal_flow || !emit.ops.iter().any(drops) || !emit.ops.iter().any(starts) {
+        return zeros;
+    }
     let byte = |v: &VarnodeData, i: u32| {
         let big = v.space.as_ref().is_some_and(|s| s.is_big_endian());
         (slot(v).0, v.offset.wrapping_add(u64::from(if big { v.size - 1 - i } else { i })))
     };
-    let cut = |n: u64, size: u32| if size < 8 { n & ((1 << (8 * size)) - 1) } else { n };
-    let mut known: HashMap<(int4, u64), u8> = HashMap::new();
-    let constant = |op: &RawOp, known: &HashMap<(int4, u64), u8>| {
-        let value = |i: usize| {
-            let v = op.ins.get(i)?;
-            if of(v, spacetype::IPTR_CONSTANT) {
-                return Some(cut(v.offset, v.size));
+    let mut known: BTreeMap<(int4, u64), u8> = BTreeMap::new();
+    for (k, op) in emit.ops.iter().enumerate() {
+        let Some(out) = op.out.as_ref() else { continue };
+        let value = |v: &VarnodeData| {
+            if literal(v) {
+                return Some(v.offset & calc_mask(v.size as i32));
             }
             (0..v.size).rev().try_fold(0u64, |n, i| (n >> 56 == 0).then_some(n << 8 | u64::from(*known.get(&byte(v, i))?)))
         };
-        let (out, size) = (op.out.as_ref()?.size, op.ins.first()?.size);
-        let (a, b) = (value(0), value(1));
-        let n = match op.opc {
-            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => a?,
-            // A load from the constant space gives the address itself.
-            OpCode::CPUI_LOAD => {
-                let space = &op.ins[0];
-                let own = space.space.as_ref().is_some_and(|s| s.get_index() as u64 == space.offset);
-                b.filter(|_| own)?
-            }
-            OpCode::CPUI_INT_MULT | OpCode::CPUI_INT_AND if a == Some(0) || b == Some(0) => 0,
-            OpCode::CPUI_INT_AND => a? & b?,
-            OpCode::CPUI_INT_SEXT if (1..=8).contains(&size) => {
-                let unused = 64 - 8 * size;
-                let n = ((a? << unused) as i64) >> unused;
-                (n >= 0 || out <= 8).then_some(n as u64)?
-            }
-            _ if out > 8 || size > 8 => return None,
-            OpCode::CPUI_SUBPIECE => a?.checked_shr(u32::try_from(b?).ok()?.checked_mul(8)?).unwrap_or(0),
-            OpCode::CPUI_INT_MULT => a?.wrapping_mul(b?),
-            OpCode::CPUI_INT_ADD => a?.wrapping_add(b?),
-            OpCode::CPUI_INT_OR => a? | b?,
-            OpCode::CPUI_INT_XOR => a? ^ b?,
-            OpCode::CPUI_INT_NEGATE => !a?,
-            OpCode::CPUI_BOOL_NEGATE => a? ^ 1,
-            OpCode::CPUI_INT_EQUAL => u64::from(a? == b?),
-            OpCode::CPUI_INT_NOTEQUAL => u64::from(a? != b?),
-            _ => return None,
+        zeros[k] = drops(op) && op.ins.iter().any(|v| value(v) == Some(0));
+        let result = if zeros[k] {
+            Some(0)
+        } else {
+            op.ins.iter().map(value).collect::<Option<Vec<u64>>>().and_then(|values| evaluated(op, out.size, &values))
         };
-        Some(cut(n, out))
-    };
-    let mut results = Vec::with_capacity(emit.ops.len());
-    for op in &emit.ops {
-        let result = constant(op, &known);
-        if let Some(out) = op.out.as_ref().filter(|_| result.is_some() || !known.is_empty()) {
-            for i in 0..out.size {
-                match result {
-                    Some(n) => known.insert(byte(out, i), n.checked_shr(8 * i).unwrap_or(0) as u8),
-                    None => known.remove(&byte(out, i)),
-                };
+        if let Some(n) = result {
+            known.extend((0..out.size).map(|i| (byte(out, i), n.checked_shr(8 * i).unwrap_or(0) as u8)));
+        } else {
+            let (space, first) = (slot(out).0, out.offset);
+            let last = first.saturating_add(u64::from(out.size.max(1)) - 1);
+            while let Some((&b, _)) = known.range((space, first)..=(space, last)).next() {
+                known.remove(&b);
             }
         }
-        results.push(result);
     }
-    results
+    zeros
 }
 
 /// The op of the instruction the branch `op`, its op `k`, goes to inside it.
@@ -2351,11 +2380,11 @@ struct Reaching {
 /// The ops are walked backwards from each way out, so a temporary carries a register only up to
 /// the op that overwrites it. An AVX-512 instruction copies its old destination aside for its
 /// mask, and with `{z}` overwrites the copy with zero. An op whose result is fixed needs nothing
-/// ([`result_is_fixed`], [`constants`]). The target of an indirect branch or call is needed,
-/// though [`skip_input`] calls it no data read. A user op may not need its operands: compilers set every bit of a
-/// vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and `vsqrtsd
-/// xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. So an operand that reaches
-/// only user ops, directly or through moves, is not needed either.
+/// ([`result_is_fixed`], [`zero_products`]). The target of an indirect branch or call is needed,
+/// though [`skip_input`] calls it no data read. A user op may not need its operands: compilers
+/// set every bit of a vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and
+/// `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. So an operand
+/// that reaches only user ops, directly or through moves, is not needed either.
 ///
 /// Every op counts where the instruction is too long, or loops too often, to tell.
 fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
@@ -2372,7 +2401,7 @@ fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
     if ops.len() > MOST_OPS {
         return needs;
     }
-    let constants = constants(emit);
+    let zeros = zero_products(emit);
     let reads = |op: &RawOp, i: usize| {
         let target = i == 0 && matches!(op.opc, OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN);
         target || !skip_input(op.opc, i)
@@ -2416,7 +2445,7 @@ fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
             }
             if op.opc == OpCode::CPUI_CALLOTHER {
                 (kept, named) = (false, true);
-            } else if (kept || named) && (constants[k].is_some() || result_is_fixed(emit, k)) {
+            } else if (kept || named) && (zeros[k] || result_is_fixed(emit, k)) {
                 (kept, named) = (false, false);
             } else if named && !moves {
                 kept = true;
