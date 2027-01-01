@@ -1,0 +1,149 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:windows">
+<!--
+    Windows x64 passes each of its first four arguments in one of two registers,
+    rcx or xmm0 for the first, and the callee's body says in which
+    (kuna_sharedslot.rs). It is always on.
+
+    The raw image is authored assembly:
+
+      struct_copy: movups (%rdx),%xmm0; movups %xmm0,0x20(%rcx); mov $3,%edx; call notify
+      float_math:  movss (%rcx),%xmm0; addss; movss %xmm0,g; mov $8,%edx; call scale
+      two_args:    movss g,%xmm0; addss; movss %xmm0,g; call scale2
+      zeroed:      xorps %xmm0,%xmm0; movups %xmm0,0x20(%rcx); mov $3,%edx; call notify
+      stale:       ecx = g * 3; g = ecx; mov $4,%edx; call dscale; addsd half,%xmm0
+      counted:     movq %xmm1,%r8; movapd %xmm0,%xmm1; movq %xmm1,%rdx; mov $2,%ecx; call vsum
+      draw:        cvttss2si edx and r8d from g by way of xmm0; mov $7,%r9d; call plot
+      notify:      mov %edx,(%rcx)
+      scale:       cvtsi2ss %edx,%xmm0; mulss (%rcx),%xmm0; movss %xmm0,(%rcx)
+      scale2:      the same with the count in ecx and the pointer in rdx
+      dscale:      cvtsi2sd %edx,%xmm1; mulsd %xmm1,%xmm0
+      plot:        add r8d and r9d to edx; mov %edx,(%rcx)
+      pushed:      ecx = g * 3; g = ecx; movss g+4,%xmm0; addss %xmm0,%xmm0; call room
+      room:        push %rcx five times for its frame; call single; add $0x28,%rsp
+      single:      mulss g+4,%xmm0; movss %xmm0,g+4
+      reset_by_const: movsd %xmm3,0x18(%rcx); mov $2,%edx; mov $3,%r8d; mov $5,%r9d; call reset
+      reset_mode:  xmm2 = 8(%rcx) * 0x10(%rcx); movsd %xmm2,0x18(%rcx); mov $2,%edx; mov $6,%r8d; call mode
+      reset:       add r8d to edx; mov %edx,(%rcx); vxorps %xmm3,%xmm3,%xmm3; vmovups %xmm3,0x20(%rcx)
+      mode:        add r8d to edx; mov %edx,(%rcx); vxorps %ymm2,%ymm2,%ymm0; vmovups %ymm0,0x20(%rcx)
+      zmasked_by_const, merged_by_double: as reset_by_const; call zmasked, call merged
+      zmasked:      add r8d to edx; mov %edx,(%rcx); vpaddd %ymm0,%ymm1,%ymm3{%k1}{z}; vmovdqu %ymm3,0x20(%rcx)
+      merged:      add r8d to edx; mov %edx,(%rcx); vpaddd %ymm0,%ymm1,%ymm3{%k1}; vmovdqu %ymm3,0x20(%rcx)
+      calls_untouched: xmm1 = g * g; movsd %xmm1,g; call calls
+      calls:       mov %ecx,g; call *%rdx; g = 3
+      evex_by_const: as reset_by_const; call evex
+      evex:        add r8d to edx; mov %edx,(%rcx); vmovss 8(%rcx),%xmm17; vcvtss2sd %xmm17,%xmm17,%xmm3;
+                   vmovsd %xmm3,0x20(%rcx)
+      vsum:        saves rdx, r8 and r9 for its va_list and adds ecx doubles from there
+
+    Nothing writes rcx in the first four, and each callee reads it and writes
+    xmm0 first, so the call passes rcx. It printed notify(v1,3), with v1 the
+    first word copied, scale(g,8), scale2() and notify(0,3). stale hands on its
+    own xmm0, which dscale reads, and not the count left in ecx. vsum may be
+    variadic, and a variadic double travels in both registers of its slot, so
+    counted keeps the ones it is entered with. draw never touches rcx. plot reads all
+    four registers, which is no claim of arity, so that call had no trial for rcx
+    and printed plot(dat_1194,...), the float last put in xmm0. room only
+    hands xmm0 on, and its pushes of rcx make room on the stack, so pushed passes
+    the float and not the count left in ecx. vxorps of a register with itself
+    writes zero whatever it holds, so it is no read: reset reads neither register
+    of its last slot and keeps the 5 it is passed, and mode takes the 6 in r8d,
+    not the product left in xmm2. An AVX-512 instruction copies its old
+    destination aside for its mask. With {z} it overwrites the copy with zero
+    before reading it, so zmasked reads no xmm3 and keeps the 5. Without, the
+    lanes the mask leaves out keep xmm3, so merged takes the double.
+    The p-code of an unmasked EVEX vcvtss2sd selects its lane with a constant mask
+    of all ones, which takes nothing of xmm3 either. calls reads rdx to call it.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">4883ec280f10020f114120ba03000000e81a010000c70571010000050000004883c428c34883ec28f30f1001f30f58c0f30f110558010000ba08000000e8f0000000c70544010000050000004883c428c34883ec28f30f100533010000f30f58c0f30f110527010000e8d1000000c70518010000050000004883c428c34883ec280f57c00f114120ba03000000e89d000000c705f4000000050000004883c428c34883ec288b0de50000008d0c49890ddc000000ba04000000e88e000000f20f5805c20000004883c428c34883ec28660f28d166490f7ed0660f28c866480f7ecab902000000e873000000f20f5805950000004883c428c34883ec28f30f10058c000000f30f2cd0f30f100584000000f3440f2cc041b907000000e835000000c70566000000050000004883c428c38911c3f30f2ac2f30f5901f30f1101c3f30f2ac1f30f5902f30f1102c3f20f2acaf20f59c1c34401c24401ca8911c348895424104c894424184c894c24200f57c0488d44241085c97e0cf20f58004883c008ffc9ebf0c36690000000000000e03f00000000000000000f1f8400000000004883ec288b0de6ffffff8d0c49890dddfffffff30f1005d9fffffff30f58c0e80f000000c705c2ffffff070000004883c428c35151515151e80f000000c705a9ffffff010000004883c428c3f30f5905a0fffffff30f110598ffffffc30f1f004883ec28f20f11591841b803000000ba0200000041b905000000e841000000c70567ffffff070000004883c428c34883ec28f20f105108f20f595110f20f115118ba0200000041b806000000e81e000000c70535ffffff070000004883c428c34401c28911c5e057dbc5f8115920c34401c28911c5ec57c2c5fc114120c366904883ec28f20f11591841b803000000ba0200000041b905000000e83d000000c705e7feffff070000004883c428c34883ec28f20f11591841b803000000ba0200000041b905000000e829000000c705b9feffff070000004883c428c34401c28911b855000000c5f892c862f175a9fed8c5fe7f5920c34401c28911b855000000c5f892c862f17529fed8c5fe7f5920c34883ec28f20f100d74fefffff20f59c9f20f110d68feffffe83d000000c70559feffff070000004883c428c34883ec28f20f11591841b803000000ba0200000041b905000000e82a000000c7052bfeffff070000004883c428c34883ec28890d1cfeffffffd2c70510feffff030000004883c428c34401c2891162e17e0810490262b176005ad9c5fb115920c3</bytechunk>
+<symbol space="ram" offset="0x136a" name="calls"/>
+<symbol space="ram" offset="0x1310" name="calls_untouched"/>
+<symbol space="ram" offset="0x10cb" name="counted"/>
+<symbol space="ram" offset="0x10f8" name="draw"/>
+<symbol space="ram" offset="0x114c" name="dscale"/>
+<symbol space="ram" offset="0x1385" name="evex"/>
+<symbol space="ram" offset="0x133c" name="evex_by_const"/>
+<symbol space="ram" offset="0x1024" name="float_math"/>
+<symbol space="ram" offset="0x1190" name="g"/>
+<symbol space="ram" offset="0x1188" name="half"/>
+<symbol space="ram" offset="0x12f6" name="merged"/>
+<symbol space="ram" offset="0x12ae" name="merged_by_double"/>
+<symbol space="ram" offset="0x126f" name="mode"/>
+<symbol space="ram" offset="0x112f" name="notify"/>
+<symbol space="ram" offset="0x1155" name="plot"/>
+<symbol space="ram" offset="0x11a0" name="pushed"/>
+<symbol space="ram" offset="0x1260" name="reset"/>
+<symbol space="ram" offset="0x1200" name="reset_by_const"/>
+<symbol space="ram" offset="0x122e" name="reset_mode"/>
+<symbol space="ram" offset="0x11d3" name="room"/>
+<symbol space="ram" offset="0x1132" name="scale"/>
+<symbol space="ram" offset="0x113f" name="scale2"/>
+<symbol space="ram" offset="0x11ec" name="single"/>
+<symbol space="ram" offset="0x10a1" name="stale"/>
+<symbol space="ram" offset="0x1000" name="struct_copy"/>
+<symbol space="ram" offset="0x1051" name="two_args"/>
+<symbol space="ram" offset="0x115e" name="vsum"/>
+<symbol space="ram" offset="0x107d" name="zeroed"/>
+<symbol space="ram" offset="0x12dc" name="zmasked"/>
+<symbol space="ram" offset="0x1280" name="zmasked_by_const"/>
+</binaryimage>
+<script>
+  <com>lo fu struct_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu float_math</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two_args</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu zeroed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stale</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu draw</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pushed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reset_by_const</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reset_mode</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu zmasked_by_const</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu merged_by_double</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu calls_untouched</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu evex_by_const</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="sharedslot #1: struct_copy and zeroed hand on the rcx notify reads" min="2" max="2">notify\(a0,3\);</stringmatch>
+<stringmatch name="sharedslot #2: float_math passes its pointer and not the float in xmm0" min="1" max="1">scale\(a0,8\);</stringmatch>
+<stringmatch name="sharedslot #3: two_args passes both registers scale2 reads" min="1" max="1">scale2\(a0,a1\);</stringmatch>
+<stringmatch name="sharedslot #3b: and takes them as its own parameters" min="1" max="1">void two_args\(unsigned int a0,unsigned long long a1\)</stringmatch>
+<stringmatch name="sharedslot #4: dscale reads xmm0, so the count left in ecx is no argument" min="1" max="1">dscale\(a0,4\)</stringmatch>
+<stringmatch name="sharedslot #5: vsum may be variadic, so its call is left alone" min="1" max="1">vsum\(2,a0,a1\)</stringmatch>
+<stringmatch name="sharedslot #6: draw passes the rcx it never touches to a callee that reads all four registers" min="1" max="1">plot\(a0,\(int4\)dat_1190,\(int4\)dat_1194,7\);</stringmatch>
+<stringmatch name="sharedslot #7: a push that makes room is no read of rcx" min="1" max="1">room\(dat_1194 \+ dat_1194\);</stringmatch>
+<stringmatch name="sharedslot #8: reset zeroes xmm3 with vxorps, which is no read of it" min="1" max="1">reset\(a0,2,3,5\);</stringmatch>
+<stringmatch name="sharedslot #9: so mode takes the r8 it reads" min="1" max="1">mode\(a0,2,6\);</stringmatch>
+<stringmatch name="sharedslot #10: a zeroing mask keeps nothing of xmm3, so that is no read of it" min="1" max="1">zmasked\(a0,2,3,5\);</stringmatch>
+<stringmatch name="sharedslot #11: a merging mask keeps lanes of xmm3, so the double is the argument" min="1" max="1">merged\(a0,2,3,a3\);</stringmatch>
+<stringmatch name="sharedslot #12: the target of an indirect call is a read of rdx" min="1" max="1">calls\(a0,a1\);</stringmatch>
+<stringmatch name="sharedslot #13: an unmasked EVEX vcvtss2sd keeps nothing of xmm3" min="1" max="1">evex\(a0,2,3,5\);</stringmatch>
+</decompilertest>
