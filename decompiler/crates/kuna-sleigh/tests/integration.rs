@@ -46,6 +46,9 @@ mod ppc_ldx_ldarx_encoding;
 #[path = "ppc_nested_operands.rs"]
 mod ppc_nested_operands;
 
+#[path = "riscv_source_before_destination.rs"]
+mod riscv_source_before_destination;
+
 #[path = "sparc_delay_slot_condition.rs"]
 mod sparc_delay_slot_condition;
 
