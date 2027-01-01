@@ -3692,6 +3692,10 @@ classified:
   the `va_arg` still in the register that it has just saved, and its recovered
   list states that register although a call need not pass it. A use of a register
   the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  A callee that stated no list answers when its walk finished and uses the
+  register, and the caller passes the same value in an earlier register too
+  (`passed_twice`): `mix(ctx,16,buf,buf)` sets `r9` and copies it to `r8`, and
+  the trial of `r9` is refused only for that other argument.
   This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
@@ -3974,6 +3978,65 @@ classified:
 - A definitely-unused trial has its dataflow **freed immediately** — the CALL
   input is replaced with constant 0 so dead-code elimination can reap the
   producer. This is why P4 must iterate with DCE inside mainloop.
+- **Unset argument slot** (kuna,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_unsetarg.rs (keeps_place)`,
+  always on): a compiler that sees a callee ignore a parameter need not load its
+  register. `mix(ctx, n, src, dst)` reads `edx`, `r8` and `r9`, and `if (flag)
+  touch(buf); mix(ctx,16,buf+16,buf)` leaves `rcx` as `touch` left it.
+  `AncestorRealistic` refuses that value, since the earlier call may have
+  overwritten it, and `forceNoUse` took the slot for the end of the list, so the
+  call printed `mix()` on Windows x64 and System V alike. Where the callee's
+  entry walk finished and proves this register unread (and no other register of
+  a shared slot read), and the callee demonstrably uses a register of a later
+  slot (`uses`), the trial is scored inactive and marked unset instead of
+  no-use. Reading the later register is not enough, or a call that prints what
+  the callee takes would gain arguments: gcc aligns the stack with `push rdx` in
+  front of `__assert_fail`, a path to a variadic function stores every argument
+  register, and an instruction may name one whose value reaches nothing outside
+  it: no register it leaves written, no memory and no branch
+  (`kuna_calleedeadarg.rs (ops_that_need_values)`, a backward walk over the
+  instruction's ops and its internal branches). So an AVX-512 instruction uses
+  its old destination with a merging mask `{k1}`, and not with `{z}`, which
+  overwrites the copy set aside for the mask with zero. Without a mask it does
+  not either, where its p-code drops the old value or multiplies it with a zero
+  computed from constants: EVEX `vmovsd`, `vcvtss2sd` and `vcvtps2ph` select
+  their lanes with a constant mask of all ones. The engine's evaluator folds
+  the ops whose inputs are all constants (`zero_products`), except float ops,
+  arithmetic wider than 8 bytes, and any instruction that branches inside
+  itself. So some instructions still count as using a register they overwrite:
+  unmasked `vcompresspd` and `vpcompress*` between registers, and `vinsertf128`
+  or `vinserti128` from memory into their own source register. The target of an
+  indirect call or branch is needed, except in `jmp *reg`, which branches to
+  the register itself. An operand of a user op, such as `vpcmpeqd
+  ymm2,ymm2,ymm2`, may not be needed and does not count. One that combines a
+  register with itself so that the result is fixed does not use it
+  (`result_is_fixed`), also through a temporary: `vxorps xmm2,xmm2,xmm2` copies
+  `xmm2` aside and then xors each lane with the copy. A register x86 `bsf` or
+  `bsr` has written behind the loop in its p-code, which the walk credits to no
+  path, is not read either. A callee that stated its list has to hold the later
+  register there and compute with it once decompiled (`RecoveredTypes::used`);
+  one that stated none has to compute with it in its body
+  (`CalleeEntryDead::uses_low_byte`) and store it nowhere. It is then a hole
+  the arguments behind it fill, and no link of the chain `forceInactiveChain`
+  counts. Where `forceNoUse` leaves no filled slot behind it, it is given up
+  again (`release_unfollowed`). A locked or variadic prototype, an indirect
+  call and the hidden-return register are left alone. No value of the caller's
+  is in the register, so the call passes one that nothing defines, an
+  `INDIRECT` creation in front of it (`value`), and prints a local with no
+  assignment: `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long v1; //
+  rcx`. The constant 0 would read as a null pointer the source passes, and the
+  register's incoming value would give the caller a parameter for the path that
+  makes no earlier call. A Windows x64 slot is one of two registers. Its
+  general one is kept, and `xmm0` in its place where the call has no trial for
+  that one and `xmm0` holds no argument (`keep_shared`); the value passed lies
+  in the general register either way. What `xmm0` holds is not passed either
+  where another slot of the call is unset too and the value is an earlier
+  call's result or one the caller uses elsewhere (`holds_nothing`). A register
+  of the same call that the function never touches and the callee ignores too
+  holds nothing either (`holds_nothing`): MSVC's
+  `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
+  its calls. A callee that ignores its last parameters says nothing of them, so
+  those stay unprinted.
 
 Conditional-execution-affected actives set a *final-check* flag; when the
 container freezes, `funcdata_callsite.rs (final_input_check)` re-runs realism
