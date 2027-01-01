@@ -1,5 +1,17 @@
 # Stage-model issue testcases
 
+`kuna-ppc32-shared-loop.xml` checks a raw caller whose return site also
+has an independent caller. The loop stays in the inventory and the first
+caller reaches it. Regenerate the original fixture from the repository root
+with LLVM.
+
+```sh
+printf '%s\n' '.text' 'start: bl helper' 'park: b park' \
+  'helper: li 3,1' 'blr' 'other: bl park' |
+  llvm-mc -triple=powerpc-none-eabi -filetype=obj -o - |
+  llvm-objcopy -O binary -j .text - tests/fixtures/kuna-ppc32-shared-loop.bin
+```
+
 `kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
 ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
 and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.

@@ -304,6 +304,9 @@ impl FlowEnvironment for ArchFlowEnv {
         // entry (via `query_call`) so the next function is not decoded into this one.
         self.arch().funcbound_flow
     }
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        self.arch().raw_ppc32.as_ref()
+    }
     fn funcbound_entry_is_unconditional_return(&self, entry: &Address) -> bool {
         // Decode exactly the candidate entry instruction out of band.  The
         // probe builds no Funcdata IR and a failure is conservative (the caller

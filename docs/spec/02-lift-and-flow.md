@@ -2111,15 +2111,23 @@ fall-through whose target is the entry of another *known* function
 (`query_call(next).is_some()`), and is not the current function's own entry, has
 run off the end of the current function, unless the current function carries an
 explicit extent that contains the target. That caller assertion keeps an
-independently discovered interior entry in the same flow. Apart from that
-extent rule, the bound is omitted only when the complete instruction at the
-foreign entry describes an unconditional `CPUI_RETURN` with no other
-control-transfer op. Such a return is admitted as a shared epilogue: it has no
-successor, so decoding it cannot consume any instruction beyond the separately
-callable function. Direct and computed branches, and conditional returns, are
-not part of the exception because they can still reach more code and cross a
-boundary; if the one-instruction probe cannot decode the entry, the conservative
-bound remains. The truncation lives at the fall-through push
+independently discovered interior entry in the same flow. Flow also admits
+a shared epilogue when the complete instruction at the foreign entry describes
+an unconditional `CPUI_RETURN` with no other control transfer. That instruction
+has no successor.
+
+In flat raw `PowerPC:BE:32:default` and `PowerPC:LE:32:default` images, a
+separate call can make the caller's own spin loop an inferred entry. A direct
+`bl` or `bla` sets LR to the next instruction. If that instruction is `b .`
+and the leaf returns through the unchanged LR, the caller reaches the loop.
+The probe accepts at most seven `addi`, `addis`, `ori`, `oris`, `xori` or
+`xoris` instructions followed by `blr`. All words must be aligned and entirely
+in the image. The caller keeps the loop's back edge through tail-call recovery
+and the loop retains its own function entry. Explicit entry points, declared
+functions, caller extents and flow overrides take precedence. Other branches,
+conditional returns and inconclusive probes keep the conservative bound.
+
+The truncation lives at the fall-through push
 of `flow.rs (FlowInfo::process_instruction)`: instead of pushing a non-return
 target, a no-return artificial RETURN is planted (mirroring the
 `check_for_flow_modification` no-return-call halt) and a `funcboundflow` warning
