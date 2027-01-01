@@ -2224,6 +2224,23 @@ For Carmel, `decompile-project` uses mapped `DATA` words as initializers of
 exported objects even when `--option readonly off` keeps the loads in C.
 A hole in the dump stays unknown, even if CODE covers the same address.
 
+For a standalone TASKING C export with a C entry named `__START` and no
+startup routine, the stock `carm.dsc` can load initialized words directly into
+DATA. For example, from the export directory:
+
+```sh
+cccarm -g -O2 -tmp -c image.c
+cccarm -g -Wlc-emNO_DATA_IN_CODE=1 -Wlc-em__START=___START -nolib -o out.abs image.obj
+```
+
+The second macro selects the assembler name of the C entry. Without the
+first macro, initialized data can end up in CODE waiting for a startup copy
+that never runs. This does not clear blank sections, initialize the stack or
+supply missing entry state. Use the normal startup and copy table for a
+program that expects them.
+
+An AVR example with separate flash and SRAM files:
+
 ```sh
 kuna decompile flash.bin 0x100 --addr --raw-image --target avr8:LE:16:default:gcc \
   --base 0x100 --raw-region mem:0x200:rw:sram.bin --raw-region code:0x400:rx:boot.bin
