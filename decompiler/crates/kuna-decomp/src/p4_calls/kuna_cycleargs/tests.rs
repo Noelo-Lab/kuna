@@ -96,11 +96,21 @@ fn a_slot_the_callee_leaves_out_redoes_its_caller() {
     assert!(!run.redone(), "nothing stated yet");
     run.states(&[(0, 2)], Some(&[(0, 2)]), false);
     assert!(run.redone());
-    // Two words where the callee takes one long.
-    let mut run = Run::new();
-    run.calls(&[(0, 2), (2, 2)]);
-    run.states(&[(0, 4)], Some(&[(0, 4)]), false);
-    assert!(run.redone());
+}
+
+#[test]
+fn callers_pass_two_words_until_the_callee_joins_them() {
+    for tasking in [false, true] {
+        let mut run = Run::new();
+        run.arch.tasking_c = tasking;
+        run.calls(&[(0, 2), (2, 2)]);
+        run.states(&[(0, 2), (2, 2)], Some(&[(0, 2), (2, 2)]), false);
+        assert!(!run.redone());
+        run.states(&[(0, 4)], Some(&[(0, 4)]), false);
+        assert!(run.redone());
+        run.calls(&[(0, 4)]);
+        assert!(!run.redone());
+    }
 }
 
 #[test]

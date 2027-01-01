@@ -9128,8 +9128,11 @@ what an earlier call left there, is passed as well: `f(p,0,a1)` beside
 `int f(void *a0,int a1)`, which a C compiler rejects. `record` files the
 slots of both kinds that each function passes, except those the callee's statement had already
 left out. When a callee finishes, `due` names the callers that passed a slot its
-list leaves out, and `VoidReads::settle` decompiles them with its other redos. The
-callee's list has to bind (no `cut_short` body, no variadic or declared
+list leaves out, and `VoidReads::settle` decompiles them with its other redos.
+In either C dialect, a callee that changes from two words to one long also
+changes the call. Both words still supply bits, but the high word no longer
+starts a separate argument.
+The callee's list has to bind (no `cut_short` body, no variadic or declared
 prototype), and its finished body must have no other use of the register
 (`RecoveredTypes::live`), so an argument it reads or hands on stays. A slot the
 callee takes and the caller did not pass is no reason for a redo. A (caller,

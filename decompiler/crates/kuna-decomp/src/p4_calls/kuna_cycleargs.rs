@@ -157,7 +157,16 @@ fn file(ledger: &mut Ledger, own: Key, passed: Passed) {
 /// a register that the list now has. A body
 /// that was cut short, a variadic list and a declared one bind none.
 pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
-    let refuses = if arch.tasking_c { lacks_parameter } else { left_out };
+    // Overlap keeps both halves live during trial recovery. It does not
+    // make the upper word a separate argument after the callee joins them.
+    let tasking = arch.tasking_c;
+    let refuses = |stated: &RecoveredTypes, addr: &Address, size| {
+        if tasking {
+            lacks_parameter(stated, addr, size) || (!on_stack(addr) && !addr.is_join() && left_out(stated, addr, size))
+        } else {
+            left_out(stated, addr, size)
+        }
+    };
     let ledger = &mut arch.kuna_cycleargs;
     let mut out = BTreeSet::new();
     for callee in std::mem::take(&mut ledger.settled) {
