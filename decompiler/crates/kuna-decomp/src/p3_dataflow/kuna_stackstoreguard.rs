@@ -399,7 +399,7 @@ pub(super) fn keeps_walk_guard(
 
 /// An offset into `spc` as the signed distance it is from the frame's base.
 fn signed_offset(spc: &kuna_base::space::AddrSpace, offset: u64) -> i64 {
-    kuna_base::address::sign_extend(offset as i64, 63 - spc.get_highest().leading_zeros() as int4)
+    kuna_base::address::sign_extend(offset as i64, spc.offset_bits() - 1)
 }
 
 /// Remove each `(INDIRECT, STORE)` guard whose STORE's analyzed window turned

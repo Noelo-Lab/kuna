@@ -5861,7 +5861,7 @@ impl Heritage {
         let mut path: Vec<StackNode> = Vec::new();
         let mut unknown_stack_storage = false;
         let mut spills: Vec<(uintb, int4, uintb, uint4)> = Vec::new();
-        let mut states = SpillStates::default();
+        let mut states = SpillStates::new(spc.offset_bits());
         let found = (self.load_guard.len(), self.pointer_spills.len(), self.direct_spills.len());
         let new_stores = self.store_guard.len();
 

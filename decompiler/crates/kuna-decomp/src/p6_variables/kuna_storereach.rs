@@ -253,7 +253,7 @@ pub(crate) fn prepare_hints(
 /// A fully bounded byte STORE needs one object even when later writes leave
 /// none of its guard INDIRECTs alive. Its range also covers interior pointers.
 fn locked_byte_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<OpId, (intb, intb)> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     fd.get_store_guards()
         .iter()
         .filter(|g| {
@@ -303,7 +303,7 @@ fn widen_open_hints(
     space: &Rc<AddrSpace>,
     sb: VarnodeId,
 ) -> Vec<Cut> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let mut cut: Vec<Cut> = Vec::new();
     let mut reaches: BTreeMap<intb, intb> = BTreeMap::new();
     for store in fd.indexed_guard_stores() {
@@ -458,7 +458,7 @@ fn recover_backing(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, s
 
 /// The slots that some op reads whole in a size other than `width`.
 fn other_reads<'a>(fd: &'a Funcdata, space: &'a Rc<AddrSpace>, width: int4) -> impl Iterator<Item = (intb, intb)> + 'a {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let part = |code: OpCode| matches!(code, OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_SUBPIECE);
     fd.vbank()
         .loc_space_ids(space)
@@ -482,7 +482,7 @@ fn note_touched_slots(fd: &Funcdata, space: &Rc<AddrSpace>) {
     if fd.indexed_guard_stores().is_empty() {
         return;
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let marker = |code: OpCode| matches!(code, OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL);
     let touched: Vec<(intb, intb)> = fd
         .vbank()
@@ -510,7 +510,7 @@ fn note_touched_slots(fd: &Funcdata, space: &Rc<AddrSpace>) {
 /// stores and at most one narrower `tail`. A slot written by a second constant
 /// store is left out, as a flag set in a loop is.
 fn zero_slots(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<intb, (intb, bool)> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let mut writes: Vec<(BlockId, u32, intb, intb, Option<uintb>)> = fd
         .vbank()
         .loc_space_ids(space)
@@ -613,7 +613,7 @@ fn extend_over_zeros(fd: &Funcdata, hints: &mut Vec<RangeHint>, space: &Rc<AddrS
 
 /// Does a constant COPY write the frame slot that starts at `lo`?
 fn constant_at(fd: &Funcdata, space: &Rc<AddrSpace>, lo: intb) -> bool {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     fd.vbank().loc_space_ids(space).into_iter().filter_map(|vn| fd.vbank().get(vn)).any(|v| {
         sign_extend(v.get_addr().get_offset() as intb, bits) == lo
             && v.get_def().and_then(|d| fd.obank().get(d)).is_some_and(|op| {
@@ -656,7 +656,7 @@ fn guard_only_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> Vec<(intb, intb)> 
     if indirects.is_empty() {
         return Vec::new();
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let range_of = |vn: VarnodeId| -> Option<(intb, intb)> {
         let v = fd.vbank().get(vn)?;
         let lo = sign_extend(v.get_addr().get_offset() as intb, bits);
@@ -826,7 +826,7 @@ fn guard_shortens(
     if guard_only.is_empty() {
         return false;
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let only_guard = |lo: intb, hi: intb| {
         let mut covered = lo;
         let mut ranges: Vec<&(intb, intb)> = guard_only.iter().filter(|&&(a, b)| a < hi && lo < b).collect();
@@ -865,7 +865,7 @@ fn guard_shortens(
 
 /// The signed stack ranges of the guard INDIRECTs `store` keeps in block `bl`.
 fn kept_slots(fd: &Funcdata, store: OpId, bl: crate::context::BlockId, space: &Rc<AddrSpace>) -> Vec<(intb, intb)> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     fd.bb_ops(bl)
         .into_iter()
         .filter_map(|id| {
@@ -892,7 +892,7 @@ fn kept_slots(fd: &Funcdata, store: OpId, bl: crate::context::BlockId, space: &R
 /// the stack base, so the C prints the store through the local there
 /// (`v1[i] = x`), not through a pointer variable (`*p = x`).
 fn plain_index_base(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<intb> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     if through_walk(fd, ptr, 0) {
         return None;
     }
@@ -960,7 +960,7 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
     if checks.floats.is_empty() && checks.reaches.is_empty() && effects.read.is_empty() && indexed.is_empty() {
         return false;
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let symbols: Vec<(intb, intb, Rc<Datatype>)> = sl
         .database()
         .scope_space_local_var_specs(sl.scope_id(), space.get_index() as usize)
@@ -1059,7 +1059,7 @@ fn indexes_own_array(
             || !pointer_walk(fd, ptr, sb, space).is_some_and(|walk| walk.leaves_window(width))
             || walks_arrays(fd, store, width, sb, space, symbols, slots);
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let mut bases: Vec<(intb, Option<intb>)> = pieces
         .iter()
         .map(|&(off, extra)| (sign_extend(space.wrap_offset(off) as intb, bits), extra))
@@ -1209,7 +1209,7 @@ fn unfollowed_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<Addr
 /// is their difference a step. Such a pointer may come back to where it started, so
 /// those addresses are entries as well.
 fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpace>) -> Option<PointerWalk> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     // Pointer arithmetic counts the space's words, a stack offset bytes.
     let word = space.get_word_size();
     let at = |off: uintb| sign_extend(space.wrap_offset(AddrSpace::address_to_byte(off, word)) as intb, bits);
@@ -1692,7 +1692,7 @@ fn holds_reach(ct: &Datatype, s: intb, e: intb, base: intb, end: intb) -> bool {
 /// piece (`v1._6_2_`). Any other read of a variable declared float prints as a
 /// cast, which converts its value (`(unsigned short)v1` of a `double v1`).
 fn read_only_as_float(fd: &Funcdata, space: &Rc<AddrSpace>, lo: intb, hi: intb) -> bool {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let inside = |vn: VarnodeId| {
         fd.vbank().get(vn).is_some_and(|v| {
             if v.get_space().get_index() != space.get_index() {
@@ -1911,7 +1911,7 @@ struct GuardEffects {
 /// STORE heritage guarded a written stack range against
 /// (`Funcdata::indexed_guard_stores`).
 fn guard_effects(fd: &Funcdata, space: &Rc<AddrSpace>) -> GuardEffects {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let mut effects = GuardEffects::default();
     let indexed = fd.indexed_guard_stores();
     for id in fd.obank().iter_alive() {
@@ -2004,7 +2004,7 @@ pub(crate) fn is_read(fd: &Funcdata, vn: VarnodeId) -> bool {
 /// pointer walk, writes through a pointer the C prints as one, not through
 /// the local, and its guarded slots are checked only for being whole locals.
 fn wide_reaches(fd: &Funcdata, space: &Rc<AddrSpace>, sb: VarnodeId, effects: &GuardEffects) -> Vec<(intb, intb)> {
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     effects
         .wide
         .iter()
@@ -2034,7 +2034,7 @@ fn store_pieces(
     if fd.vbank().get(op.get_in(2)?)?.get_size() != 1 {
         return None;
     }
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let pieces = pointer_pieces(fd, op.get_in(1)?, sb, 0)?;
     Some(
         pieces
@@ -2326,7 +2326,7 @@ pub(crate) fn store_window(fd: &Funcdata, store: OpId, space: &Rc<AddrSpace>) ->
     let sb = fd.find_spacebase_input(space)?;
     let op = fd.obank().get(store).filter(|o| !o.is_dead() && o.code() == OpCode::CPUI_STORE)?;
     let width = fd.vbank().get(op.get_in(2)?)?.get_size().max(1) as intb;
-    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let bits = space.offset_bits() - 1;
     let pieces = pointer_pieces(fd, op.get_in(1)?, sb, 0)?;
     let mut span: Option<(intb, intb)> = None;
     for (off, extra) in pieces {

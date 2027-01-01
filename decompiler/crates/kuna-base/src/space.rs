@@ -915,6 +915,12 @@ impl AddrSpace {
         self.minimum_pointer_size.get()
     }
 
+    /// The bits of a byte offset into the space: 17 where 16-bit addresses name words of
+    /// two bytes.
+    pub fn offset_bits(&self) -> i32 {
+        64 - self.highest.get().leading_zeros() as i32
+    }
+
     /// Wrap -off- to the offset that fits into this space.
     ///
     /// Calculate \e off modulo the size of this address space in order to
