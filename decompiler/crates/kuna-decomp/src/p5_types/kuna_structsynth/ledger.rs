@@ -156,9 +156,10 @@ use crate::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 /// How far a pointer chain is followed when a field type is spelled.
 const MAX_POINTEE_DEPTH: u32 = 3;
 
-/// The prefix every synthesized member carries, and the guard that keeps a
-/// same-named type from somewhere else (DWARF, a parsed header) out of the
-/// ledger.
+/// The prefix a synthesized member carries, a vftable pointer
+/// ([`is_field_name`](crate::kuna_vftabletype::is_field_name)) apart. The names
+/// keep a same-named type from somewhere else (DWARF, a parsed header) out of
+/// the ledger.
 const FIELD_PREFIX: &str = "field_0x";
 
 /// How a field that points at its own structure is spelled in a [`FieldKey`].
@@ -424,7 +425,7 @@ pub(crate) fn layout_of(ct: &Datatype) -> Option<Layout> {
     let mut fields = Vec::new();
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !f.name.starts_with(FIELD_PREFIX) {
+        if !crate::kuna_vftabletype::is_field_name(&f.name) {
             return None;
         }
         if points_at(f, ct.get_name()) {
@@ -445,7 +446,7 @@ fn claims_of(ct: &Datatype) -> Option<(usize, Option<int4>)> {
     let (mut claimed, mut first) = (0, None);
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !f.name.starts_with(FIELD_PREFIX) {
+        if !crate::kuna_vftabletype::is_field_name(&f.name) {
             return None;
         }
         if f.field_type.get_metatype() != type_metatype::TYPE_ARRAY {

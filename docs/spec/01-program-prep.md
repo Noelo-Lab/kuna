@@ -6725,9 +6725,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   one name. A table whose constructors were all inlined into their callers, with
   no out-of-line destructor storing it, has no installer and stays unnamed, and
   a table followed by one no instruction materializes absorbs it (and is refused
-  when an absorbed slot fails the first-word test). Typing `this` through a
-  recovered table, slot names at virtual call sites and constructor and
-  destructor names for these nameless classes are not done. A C ops struct
+  when an absorbed slot fails the first-word test). Constructor and destructor
+  names for these nameless classes are not done. A C ops struct
   stored in an object's first field, whose functions take that object, is a
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
@@ -6737,6 +6736,39 @@ every other binary's pass list is byte-identical to before the pass existed):
   second parameter). The pass reads the Listing, which `fast` mode (what `auto`
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
+
+  The same option types the objects
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`).
+  Each kept table is a global of the record `vftable_<addr>_t`, one code pointer
+  `slot_0x<off>` per slot, and the image's facts are handed to type inference,
+  which decides per object (05-types §5.2, `kuna_vftabletype.rs`):
+
+  - the one table each slot target belongs to. It has one when every pointer to
+    it in the image is a slot of that table, no instruction names it and the
+    image does not export it: then the function runs only when a virtual call
+    dispatches through the table, or through one of a class another module
+    derives from it. A
+    method a derived class inherits or calls directly, or that `/OPT:ICF` folded
+    with another class's, has none, and is recorded with the length of the
+    shortest table holding it. On an Itanium-ABI image a method that returns its
+    first parameter or reaches its second is left out: a by-value method is
+    passed its result slot before `this`.
+  - the functions that leave a table's address in the object they are passed:
+    the last store into the first word is that address, no conditional branch
+    comes before it, and no function called afterwards with the same object
+    stores there in turn.
+
+  What an instruction names is read from the Listing's operands and from every
+  four bytes of executable code, as an absolute address or one relative to their
+  end, so code the walk did not reach still counts. A table's record stops at
+  the first slot something names, where a table the Listing never saw stored
+  begins; the methods past it are typed with nothing. An x86 COM method
+  (`__stdcall`) takes `this` on the stack and is not typed: its first argument
+  cannot be told from a `__thiscall` method's first parameter.
+
+  With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
+  and destructors of a table by name, given `--option listing on` (the query's
+  default load does not build the Listing).
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),

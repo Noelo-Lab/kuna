@@ -509,6 +509,7 @@ fn build_localtypes(data: &mut Funcdata, order: &[VarnodeId]) {
     if data.get_arch().elem_ptr {
         data.kuna_elemptr_begin_pass();
     }
+    let vftables = crate::kuna_vftabletype::Plan::of(data);
     let pass = crate::kuna_votememo::begin(data);
     for &vn in order {
         let (vn_addr, vn_size, vn_type_lock);
@@ -562,6 +563,9 @@ fn build_localtypes(data: &mut Funcdata, order: &[VarnodeId]) {
         // (kuna `valuewitness`) The word before Swift type metadata, read at
         // a table offset, is the value witness table. See `kuna_valuewitness`.
         let ct = if from_seed { ct } else { crate::kuna_valuewitness::output_vote(data, vn).unwrap_or(ct) };
+        // (kuna `vftableshape`) An object's vftable pointer, where the program shows
+        // which table it holds. See `kuna_vftabletype`.
+        let ct = if from_seed { ct } else { vftables.vote(data, vn).unwrap_or(ct) };
         // (kuna `ptrfromuse`) A function input whose only memory role is to be a
         // LOAD/STORE base has no pointer candidate in the fold above, because
         // `TypeOpIntAdd` votes `int<N>` for it and refuses to carry the pointer
@@ -735,6 +739,13 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
         Some(t) => t,
         None => return false,
     };
+    // (kuna `vftableshape`) Where a vftable's address goes says nothing of what
+    // else is kept there. See `kuna_vftabletype`.
+    if crate::kuna_vftabletype::is_table_address(data, invn, &alttype)
+        && data.obank().get(op).is_some_and(|o| o.code() != OpCode::CPUI_STORE)
+    {
+        return false;
+    }
     let backing_store = crate::p5_types::kuna_stackwordtypes::backing_store(
         data, op, inslot, outslot, invn, &alttype,
     );
@@ -796,6 +807,9 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
         Some(t) => t,
         None => return false,
     };
+    if crate::kuna_vftabletype::is_table_slot(data, outvn, &newtype) {
+        return false;
+    }
     // (kuna `ptrdepthcap`) Refuse a candidate that keeps deepening an already
     // unsatisfiable pointer equation -- see `kuna_ptrdepth`.
     let newtype = if data.get_arch().ptrdepthcap {

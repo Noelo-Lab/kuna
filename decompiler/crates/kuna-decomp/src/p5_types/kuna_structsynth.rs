@@ -367,6 +367,13 @@ struct Evidence {
     unit: u32,
     /// The accesses reach spaces whose addresses cover different byte counts.
     mixed_units: bool,
+    /// (kuna `vftableshape`) The word at offset 0 is a recovered vftable's
+    /// address, so the base is an object however few of its fields are read, or
+    /// however alike.
+    polymorphic: bool,
+    /// (kuna `vftableshape`) The record the base was given types a word as a
+    /// vftable nothing ties it to, so the base is measured afresh.
+    released: bool,
 }
 
 impl Evidence {
@@ -1043,7 +1050,7 @@ fn fields_for(
                 _ => types.get_base(*width, type_metatype::TYPE_UNKNOWN).ok()?,
             }
         };
-        fields.push(TypeField::new(i as int4, *off, format!("field_0x{off:x}"), ct));
+        fields.push(TypeField::new(i as int4, *off, crate::kuna_vftabletype::field_name(*off, &ct), ct));
     }
     Some((fields, size))
 }
@@ -1090,8 +1097,12 @@ fn synthesize(data: &mut Funcdata) -> bool {
     let ptrsize = types.get_size_of_pointer();
     let mut asks = Vec::new();
     let field_type = data.get_arch().field_type;
+    let vftables = crate::kuna_vftabletype::Plan::of(data);
     for (base, e) in by_creation(data, &raw) {
         let mut e = e.pruned();
+        e.polymorphic = vftables.field(*base, 0).is_some();
+        let mistyped = vftables.mistyped(data, *base);
+        e.released = !mistyped.is_empty();
         if !accepts(data, *base, &e, &raw) {
             continue;
         }
@@ -1102,6 +1113,13 @@ fn synthesize(data: &mut Funcdata) -> bool {
             };
             for (slot, p) in e.slots.values_mut().zip(chosen) {
                 slot.pointer = p;
+            }
+        }
+        for (off, slot) in e.slots.iter_mut().filter(|(_, s)| s.width == ptrsize) {
+            if let Some(p) = vftables.field(*base, *off) {
+                slot.pointer = Some(p);
+            } else if mistyped.iter().any(|(at, _)| at == off) {
+                *slot = Slot { width: slot.width, ..Slot::default() };
             }
         }
         let Some((mut fields, size)) = fields_for(types.as_ref(), &e) else { continue };
@@ -1147,7 +1165,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         installs.push((base, ptr));
     }
 
-    let mut changed = false;
+    let mut changed = release_mistyped(data, &vftables, &installs.iter().map(|i| i.0).collect::<Vec<_>>());
     for (vn, ct) in installs {
         let prior = data
             .vbank()
@@ -1161,6 +1179,31 @@ fn synthesize(data: &mut Funcdata) -> bool {
                 data.kuna_note_headless_prior(addr, size, prior);
             }
         }
+    }
+    changed
+}
+
+/// (kuna `vftableshape`) Take a record that types a word as a vftable nothing
+/// ties it to off every base no record of its own (`measured`) replaces.
+fn release_mistyped(data: &mut Funcdata, vftables: &crate::kuna_vftabletype::Plan, measured: &[VarnodeId]) -> bool {
+    let Some(types) = data.get_arch().types_rc() else { return false };
+    let ptrsize = types.get_size_of_pointer();
+    let mut changed = false;
+    for (base, here) in vftables.bases() {
+        let given = vftables.mistyped(data, base);
+        let Some((off, ty)) = given.into_iter().next().filter(|_| !measured.contains(&base)) else { continue };
+        let word = match here {
+            true => ty.filter(|_| off == 0).or_else(|| types.get_base(ptrsize, type_metatype::TYPE_UINT).ok()),
+            false => types.get_type_void().ok(),
+        };
+        let Some(ct) = word.and_then(|w| types.get_type_pointer(ptrsize, w, 1).ok()) else { continue };
+        if data.vbank().get(base).is_some_and(|v| !v.is_type_lock() && v.get_size() == ptrsize) {
+            changed |= data.vn_update_type_locked(base, ct, true, false);
+        }
+    }
+    for (load, ty) in vftables.misread(data) {
+        let Some(ct) = ty.or_else(|| types.get_base(ptrsize, type_metatype::TYPE_UINT).ok()) else { continue };
+        changed |= data.vn_update_type_locked(load, ct, true, false);
     }
     changed
 }
@@ -1563,7 +1606,7 @@ fn accepts_record(data: &Funcdata, ct: &Datatype, e: &Evidence, lone: bool, head
     if ct.get_metatype() != type_metatype::TYPE_PTR {
         return false;
     }
-    if points_at_named_composite(ct) {
+    if points_at_named_composite(ct) && !e.released {
         return false;
     }
     accepts_layout(data, e, lone, headless)
@@ -1578,6 +1621,9 @@ fn accepts_layout(data: &Funcdata, e: &Evidence, lone: bool, headless: bool) -> 
         return false;
     }
     if lone && is_lone_field(e) {
+        return true;
+    }
+    if e.polymorphic && e.slots.contains_key(&0) {
         return true;
     }
     // Two distinct offsets is the minimum evidence for a layout; a lone field at
@@ -1727,6 +1773,12 @@ impl Action for ActionStructSynth {
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         if !data.get_arch().struct_synth.fires() || self.fired {
+            if data.get_arch().vftables.is_some() && data.has_type_recovery_started() && !data.is_type_recovery_exceeded() {
+                let vftables = crate::kuna_vftabletype::Plan::of(data);
+                if release_mistyped(data, &vftables, &[]) {
+                    self.base.count += 1;
+                }
+            }
             return 0;
         }
         if !self.requested && wants_settle_pass(data) {

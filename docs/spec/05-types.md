@@ -3643,6 +3643,72 @@ record. Refusing one at least as large as the record, as it does for a fixed
 record, let `RulePtrsubUndo` remove each PTRSUB that `RulePtrArith` rebuilt,
 without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
 
+### An object's first word is its vftable (`kuna_vftabletype.rs`)
+
+(kuna `vftableshape`, off by default, PE only.) The analysis recovers the
+vftables of an image built without RTTI (01-program-prep, `vftableshape`) and
+knows the functions each holds and the functions that install one.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_vftabletype.rs (Plan::of)`
+turns that into one fact per object of a function, and inference gives the word
+the object's vftable pointer is loaded from the type of that table:
+
+```text
+  v1 = (**(int (**)(unsigned long long *,unsigned int,void *))(*v2 + 0x18))(v2,a0,"x");
+  v1 = (*v2->pVftable->slot_0x18)(v2,a0,"x");
+```
+
+An object is a value and a constant offset from it. What is typed, and with what:
+
+- `this` of a method one table holds and nothing else reaches: that table,
+  `vftable_<addr>_t`.
+- `this` of a method that several tables hold, or that code calls directly: a
+  derived class overrides the pointer, so any of those tables may be there, and
+  which one is not known. What is true of all of them is that the word points at
+  an array of methods at least as long as the shortest table holding this one.
+  The word gets the shared record `vftable_t`, whose slots are named by offset
+  and which names no table or class.
+- an object that this function stores a table's address into, or passes to a
+  function that does (a constructor), on every path to every read of the word:
+  the table the nearest store or call left there. Where paths or reads disagree
+  (either of two constructors ran; a destructor restores its base's table), the
+  shared record again. Any other value stored over the word ends the tie, and an
+  object into whose word a function stores both a table and another nonzero value
+  gets no type for it. An object in the frame is followed through the stack
+  variable its first word is.
+- an object whose word the function compares with a table's address: the shared
+  record. MSVC's profile-guided build tests the word against the likeliest
+  table and dispatches on the other branch through any of them.
+- anything else: nothing. A parameter, a loaded member, a call's result and a C
+  structure of callbacks dispatch in the same way, and no evidence here tells
+  them apart, so the call stays raw.
+
+An object of a structure whose members debug information or a header declares
+keeps its own member's type. An object whose word is read at an offset that is no whole
+slot, past the table's end or at a computed index is not typed either, nor is
+one that the function writes through. A call between the constructor and the
+dispatch is taken to leave the object's class alone.
+
+The address of a table does not carry the record's type into what it is copied
+to, since a stack slot or a register that holds it may hold anything else later:
+the symbol is name-locked and not type-locked, and only a store through an
+object's pointer takes the type.
+
+`structsynth` names the field `pVftable` (`pVftable_0x<off>` for a secondary
+base), and synthesizes a record for an object whose vftable pointer is the only
+field the function reads. Such a record names a class, so it must not reach an
+object the function does not tie to that table. A callee's parameter type does
+reach it: a function that calls a virtual method on a parameter and then
+constructs another object in its place would take the constructor's record for
+both. `kuna_structsynth.rs (release_mistyped)` takes the record off a base whose
+word it types with a table other than the one found here, and off a pointer that
+holds one of several differently constructed objects.
+
+A call through a slot follows `calltargettype`: a whole-program run declares the
+slot with the type its calls agree on and prints them bare, as it does for a
+synthesized record's field, and a function printed alone casts each call. A slot
+of the shared record holds a different method in each class's table, so it is
+declared with no type and every call through it keeps its cast.
+
 ### A rounding user op takes and returns a float (`kuna_roundingops.rs`)
 
 p-code rounds a float to an integral float only toward minus infinity

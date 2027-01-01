@@ -1,0 +1,139 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: virtual calls typed through a vftable recovered
+    without RTTI (`option vftableshape on|off`, default off).
+
+    Issue:      kuna GH-1970 - a virtual call in a PE built /GR- prints
+                `(**(void (**)(void *))(*a0 + 0x10))(a0)`.
+    Stage:      P5 type-propagation, from the facts of a P1 pass
+                (`analyzers/rtti/kuna_vftabletypes.rs`,
+                `p5_types/kuna_vftabletype.rs`).
+    P0 assert:  `option vftableshape on|off`.
+
+    The XML wrapper only provides the harness architecture. Both passes clear
+    it and load `vftabletypes_pe_x64.exe` (source and recipe in the fixtures
+    README): clang-cl /GR- /O2, stripped.
+
+    Pass 1 (default, off) prints every virtual call raw. Pass 2 (on):
+    `Button::press`, `Panel::on_event` and `Leaf::draw` are each in one
+    table and nothing else names them, so `this` holds that table (Panel's
+    second, for on_event). `Widget::measure` is in three, so it gets the
+    shared `vftable_t`. `made_here` and `on_stack` construct the object they
+    call. `either` constructs one of two classes: shared again. `rebuilt`
+    calls through its parameter before it constructs a Widget there,
+    `use_widget` and `fire` call through a parameter, and `file_use` through a
+    C structure of callbacks: all stay raw.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load addr 0x160001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001460</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600014a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>option structdefs on</com>
+  <com>read symbols</com>
+  <com>load addr 0x160001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001460</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600014a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #2: on, Button::press calls slot 0x10 of its own table" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,a0->field_0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #3: on, a record whose first field is Button's table (press, the constructor, made_here)" min="3" max="3">^    vftable_160002010_t \*pVftable;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #4: on, Panel::on_event holds Panel's table for Listener" min="1" max="1">^    vftable_160002048_t \*pVftable;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #5: on, Leaf::draw holds Leaf's" min="1" max="1">^    vftable_160002060_t \*pVftable;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #6: on, Widget::measure is in three tables and either() constructs one of two classes: the shared record" min="2" max="2">^    vftable_t \*pVftable;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #7: on, the constructors store the tables" min="2" max="2">a0->pVftable = &amp;vftable_1600020[13]0;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #8: on, the secondary table is stored at its base" min="1" max="1">a0->pVftable_0x10 = &amp;vftable_160002048;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #9: on, made_here calls through the table its constructor installed" min="1" max="1">\(\*v2->pVftable->slot_0x18\)\(v2,a0,0x160002078\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #10: on, on_stack's object holds Panel's table" min="1" max="1">^  vftable_160002030_t \*v2 \[2\];</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #11: on, either calls through the shared table" min="1" max="1">v1 = v2->pVftable->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #12: rebuilt calls a virtual method before the constructor runs: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,1,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #13: use_widget calls through a parameter: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,a1,1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #14: fire calls through a parameter: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\*a0\)\(a0,a1,5\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #15: file_use calls through a C callback table: raw in both passes" min="2" max="2">v2 = \(\*\*\(code \*\*\)\*a0\)\(a0,2\);</stringmatch>
+</decompilertest>

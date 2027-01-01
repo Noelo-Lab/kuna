@@ -453,9 +453,9 @@ type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
 /// parameter, or `this` returned).
 #[derive(Default)]
 pub(super) struct Walk {
-    stores: Vec<Store>,
-    calls: Vec<u64>,
-    trap: bool,
+    pub(super) stores: Vec<Store>,
+    pub(super) calls: Vec<u64>,
+    pub(super) trap: bool,
     pub(super) second: bool,
     /// Every load and store through `this`: offset, width, and whether the
     /// value moves through a floating-point register.
@@ -479,6 +479,11 @@ pub(super) struct Walk {
     /// was still in its register: the method an adjustor or incremental-link
     /// thunk forwards to.
     pub(super) tail: Option<u64>,
+    /// The last store into `this`'s first word, and whether a conditional
+    /// branch came before it.
+    pub(super) head: Option<(Stored, bool)>,
+    /// Every direct call after that store that was passed `this` itself.
+    pub(super) passed_on: Vec<u64>,
 }
 
 /// What a store through `this` wrote, as far as the walk can tell.
@@ -693,6 +698,9 @@ impl<'a> Walker<'a> {
                     OpCode::CPUI_CALL => {
                         if let Some(target) = ins.first().filter(|t| !is_constant(t)) {
                             walk.calls.push(target.offset);
+                            if matches!(self.this_reg.and_then(|k| st.regs.get(&k)), Some(Val::This(0) | Val::Spilled(0))) {
+                                walk.passed_on.push(target.offset);
+                            }
                             if let Some(n) = self.deleted_size(&st, target.offset) {
                                 walk.deletes.push(n);
                             }
@@ -726,6 +734,10 @@ impl<'a> Walker<'a> {
                                     .map_or(Stored::Other, Stored::Addr),
                             };
                             walk.writes.push((o, v.size, float, stored));
+                            if o <= 0 && o.saturating_add(i64::from(v.size)) > 0 {
+                                walk.head = Some((if o == 0 { stored } else { Stored::Other }, branched));
+                                walk.passed_on.clear();
+                            }
                         }
                         let order = (called, called || branched, built);
                         self.store(&mut st, ins, owner_of, &mut walk.stores, order)
@@ -879,6 +891,13 @@ impl<'a> Walker<'a> {
         }
         let name = self.ctx.arch.translate().get_register_name(space, vn.offset, vn.size as i32);
         is_float_register_name(&name)
+    }
+
+    /// The register `this` arrives in.
+    pub(super) fn this_storage(&self) -> Option<(Address, i32)> {
+        let (space, off, size) = self.this_reg?;
+        let spc = self.ctx.arch.manage().get_space(space as i32)?;
+        Some((Address::new(Rc::clone(spc), off), size as i32))
     }
 
     /// The register `this` arrives in, by name.

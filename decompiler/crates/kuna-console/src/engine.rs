@@ -8155,12 +8155,18 @@ fn commit_analysis_output(
                         import_slot
                             && matches!(s.kind, kuna_decomp::database::SymbolKind::Function { .. })
                     };
+                    // A recovered vftable's own label takes its record below.
+                    let own_label = |s: &kuna_decomp::database::Symbol| {
+                        kuna_decomp::kuna_vftabletype::is_table_record(&fact.type_)
+                            && matches!(s.kind, kuna_decomp::database::SymbolKind::Plain)
+                            && s.name == fact.name
+                    };
                     (arch.symboltab.find_function(global, &addr).is_some() && !import_slot)
                         || arch.is_lazy_entry(addr.get_offset())
                         || arch
                             .symboltab
                             .find_container_matching(global, &addr, 1, &Address::new_invalid(), |s| {
-                                !names_import(s)
+                                !names_import(s) && !own_label(s)
                             })
                             .is_some()
                 }
@@ -8198,11 +8204,12 @@ fn commit_analysis_output(
                     .0
             }
         };
-        arch.symboltab.set_attribute(
-            sid,
-            kuna_decomp::varnode::varnode_flags::typelock
-                | kuna_decomp::varnode::varnode_flags::namelock,
-        );
+        // A lock would follow a table's address into whatever keeps it.
+        let lock = match kuna_decomp::kuna_vftabletype::is_table_record(&fact.type_) {
+            true => 0,
+            false => kuna_decomp::varnode::varnode_flags::typelock,
+        };
+        arch.symboltab.set_attribute(sid, lock | kuna_decomp::varnode::varnode_flags::namelock);
     }
 
     // 4a. Loader data symbols: the defined `STT_OBJECT` entries of `.symtab` /
@@ -8563,6 +8570,9 @@ fn commit_analysis_output(
     //     function Swift already hinted keeps that one.
     commit_input_hints(prog, code_space, &out.objc_self_hints);
     commit_input_hints(prog, code_space, &out.itanium_this_hints);
+    if let Some(vftables) = &out.vftables {
+        prog.arch_mut().loader_vftables = Some(Rc::clone(vftables));
+    }
 
     // 7d. (kuna `swiftmetadata`) Each local Swift enum's case count by its
     //     metadata accessor: the bound of the table its `switch` indexes

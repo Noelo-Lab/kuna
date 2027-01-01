@@ -4251,6 +4251,29 @@ offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `re
 which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
 whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 
+## vftabletypes_pe_x64.exe
+
+`vftabletypes_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`d5adf41dcff67ad2f9b2875e570d8aa34d071d49e26380cf2edcaccea9efa3ee`) is built from
+`vftabletypes_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x160000000`:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftabletypes_pe_x64.cpp /Fovftabletypes_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x160000000 \
+  /out:vftabletypes_pe_x64.exe vftabletypes_pe_x64.obj
+```
+
+(clang 21.1.8.) The vftables are `Button`'s (`0x160002010`), `Widget`'s, which is also `Panel`'s first
+(`0x160002030`), `Panel`'s second, for `Listener` (`0x160002048`), and `Leaf`'s (`0x160002060`).
+`Button::press` (`0x160001410`), `Panel::on_event` (`0x160001460`) and `Leaf::draw` (`0x1600014a0`) are
+each in one table; `Widget::measure` (`0x1600013e0`) is in three. `made_here` (`0x1600010c0`) constructs
+the `Button` it calls, `on_stack` (`0x160001160`) a `Panel` in its frame, and `either` (`0x1600011f0`) a
+`Button` or a `Leaf`. `rebuilt` (`0x160001270`) calls a virtual method on its parameter, then constructs
+a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`) call through a
+parameter. `file_use` (`0x160001050`) calls through the C callback table `disk_ops` (`0x160002000`).
+Used by `tests/stages/kuna-vftabletypes.xml` and `kuna-cli/tests/vftable_types.rs`.
+
 ## structnest_x86_64
 
 `structnest_x86_64` (16152 bytes, SHA-256

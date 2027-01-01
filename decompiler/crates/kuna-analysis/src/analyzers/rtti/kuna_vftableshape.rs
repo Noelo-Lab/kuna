@@ -50,7 +50,7 @@ use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
 /// How far a store of a table's address is looked for from a function's entry.
-const MAX_INSNS: usize = 256;
+pub(super) const MAX_INSNS: usize = 256;
 
 /// The fewest code pointers a run must hold to be a candidate.
 const MIN_RUN: usize = 2;
@@ -108,10 +108,12 @@ impl AnalysisPass for VftableShapePass {
         let in_rodata = |v: u64| rodata.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
         let itanium = itanium_abi(ctx.file, ctx.bytes);
         let kept = installed(&walker, &refs, &tables, ptr, &in_rodata, itanium);
-        for table in &tables {
-            if kept.contains(&table.base) && !named.contains(&table.base) {
-                emit(table, ptr, &mut out);
-            }
+        let kept: Vec<&Table> = tables.iter().filter(|t| kept.contains(&t.base) && !named.contains(&t.base)).collect();
+        for table in &kept {
+            emit(table, ptr, &mut out);
+        }
+        if !kept.is_empty() {
+            super::kuna_vftabletypes::emit(&walker, listing, &refs, &kept, ptr, itanium, &mut out);
         }
         out
     }
@@ -132,9 +134,9 @@ impl Run {
 
 /// One recovered table: its address and slot targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Table {
-    base: u64,
-    slots: Vec<u64>,
+pub(super) struct Table {
+    pub(super) base: u64,
+    pub(super) slots: Vec<u64>,
 }
 
 /// A section the loader maps readable, initialized and neither writable nor
@@ -453,7 +455,7 @@ fn tables(
     out
 }
 
-fn table_name(base: u64) -> String {
+pub(super) fn table_name(base: u64) -> String {
     format!("vftable_{base:x}")
 }
 

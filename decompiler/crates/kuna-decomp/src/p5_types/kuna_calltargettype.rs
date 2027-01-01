@@ -558,7 +558,7 @@ fn note_field_calls(data: &mut Funcdata) {
             continue;
         }
         let Some((rec, field)) = uncallable_field(data, op) else { continue };
-        if crate::kuna_structsynth::ledger::is_minted(&rec) {
+        if crate::kuna_structsynth::ledger::is_minted(&rec) || crate::kuna_vftabletype::is_one_table(&rec) {
             data.kuna_add_field_call(FieldCall { op, record: rec.get_name().to_string(), field });
         }
     }
