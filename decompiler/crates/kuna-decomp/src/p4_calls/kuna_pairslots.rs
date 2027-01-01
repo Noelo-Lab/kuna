@@ -451,6 +451,33 @@ fn short_pair(data: &Funcdata, proto: &FuncProto, pair: &Pair, addr: &Address, s
         })
 }
 
+/// A chain of word trials can span two result registers. Its offsets count
+/// bytes of the object, not the physical gap between those registers.
+pub(super) fn word_result(data: &Funcdata, active: &ParamActive, count: int4, size: int4) -> Option<Address> {
+    let proto = data.get_func_proto();
+    let pair = output_pair(proto)?;
+    if size <= pair.half || size > 2 * pair.half {
+        return None;
+    }
+    let mut offset = 0;
+    for i in 0..count {
+        let t = active.get_trial(i);
+        let (at, start) = if offset < pair.half { (&pair.low, 0) } else { (&pair.high, pair.half) };
+        if t.get_entry() != Some(pair.entry) || t.get_offset() != offset
+            || t.get_address() != &(at + i64::from(offset - start))
+            || offset + t.get_size() > start + pair.half
+        {
+            return None;
+        }
+        offset += t.get_size();
+    }
+    if offset != size {
+        return None;
+    }
+    let entry = &proto.model().output().get_entry()[pair.entry];
+    entry.get_addr_by_slot(&mut 0, size, 1, data.get_arch().manage()).ok().filter(Address::is_join)
+}
+
 /// A partial second register is part of the declared return object even when
 /// the caller uses only the first register.
 pub(crate) fn is_short_result(data: &Funcdata, proto: &FuncProto, vn: VarnodeId) -> bool {

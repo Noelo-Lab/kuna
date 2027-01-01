@@ -140,6 +140,26 @@ fn paired_model(fd: &mut Funcdata) {
 }
 
 #[test]
+fn three_return_words_skip_the_first_accumulators_guard_bytes() {
+    let mut fd = build();
+    paired_model(&mut fd);
+    for last in [A1, A0 + 4, A1 + 2] {
+        let mut active = ParamActive::new(false);
+        for (i, at) in [A0, A0 + 2, last].into_iter().enumerate() {
+            active.register_trial(&reg(&fd, at), 2);
+            active.get_trial_mut(i as int4).set_entry(Some(1), 2 * i as int4);
+        }
+        let result = word_result(&fd, &active, 3, 6);
+        if last == A1 {
+            let parts = pieces_of(fd.get_arch().manage(), &result.unwrap(), 6).unwrap();
+            assert_eq!(parts, [(reg(&fd, A0), 4), (reg(&fd, A1), 2)]);
+        } else {
+            assert!(result.is_none());
+        }
+    }
+}
+
+#[test]
 fn only_identical_reads_of_the_return_register_are_a_test() {
     let mut fd = build();
     paired_model(&mut fd);

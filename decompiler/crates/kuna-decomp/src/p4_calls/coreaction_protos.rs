@@ -1845,10 +1845,7 @@ impl ActionReturnRecovery {
         // walk the contiguous used trials, building a PIECE chain at the earliest
         // address.  Not reached by the default x86-64 register models (which
         // recover at most two pieces); kept faithful for completeness.
-        let mut chained: Vec<crate::context::VarnodeId> = Vec::new();
-        if let Some(in0) = data.obank().get(retop).and_then(|o| o.get_in(0)) {
-            chained.push(in0);
-        }
+        let count = newparam.len() as int4 - 1;
         let mut offmatch: int4 = 0;
         let mut preexist: Option<crate::context::VarnodeId> = None;
         let nin = data.obank().get(retop).map(|o| o.num_input()).unwrap_or(0);
@@ -1877,11 +1874,12 @@ impl ActionReturnRecovery {
                     };
                     let vn_addr =
                         data.vbank().get(vn).expect("buildReturnOutput: vn").get_addr().clone();
-                    let addr = if vn_addr.cmp(&pre_addr) == std::cmp::Ordering::Less {
-                        vn_addr
+                    let joined = if i + 1 == count {
+                        crate::p4_calls::kuna_pairslots::word_result(data, active, count, pre_size + tsize)
                     } else {
-                        pre_addr
+                        None
                     };
+                    let addr = joined.unwrap_or_else(|| vn_addr.min(pre_addr));
                     let retaddr = data.obank().get(retop).map(|o| o.get_addr().clone());
                     if let Some(retaddr) = retaddr {
                         let newop = data.new_op(2, retaddr);

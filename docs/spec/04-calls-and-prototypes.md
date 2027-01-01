@@ -1322,6 +1322,9 @@ starts from the entry stack pointer, which has no value in the C.
 
 **One value in two accumulators (kuna `kuna_pairslots.rs`, Carmel).**
 A six-byte result uses `a0` and `a1l`, an eight-byte one all of `a0` and `a1`.
+When `a0l`, `a0h` and `a1l` arrive as separate words, the six bytes still
+belong to the same pair (`word_result`). The word above `a0h` in the register
+file is not `a1l`.
 Both are structures in C, which no cast turns into a number. A caller that reads
 only the long, or a word of it, still slices it from the declared result
 (`is_recovered_pair`): `SUB84(f(),0)`. The remaining bytes of `a1` beside a six-byte
