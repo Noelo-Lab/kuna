@@ -2259,6 +2259,76 @@ fn result_is_fixed(emit: &EntryEmit, k: usize) -> bool {
     }
 }
 
+/// The constant each op of the instruction computes whatever its registers hold, if it does:
+/// from constants alone, or a product or an `and` with zero. x86 selects lane 0 of an unmasked
+/// EVEX `vmovsd` or `vcvtss2sd` with a mask of all ones, `new * bit + old * !bit`. None where the
+/// instruction branches inside itself and may have skipped a write.
+fn constants(emit: &EntryEmit) -> Vec<Option<u64>> {
+    if emit.internal_flow {
+        return vec![None; emit.ops.len()];
+    }
+    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
+    let byte = |v: &VarnodeData, i: u32| {
+        let big = v.space.as_ref().is_some_and(|s| s.is_big_endian());
+        (slot(v).0, v.offset.wrapping_add(u64::from(if big { v.size - 1 - i } else { i })))
+    };
+    let cut = |n: u64, size: u32| if size < 8 { n & ((1 << (8 * size)) - 1) } else { n };
+    let mut known: HashMap<(int4, u64), u8> = HashMap::new();
+    let constant = |op: &RawOp, known: &HashMap<(int4, u64), u8>| {
+        let value = |i: usize| {
+            let v = op.ins.get(i)?;
+            if of(v, spacetype::IPTR_CONSTANT) {
+                return Some(cut(v.offset, v.size));
+            }
+            (0..v.size).rev().try_fold(0u64, |n, i| (n >> 56 == 0).then_some(n << 8 | u64::from(*known.get(&byte(v, i))?)))
+        };
+        let (out, size) = (op.out.as_ref()?.size, op.ins.first()?.size);
+        let (a, b) = (value(0), value(1));
+        let n = match op.opc {
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => a?,
+            // A load from the constant space gives the address itself.
+            OpCode::CPUI_LOAD => {
+                let space = &op.ins[0];
+                let own = space.space.as_ref().is_some_and(|s| s.get_index() as u64 == space.offset);
+                b.filter(|_| own)?
+            }
+            OpCode::CPUI_INT_MULT | OpCode::CPUI_INT_AND if a == Some(0) || b == Some(0) => 0,
+            OpCode::CPUI_INT_AND => a? & b?,
+            OpCode::CPUI_INT_SEXT if (1..=8).contains(&size) => {
+                let unused = 64 - 8 * size;
+                let n = ((a? << unused) as i64) >> unused;
+                (n >= 0 || out <= 8).then_some(n as u64)?
+            }
+            _ if out > 8 || size > 8 => return None,
+            OpCode::CPUI_SUBPIECE => a?.checked_shr(u32::try_from(b?).ok()?.checked_mul(8)?).unwrap_or(0),
+            OpCode::CPUI_INT_MULT => a?.wrapping_mul(b?),
+            OpCode::CPUI_INT_ADD => a?.wrapping_add(b?),
+            OpCode::CPUI_INT_OR => a? | b?,
+            OpCode::CPUI_INT_XOR => a? ^ b?,
+            OpCode::CPUI_INT_NEGATE => !a?,
+            OpCode::CPUI_BOOL_NEGATE => a? ^ 1,
+            OpCode::CPUI_INT_EQUAL => u64::from(a? == b?),
+            OpCode::CPUI_INT_NOTEQUAL => u64::from(a? != b?),
+            _ => return None,
+        };
+        Some(cut(n, out))
+    };
+    let mut results = Vec::with_capacity(emit.ops.len());
+    for op in &emit.ops {
+        let result = constant(op, &known);
+        if let Some(out) = op.out.as_ref().filter(|_| result.is_some() || !known.is_empty()) {
+            for i in 0..out.size {
+                match result {
+                    Some(n) => known.insert(byte(out, i), n.checked_shr(8 * i).unwrap_or(0) as u8),
+                    None => known.remove(&byte(out, i)),
+                };
+            }
+        }
+        results.push(result);
+    }
+    results
+}
+
 /// The op of the instruction the branch `op`, its op `k`, goes to inside it.
 fn internal_target(op: &RawOp, k: usize) -> Option<usize> {
     let v = op.ins.first().filter(|v| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT))?;
@@ -2281,7 +2351,8 @@ struct Reaching {
 /// The ops are walked backwards from each way out, so a temporary carries a register only up to
 /// the op that overwrites it. An AVX-512 instruction copies its old destination aside for its
 /// mask, and with `{z}` overwrites the copy with zero. An op whose result is fixed needs nothing
-/// ([`result_is_fixed`]). A user op may not need its operands: compilers set every bit of a
+/// ([`result_is_fixed`], [`constants`]). The target of an indirect branch or call is needed,
+/// though [`skip_input`] calls it no data read. A user op may not need its operands: compilers set every bit of a
 /// vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and `vsqrtsd
 /// xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. So an operand that reaches
 /// only user ops, directly or through moves, is not needed either.
@@ -2301,6 +2372,11 @@ fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
     if ops.len() > MOST_OPS {
         return needs;
     }
+    let constants = constants(emit);
+    let reads = |op: &RawOp, i: usize| {
+        let target = i == 0 && matches!(op.opc, OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN);
+        target || !skip_input(op.opc, i)
+    };
     let mut entered: HashMap<usize, Reaching> = ops
         .iter()
         .enumerate()
@@ -2340,7 +2416,7 @@ fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
             }
             if op.opc == OpCode::CPUI_CALLOTHER {
                 (kept, named) = (false, true);
-            } else if (kept || named) && result_is_fixed(emit, k) {
+            } else if (kept || named) && (constants[k].is_some() || result_is_fixed(emit, k)) {
                 (kept, named) = (false, false);
             } else if named && !moves {
                 kept = true;
@@ -2348,7 +2424,7 @@ fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
             needs[k] = kept;
             if kept || named {
                 let into = if kept { &mut live.kept } else { &mut live.named };
-                let read = op.ins.iter().enumerate().filter(|(i, v)| !skip_input(op.opc, *i) && !of(v, spacetype::IPTR_CONSTANT));
+                let read = op.ins.iter().enumerate().filter(|(i, v)| reads(op, *i) && !of(v, spacetype::IPTR_CONSTANT));
                 into.extend(read.flat_map(|(_, v)| bytes(v)));
             }
             if let Some(before) = entered.get_mut(&k).filter(|before| **before != live) {
