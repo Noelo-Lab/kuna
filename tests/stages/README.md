@@ -2543,3 +2543,11 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+
+`kuna-oldvalue.xml` checks a local whose old value the function adds after a call that gets the local's
+address: the old value is copied out in front of the call.
+
+`kuna-oldvalue-a64.xml` checks the same functions on AArch64.
+
+`kuna-keptvalue-a64.xml` checks the same where GCC leaves the old value in a register that the callee
+does not use.

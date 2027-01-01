@@ -511,6 +511,11 @@ pub trait MergeContext: HighContext {
     fn stack_copy_moves_write(&self, _storage: HighVariableId, _value: HighVariableId) -> bool {
         false
     }
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::reads_across_call`].
+    fn reads_across_call(&self, _slot: VarnodeId, _op: OpId, _cover: &Cover) -> bool {
+        false
+    }
+
     /// (kuna) [`crate::p6_variables::kuna_slotloadorder::load_sees_write`].
     fn slot_load_sees_write(&self, _slot: HighVariableId, _value: HighVariableId) -> bool {
         false
@@ -1504,8 +1509,7 @@ impl Merge {
     /// of an op's inputs repeats it, and later tests then repeat the pairs
     /// already tested against its first entry; nothing edits the function
     /// between the tests of one list, so a repeat gives the cached answer of its
-    /// first test. A high already listed is tested only against itself (which
-    /// `kuna_tiedphitrim` can refuse) and is not listed twice.
+    /// first test. A high already listed is one variable with itself already.
     pub fn merge_test(
         &mut self,
         ctx: &mut dyn MergeContext,
@@ -1527,9 +1531,6 @@ impl Merge {
             return Err(Some(MergeConflict { earlier: None, high }));
         }
         if tmplist.contains(&high) {
-            if crate::p6_variables::kuna_tiedphitrim::intersects(&self.tied_phis, ctx, &mut self.test_cache, high, high) {
-                return Err(None);
-            }
             return Ok(());
         }
         let others: Vec<HighVariableId> = tmplist.clone();
@@ -1884,6 +1885,26 @@ impl Merge {
         Ok(())
     }
 
+    /// (kuna) Does the INDIRECT `op` keep a frame slot's value in a register over a call?
+    ///
+    /// GCC does so where the callee leaves the register alone (`mov 8(%rsp),%rcx; call mark; add %rcx,%rax`), and
+    /// the call may change the slot. The register's value and the slot's new one both begin at the call, and the
+    /// Cover test takes ranges that only touch for apart. A slot that nothing reads again has no new value to test
+    /// at all. The two would share one variable, and the old value would print as the new one. A value that itself
+    /// waits in the frame, as a pushed argument does, is not kept in a register.
+    fn outlives_its_slot(ctx: &mut dyn MergeContext, op: OpId) -> bool {
+        if ctx.op_code(op) != OpCode::CPUI_INDIRECT {
+            return false;
+        }
+        let (kept, slot) = (ctx.op_out(op), ctx.op_in(op, 0));
+        let space = kept.and_then(|vn| ctx.vn_loc_view(vn).addr.get_space().map(|space| space.get_type()));
+        if space == Some(kuna_base::space::spacetype::IPTR_SPACEBASE) {
+            return false;
+        }
+        let mut tied = |vn: Option<VarnodeId>| vn.and_then(|vn| ctx.vn_high(vn)).is_some_and(|h| ctx.high_is_addr_tied(h));
+        tied(slot) && !tied(kept)
+    }
+
     /// Force the merge of all input and output Varnodes of a generic op (C++
     /// `Merge::mergeOp`, `merge.cc:719-772`), snipping data-flow as needed.
     ///
@@ -1896,6 +1917,10 @@ impl Merge {
         let max = if opcode == OpCode::CPUI_INDIRECT { 1 } else { ctx.op_num_input(op) };
         let out_vn = ctx.op_out(op).expect("mergeOp: op has no output");
         let high_out = ctx.vn_high(out_vn).expect("mergeOp: out no high");
+
+        if Self::outlives_its_slot(ctx, op) {
+            self.trim_op_input(ctx, op, 0)?;
+        }
 
         // First deal with non-cover related merge restrictions.
         let mut earlier: Vec<HighVariableId> = Vec::new();
@@ -2309,7 +2334,7 @@ impl Merge {
                     break 'blocks; // No need to iterate further
                 }
             }
-            if insertop {
+            if insertop || ctx.reads_across_call(vn, op, &single) {
                 markedop.push(op);
             }
         }

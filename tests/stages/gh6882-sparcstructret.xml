@@ -98,5 +98,7 @@
   <com>quit</com>
 </script>
 <stringmatch name="GH6882 #1: post-call unimp renders as a computed call (bug reproduced)" min="1" max="1">\(\*v1\)\(\)</stringmatch>
-<stringmatch name="GH6882 #2: sparcstructret on recovers the function tail (the real return expression)" min="1" max="1">return v2\[0\] \+ v1;</stringmatch>
+<stringmatch name="GH6882 #2: sparcstructret on recovers the function tail (the real return expression)" min="1" max="1">^  v1 = v3\[0\];$
+^  v2 = f\(v4\); // jump-as-call$
+^  return v1 \+ v2;$</stringmatch>
 </decompilertest>

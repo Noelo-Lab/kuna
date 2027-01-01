@@ -428,6 +428,10 @@ impl MergeContext for Funcdata {
     fn stack_copy_moves_write(&self, storage: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_stackvalueorder::moves_write(self, storage, value)
     }
+    fn reads_across_call(&self, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+        crate::p6_variables::kuna_slotloadorder::reads_across_call(self, slot, op, cover)
+    }
+
     fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
     }

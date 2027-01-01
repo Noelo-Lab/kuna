@@ -79,9 +79,9 @@
 <stringmatch name="itaniumctors #8: no virtual destructor: the constructor stays unnamed" min="2" max="2">sub_1598\(v4,a0\);</stringmatch>
 <stringmatch name="itaniumctors #9: no virtual destructor: the destructor stays unnamed" min="2" max="2">sub_15c2\(v4\);</stringmatch>
 <stringmatch name="itaniumctors #10: an inlining factory keeps its own name" min="1" max="1">void make_dog\(</stringmatch>
-<stringmatch name="itaniumctors #11: a by-value factory is not a constructor" min="1" max="1">sub_1160\(v3,a0\);</stringmatch>
-<stringmatch name="itaniumctors #12: a placement-new helper is not a constructor" min="1" max="1">sub_1180\(v4,a0\);</stringmatch>
-<stringmatch name="itaniumctors #13: a holder's constructor is not its member's" min="1" max="1">sub_1190\(v5,a0\);</stringmatch>
-<stringmatch name="itaniumctors #14: a delete wrapper is not a constructor" min="1" max="1">sub_11b0\(v2\);</stringmatch>
+<stringmatch name="itaniumctors #11: a by-value factory is not a constructor" min="1" max="1">sub_1160\(v5,a0\);</stringmatch>
+<stringmatch name="itaniumctors #12: a placement-new helper is not a constructor" min="1" max="1">sub_1180\(v6,a0\);</stringmatch>
+<stringmatch name="itaniumctors #13: a holder's constructor is not its member's" min="1" max="1">sub_1190\(v7,a0\);</stringmatch>
+<stringmatch name="itaniumctors #14: a delete wrapper is not a constructor" min="1" max="1">sub_11b0\(v4\);</stringmatch>
 <stringmatch name="itaniumctors #15: the optimized destructor is still named" min="1" max="1">void kit::Gadget::~Gadget\(</stringmatch>
 </decompilertest>

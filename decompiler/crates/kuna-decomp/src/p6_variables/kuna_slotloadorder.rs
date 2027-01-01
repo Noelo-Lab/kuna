@@ -10,6 +10,11 @@
 //! y = frame[i];` and `frame[i]` read `t` when it indexes the slot.
 //! [`load_sees_write`] finds a guarded `LOAD` of the slot's bytes that is
 //! reached from a write of the value before the slot is written again.
+//!
+//! A call that gets the slot's address may write it. Once nothing reads the slot
+//! after the call, no Varnode says so: `t = x; n = mark(&x); return n + t;`
+//! printed `return mark(&x) + x;`. [`reads_across_call`] finds such a read, and
+//! [`reads_shared_slot`] a value computed of the slot, which has to print ahead of the call.
 
 use std::rc::Rc;
 
@@ -17,10 +22,15 @@ use kuna_base::types::uintm;
 use kuna_num::opcodes::OpCode;
 use smallvec::SmallVec;
 
-use crate::context::{BlockId, HighVariableId};
+use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
+use crate::cover::Cover;
+use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
+use crate::kuna_calleememory::preserves;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
+use crate::varmap::ScopeLocal;
+use crate::varnode::Varnode;
 
 /// The blocks one walk enters at most; a longer walk keeps the two apart.
 const MAX_BLOCKS: usize = 1024;
@@ -176,6 +186,38 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
         out.extend((0..flow.size_out()).map(|i| flow.get_out(i)));
     };
     walk_events(&starts, events, &mut successors)
+}
+
+/// Does `op` read `slot` in the text after a call that may write it, though the program read it
+/// before? `cover` runs from the slot's write to `op`. A marker of the slot itself prints nothing,
+/// and a call whose body is known to leave the slot's bytes alone does not count.
+pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+    let Some(slot) = fd.vbank().get(slot).filter(|_| is_shared(fd, slot)) else { return false };
+    let marked = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| fd.vbank().get(op.get_out()?));
+    let inside = |op: OpId| {
+        let block = fd.obank().get(op).filter(|op| !op.is_dead()).and_then(|op| op.get_parent());
+        block.is_some_and(|b| cover.contain(fd.block_index_pub(b), fd.op_cover_point_pub(op), 2))
+    };
+    let keeps = |call: &FuncCallSpecs| preserves(fd, call, slot.get_addr(), slot.get_size());
+    !marked.is_some_and(|out| out.get_addr() == slot.get_addr())
+        && (0..fd.num_calls()).map(|i| fd.get_call_specs(i)).any(|call| inside(call.get_op()) && !keeps(call))
+}
+
+/// Does `op` read a frame slot that [`is_shared`]?
+pub(crate) fn reads_shared_slot(fd: &Funcdata, op: OpId) -> bool {
+    let Some(op) = fd.obank().get(op) else { return false };
+    (0..op.num_input()).filter_map(|i| op.get_in(i)).any(|slot| is_shared(fd, slot))
+}
+
+/// Can code elsewhere reach the frame slot `slot` through its address?
+fn is_shared(fd: &Funcdata, slot: VarnodeId) -> bool {
+    let private = |slot: &Varnode| {
+        let parameter = |scope: &ScopeLocal| scope.keeps_parameter(slot.get_offset(), slot.get_size());
+        slot.has_no_local_alias() || fd.get_scope_local().is_some_and(parameter)
+    };
+    fd.vbank().get(slot).zip(fd.get_arch().manage().get_stack_space()).is_some_and(|(slot, stack)| {
+        slot.is_addr_tied() && Rc::ptr_eq(slot.get_space(), stack) && !private(slot)
+    })
 }
 
 #[cfg(test)]
