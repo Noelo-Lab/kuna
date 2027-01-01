@@ -597,6 +597,9 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
 - *killed by call* → an INDIRECT *creation* (a definition from nothing) whose
   output is the potential return value, registered as an output trial when the
   call's output recovery is active;
+- (kuna) the lookup takes one record, so a range that spans two registers needs a record of
+  its own: `tricore.cspec` lists E8, E10, E12 and E14 after D8 to D15, which `CALL` saves.
+  `FCALL` saves none of them. Its separate call model does not preserve those pairs;
 - input-active call → a fresh varnode at the range is appended to the CALL as a
   tentative argument and an input trial registered — this is where register and
   stack arguments physically join the call op (chapter 04 judges the trials);

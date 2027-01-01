@@ -623,9 +623,11 @@ impl Action for ActionDefaultParams {
                         (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
                     })
                 };
+                let fast_model = data.get_call_specs(i).is_fast_call().then(|| arch.fast_call_fp.clone()).flatten();
                 match callee_proto {
                     Some(calleeproto) => {
                         let model = crate::kuna_armfloatreturn::helper_model(&arch, data.get_call_specs(i).get_name())
+                            .or_else(|| fast_model.clone())
                             .unwrap_or_else(|| evalfp.clone());
                         data.get_call_specs_mut(i).proto_mut().copy(&calleeproto);
                         let fc = data.get_call_specs(i);
@@ -645,6 +647,7 @@ impl Action for ActionDefaultParams {
                         // arguments recovered under that model.
                         let virtual_model = crate::kuna_calleereginputs::virtual_call(data, data.get_call_specs(i).get_op());
                         let model = crate::kuna_armfloatreturn::helper_model(&arch, data.get_call_specs(i).get_name())
+                            .or_else(|| fast_model.clone())
                             .or_else(|| crate::kuna_swiftcall::throwing_call(data, data.get_call_specs(i).get_op()))
                             .or(bound_model)
                             .or_else(|| crate::kuna_swiftcall::indirect_call(data, data.get_call_specs(i).get_op()))

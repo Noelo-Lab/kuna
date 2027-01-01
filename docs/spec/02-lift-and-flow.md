@@ -568,6 +568,13 @@ a free list, and `RSLCX` returns one to it, so those areas have no address in th
 function: `restoreLowerContext()` stands for the released area, and each register
 is a load at its place in it. A load that nothing reads disappears.
 
+Unlike `CALL`, TriCore `FCALL`, `FCALLA` and `FCALLI` push only A11. The callee
+can change D8–D15. A short direct block that returns through `FRET` is lifted
+at its call site so that the caller sees those changes. Two calls of the same
+block have separate branch destinations and fall-throughs. When the block
+cannot be followed, the `__fcall` convention does not assume that the data
+registers survive (`kuna_fastcall.rs`).
+
 The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
 which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
 instructions are named operations.
