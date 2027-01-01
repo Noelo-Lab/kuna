@@ -53,6 +53,8 @@ pub struct PendingCallFixup {
     pub body: Option<crate::p4_calls::kuna_calleearitybody::PendingBodyArgs>,
     /// The forwarded-register extension candidate (`passthrough`).
     pub pass_through: Option<crate::p4_calls::kuna_passthrough::PendingPassThrough>,
+    /// The spilled-argument candidate (`spillargtrial sibling`).
+    pub spill: Option<crate::p4_calls::kuna_siblingspill::PendingSpill>,
     /// The callee-read extension candidate (`calleereadarg`).
     pub read_arg: Option<crate::p4_calls::kuna_calleereadarg::PendingReadArg>,
     /// The tested-argument extension candidate (`importtestedarg`).
@@ -419,6 +421,7 @@ pub fn check_input_trial_use(
                     data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_inactive();
                     crate::p4_calls::kuna_varargforward::narrow_undeclared_upper(data, idx, i);
                     crate::p4_calls::kuna_copiedconst::note(data, idx, i, vn);
+                    crate::p4_calls::kuna_siblingspill::note(data, idx, i, vn, maxancestor);
                 }
             } else if crate::p4_calls::kuna_varargformat::activate_trial(
                 data, idx, i, &format_arguments,
@@ -641,6 +644,7 @@ pub fn build_input_from_trials(
     // (kuna `importtestedarg`) And the register an undeclared import takes that
     // the caller also tests.
     let import_arg = crate::p4_calls::kuna_importtestedarg::capture(fc, data);
+    let spill = crate::p4_calls::kuna_siblingspill::capture(fc, data);
     // (kuna `swiftcall`) A call passing only a Swift `self` is, for the
     // callee-body rule, one that recovered nothing.
     let only_self = newparam.len() == 2 && {
@@ -655,6 +659,7 @@ pub fn build_input_from_trials(
             extend: None,
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }
@@ -664,6 +669,7 @@ pub fn build_input_from_trials(
             extend: crate::p4_calls::kuna_calleearitylive::capture_partial_call(fc, data),
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }
@@ -673,6 +679,7 @@ pub fn build_input_from_trials(
             extend: crate::p4_calls::kuna_calleearitylive::capture_partial_call(fc, data),
             body: None,
             pass_through,
+            spill,
             read_arg,
             import_arg,
         }

@@ -2955,8 +2955,8 @@ classified:
   a floating-point value that is both an argument and live across the call has
   to be spilled by the caller — and that spill is a second descendant of exactly
   the Varnode the trial is scoring. The argument is then dropped, and the
-  producer with it. (kuna) `spillargtrial` (default-off,
-  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_spillargtrial.rs`) narrows
+  producer with it. (kuna) `spillargtrial` (default `sibling`, described below,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_spillargtrial.rs`) can narrow
   the STORE arm: at `reload` a store stops rejecting when it writes the walked
   Varnode's own value — operand 2, never the pointer — into a caller-frame slot
   *and* a later LOAD reads that slot back at the same width, which is a genuine
@@ -2979,15 +2979,69 @@ classified:
   so a 32-bit subtraction and an addition of its two's-complement displacement
   identify the same slot. Unknown bases, width changes, and phi merges are declined.
 
-  This is a deliberate **divergence from upstream**, not a port repair:
+  Both levels are a deliberate **divergence from upstream**, not a port repair:
   `only_op_use` is faithful to `funcdata_varnode.cc:1891`, and relaxing its
-  STORE arm admits non-arguments. The failure mode is a *spurious trailing
+  STORE arm admits non-arguments. A value the callee does not take, kept in a
+  caller-saved register across the call, is saved and restored by the same
+  instructions as an argument that is. The failure mode is a *spurious trailing
   argument*, which no gate observes — the datatest corpus is prototype-declared
-  and GED scores topology, not arity — which is why the option ships off by
+  and GED scores topology, not arity — which is why neither level is the
   default and why `reload` is the recommended level over `spill`: on a clang
   `-O2` inlined 64-byte `memcpy`, the four `movaps` stores that fill the local
   buffer are never read back, so `reload` declines them while `spill` turns them
   into four invented leading arguments.
+
+  At the default `sibling` every STORE still rejects, and the other calls through
+  the same pointer decide
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_siblingspill.rs (note, capture, extend_pending)`).
+  zlib's `inflateBack` calls its input callback at fifteen places as
+  `in(in_desc, &next)`. gcc `-O2` keeps `&next` in `rsi` through three of the
+  loops and saves the register around the call there
+  (`mov [rsp+0x88],rsi; mov rdi,r12; call rax; ... mov rsi,[rsp+0x88]`), so those
+  three calls printed `in(in_desc)`. A register trial of a `CALLIND` that
+  `only_op_use` refuses is scored once more with stores of the value itself into
+  the caller's frame left out, and marked when it then passes. It stays inactive,
+  so nothing changes for the other calls being scored. Once every list in the
+  pass is final, the lists of the calls through the same pointer are compared. A
+  call with a shorter list and no marked trial, or with a different list, is a
+  disagreement and nothing is added. Otherwise a short call whose missing
+  registers are all marked takes them in order, up to the first that nothing ties
+  to this call. Two things tie it: the register holds
+  the value a call with the full list passes in it, or the caller stores the value
+  after the last call before this one and loads the slot again on a way on from
+  here (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_heldvalue.rs (Held, saved_around)`).
+  A frame store elsewhere is not enough: clang `-O0` stores each assignment to a
+  local, and the register it used is still marked at the next call. A register
+  that holds the call's own target is never taken; gcc saves the target of
+  `jmp rcx` around an earlier call in the register of the fourth argument.
+
+  A leading run does not show that the short call is wrong: for
+  `log(ctx,"start"); log(ctx,"%d",x)` both lists are right. Neither tie settles it
+  there: `x` can still be in its register, and a compiler saves any local it needs
+  after a call the way it saves an argument, so a save and restore says nothing
+  about the callee. Past the first argument a register is therefore taken only when
+  the pointer cannot be variadic. x86-64 System V callers set `al` for a variadic
+  callee, so there the calls say which it is. No other convention marks the call,
+  and nothing is taken. A missing first argument needs only one of the two ties,
+  since every variadic function has one. What stays undecidable is a pointer cast
+  to function types of different arity: with
+  `((int (*)(int,int))f)(1,a); ((int (*)(int,int,int))f)(2,a,b)` the first call can
+  gain a local that is saved in the register of the third argument.
+
+  The same step runs at `reload` and `spill`, after the trials those levels accept
+  by themselves.
+
+  A pointer counts as the same when copies, the INDIRECTs calls leave and
+  merges lead both targets back to one value; two LOADs through one address do
+  not count, because the memory can hold another function each time. A pointer in
+  read-only memory does not either: a Control Flow Guard build makes every
+  indirect call through one, `__guard_dispatch_icall_fptr`, whose function jumps
+  to the real target in `rax`, so those calls share no prototype. When every
+  call through the pointer lost the register, no call speaks for it and the
+  argument stays lost: a clang `-O2` build of the same function stores the length
+  it passes to the output callback in `rdx` into the state record first, at every
+  call.
+
   The descendant walk follows the value through arbitrary arithmetic, which is
   right for anything that can carry it and wrong for the one shape that cannot:
   a self-cancelling operation. `xor esi,esi` is how x86 clears a register, and

@@ -37,7 +37,7 @@
     CHECKED so it is never re-scored, and the argument dies to dead-code
     elimination.  `option spillargtrial` narrows that STORE arm.
 
-    Pass 1 (default, `spillargtrial off`): assertion #1 reproduces the first-call
+    Pass 1 (default `sibling`, which acts only on calls through a pointer): assertion #1 reproduces the first-call
     bug. The `wideslice` reducer independently removes the spurious
     12-byte reconstruction from the second call in both passes. Pass 2
     (`option spillargtrial reload`) proves the remaining argument is recovered.
