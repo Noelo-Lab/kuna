@@ -896,6 +896,11 @@ impl AliasChecker {
         self.alias.sort();
     }
 
+    /// (kuna) The offset separating locals from parameters.
+    pub fn get_local_boundary(&self) -> uintb {
+        self.local_boundary
+    }
+
     /// Get the collection of pointer Varnodes (C++ `getAddBase`,
     /// `varmap.hh:162`).
     pub fn get_add_base(&self) -> &[AddBase] {
