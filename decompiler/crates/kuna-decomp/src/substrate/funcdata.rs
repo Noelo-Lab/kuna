@@ -1397,6 +1397,15 @@ impl Funcdata {
         ));
     }
 
+    /// (kuna) [`warning_header`](Funcdata::warning_header), unless the same one waits already: an
+    /// action can run many times on a function.
+    pub fn warning_header_once(&mut self, txt: &str) {
+        let (kind, msg) = (crate::architecture::comment_type::warningheader, self.warning_prefix() + txt);
+        if !self.pending_comments.iter().any(|(tp, _, text)| *tp == kind && *text == msg) {
+            self.pending_comments.push((kind, self.baseaddr.clone(), msg));
+        }
+    }
+
     /// The "WARNING: " / "WARNING (jumptable): " prefix the C++ `warning`/
     /// `warningHeader` prepend depending on `jumptablerecovery_on`
     /// (`funcdata.cc:123-126`).

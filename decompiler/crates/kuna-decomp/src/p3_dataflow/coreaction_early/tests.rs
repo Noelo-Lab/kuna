@@ -430,3 +430,76 @@ fn stubbed_wrappers_apply_cleanly() {
         assert_eq!(act.base().count, 0, "{} should make no change yet", act.get_name());
     }
 }
+
+// -----------------------------------------------------------------------------
+// ActionVarnodeProps on volatile memory
+// -----------------------------------------------------------------------------
+
+/// A volatile word, read by `readers` copies and, if `written`, set by one.
+fn volatile_word(written: bool, readers: u64) -> (Funcdata, Vec<OpId>, crate::context::VarnodeId) {
+    let mut fd = build_fd();
+    let root = fd.bblocks_root_pub();
+    let bl = fd.bblocks_mut().new_block_basic(root);
+    let copy = |fd: &mut Funcdata, off| {
+        let pc = ram_addr(fd, off);
+        let op = fd.new_op(1, pc);
+        fd.op_set_opcode(op, TypeOp::new(OpCode::CPUI_COPY, 0, "CPUI_COPY"));
+        op
+    };
+    let word = ram_addr(&fd, 0x8000);
+    let vn = if written {
+        let op = copy(&mut fd, 0x1000);
+        let one = fd.new_constant(4, 1);
+        fd.op_set_input(op, one, 0).unwrap();
+        let vn = fd.new_varnode_out(4, &word, op).unwrap();
+        fd.op_insert_end(op, bl);
+        vn
+    } else {
+        let vn = fd.new_varnode(4, &word, None);
+        // Only a linked value can have several readers.
+        if readers > 1 { fd.set_input_varnode(vn).unwrap() } else { vn }
+    };
+    fd.vbank_mut().get_mut(vn).unwrap().set_flags_pub(crate::varnode::varnode_flags::volatil);
+    let ops = (1..=readers)
+        .map(|i| {
+            let op = copy(&mut fd, 0x1000 + 4 * i);
+            fd.op_set_input(op, vn, 0).unwrap();
+            fd.new_unique_out(4, op).unwrap();
+            fd.op_insert_end(op, bl);
+            op
+        })
+        .collect();
+    (fd, ops, vn)
+}
+
+/// Run the action twice, as the pipeline does, and return its change count and the warnings.
+fn props_twice(fd: &mut Funcdata) -> (int4, Vec<String>) {
+    let mut act = ActionVarnodeProps::boxed("base");
+    for _ in 0..2 {
+        assert_eq!(act.apply(fd, &mut ActionContext::new()), 0);
+    }
+    (act.base().count, fd.pending_comments_ref().iter().map(|(_, _, text)| text.clone()).collect())
+}
+
+const ORDINARY: &str = "WARNING: An access to volatile memory is printed as an ordinary one";
+
+#[test]
+fn a_volatile_read_of_one_reader_becomes_an_operation_without_a_warning() {
+    let (mut fd, ops, vn) = volatile_word(false, 1);
+    let (count, warnings) = props_twice(&mut fd);
+    assert_eq!((count, warnings.len()), (1, 0), "{warnings:?}");
+    assert_ne!(fd.obank().get(ops[0]).unwrap().get_in(0), Some(vn));
+}
+
+#[test]
+fn a_volatile_access_that_cannot_be_an_operation_is_reported_once() {
+    // Two readers of one sample, and a stored value that is read without a load.
+    for (written, readers) in [(false, 2), (true, 1)] {
+        let (mut fd, ops, vn) = volatile_word(written, readers);
+        let (count, warnings) = props_twice(&mut fd);
+        assert_eq!((count, warnings), (0, vec![ORDINARY.to_string()]), "written {written}");
+        for op in ops {
+            assert_eq!(fd.obank().get(op).unwrap().get_in(0), Some(vn), "the access stays");
+        }
+    }
+}
