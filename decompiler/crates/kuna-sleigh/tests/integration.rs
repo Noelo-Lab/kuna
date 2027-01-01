@@ -28,6 +28,9 @@ mod indirect_control_flow;
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
 
+#[path = "loongarch_values.rs"]
+mod loongarch_values;
+
 #[path = "macro_symbol.rs"]
 mod macro_symbol;
 
