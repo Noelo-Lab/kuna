@@ -80,7 +80,7 @@ impl EntrySelector {
     }
 }
 
-fn parse_number(token: &str) -> Option<u64> {
+pub(crate) fn parse_number(token: &str) -> Option<u64> {
     let token = token.trim();
     let digits = token
         .strip_prefix("0x")
@@ -118,6 +118,9 @@ pub enum EntryLookupError {
         named_entries: usize,
         /// The data object the name labels instead, when it labels one.
         data: Option<DataName>,
+        /// What the selector's digits are as a decimal address
+        /// ([`crate::engine::ConsoleProgram::decimal_address_hint`]).
+        decimal: Option<String>,
     },
     Unmapped {
         selector: String,
@@ -126,6 +129,8 @@ pub enum EntryLookupError {
         /// is unmapped but the same value added to the image base is mapped:
         /// what an RVA passed as an address looks like.
         rebased: Option<(u64, u64)>,
+        /// As [`Self::NotFound`]'s.
+        decimal: Option<String>,
     },
     Ambiguous {
         selector: String,
@@ -191,6 +196,7 @@ impl EntryLookupError {
                 suggestion,
                 named_entries,
                 data,
+                decimal,
             } => {
                 write!(f, "no function matches {selector:?}")?;
                 if let Some(data) = data {
@@ -199,6 +205,9 @@ impl EntryLookupError {
                         write!(f, " in {section}")?;
                     }
                     return write!(f, ", not code -- `kuna read` shows its bytes");
+                }
+                if let Some(hint) = decimal {
+                    return f.write_str(hint);
                 }
                 match suggestion {
                     Some(near) => write!(
@@ -221,6 +230,7 @@ impl EntryLookupError {
                 selector,
                 relocatable,
                 rebased,
+                decimal,
             } => {
                 write!(f, "address {selector} is not mapped in this input")?;
                 if let Some((base, vma)) = rebased {
@@ -228,6 +238,9 @@ impl EntryLookupError {
                         f,
                         "; as an offset from the image base 0x{base:x} it is 0x{vma:x}, which is mapped"
                     )?;
+                }
+                if let Some(hint) = decimal {
+                    f.write_str(hint)?;
                 }
                 if *relocatable {
                     write!(

@@ -80,7 +80,7 @@ use kuna_sleigh::loadimage_xml::LoadImageXml;
 use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
 
-use crate::entry_selector::ObjectSectionLocation;
+use crate::entry_selector::{parse_number, ObjectSectionLocation};
 pub use kuna_analysis::kuna_namesource::{NameOrigin, NameSource};
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
@@ -654,6 +654,9 @@ pub struct ConsoleProgram {
     /// leave this absent.
     image_metadata: Option<ProgramImageMetadata>,
     selected_fileset_entry: bool,
+    /// (kuna) Where the image's `$a`/`$t` mapping symbols state an instruction
+    /// set, sorted. Empty in a stripped image, whose modes are inferred.
+    mode_symbols: Vec<u64>,
     /// (kuna) Per-pass analysis facts stashed at load (real-ELF path only),
     /// keyed by `AnalysisPass::id`, awaiting the gated commit at `read symbols`.
     ///
@@ -1063,6 +1066,13 @@ impl ConsoleProgram {
     /// C++ `conf->getDescription()` — the load-success description line.
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// The `$a`/`$t` mapping symbols strictly inside the `len` bytes at `addr`.
+    pub(crate) fn mode_symbols_within(&self, addr: u64, len: u64) -> &[u64] {
+        let from = self.mode_symbols.partition_point(|&at| at <= addr);
+        let to = from + self.mode_symbols[from..].partition_point(|&at| at - addr < len);
+        &self.mode_symbols[from..to]
     }
 
     pub fn image_metadata(&self) -> Option<&ProgramImageMetadata> {
@@ -1851,6 +1861,7 @@ impl ConsoleProgram {
                             suggestion: nearest_spelling(&entries, want),
                             named_entries: named_entry_count(&entries),
                             data: self.data_name(want),
+                            decimal: parse_number(want).and_then(|vma| self.decimal_address_hint(vma)),
                         });
                     }
                 }
@@ -1910,6 +1921,7 @@ impl ConsoleProgram {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
                     rebased: self.rebased_vma(raw),
+                    decimal: self.decimal_address_hint(raw),
                 })
             }
         }
@@ -1948,6 +1960,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             })?;
         let known = self.entry_at_exact_address(address);
         if self.entry_bytes_mapped(address) {
@@ -1985,6 +1998,7 @@ impl ConsoleProgram {
             selector,
             relocatable: !self.object_sections.is_empty(),
             rebased: None,
+            decimal: None,
         })
     }
 
@@ -2045,6 +2059,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             });
         }
         let candidates = sections
@@ -2084,6 +2099,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             }),
             1 => Ok(candidates.remove(0)),
             _ => Err(EntryLookupError::Ambiguous {
@@ -5610,6 +5626,7 @@ fn empty_program(
         container,
         image_metadata: None,
         selected_fileset_entry: false,
+        mode_symbols: Vec::new(),
         pending_analysis: Vec::new(),
         pending_entry_thumb: None,
         analysis_code_space: None,
@@ -5781,8 +5798,12 @@ pub(crate) fn bootstrap_raw_image(
         let entry_units = if arm32 { entry & !1 } else { entry };
         let normalized = address_to_byte(entry_units, "entry")?;
         if normalized < image_base || normalized >= image_end {
+            let decimal = (word_size == 1)
+                .then(|| crate::kuna_decimaladdress::hint(entry, |at| (image_base..image_end).contains(&at)))
+                .flatten()
+                .unwrap_or_default();
             return Err(KunaError::lowlevel(format!(
-                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}"
+                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}{decimal}"
             )));
         }
         if !normalized_entries.contains(&normalized) {
@@ -6952,9 +6973,10 @@ pub(crate) fn bootstrap_object(
         }
     }
     prog.load_notes = load_notes;
-    prog.libc_platform = kuna_analysis::loadimage_object::parse_object(&*bytes)
-        .map(|file| kuna_analysis::protos::kuna_libcsigs::LibcPlatform::of(&file))
-        .unwrap_or_default();
+    if let Ok(file) = kuna_analysis::loadimage_object::parse_object(&*bytes) {
+        prog.libc_platform = kuna_analysis::protos::kuna_libcsigs::LibcPlatform::of(&file);
+        prog.mode_symbols = kuna_analysis::loader::arm_markers::mapping_mode_starts(&file);
+    }
     prog.record_loader_functions(&symbols, &split_parts);
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;

@@ -669,7 +669,15 @@ Four front-ends drive one engine assembly:
   just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
-  `address <addr> is not mapped in this input`. A PE IAT slot
+  `address <addr> is not mapped in this input`. Address arguments are hexadecimal and
+  the numbers in `--json` output decimal, so that refusal, a name miss on such digits,
+  the one of `read`, `disassemble` and `raw-pcode`, and an empty `xrefs` answer also give
+  the decimal reading of the digits when the image maps it and not the address
+  (`decompiler/crates/kuna-console/src/kuna_decimaladdress.rs
+  (ConsoleProgram::decimal_address_hint)`). Beside each numeric address field the
+  documents carry a `0x` string under the same name with `_hex`, except in the
+  `addresses` arrays of line mappings and variables
+  (`decompiler/crates/kuna-cli/src/jsonfmt.rs (address_fields)`). A PE IAT slot
   is different:
   its pointer bytes are mapped, so body selection consults the loader's import
   ranges and returns a non-success diagnostic naming the import and slot before
@@ -2515,6 +2523,22 @@ the result stream, so a run whose functions land in bursts still reports at a
 steady rate. At `--jobs 1` there is no pool thread and the main thread
 alternates decompile batches with sweep steps instead, so a serial streamed run
 starts producing C after its first function and still finishes its `.asm` early.
+
+(kuna) **Where the sweep resumes.** Bytes that do not decode print as `db` lines up to
+the next address an instruction can start at, or the next label, switch of instruction
+set or section end if that comes first (`decompiler/crates/kuna-console/src/disasm.rs
+(instruction_grid, resume_span)`): the language's `define alignment`, raised from two
+to four where the context at the address selects the uncompressed encoding (`TMode`,
+`ISA_MODE` or `vle` clear), or one word on a word-addressed raw image. Resuming one
+byte later, which is right only on x86 and other unaligned languages, put every
+AArch64 instruction after a data word off its address up to the next label. Data that
+decodes across a switch of instruction set prints as `db` up to the switch only where
+an ARM `$a` or `$t` mapping symbol marks it (`crosses_marked_switch`), because the
+switches inferred for a stripped image can fall inside a real A32 instruction. `kuna
+disassemble` uses the same step until it has decoded a row, and then the alignment its
+rows share, with the same early ends. The sweep is still linear: data that happens to
+decode prints as instructions, because the functions a run found are not proof that
+the bytes between them are data.
 
 (kuna) **A selected export's disassembly.** An export narrowed by `--functions` or
 `--addr` has a `.c` of the selected functions only, so its `.asm` sweeps only the

@@ -14,7 +14,7 @@ use kuna_console::project::FuncResult;
 use kuna_decomp::kuna_srcmap::CodeToken;
 use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
 
-use crate::jsonfmt::Json;
+use crate::jsonfmt::{address_fields, Json};
 
 /// The record's `tokens` (an array, or `null` for a record with no `code` or
 /// no usable map) and `tokens_error` (why a record with `code` has none).
@@ -111,7 +111,6 @@ fn token_json(
     variables: bool,
     params: &BTreeSet<&str>,
 ) -> Json {
-    let number = |n: u64| Json::Number(n.to_string());
     let global = detail
         .token_globals
         .get(index)
@@ -136,16 +135,16 @@ fn token_json(
         ("kind".into(), Json::Str(kind(t, global.is_some(), parameter).to_string())),
     ];
     if let Some(address) = t.address {
-        record.push(("address".into(), number(address)));
+        record.extend(address_fields("address", "_hex", Some(address)));
     }
     if let Some(function) = function {
-        record.push(("function".into(), number(function)));
+        record.extend(address_fields("function", "_hex", Some(function)));
     }
     if let Some(var) = t.var.filter(|_| variables) {
-        record.push(("variable".into(), number(var as u64)));
+        record.push(("variable".into(), Json::Number(var.to_string())));
     }
     if let Some(global) = global {
-        record.push(("global".into(), number(global)));
+        record.extend(address_fields("global", "_hex", Some(global)));
     }
     if let Some(decl) = t.decl {
         record.push(("decl".into(), Json::Str(decl.to_string())));

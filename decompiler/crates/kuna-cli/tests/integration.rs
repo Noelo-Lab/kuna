@@ -1290,6 +1290,10 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "json_hex_addresses_cli.rs"]
+mod json_hex_addresses_cli;
+#[path = "project_listing_resync.rs"]
+mod project_listing_resync;
 #[path = "hexagon_conditional_jump.rs"]
 mod hexagon_conditional_jump;
 
