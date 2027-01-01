@@ -301,15 +301,16 @@ pub struct CalleeEntryDead {
     prefix_read_bytes: ByteSet,
     /// The register bytes some read saves, as a variadic's register save does: it
     /// stores them alone or as the highest register of a store, or copies them into
-    /// a temporary the instruction then stores. An alignment pad is left out. Kept
-    /// when the walk is abandoned. Read by [`Self::saves_low_byte`].
+    /// a temporary the instruction then stores. An alignment pad is left out, and a
+    /// byte written behind a loop as in [`Self::used_read_bytes`]. Kept when the walk
+    /// is abandoned. Read by [`Self::saves_low_byte`].
     saved_read_bytes: ByteSet,
     /// [`Self::consumed_read_bytes`] without the reads that do not show the callee
-    /// using what it was handed: those of [`needs_no_value`], and those of a byte
-    /// an instruction wrote behind a loop of its own, which [`skip_end`] does not
-    /// credit (x86 `bsf r8,rdx` counts zero bits in one). Kept when the walk is
-    /// abandoned. Read by [`Self::uses_low_byte`] and
-    /// [`Self::used_low_byte_before_giving_up`].
+    /// using what it was handed: those whose value reaches nothing outside the
+    /// instruction ([`ops_that_need_values`]), and those of a byte an instruction
+    /// wrote behind a loop of its own, which [`skip_end`] does not credit (x86
+    /// `bsf r8,rdx` counts zero bits in one). Kept when the walk is abandoned. Read
+    /// by [`Self::uses_low_byte`] and [`Self::used_low_byte_before_giving_up`].
     used_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
@@ -2258,28 +2259,138 @@ fn result_is_fixed(emit: &EntryEmit, k: usize) -> bool {
     }
 }
 
-/// Does op `k` of the instruction read a register without showing that it needs what it
-/// holds? One whose result is fixed does not ([`result_is_fixed`]). A user op may not: compilers
-/// set every bit of a vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and
-/// `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. Nor does a copy
-/// the instruction sets aside for such ops alone, or for nothing: each AVX-512 instruction copies
-/// its old destination, for a mask it may not have, before it writes the new value there.
-fn needs_no_value(emit: &EntryEmit, k: usize) -> bool {
-    let op = &emit.ops[k];
-    if op.opc == OpCode::CPUI_CALLOTHER || result_is_fixed(emit, k) {
-        return true;
+/// The op of the instruction the branch `op`, its op `k`, goes to inside it.
+fn internal_target(op: &RawOp, k: usize) -> Option<usize> {
+    let v = op.ins.first().filter(|v| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT))?;
+    let unused = 64 - 8 * v.size.clamp(1, 8);
+    usize::try_from(k as i64 + (((v.offset << unused) as i64) >> unused)).ok()
+}
+
+/// The bytes whose values still reach something at one point of an instruction: an effect of
+/// the instruction or what it leaves in a register (`kept`), or an operand of a user op and
+/// nothing else so far (`named`).
+#[derive(Clone, Default, PartialEq)]
+struct Reaching {
+    kept: ByteSet,
+    named: ByteSet,
+}
+
+/// Which ops of the instruction need the values they read: those whose result can still reach
+/// something outside the instruction, a register it leaves written, memory or a branch.
+///
+/// The ops are walked backwards from each way out, so a temporary carries a register only up to
+/// the op that overwrites it. An AVX-512 instruction copies its old destination aside for its
+/// mask, and with `{z}` overwrites the copy with zero. An op whose result is fixed needs nothing
+/// ([`result_is_fixed`]). A user op may not need its operands: compilers set every bit of a
+/// vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and `vsqrtsd
+/// xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. So an operand that reaches
+/// only user ops, directly or through moves, is not needed either.
+///
+/// Every op counts where the instruction is too long, or loops too often, to tell.
+fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
+    const MOST_OPS: usize = 4096;
+    const MOST_ROUNDS: usize = 8;
+    let ops = &emit.ops;
+    let bytes = |v: &VarnodeData| {
+        let (space, first) = (slot(v).0, v.offset);
+        (0..u64::from(v.size)).map(move |b| (space, first.wrapping_add(b)))
+    };
+    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
+    let left = Reaching { kept: left_written(ops), named: ByteSet::new() };
+    let mut needs = vec![true; ops.len()];
+    if ops.len() > MOST_OPS {
+        return needs;
     }
-    let (Some(out), Some(from)) = (op.out.as_ref(), op.ins.first()) else { return false };
+    let mut entered: HashMap<usize, Reaching> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH))
+        .filter_map(|(k, o)| Some((internal_target(o, k).filter(|&t| t < ops.len())?, Reaching::default())))
+        .collect();
+    for _ in 0..MOST_ROUNDS {
+        let mut settled = true;
+        let mut live = left.clone();
+        for (k, op) in ops.iter().enumerate().rev() {
+            let target = || internal_target(op, k).and_then(|t| entered.get(&t)).unwrap_or(&left).clone();
+            let other = match op.opc {
+                OpCode::CPUI_BRANCH => {
+                    live = target();
+                    None
+                }
+                OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => {
+                    live = left.clone();
+                    None
+                }
+                OpCode::CPUI_CBRANCH => Some(target()),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => Some(left.clone()),
+                _ => None,
+            };
+            if let Some(mut other) = other {
+                live.kept.append(&mut other.kept);
+                live.named.append(&mut other.named);
+            }
+            let moves = matches!(
+                op.opc,
+                OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_NEGATE | OpCode::CPUI_SUBPIECE
+            );
+            let (mut kept, mut named) = (op.out.is_none() || op.opc == OpCode::CPUI_LOAD, false);
+            for b in op.out.iter().flat_map(bytes) {
+                kept |= live.kept.remove(&b);
+                named |= live.named.remove(&b);
+            }
+            if op.opc == OpCode::CPUI_CALLOTHER {
+                (kept, named) = (false, true);
+            } else if (kept || named) && result_is_fixed(emit, k) {
+                (kept, named) = (false, false);
+            } else if named && !moves {
+                kept = true;
+            }
+            needs[k] = kept;
+            if kept || named {
+                let into = if kept { &mut live.kept } else { &mut live.named };
+                let read = op.ins.iter().enumerate().filter(|(i, v)| !skip_input(op.opc, *i) && !of(v, spacetype::IPTR_CONSTANT));
+                into.extend(read.flat_map(|(_, v)| bytes(v)));
+            }
+            if let Some(before) = entered.get_mut(&k).filter(|before| **before != live) {
+                settled = false;
+                *before = live.clone();
+            }
+        }
+        if settled {
+            return needs;
+        }
+    }
+    vec![true; ops.len()]
+}
+
+/// The bytes the ops of an instruction write outside its temporaries, which it may leave
+/// written. Not a register it only sets a copy of its old destination aside in, before it
+/// overwrites that: x86 uses `ZmmMask`, which no program names, for each AVX-512 instruction.
+/// One it read first is a real one (`xchg rax,r8` copies `r8` to `rax` and overwrites `r8`).
+fn left_written(ops: &[RawOp]) -> ByteSet {
+    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
     let meets = |a: &VarnodeData, b: &VarnodeData| {
         slot(a).0 == slot(b).0 && a.offset < b.offset + b.size as u64 && b.offset < a.offset + a.size as u64
     };
-    let temporary = out.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL);
-    let aside = match op.opc {
-        OpCode::CPUI_COPY => temporary || emit.ops[k + 1..].iter().any(|o| o.out.as_ref().is_some_and(|w| meets(w, from))),
-        OpCode::CPUI_INT_NEGATE | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_SUBPIECE => temporary,
-        _ => false,
-    };
-    aside && (k + 1..emit.ops.len()).all(|j| !emit.ops[j].ins.iter().any(|v| meets(v, out)) || needs_no_value(emit, j))
+    let mut left = ByteSet::new();
+    for (k, op) in ops.iter().enumerate() {
+        let Some(out) = op.out.as_ref().filter(|v| !of(v, spacetype::IPTR_INTERNAL)) else { continue };
+        let first = Held::Value { from: (None, slot(out).0, out.offset), inverted: false };
+        let aside = op.opc == OpCode::CPUI_COPY
+            && !ops[..k].iter().any(|o| o.ins.iter().any(|v| meets(v, out)))
+            && op.ins.first().is_some_and(|from| {
+                let over = (k + 1..ops.len()).find(|&j| ops[j].out.as_ref().is_some_and(|w| meets(w, from)));
+                over.is_some_and(|j| held(ops, j + 1, &VarnodeData { size: 1, ..from.clone() }, 0) != first)
+            });
+        for b in (0..u64::from(out.size)).map(|b| (slot(out).0, out.offset.wrapping_add(b))) {
+            if aside {
+                left.remove(&b);
+            } else {
+                left.insert(b);
+            }
+        }
+    }
+    left
 }
 
 /// Run one decoded instruction's p-code against the incoming written set.
@@ -2344,6 +2455,7 @@ fn step_instruction(
     let mut temps = Temps::default();
     let mut this_push = ByteSet::new();
     let mut moved = 0;
+    let mut needs: Option<Vec<bool>> = None;
     for (k, op) in emit.ops.iter().enumerate() {
         let pushing = push.as_ref().is_some_and(|(_, ks)| ks.contains(&k));
         // Reads. `cur` holds no write an instruction that branches inside itself
@@ -2374,12 +2486,13 @@ fn step_instruction(
                 }
                 let highest = stored_top.map_or(true, |top| off + v.size as u64 > top);
                 if (stored && highest) || (!pushing && copied_to_store(emit, k)) {
-                    let unwritten = (off..off + v.size as u64).filter(|b| !base.contains(&(idx, *b)));
+                    let unwritten = (off..off + v.size as u64)
+                        .filter(|b| !base.contains(&(idx, *b)) && !looped.contains(&(idx, *b)));
                     res.saved_read_bytes.extend(unwritten.map(|b| (idx, b)));
                 }
                 if !formal && !(stored && multi_store) {
                     let consumed = !stored && !pushing && !copied_to_store(emit, k);
-                    let used = consumed && !needs_no_value(emit, k);
+                    let used = consumed && needs.get_or_insert_with(|| ops_that_need_values(emit))[k];
                     let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                     for b in off..off + v.size as u64 {
                         if !base.contains(&(idx, b)) {
