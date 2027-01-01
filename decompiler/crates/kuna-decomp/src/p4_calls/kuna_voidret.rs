@@ -95,7 +95,14 @@ fn signed_use(data: &Funcdata, outvn: crate::context::VarnodeId, inline: bool, c
     let mut work = vec![(outvn, false)];
     let mut seen = BTreeSet::new();
     while let Some((v, carried)) = work.pop() {
-        if !seen.insert((v, carried)) || seen.len() > 64 {
+        if !seen.insert((v, carried)) {
+            continue;
+        }
+        if seen.len() > 64 {
+            // Too long to follow: an expression can still need the narrow value.
+            if inline {
+                return Some(false);
+            }
             continue;
         }
         let Some(node) = data.vbank().get(v) else { continue };

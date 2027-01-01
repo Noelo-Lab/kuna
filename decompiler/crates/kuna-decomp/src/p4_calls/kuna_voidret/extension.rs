@@ -19,6 +19,7 @@ use super::{key, same_low_end, signed_use, Returns};
 use crate::architecture::Architecture;
 use crate::funcdata::Funcdata;
 use crate::kuna_zextreturn::wider_over;
+use crate::varnode::Varnode;
 
 type Key = (int4, kuna_base::types::uintb);
 
@@ -141,6 +142,16 @@ fn summarize(data: &Funcdata) -> Summary {
     out
 }
 
+/// Is the call result `v` read only by CASTs to fewer bytes, which print the cut?
+fn is_cut(data: &Funcdata, v: &Varnode) -> bool {
+    let mut readers = v.descend_iter().filter_map(|op| data.obank().get(op)).filter(|o| !o.is_dead()).peekable();
+    readers.peek().is_some()
+        && readers.all(|o| {
+            let to = o.get_out().and_then(|out| data.vbank().get(out));
+            o.code() == CPUI_CAST && to.is_some_and(|to| to.get_size() < v.get_size())
+        })
+}
+
 /// The results that `data` uses in place without a cut where a wider one could change what C
 /// computes, by callee.
 fn uncut_uses(data: &Funcdata) -> BTreeMap<Key, Vec<Use>> {
@@ -149,12 +160,7 @@ fn uncut_uses(data: &Funcdata) -> BTreeMap<Key, Vec<Use>> {
         let Some(callee) = key(fc.get_entry_address()).filter(|_| !fc.proto().is_output_locked()) else { continue };
         let Some(vn) = data.obank().get(fc.get_op()).filter(|o| !o.is_dead()).and_then(|o| o.get_out()) else { continue };
         let Some(v) = data.vbank().get(vn).filter(|v| v.is_implied() && !v.is_type_lock()) else { continue };
-        // The cut is a CAST to fewer bytes behind the call.
-        let cut = v.descend_iter().filter_map(|op| data.obank().get(op)).any(|o| {
-            let to = o.get_out().and_then(|out| data.vbank().get(out));
-            o.code() == CPUI_CAST && to.is_some_and(|to| to.get_size() < v.get_size())
-        });
-        if cut || signed_use(data, vn, true, false).is_none() {
+        if is_cut(data, v) || signed_use(data, vn, true, false).is_none() {
             continue;
         }
         let signed = signed_use(data, vn, true, true).is_some();

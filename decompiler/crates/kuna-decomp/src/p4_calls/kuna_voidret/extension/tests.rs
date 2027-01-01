@@ -229,3 +229,74 @@ fn widths_that_are_no_power_of_two_compare_as_they_are() {
         assert_eq!(always_cut(&arch, F), wrong.then_some(size));
     }
 }
+
+/// A function without code, to put operations in.
+fn graph() -> Funcdata {
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
+    use std::rc::Rc;
+    let mut manager = AddrSpaceManager::new();
+    manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+    manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+    let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1));
+    manager.insert_space(ram.clone()).unwrap();
+    let context = Rc::new(crate::context::ArchContext::new(manager));
+    Funcdata::new("test", "test", context, Address::new(ram, 0x1000), 0x1000_0000, 0x40).unwrap()
+}
+
+/// `code` of `inputs`, in `size` bytes and printed where it is read.
+fn inline_op(fd: &mut Funcdata, code: kuna_num::opcodes::OpCode, inputs: &[crate::context::VarnodeId], size: int4) -> crate::context::VarnodeId {
+    let at = fd.get_address().clone();
+    let op = fd.new_op(inputs.len() as int4, at);
+    fd.op_set_opcode_code(op, code);
+    fd.op_set_all_input(op, inputs).unwrap();
+    let out = fd.new_unique_out(size, op).unwrap();
+    fd.obank_mut().mark_alive(op);
+    fd.vbank_mut().get_mut(out).unwrap().set_implied();
+    out
+}
+
+/// A result, `steps` copies of it in one expression, and the last one compared with 5.
+fn compared_after(steps: usize) -> (Funcdata, crate::context::VarnodeId) {
+    let mut fd = graph();
+    let start = fd.new_constant(4, 1);
+    let result = inline_op(&mut fd, CPUI_COPY, &[start], 4);
+    let mut at = result;
+    for _ in 0..steps {
+        at = inline_op(&mut fd, CPUI_COPY, &[at], 4);
+    }
+    let five = fd.new_constant(4, 5);
+    inline_op(&mut fd, CPUI_INT_EQUAL, &[at, five], 1);
+    (fd, result)
+}
+
+/// An expression too long to follow to its end needs the cut, also of a clean result.
+#[test]
+fn an_expression_past_the_limit_needs_the_cut() {
+    let (fd, result) = compared_after(3);
+    assert_eq!(signed_use(&fd, result, true, true), None, "a clean result compares as it is");
+    assert_eq!(signed_use(&fd, result, true, false), Some(false));
+    let (fd, result) = compared_after(100);
+    assert_eq!(signed_use(&fd, result, true, true), Some(false));
+    assert_eq!(signed_use(&fd, result, true, false), Some(false));
+}
+
+/// One reader has a cast and the other one compares the result itself.
+#[test]
+fn a_cast_at_one_reader_is_no_cut_for_the_other() {
+    let mut fd = graph();
+    let start = fd.new_constant(4, 1);
+    let result = inline_op(&mut fd, CPUI_COPY, &[start], 4);
+    let cut = |fd: &Funcdata| is_cut(fd, fd.vbank().get(result).unwrap());
+    assert!(!cut(&fd), "nothing reads it");
+    inline_op(&mut fd, CPUI_CAST, &[result], 1);
+    assert!(cut(&fd));
+    inline_op(&mut fd, CPUI_CAST, &[result], 2);
+    assert!(cut(&fd), "two casts to fewer bytes");
+    let five = fd.new_constant(4, 5);
+    inline_op(&mut fd, CPUI_INT_EQUAL, &[result, five], 1);
+    assert!(!cut(&fd));
+    // A cast that keeps the size is none either.
+    let other = inline_op(&mut fd, CPUI_COPY, &[start], 4);
+    inline_op(&mut fd, CPUI_CAST, &[other], 4);
+    assert!(!is_cut(&fd, fd.vbank().get(other).unwrap()));
+}
