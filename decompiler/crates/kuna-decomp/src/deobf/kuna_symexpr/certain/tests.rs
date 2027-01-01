@@ -74,3 +74,59 @@ fn values_asked_for_twice_are_computed_once() {
     s.arena.certain_affine(address);
     assert_eq!(s.arena.work(), before);
 }
+
+#[test]
+fn exact_addresses_match_the_linear_form_without_sampling() {
+    let mut arena = ExprArena::new();
+    for size in [1, 2, 4, 8, 16] {
+        let x = arena.var(VarInfo::new(VarKind::InitReg { offset: 0 }, size, false));
+        let high = 1u128 << (bits(size) - 1);
+        for value in [0, 1, high - 1, high, mask(size)] {
+            let k = arena.cst(size, value);
+            let shifted = arena.mk_bin(CPUI_INT_ADD, x, k, size);
+            for e in [x, k, shifted] {
+                let (terms, c) = arena.linear_terms(e);
+                let base = terms.first().map(|&(v, _)| arena.as_var(v).unwrap());
+                let before = arena.steps();
+                assert_eq!(arena.certain_affine(e), Some((base, c)));
+                assert_eq!(arena.steps(), before);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_operands_match_id_order_on_cold_and_partial_hits() {
+    let Slot {
+        mut arena,
+        sp,
+        index,
+    } = Slot::new();
+    let condition = arena.intern(ExprKind::Bin(CPUI_INT_LESS, index, sp), 1);
+    let shared = arena.intern(ExprKind::Bin(CPUI_INT_ADD, sp, index), 8);
+    let low = arena.intern(ExprKind::SubPiece(shared, 0), 4);
+    let high = arena.intern(ExprKind::SubPiece(shared, 4), 4);
+    let swapped = arena.intern(ExprKind::Piece(low, high), 8);
+    let other = arena.intern(ExprKind::Un(CPUI_INT_NEGATE, shared), 8);
+    let root = arena.intern(ExprKind::Ite(condition, swapped, other), 8);
+    let mut reference = FxHashMap::default();
+    for node in 0..=root {
+        let values = arena.ordinary_node(node, &reference);
+        reference.insert(node, values);
+    }
+    let before = arena.work();
+    for node in [shared, root, root] {
+        assert_eq!(arena.ordinary_values(node), reference[&node]);
+    }
+    assert_eq!(arena.ordinary.of, reference);
+    assert_eq!(
+        arena.work() - before,
+        (reference.len() * ORDINARY.len()) as u64
+    );
+
+    let div = arena.intern(ExprKind::Bin(CPUI_INT_DIV, sp, index), 8);
+    assert_eq!(arena.ordinary_values(div), None);
+    let after = arena.work();
+    assert_eq!(arena.ordinary_values(div), None);
+    assert_eq!(arena.work(), after);
+}

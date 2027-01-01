@@ -1693,13 +1693,24 @@ impl ExprArena {
     /// `e == base + c` for a symbolic base variable (None = a plain constant).
     pub fn affine(&self, e: ExprId) -> Option<(Option<VarId>, i128)> {
         let size = self.size(e);
-        let l = self.lin(e);
         let m = mask(size);
-        let nz: Vec<(ExprId, u128)> = l.terms.iter().map(|(t, k)| (*t, (*k as u128) & m)).filter(|(_, k)| *k != 0).collect();
+        // The common stack address is already in build_linear's normal form.
+        match *self.kind(e) {
+            ExprKind::Const(c) => return Some((None, sext(c & m, size))),
+            ExprKind::Var(v) => return Some((Some(v), 0)),
+            ExprKind::Bin(CPUI_INT_ADD, a, b) => {
+                if let (Some(v), Some(c)) = (self.as_var(a), self.is_const(b)) {
+                    return Some((Some(v), sext(c & m, size)));
+                }
+            }
+            _ => {}
+        }
+        let l = self.lin(e);
+        let mut nz = l.terms.iter().map(|(t, k)| (*t, (*k as u128) & m)).filter(|(_, k)| *k != 0);
         let c = sext((l.c as u128) & m, size);
-        match nz.len() {
-            0 => Some((None, c)),
-            1 if nz[0].1 == 1 => self.as_var(nz[0].0).map(|v| (Some(v), c)),
+        match nz.next() {
+            None => Some((None, c)),
+            Some((t, 1)) if nz.next().is_none() => self.as_var(t).map(|v| (Some(v), c)),
             _ => None,
         }
     }
@@ -1721,9 +1732,10 @@ impl ExprArena {
     /// solver sees through mixed boolean-arithmetic rewrites of the stack
     /// pointer, without fixing the pointer's value.
     pub fn affine_probe(&mut self, e: ExprId) -> Option<(Option<VarId>, i128)> {
-        if let Some(r) = self.affine(e) {
-            return Some(r);
-        }
+        self.affine(e).or_else(|| self.probe_non_affine(e))
+    }
+
+    fn probe_non_affine(&mut self, e: ExprId) -> Option<(Option<VarId>, i128)> {
         if let Some(r) = self.probe_memo.get(&e) {
             return *r;
         }

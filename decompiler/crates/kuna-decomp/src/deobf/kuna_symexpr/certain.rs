@@ -15,9 +15,11 @@ pub(super) struct OrdinaryValues {
 
 impl ExprArena {
     pub fn certain_affine(&mut self, e: ExprId) -> Option<(Option<VarId>, i128)> {
-        let claim = self.affine_probe(e)?;
-        let refuted = self.affine(e).is_none() && self.refuted_by_ordinary_values(e, claim);
-        (!refuted).then_some(claim)
+        if let Some(exact) = self.affine(e) {
+            return Some(exact);
+        }
+        let claim = self.probe_non_affine(e)?;
+        (!self.refuted_by_ordinary_values(e, claim)).then_some(claim)
     }
 
     fn refuted_by_ordinary_values(&mut self, e: ExprId, (base, k): (Option<VarId>, i128)) -> bool {
@@ -30,10 +32,13 @@ impl ExprArena {
     }
 
     fn ordinary_values(&mut self, e: ExprId) -> Option<Values> {
-        let mut known = std::mem::take(&mut self.ordinary.of);
-        if known.len() > MAX_KEPT {
-            known.clear();
+        if self.ordinary.of.len() > MAX_KEPT {
+            self.ordinary.of.clear();
         }
+        if let Some(&values) = self.ordinary.of.get(&e) {
+            return values;
+        }
+        let mut known = std::mem::take(&mut self.ordinary.of);
         if let Some(new) = self.nodes_outside(e, &known) {
             self.charge(Work::Eval, (new.len() * ORDINARY.len()) as u64);
             for x in new {
@@ -52,23 +57,29 @@ impl ExprArena {
         known: &FxHashMap<ExprId, Option<Values>>,
     ) -> Option<Vec<ExprId>> {
         let mut new: FxHashSet<ExprId> = FxHashSet::default();
-        let mut stack = vec![e];
-        while let Some(x) = stack.pop() {
+        let mut operands_first = Vec::new();
+        let mut stack = vec![(e, false)];
+        while let Some((x, expanded)) = stack.pop() {
+            if expanded {
+                operands_first.push(x);
+                continue;
+            }
             if known.contains_key(&x) || !new.insert(x) {
                 continue;
             }
             if new.len() > MAX_NEW_NODES {
                 return None;
             }
+            stack.push((x, true));
             match *self.kind(x) {
                 ExprKind::Const(_) | ExprKind::Var(_) => {}
-                ExprKind::Un(_, a) | ExprKind::SubPiece(a, _) => stack.push(a),
-                ExprKind::Bin(_, a, b) | ExprKind::Piece(a, b) => stack.extend([a, b]),
-                ExprKind::Ite(c, a, b) => stack.extend([c, a, b]),
+                ExprKind::Un(_, a) | ExprKind::SubPiece(a, _) => stack.push((a, false)),
+                ExprKind::Bin(_, a, b) | ExprKind::Piece(a, b) => {
+                    stack.extend([(a, false), (b, false)])
+                }
+                ExprKind::Ite(c, a, b) => stack.extend([(c, false), (a, false), (b, false)]),
             }
         }
-        let mut operands_first: Vec<ExprId> = new.into_iter().collect();
-        operands_first.sort_unstable();
         Some(operands_first)
     }
 
