@@ -442,10 +442,10 @@ fn dtor_name(class: &str) -> String {
 }
 
 /// A fold key: storage space index, offset and width.
-type Key = (usize, u64, u32);
+pub(super) type Key = (usize, u64, u32);
 
 /// One lifted instruction: its p-code and its length.
-type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
+pub(super) type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
 
 /// What one walk saw: every vptr stored through `this`, every call target it can
 /// name, whether it ended in a trap (an exception raised and jumped through), and
@@ -479,11 +479,6 @@ pub(super) struct Walk {
     /// was still in its register: the method an adjustor or incremental-link
     /// thunk forwards to.
     pub(super) tail: Option<u64>,
-    /// The last store into `this`'s first word, and whether a conditional
-    /// branch came before it.
-    pub(super) head: Option<(Stored, bool)>,
-    /// Every direct call after that store that was passed `this` itself.
-    pub(super) passed_on: Vec<u64>,
 }
 
 /// What a store through `this` wrote, as far as the walk can tell.
@@ -546,8 +541,8 @@ struct State {
 pub(super) struct Walker<'a> {
     pub(super) ctx: &'a AnalysisCtx<'a>,
     deleters: std::cell::RefCell<HashMap<u64, bool>>,
-    sp: Key,
-    this_reg: Option<Key>,
+    pub(super) sp: Key,
+    pub(super) this_reg: Option<Key>,
     /// `this` passed in memory: its frame offset from the entry stack pointer.
     this_slot: Option<(i64, u32)>,
     /// Where a second pointer parameter arrives. A destructor has none; a method
@@ -556,8 +551,8 @@ pub(super) struct Walker<'a> {
     second_slot: Option<(i64, u32)>,
     /// The pointer return register, when `this` arrives in another register: a
     /// method returning its class by value returns the slot's address in it.
-    ret_reg: Option<Key>,
-    extrapop: i64,
+    pub(super) ret_reg: Option<Key>,
+    pub(super) extrapop: i64,
 }
 
 impl<'a> Walker<'a> {
@@ -698,9 +693,6 @@ impl<'a> Walker<'a> {
                     OpCode::CPUI_CALL => {
                         if let Some(target) = ins.first().filter(|t| !is_constant(t)) {
                             walk.calls.push(target.offset);
-                            if matches!(self.this_reg.and_then(|k| st.regs.get(&k)), Some(Val::This(0) | Val::Spilled(0))) {
-                                walk.passed_on.push(target.offset);
-                            }
                             if let Some(n) = self.deleted_size(&st, target.offset) {
                                 walk.deletes.push(n);
                             }
@@ -734,10 +726,6 @@ impl<'a> Walker<'a> {
                                     .map_or(Stored::Other, Stored::Addr),
                             };
                             walk.writes.push((o, v.size, float, stored));
-                            if o <= 0 && o.saturating_add(i64::from(v.size)) > 0 {
-                                walk.head = Some((if o == 0 { stored } else { Stored::Other }, branched));
-                                walk.passed_on.clear();
-                            }
                         }
                         let order = (called, called || branched, built);
                         self.store(&mut st, ins, owner_of, &mut walk.stores, order)
@@ -916,7 +904,7 @@ impl<'a> Walker<'a> {
         )
     }
 
-    fn lift(&self, vma: u64) -> Option<(Ops, u64)> {
+    pub(super) fn lift(&self, vma: u64) -> Option<(Ops, u64)> {
         let space = Rc::clone(self.ctx.arch.manage().get_default_code_space()?);
         let mut l = Lifted { ops: Vec::new() };
         let len = self
@@ -1131,7 +1119,7 @@ fn is_sized_delete(name: &str) -> bool {
         || bare.starts_with("ZdlPvj")
 }
 
-fn is_constant(vn: &VarnodeData) -> bool {
+pub(super) fn is_constant(vn: &VarnodeData) -> bool {
     vn.space
         .as_ref()
         .is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
@@ -1182,7 +1170,7 @@ fn is_float_op(op: OpCode) -> bool {
     )
 }
 
-fn key_of(vn: &VarnodeData) -> Option<Key> {
+pub(super) fn key_of(vn: &VarnodeData) -> Option<Key> {
     let space = vn.space.as_ref()?;
     Some((space.get_index() as usize, vn.offset, vn.size))
 }
@@ -1193,7 +1181,7 @@ fn kill_overlapping(regs: &mut HashMap<Key, Val>, k: &Key) {
     regs.retain(|(s, o, sz), _| *s != space || o.wrapping_add(u64::from(*sz)) <= off || *o >= hi);
 }
 
-fn truncate(v: u64, bits: u32) -> u64 {
+pub(super) fn truncate(v: u64, bits: u32) -> u64 {
     if bits >= 64 {
         v
     } else {

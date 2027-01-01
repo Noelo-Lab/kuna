@@ -157,7 +157,7 @@ use crate::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 const MAX_POINTEE_DEPTH: u32 = 3;
 
 /// The prefix a synthesized member carries, a vftable pointer
-/// ([`is_field_name`](crate::kuna_vftabletype::is_field_name)) apart. The names
+/// ([`is_field`](crate::kuna_vftabletype::is_field)) apart. The names
 /// keep a same-named type from somewhere else (DWARF, a parsed header) out of
 /// the ledger.
 const FIELD_PREFIX: &str = "field_0x";
@@ -425,7 +425,7 @@ pub(crate) fn layout_of(ct: &Datatype) -> Option<Layout> {
     let mut fields = Vec::new();
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !crate::kuna_vftabletype::is_field_name(&f.name) {
+        if !crate::kuna_vftabletype::is_field(f) {
             return None;
         }
         if points_at(f, ct.get_name()) {
@@ -446,7 +446,7 @@ fn claims_of(ct: &Datatype) -> Option<(usize, Option<int4>)> {
     let (mut claimed, mut first) = (0, None);
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !crate::kuna_vftabletype::is_field_name(&f.name) {
+        if !crate::kuna_vftabletype::is_field(f) {
             return None;
         }
         if f.field_type.get_metatype() != type_metatype::TYPE_ARRAY {

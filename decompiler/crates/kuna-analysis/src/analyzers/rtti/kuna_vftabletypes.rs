@@ -14,20 +14,21 @@
 //! method returning by value is passed its result slot first, so there a method
 //! that returns its first parameter or reaches its second ties nothing.
 //!
-//! A function installs a table when its last store into its `this`'s first word
-//! is the table's address, no conditional branch comes before that store, and
-//! nothing it calls afterwards with the same `this` stores there in turn (a
-//! destructor hands the object to its base's).
+//! What a function does to the object it is passed, a constructor above all, is
+//! read by [`super::kuna_vftablewrites`], for the functions a user of an object
+//! may hand it to: the methods in the slots, and every function called from one
+//! that names a table or calls one that installs one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use kuna_decomp::dtype::{type_metatype, Datatype, TypeField};
-use kuna_decomp::kuna_vftabletype::{slot_field, table_record, Method, VftableTypes, ANY_TABLE};
+use kuna_decomp::dtype::{flags, type_metatype, Datatype, TypeField};
+use kuna_decomp::kuna_vftabletype::{slot_field, table_record, Effect, Method, VftableTypes, ANY_TABLE};
 use object::read::{Object, ObjectSection};
 
-use super::kuna_itaniumctors::{hex_literals, Stored, Walk, Walker};
+use super::kuna_itaniumctors::{hex_literals, Walker};
 use super::kuna_vftableshape::{table_name, Table, MAX_INSNS};
+use super::kuna_vftablewrites::Effects;
 use super::vftable::TextRanges;
 use crate::listing::Listing;
 use crate::pass::{AnalysisOutput, TypedDataFact};
@@ -58,17 +59,40 @@ pub(super) fn emit(
         tables.insert(t.base, t.slots.len());
     }
     let owner_of: HashMap<u64, (usize, bool)> = HashMap::new();
-    let walk = |f: u64| walker.walk(f, &owner_of, MAX_INSNS);
     let mut methods = methods(&kept, &elsewhere(&named, &kept, ptr));
     if itanium {
         methods.retain(|&f, _| {
-            let w = walk(f);
+            let w = walker.walk(f, &owner_of, MAX_INSNS);
             !w.returns_this && !w.via_second
         });
     }
-    let candidates: BTreeMap<u64, Walk> = refs.values().flatten().map(|&f| (f, walk(f))).collect();
-    let installers = installers(&candidates, &tables);
-    out.vftables = Some(Rc::new(VftableTypes { this: Some(this), tables, methods, installers }));
+    let effects = effects(walker, listing, refs, &tables, &methods, ptr);
+    let tables = kept.iter().filter(|t| tables.contains_key(&t.base)).map(|t| (t.base, t.slots.clone())).collect();
+    let addresses = refs.keys().copied().collect();
+    out.vftables = Some(Rc::new(VftableTypes { this: Some(this), tables, methods, addresses, effects }));
+}
+
+/// What each function an object may be handed to does to it. Only effects that
+/// say something are kept: a function that has none may do anything.
+fn effects(
+    walker: &Walker,
+    listing: &Listing,
+    refs: &BTreeMap<u64, BTreeSet<u64>>,
+    tables: &BTreeMap<u64, usize>,
+    methods: &BTreeMap<u64, Method>,
+    ptr: u64,
+) -> BTreeMap<u64, Effect> {
+    let all = Effects::new(walker, listing, tables, refs.keys().copied().collect(), ptr);
+    let users: BTreeSet<u64> = refs.values().flatten().chain(methods.keys()).copied().collect();
+    let mut out: BTreeMap<u64, Effect> = users.iter().map(|&f| (f, all.of(f))).collect();
+    let installs = |f: &u64| out.get(f).is_some_and(|e| e.leaves.is_some());
+    let calls = listing.instructions().filter(|(_, i)| i.flow.is_call && i.flows.iter().any(installs));
+    let callers: BTreeSet<u64> = calls.filter_map(|(&at, _)| listing.function_containing(at)).map(|f| f.entry).collect();
+    for to in callers.union(&users).flat_map(|&f| all.callees(f)) {
+        out.entry(to).or_insert_with(|| all.of(to));
+    }
+    out.retain(|_, e| !e.opaque || e.builds || e.leaves.is_some() || !e.tables.is_empty());
+    out
 }
 
 /// The addresses of interest an image names.
@@ -146,18 +170,6 @@ fn methods(kept: &[&Table], elsewhere: &BTreeSet<u64>) -> BTreeMap<u64, Method> 
     out
 }
 
-/// The functions that leave a table's address in the object they are passed.
-fn installers(candidates: &BTreeMap<u64, Walk>, tables: &BTreeMap<u64, usize>) -> BTreeMap<u64, u64> {
-    candidates
-        .iter()
-        .filter_map(|(&f, w)| {
-            let Some((Stored::Addr(table), false)) = w.head else { return None };
-            let handed_on = w.passed_on.iter().chain(&w.tail).any(|g| candidates.get(g).is_none_or(|w| w.head.is_some()) && candidates.contains_key(g));
-            (tables.contains_key(&table) && !handed_on).then_some((f, table))
-        })
-        .collect()
-}
-
 /// The structure `name`: a code pointer per slot, each named for its offset.
 fn record(walker: &Walker, name: &str, slots: usize, ptr: u64) -> Option<Rc<Datatype>> {
     let types = walker.ctx.arch.types();
@@ -173,7 +185,7 @@ fn record(walker: &Walker, name: &str, slots: usize, ptr: u64) -> Option<Rc<Data
         .step_by(ptr as usize)
         .map(|o| TypeField::new(o, o, slot_field(o as u64), Rc::clone(&slot)))
         .collect();
-    types.set_fields_struct_raw(&shell, fields, Vec::new(), size, ptr as i32, 0).ok()
+    types.set_fields_struct_raw(&shell, fields, Vec::new(), size, ptr as i32, flags::vftable_record).ok()
 }
 
 #[cfg(test)]
@@ -206,21 +218,5 @@ mod tests {
         let t = table(0x8000, &[1, 2]);
         let named = Named { code: BTreeSet::from([5]), data: vec![(0x8000, 1), (0x8008, 2), (0x8010, 2)] };
         assert_eq!(elsewhere(&named, &[&t], 8), BTreeSet::from([2, 5]));
-    }
-
-    #[test]
-    fn the_last_store_into_the_first_word_installs() {
-        let walk = |head, passed_on: &[u64]| Walk { head, passed_on: passed_on.to_vec(), ..Walk::default() };
-        let of = |w: Walk, callee: Walk| {
-            let all = BTreeMap::from([(0x10, w), (0x20, callee)]);
-            installers(&all, &BTreeMap::from([(0x8000, 3), (0x9000, 3)])).get(&0x10).copied()
-        };
-        let base = || walk(Some((Stored::Addr(0x9000), false)), &[]);
-        assert_eq!(of(walk(Some((Stored::Addr(0x8000), false)), &[]), base()), Some(0x8000));
-        assert_eq!(of(walk(Some((Stored::Addr(0x8000), true)), &[]), base()), None, "on one branch only");
-        assert_eq!(of(walk(Some((Stored::Addr(0x7000), false)), &[]), base()), None, "not a table");
-        assert_eq!(of(walk(Some((Stored::Other, false)), &[]), base()), None);
-        assert_eq!(of(walk(Some((Stored::Addr(0x8000), false)), &[0x20]), base()), None, "the base's destructor runs last");
-        assert_eq!(of(walk(Some((Stored::Addr(0x8000), false)), &[0x20]), walk(None, &[])), Some(0x8000));
     }
 }

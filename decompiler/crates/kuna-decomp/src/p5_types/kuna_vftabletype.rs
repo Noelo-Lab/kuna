@@ -45,7 +45,7 @@ use kuna_base::types::{int4, intb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::{type_metatype, Datatype, TypeFactory};
+use crate::dtype::{flags, Datatype, TypeFactory, TypeField};
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
 
@@ -60,6 +60,9 @@ const MAX_PEEL_DEPTH: usize = 12;
 
 /// The most values derived from one loaded pointer whose uses are read.
 const MAX_READS: usize = 64;
+
+/// The most values derived from `this` whose uses are read.
+const MAX_USES: usize = 4096;
 
 /// The record the table at `base` is typed with.
 pub fn table_record(base: u64) -> String {
@@ -76,14 +79,35 @@ pub fn slot_field(off: u64) -> String {
 pub struct VftableTypes {
     /// Where a method's `this` arrives.
     pub this: Option<(Address, int4)>,
-    /// Each table's address and slot count.
-    pub tables: BTreeMap<u64, usize>,
+    /// Each table's address and the functions in its slots.
+    pub tables: BTreeMap<u64, Vec<u64>>,
     /// Each method in a table's slots: the tables its `this` may hold, and
     /// whether the one table there is nothing else reaches it.
     pub methods: BTreeMap<u64, Method>,
-    /// Each function that leaves a table's address in the first word of the
-    /// object it is passed, whatever path it takes.
-    pub installers: BTreeMap<u64, u64>,
+    /// Every address that may be a table's, recovered or not.
+    pub addresses: BTreeSet<u64>,
+    /// What a function an object may be handed to does to it. One that is not
+    /// here may do anything.
+    pub effects: BTreeMap<u64, Effect>,
+}
+
+/// What a function does to the object its `this` points at, on every path and
+/// through the functions it passes the object on to.
+#[derive(Debug, Clone, Default)]
+pub struct Effect {
+    /// The function leaves a table's address in the object's first word on
+    /// every path, and the slots of the shortest it may be.
+    pub leaves: Option<usize>,
+    /// The ranges of offsets it writes.
+    pub writes: Vec<(i64, i64)>,
+    /// The offsets it stores a table's address at, on some path.
+    pub tables: Vec<i64>,
+    /// The object's address goes where nothing follows it, so more may happen to
+    /// the object.
+    pub opaque: bool,
+    /// It stores a table's address through another pointer, or passes one to a
+    /// function that stores a table there.
+    pub builds: bool,
 }
 
 /// The tables whose objects one method runs on.
@@ -109,6 +133,11 @@ impl Claim {
             table: self.table.filter(|_| self.table == other.table),
             slots: self.slots.min(other.slots),
         }
+    }
+
+    /// What is left of it where another table may be there.
+    fn shared(self) -> Claim {
+        Claim { table: None, ..self }
     }
 }
 
@@ -164,7 +193,7 @@ impl Plan {
         let Some(facts) = data.get_arch().vftables.clone() else { return plan };
         let Some(types) = data.get_arch().types_rc() else { return plan };
         let ptr = types.get_size_of_pointer();
-        let claim_of = |t: u64| facts.tables.get(&t).map(|&slots| Claim { table: Some(t), slots });
+        let claim_of = |t: u64| facts.tables.get(&t).map(|s| Claim { table: Some(t), slots: s.len() });
         let table_pointer = |c: Claim| {
             let name = c.table.map_or_else(|| ANY_TABLE.to_string(), table_record);
             let record = types.find_by_name(&name).ok().flatten().filter(|t| is_table_record(t))?;
@@ -174,6 +203,8 @@ impl Plan {
         let mut overwrites: BTreeMap<VarnodeId, Vec<Overwrite>> = BTreeMap::new();
         let mut loads: BTreeMap<Object, Vec<(OpId, VarnodeId)>> = BTreeMap::new();
         let mut compared: BTreeMap<Object, Claim> = BTreeMap::new();
+        // Each call and each store through a pointer.
+        let mut acts: Vec<OpId> = Vec::new();
         for id in data.obank().iter_alive() {
             let Some(op) = data.obank().get(id) else { continue };
             match op.code() {
@@ -183,7 +214,9 @@ impl Plan {
                         loads.entry(peel(data, addr)).or_default().push((id, out));
                     }
                 }
+                OpCode::CPUI_CALLIND => acts.push(id),
                 OpCode::CPUI_STORE => {
+                    acts.push(id);
                     let (Some(addr), Some(val)) = (op.get_in(1), op.get_in(2)) else { continue };
                     let (object, value) = (peel(data, addr), constant(data, val));
                     if let Some(claim) = value.and_then(claim_of) {
@@ -198,15 +231,17 @@ impl Plan {
                     for (word, table) in [(a, b), (b, a)] {
                         let claim = constant(data, table).and_then(claim_of);
                         let Some((claim, object)) = claim.zip(loaded_from(data, word)) else { continue };
-                        let claim = Claim { table: None, ..claim };
+                        let claim = claim.shared();
                         compared.entry(object).and_modify(|c| *c = c.join(claim)).or_insert(claim);
                     }
                 }
                 OpCode::CPUI_CALL => {
+                    acts.push(id);
                     let Some(call) = data.get_call_specs_index(id).map(|i| data.get_call_specs(i)) else { continue };
                     let Some(arg) = facts.this.as_ref().and_then(|t| op.get_in(1 + passed_in(call, &t.0)?)) else { continue };
-                    let callee = Some(call.get_entry_address().get_offset());
-                    if let Some(claim) = callee.and_then(|c| facts.installers.get(&c)).and_then(|&t| claim_of(t)) {
+                    let left = facts.effects.get(&call.get_entry_address().get_offset()).and_then(|e| e.leaves.as_ref());
+                    if let Some(slots) = left {
+                        let claim = Claim { table: None, slots: *slots };
                         installs.entry(peel(data, arg)).or_default().push(Install { at: id, claim: Some(claim), own: false });
                     }
                 }
@@ -234,14 +269,22 @@ impl Plan {
                 .collect();
             let mut claim: Option<Claim> = None;
             let mut tied = true;
+            // A read sees the last store or call before it. Which one that is can
+            // be wrong, where another scope's object took the storage or a call
+            // built another object there, so it says only that a table is there.
+            let seen: Vec<Install> = stored.iter().map(|i| Install { claim: i.claim.map(Claim::shared), ..*i }).collect();
+            let changed = match at_entry.and_then(|c| c.table).filter(|_| !reads.is_empty()) {
+                Some(t) => changes(data, &facts, object.0, t, ptr, &acts),
+                None => Vec::new(),
+            };
             for (at, ..) in &reads {
-                match reaching(data, object.0, *at, &stored, at_entry) {
+                match reaching(data, object.0, *at, &seen, at_entry, &changed) {
                     Some(c) => claim = Some(claim.map_or(c, |k| k.join(c))),
                     None => tied = false,
                 }
             }
             if let Some(c) = compared.get(&object).filter(|_| !tied) {
-                (claim, tied) = (Some(claim.map_or(*c, |k| Claim { table: None, ..k.join(*c) })), true);
+                (claim, tied) = (Some(claim.map_or(*c, |k| k.join(*c))), true);
             }
             let here = !reads.is_empty() || own;
             if reads.is_empty() {
@@ -267,7 +310,7 @@ impl Plan {
                 .filter_map(|i| op.get_in(i))
                 .map(|i| peel(data, i))
                 .filter(|o| *o != (out, 0))
-                .map(|o| installs.get(&o).and_then(|i| all_of(i.iter().map(|i| i.claim))))
+                .map(|o| installs.get(&o).and_then(|i| all_of(i.iter().map(|i| i.claim))).map(Claim::shared))
                 .collect();
             if claims.iter().all(Option::is_none) {
                 continue;
@@ -275,12 +318,26 @@ impl Plan {
             plan.words.insert((out, 0), Word { ty: all_of(claims.into_iter()).and_then(table_pointer), loads: Vec::new(), here: false });
         }
         // An object in the frame: its first word is a stack variable of its own.
-        let words: BTreeSet<VarnodeId> = loads.keys().map(|k| k.0).filter(|&v| in_frame(data, v, ptr)).collect();
-        for word in words {
-            let claim = framed(data, word, &installs, &claim_of);
-            let fits = claim.filter(|c| slot_reads(data, word, ptr).within(c.slots, ptr));
+        // Objects of different scopes share a slot, and its loads one variable,
+        // so what ties it is what ties every one of them.
+        let mut words: BTreeMap<intb, Vec<VarnodeId>> = BTreeMap::new();
+        for vn in loads.keys().map(|k| k.0).collect::<BTreeSet<_>>() {
+            if let Some(v) = data.vbank().get(vn).filter(|_| in_frame(data, vn, ptr)) {
+                words.entry(signed(v.get_offset(), ptr)).or_default().push(vn);
+            }
+        }
+        for (at, held) in words {
+            let stored: Vec<Install> = installs
+                .iter()
+                .filter(|(o, _)| o.1 == at && data.vbank().get(o.0).is_some_and(|b| b.is_spacebase()))
+                .flat_map(|(_, i)| i.iter().copied())
+                .collect();
+            let reads: Vec<SlotReads> = held.iter().map(|&v| slot_reads(data, v, ptr)).collect();
+            let read = held.iter().zip(&reads).filter(|(_, r)| **r != SlotReads::None).map(|(&v, _)| v);
+            let claim = all_of(read.map(|v| framed(data, v, &stored, &claim_of).map(Claim::shared)));
+            let fits = claim.filter(|c| reads.iter().all(|r| r.within(c.slots, ptr)));
             if let Some(ty) = fits.and_then(table_pointer) {
-                plan.loads.insert(word, ty);
+                plan.loads.extend(held.iter().map(|&v| (v, Rc::clone(&ty))));
             }
         }
         plan
@@ -356,9 +413,9 @@ pub fn field_name(off: int4, ct: &Datatype) -> String {
     }
 }
 
-/// Is `name` one [`field_name`] gives?
-pub fn is_field_name(name: &str) -> bool {
-    name.starts_with("field_0x") || name.starts_with(VPTR_FIELD)
+/// Is `f` a field named as [`field_name`] names it?
+pub fn is_field(f: &TypeField) -> bool {
+    f.name.starts_with("field_0x") || points_at_table(&f.field_type) && f.name == field_name(f.offset, &f.field_type)
 }
 
 /// Is `vn`, of type `ct`, the constant address of a recovered vftable? Its type
@@ -369,12 +426,12 @@ pub fn is_table_address(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     data.get_arch().vftables.is_some() && points_at_table(ct) && constant(data, vn).is_some()
 }
 
-/// Is `vn` a frame slot that the constant address of a table, typed `ct`, is
-/// written to? See [`is_table_address`].
+/// Is `vn` a register or frame slot that the constant address of a table, typed
+/// `ct`, is copied to? See [`is_table_address`].
 pub fn is_table_slot(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     data.get_arch().vftables.is_some()
         && points_at_table(ct)
-        && in_frame(data, vn, ct.get_size())
+        && data.vbank().get(vn).is_some_and(|v| !v.is_constant())
         && constant(data, vn).is_some()
 }
 
@@ -385,10 +442,7 @@ pub fn points_at_table(ct: &Datatype) -> bool {
 
 /// Is `ct` the record a recovered vftable is typed with?
 pub fn is_table_record(ct: &Datatype) -> bool {
-    let table = |n: &str| {
-        n.strip_prefix("vftable_").and_then(|n| n.strip_suffix("_t")).is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
-    };
-    ct.get_metatype() == type_metatype::TYPE_STRUCT && (ct.get_name() == ANY_TABLE || table(ct.get_name()))
+    ct.flags & flags::vftable_record != 0
 }
 
 /// Is `ct` the record of one table, whose slots each hold one function? A slot of
@@ -466,9 +520,10 @@ fn constant(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
 
 /// The claim on `root`'s word at the load `at`: the join of what the nearest
 /// install on each path to it leaves there, with `at_entry` standing in for a
-/// path that has none. `None` when such a path exists and nothing is known at
-/// entry, or when something else was stored over the word.
-fn reaching(data: &Funcdata, root: VarnodeId, at: OpId, installs: &[Install], at_entry: Option<Claim>) -> Option<Claim> {
+/// path that has none, and naming no table where one of `changed` comes on such a
+/// path. `None` when a path has no install and nothing is known at entry, or when
+/// something else was stored over the word.
+fn reaching(data: &Funcdata, root: VarnodeId, at: OpId, installs: &[Install], at_entry: Option<Claim>, changed: &[OpId]) -> Option<Claim> {
     let place = |op: OpId| data.obank().get(op).and_then(|o| Some((o.get_parent()?, o.get_seq_num().get_order())));
     let (start, order) = place(at)?;
     let nearest = |block, before: u32| {
@@ -479,22 +534,142 @@ fn reaching(data: &Funcdata, root: VarnodeId, at: OpId, installs: &[Install], at
             .map(|p| p.1)
     };
     let born = data.vbank().get(root).and_then(|v| v.get_def()).and_then(|d| place(d)).map(|p| p.0);
+    let changed: Vec<_> = changed.iter().filter_map(|&c| place(c)).collect();
     let mut claim: Option<Claim> = None;
     let mut seen = BTreeSet::new();
-    let mut work = vec![(start, order)];
-    while let Some((id, before)) = work.pop() {
+    let mut work = vec![(start, order, false)];
+    while let Some((id, before, held)) = work.pop() {
         let block = data.bblocks_ref().block(id);
+        let held = held || changed.iter().any(|p| p.0 == id && p.1 < before);
         let here = match nearest(id, before) {
             Some(c) => c?,
-            None if born == Some(id) || block.size_in() == 0 => at_entry?,
+            None if born == Some(id) || block.size_in() == 0 => at_entry.map(|c| if held { c.shared() } else { c })?,
             None => {
-                work.extend((0..block.size_in()).map(|i| block.get_in(i)).filter(|p| seen.insert(*p)).map(|p| (p, u32::MAX)));
+                work.extend((0..block.size_in()).map(|i| (block.get_in(i), u32::MAX, held)).filter(|p| seen.insert((p.0, held))));
                 continue;
             }
         };
         claim = Some(claim.map_or(here, |c| c.join(here)));
     }
     claim
+}
+
+/// The operations each value derived from a pointer goes to, with the slot it
+/// is taken in and its distance from the pointer where that is a constant.
+type Uses = BTreeMap<OpId, Vec<(int4, Option<intb>)>>;
+
+/// The calls and stores among `acts` known to leave another table in the first
+/// word of `this`, which held the table at `table`: a store of a table's address
+/// through a pointer made from it, or a call to a function that does that. The
+/// type of an object whose method runs does not otherwise change under the
+/// pointer: a program that ends the object and builds one of another class in its
+/// place may not use the old pointer for it.
+fn changes(data: &Funcdata, facts: &VftableTypes, this: VarnodeId, table: u64, ptr: int4, acts: &[OpId]) -> Vec<OpId> {
+    let uses = uses(data, this);
+    let change = |act: OpId| {
+        let Some(op) = data.obank().get(act) else { return true };
+        let taken = uses.get(&act).map_or(&[][..], |v| v);
+        if op.code() == OpCode::CPUI_STORE {
+            let near = |d: Option<intb>| d.is_none_or(|d| d.abs() < intb::from(ptr));
+            let hits = match taken.iter().any(|t| t.0 == 1) {
+                true => taken.iter().any(|t| t.0 == 1 && near(t.1)),
+                false => !op.get_in(1).is_some_and(|a| new_memory(data, &uses, a)),
+            };
+            return hits && op.get_in(2).is_some_and(|v| stores_table(data, facts, v));
+        }
+        let call = data.get_call_specs_index(act).map(|i| data.get_call_specs(i));
+        let slot = call.zip(facts.this.as_ref()).and_then(|(c, t)| passed_in(c, &t.0)).map(|i| i + 1);
+        let given: Vec<(int4, Option<intb>)> = taken.iter().filter(|t| t.0 > 0).copied().collect();
+        let run = match op.code() {
+            OpCode::CPUI_CALL => call.map(|c| c.get_entry_address().get_offset()),
+            _ => own_slot(data, op, this).and_then(|s| facts.tables.get(&table)?.get(usize::try_from(s / intb::from(ptr)).ok()?).copied()),
+        };
+        let Some(e) = run.and_then(|f| facts.effects.get(&f)) else { return false };
+        // The object may reach the function where no argument was recovered: a
+        // call that lost its `this`, or a 32-bit function with its own convention.
+        let alone = given.iter().all(|g| Some(g.0) == slot && g.1.is_some());
+        let lost = given.is_empty() && slot.is_none() && !e.tables.is_empty();
+        let followed = !given.is_empty() && alone && !e.opaque;
+        lost || e.builds && !followed || given.iter().any(|g| g.1.is_none_or(|d| e.tables.contains(&d.wrapping_neg())))
+    };
+    acts.iter().copied().filter(|&a| change(a)).collect()
+}
+
+/// Is `addr` in the frame, or in memory a call returned that took none of `uses`?
+fn new_memory(data: &Funcdata, uses: &Uses, addr: VarnodeId) -> bool {
+    let Some(root) = data.vbank().get(peel(data, addr).0) else { return false };
+    let made = |d: OpId| data.obank().get(d).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)) && !uses.contains_key(&d);
+    root.is_spacebase() || root.get_def().is_some_and(made)
+}
+
+/// May `vn` hold a table's address?
+fn stores_table(data: &Funcdata, facts: &VftableTypes, vn: VarnodeId) -> bool {
+    let mut work = vec![vn];
+    let mut seen = BTreeSet::new();
+    while let Some(v) = work.pop().filter(|_| seen.len() < MAX_READS) {
+        if constant(data, v).is_some_and(|t| facts.addresses.contains(&t)) {
+            return true;
+        }
+        let Some(op) = data.vbank().get(peel(data, v).0).and_then(|v| data.obank().get(v.get_def()?)) else { continue };
+        if op.code() == OpCode::CPUI_MULTIEQUAL {
+            work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)).filter(|i| seen.insert(*i)));
+        }
+    }
+    false
+}
+
+/// The slot offset an indirect call reads its target from, when that is the
+/// table in the first word of `this`.
+fn own_slot(data: &Funcdata, op: &crate::op::PcodeOp, this: VarnodeId) -> Option<intb> {
+    let (word, slot) = loaded_from(data, op.get_in(0)?)?;
+    (loaded_from(data, word)? == (this, 0)).then_some(slot)
+}
+
+/// Follow every value derived from the pointer `root` to what it is used by.
+fn uses(data: &Funcdata, root: VarnodeId) -> Uses {
+    let mut out = Uses::new();
+    let mut offs: BTreeMap<VarnodeId, Option<intb>> = BTreeMap::from([(root, Some(0))]);
+    let mut work = vec![root];
+    while let Some(vn) = work.pop() {
+        let (Some(node), Some(&off)) = (data.vbank().get(vn), offs.get(&vn)) else { continue };
+        for id in node.descend_iter() {
+            let Some(op) = data.obank().get(id) else { continue };
+            let constant = |slot: int4| {
+                let v = data.vbank().get(op.get_in(slot)?)?;
+                v.is_constant().then(|| signed(v.get_offset(), v.get_size()))
+            };
+            let first = op.get_in(0) == Some(vn);
+            let to = match op.code() {
+                OpCode::CPUI_LOAD => continue,
+                OpCode::CPUI_STORE | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                    let uses = out.entry(id).or_default();
+                    for slot in (0..op.num_input()).filter(|&i| op.get_in(i) == Some(vn)) {
+                        uses.retain(|u| u.0 != slot);
+                        uses.push((slot, off));
+                    }
+                    continue;
+                }
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => off,
+                OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB if first => off.zip(constant(1)).map(|(o, c)| o.wrapping_add(c)),
+                OpCode::CPUI_PTRADD if first => {
+                    off.zip(constant(1).zip(constant(2))).map(|(o, (i, n))| o.wrapping_add(i.wrapping_mul(n)))
+                }
+                _ => None,
+            };
+            let Some(next) = op.get_out() else { continue };
+            if data.vbank().get(next).is_none_or(|v| v.get_size() == 1) || offs.len() > MAX_USES {
+                continue;
+            }
+            let joined = match offs.get(&next) {
+                Some(&k) if k == to || k.is_none() => continue,
+                Some(_) => None,
+                None => to,
+            };
+            offs.insert(next, joined);
+            work.push(next);
+        }
+    }
+    out
 }
 
 fn in_frame(data: &Funcdata, vn: VarnodeId, ptr: int4) -> bool {
@@ -508,7 +683,7 @@ fn in_frame(data: &Funcdata, vn: VarnodeId, ptr: int4) -> bool {
 fn framed(
     data: &Funcdata,
     word: VarnodeId,
-    installs: &BTreeMap<Object, Vec<Install>>,
+    installs: &[Install],
     claim_of: &dyn Fn(u64) -> Option<Claim>,
 ) -> Option<Claim> {
     let mut claim: Option<Claim> = None;
@@ -524,13 +699,7 @@ fn framed(
             _ if constant(data, vn).is_some() => Some(constant(data, vn).and_then(claim_of)?),
             OpCode::CPUI_INDIRECT => {
                 let by = crate::funcdata_varnode::op_iop_decode(data.vbank().get(op.get_in(1)?)?.get_addr().get_offset());
-                let at = signed(v.get_addr().get_offset(), v.get_size());
-                installs
-                    .iter()
-                    .filter(|(o, _)| o.1 == at && data.vbank().get(o.0).is_some_and(|b| b.is_spacebase()))
-                    .flat_map(|(_, i)| i)
-                    .find(|i| i.at == by)
-                    .and_then(|i| i.claim)
+                installs.iter().find(|i| i.at == by).and_then(|i| i.claim)
             }
             OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL => None,
             _ => return None,
@@ -632,16 +801,14 @@ mod tests {
     }
 
     #[test]
-    fn table_records_are_told_by_name() {
-        let named = |n: &str, meta| {
-            let mut t = Datatype::new(16, meta);
-            t.name = n.to_string();
-            is_table_record(&t)
-        };
-        assert!(named(ANY_TABLE, type_metatype::TYPE_STRUCT));
-        assert!(named(&table_record(0x140002000), type_metatype::TYPE_STRUCT));
-        assert!(!named("vftable_list_t", type_metatype::TYPE_STRUCT));
-        assert!(!named(ANY_TABLE, type_metatype::TYPE_UNKNOWN));
+    fn table_records_are_told_by_their_flag() {
+        let mut t = Datatype::new(16, crate::dtype::type_metatype::TYPE_STRUCT);
+        t.name = ANY_TABLE.to_string();
+        assert!(!is_table_record(&t), "a program's own struct of that name");
+        t.flags |= flags::vftable_record;
+        assert!(is_table_record(&t) && !is_one_table(&t));
+        t.name = table_record(0x140002000);
+        assert!(is_one_table(&t));
     }
 
     #[test]
