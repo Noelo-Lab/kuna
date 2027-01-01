@@ -2701,6 +2701,7 @@
     "data:KUNA-VFTABLETYPES #23: on, x64 and x86, no object is an array of vftable pointers",
     "data:KUNA-VFTABLETYPES #24: on, x64, an indexed element is a number",
     "data:KUNA-VFTABLETYPES #25: on, x86, an indexed element is a number",
+    "data:KUNA-VFTABLETYPES #26: on, x86, an element filled in a loop is a number",
     "data:KUNA-VFTABLETYPES #2: on, Button::press calls slot 0x10 of its object",
     "data:KUNA-VFTABLETYPES #3: no function names one table",
     "data:KUNA-VFTABLETYPES #4: on, the constructors store the tables",

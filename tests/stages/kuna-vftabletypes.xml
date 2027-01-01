@@ -41,6 +41,11 @@
     Passes 7 and 8 (on) load `vftablearray_pe_x64.exe` and `_x86.exe`, clang-cl,
     stripped: `Poly::set` and `Poly::get` index an array member by a variable.
     The elements are numbers, not vftable pointers as the object's first word is.
+
+    Pass 9 (on) loads `vftablefill_pe_x86.exe`, clang-cl /Od, stripped:
+    `Filled::Filled` stores its table and fills an array member in a loop. The
+    table's address does not make the elements pointers. The x64 program needs
+    the base constructor's type first: `kuna-cli/tests/vftable_types.rs`.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -208,6 +213,14 @@ c3
   <com>load addr 0x1f01020</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablefill_pe_x86.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x2001060</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
@@ -235,4 +248,5 @@ c3
 <stringmatch name="KUNA-VFTABLETYPES #23: on, x64 and x86, no object is an array of vftable pointers" min="0" max="0">vftable_t \*\*a0</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #24: on, x64, an indexed element is a number" min="2" max="2">(a0\[a1 \+ 1LL\] = a2|return a0\[a1 \+ 1LL\]);</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #25: on, x86, an indexed element is a number" min="2" max="2">(a0\[v1 \+ 1\] = v2|return a0\[v1 \+ 1\]);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #26: on, x86, an element filled in a loop is a number" min="1" max="1">^    a0\[v1 \+ 1\] = v1;</stringmatch>
 </decompilertest>

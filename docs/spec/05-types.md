@@ -3768,8 +3768,9 @@ merged with another value has no type, because the two may print as one variable
 and the other value may be an object. Inference does not carry the type through a
 copy, a comparison, a call or a load, and types an object without a record as a
 pointer to a plain word: `vftable_t **` would make tables of its other fields.
-For the same reason `elemptr` does not take the vftable pointer as the element of
-an indexed object (`kuna_elemptr.rs (element_type)`).
+For the same reason `elemptr` does not take the vftable pointer, or the address of
+a table stored in it, as the element of an indexed object (`kuna_elemptr.rs
+(element_type)`).
 Nor does a loaded word become an object by value, which the record of an object
 with no other field is as wide as.
 
@@ -3788,7 +3789,10 @@ member of a second object, `a0[1].pVftable = 0`, where the word may hold anythin
 So no array element is made of a constant offset behind a record with a vftable
 pointer (`addtreestate.rs`, `crossing`), and the access keeps its plain address,
 `(long long)a0 + 0x40`. `release_mistyped` takes off a record that another
-function gave and that this happens to. A record that only the vftable pointer is the
+function gave and that this happens to, at a constant offset or at a variable index
+that steps by whole records: a constructor that fills an array member in a loop
+stores numbers, not `a0[v1 + 1].pVftable`. A word that is a vftable pointer by its
+own evidence does not count, so an array of objects keeps its record. A record that only the vftable pointer is the
 reason for must reach the last offset the function accesses, or it is not made.
 An array element made before the pointer had its type stays, so an address that the
 function passes on may print as `&a0[1]`, or as `(long long)&a0[1].pVftable + v1`

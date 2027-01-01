@@ -1408,7 +1408,7 @@ fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, scale: Option<i
     let Some(o) = data.obank().get(op) else { return };
     if o.code() == OpCode::CPUI_STORE {
         ev.stores += 1;
-        if let Some(val) = o.get_in(2) {
+        if let Some(val) = o.get_in(2).filter(|&v| !crate::kuna_vftabletype::is_table(data, v)) {
             stored_value(data, val, ev);
         }
         return;

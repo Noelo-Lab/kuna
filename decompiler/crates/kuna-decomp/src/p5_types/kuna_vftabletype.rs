@@ -78,6 +78,8 @@ pub struct Plan {
     loads: BTreeSet<VarnodeId>,
     /// Where each base is loaded from or stored to, and how many bytes.
     accesses: BTreeMap<VarnodeId, BTreeSet<(intb, int4)>>,
+    /// The same at a variable index, and its step, for words that are no vftable pointer.
+    indexed: BTreeMap<VarnodeId, BTreeSet<(intb, int4, intb)>>,
     /// The type of such a pointer.
     pointer: Option<Rc<Datatype>>,
 }
@@ -135,6 +137,12 @@ impl Plan {
                 plan.loads.extend(&read);
             }
             plan.words.insert(object, Word { typed, loads: read });
+        }
+        for (&sum, at) in &plan.accesses {
+            let Some((base, step)) = element(data, sum) else { continue };
+            let (base, off) = peel(data, base);
+            let plain = at.iter().filter(|(o, _)| !plan.words.get(&(sum, *o)).is_some_and(|w| w.typed));
+            plan.indexed.entry(base).or_default().extend(plain.map(|&(o, width)| (off.wrapping_add(o), width, step)));
         }
         plan.spread(data, &facts);
         plan
@@ -198,6 +206,8 @@ impl Plan {
             .collect();
         let Some(record) = record.filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT && r.get_size() > 0) else { return found };
         let size = intb::from(record.get_size());
+        let indexed = self.indexed.get(&base).into_iter().flatten().filter(|(_, _, step)| step % size == 0);
+        found.extend(indexed.map(|(off, ..)| *off));
         for &(off, width) in self.accesses.get(&base).into_iter().flatten() {
             let at = off.rem_euclid(size);
             let hit = (0..record.num_depend()).filter_map(|i| record.get_field(i)).any(|f| {
@@ -280,6 +290,11 @@ pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> O
     }
 }
 
+/// Is `vn` the address of a recovered vftable?
+pub fn is_table(data: &Funcdata, vn: VarnodeId) -> bool {
+    data.get_arch().vftables.as_ref().is_some_and(|f| constant(data, vn).is_some_and(|t| f.tables.contains(&t)))
+}
+
 /// Is `ct` a pointer to the record of a recovered vftable?
 pub fn points_at_table(ct: &Datatype) -> bool {
     ct.get_ptr_to().is_some_and(|t| is_table_record(&t))
@@ -324,6 +339,20 @@ fn peel(data: &Funcdata, mut vn: VarnodeId) -> Object {
         vn = next;
     }
     (vn, off)
+}
+
+/// The object `sum` is an element of, and the bytes its variable index steps by.
+fn element(data: &Funcdata, sum: VarnodeId) -> Option<(VarnodeId, intb)> {
+    let op = data.obank().get(data.vbank().get(sum)?.get_def()?)?;
+    let number = |vn: VarnodeId| data.vbank().get(vn).filter(|v| v.is_constant()).map(|v| signed(v.get_offset(), v.get_size()));
+    if op.code() == OpCode::CPUI_PTRADD {
+        return Some((op.get_in(0)?, number(op.get_in(2)?)?));
+    }
+    let by = |slot: int4| {
+        let scaled = data.obank().get(data.vbank().get(op.get_in(slot)?)?.get_def()?)?;
+        (scaled.code() == OpCode::CPUI_INT_MULT).then(|| number(scaled.get_in(1)?)).flatten()
+    };
+    (op.code() == OpCode::CPUI_INT_ADD).then(|| op.get_in(0).zip(by(1)).or_else(|| op.get_in(1).zip(by(0)))).flatten()
 }
 
 /// Does such an operation only hand a value on?

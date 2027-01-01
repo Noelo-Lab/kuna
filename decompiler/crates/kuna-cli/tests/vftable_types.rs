@@ -2,8 +2,8 @@
 //! shows prints through a slot on every surface, a table is found by name, and
 //! a program's own `struct vftable_t` is not taken for one.
 //!
-//! Fixtures: `kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe` and
-//! `ownvftable_x86_64` (sources beside them). Which objects are typed is pinned
+//! Fixtures: `kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe`,
+//! `vftablefill_pe_*.exe` and `ownvftable_x86_64` (sources beside them). Which objects are typed is pinned
 //! by `tests/stages/kuna-vftabletypes.xml`, `kuna-vftablereuse.xml` and
 //! `kuna-vftablecontext.xml`.
 
@@ -30,6 +30,20 @@ fn a_whole_program_prints_its_virtual_calls_through_slots() {
     assert!(serial.contains("v2->pVftable->slot_0x18)(v2,a0,\"x\");"), "{serial}");
     assert!(serial.contains("    vftable_t *pVftable;") && !serial.contains("vftable_160002010_t"), "{serial}");
     assert_eq!(serial, all("4"), "a worker builds the same records");
+}
+
+/// The constructor of the base gives the object a record of its vftable pointer
+/// alone, which the array member filled in a loop is no element of.
+#[test]
+fn an_array_member_filled_in_a_loop_is_no_second_object() {
+    for (name, entry, store) in [("x64", "0x1f0001070", "a0[v1 + 1LL] = "), ("x86", "0x2001060", "a0[v1 + 1] = ")] {
+        let binary = common::fixture(&format!("vftablefill_pe_{name}.exe"));
+        let text = run(&["decompile-all", &binary, "--option", "vftableshape", "on"]);
+        let (_, body) = text.split_once(&format!("@ {entry}\n")).expect("the constructor");
+        let body = body.split_once("\n}").expect("its end").0;
+        assert!(body.contains(store) && body.contains("unsigned") && body.contains("int v1;"), "{body}");
+        assert!(text.contains("a0->pVftable = (vftable_t *)vftable_") && !body.contains("pVftable"), "{text}");
+    }
 }
 
 #[test]

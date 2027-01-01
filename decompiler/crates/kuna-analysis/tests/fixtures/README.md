@@ -4404,6 +4404,17 @@ lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro
 
 Used by `tests/stages/kuna-vftabletypes.xml`.
 
+## vftablefill_pe_x64.exe, vftablefill_pe_x86.exe
+
+`vftablefill_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`bc7d7e6a90dc52236e255b912e52361735b4672cd06fcf5de6d52bcd9298f5bc`) and `vftablefill_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`94be0dcff00caf14b63f439a97c7ad56d61d16e5b3790e0ee3912f7ea39bf673`), stripped, are built from
+`vftablefill.cpp` like `vftablearray_pe_x64.exe` above, but with `/Od` and at image bases `0x1f0000000` and
+`0x2000000`. `Filled::Filled` (`0x1f0001070`, `0x2001060`) calls `Poly`'s constructor and then fills an
+array member in a loop. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
+`tests/stages/kuna-vftabletypes.xml`.
+
 ## ownvftable_x86_64
 
 `ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
