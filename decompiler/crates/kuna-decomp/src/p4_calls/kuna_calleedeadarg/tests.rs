@@ -744,6 +744,41 @@ fn a_value_that_never_leaves_the_instruction_is_not_used() {
     let named = |first: RawOp| vec![first, op(OpCode::CPUI_CALLOTHER, r(result, 8), vec![c(7, 4), u(0, 8)])];
     assert!(!used(named(op(OpCode::CPUI_COPY, u(0, 8), vec![r(old, 8)])), old), "a copy for a user op");
     assert!(used(named(op(OpCode::CPUI_INT_ADD, u(0, 8), vec![r(old, 8), c(8, 8)])), old), "a sum for a user op");
+    // `call rdx`, and `jmp rdx`: the target is an operand that leaves the instruction.
+    let to = |opc: OpCode| vec![op(OpCode::CPUI_COPY, u(0, 8), vec![r(0x10, 8)]), branch(opc, vec![u(0, 8)])];
+    assert!(used(to(OpCode::CPUI_CALLIND), 0x10), "the target of an indirect call");
+    assert!(used(to(OpCode::CPUI_BRANCHIND), 0x10), "the target of an indirect jump");
+    // EVEX `vmovsd xmm3,xmm2,xmm1` without a mask: new * bit + old * !bit, the bit taken from a
+    // constant that is loaded from the constant space. Space 0 is that space.
+    let lane = |bits: VarnodeData| {
+        vec![
+            op(OpCode::CPUI_COPY, r(mask, 8), vec![r(old, 8)]),
+            op(OpCode::CPUI_COPY, u(0, 8), vec![bits]),
+            op(OpCode::CPUI_LOAD, u(8, 8), vec![c(0, 8), u(0, 8)]),
+            op(OpCode::CPUI_SUBPIECE, u(0x10, 1), vec![u(8, 8), c(0, 4)]),
+            op(OpCode::CPUI_INT_AND, u(0x11, 1), vec![u(0x10, 1), c(1, 1)]),
+            op(OpCode::CPUI_INT_ZEXT, u(0x18, 8), vec![u(0x11, 1)]),
+            op(OpCode::CPUI_INT_MULT, u(0x20, 8), vec![u(0x18, 8), r(0x48, 8)]),
+            op(OpCode::CPUI_BOOL_NEGATE, u(0x12, 1), vec![u(0x11, 1)]),
+            op(OpCode::CPUI_INT_ZEXT, u(0x28, 8), vec![u(0x12, 1)]),
+            op(OpCode::CPUI_INT_MULT, u(0x30, 8), vec![u(0x28, 8), r(mask, 8)]),
+            op(OpCode::CPUI_INT_ADD, r(old, 8), vec![u(0x20, 8), u(0x30, 8)]),
+        ]
+    };
+    assert!(!used(lane(c(u64::MAX, 8)), old) && used(lane(c(u64::MAX, 8)), 0x48), "a mask of ones takes the new value");
+    assert!(used(lane(c(0xfe, 8)), old) && !used(lane(c(0xfe, 8)), 0x48), "a mask without the lane keeps the old one");
+    assert!(used(lane(r(k1, 8)), old) && used(lane(r(k1, 8)), 0x48), "a mask in a register may take either");
+    let mut skipped = lane(c(u64::MAX, 8));
+    skipped.insert(1, skip(2));
+    assert!(used(skipped, old), "a constant one path skips");
+    // `imul r8d,r8d,0`.
+    let zero = vec![
+        op(OpCode::CPUI_INT_SEXT, u(0, 8), vec![r(old, 4)]),
+        op(OpCode::CPUI_INT_SEXT, u(8, 8), vec![c(0, 4)]),
+        op(OpCode::CPUI_INT_MULT, u(0x10, 8), vec![u(0, 8), u(8, 8)]),
+        op(OpCode::CPUI_SUBPIECE, r(old, 4), vec![u(0x10, 8), c(0, 4)]),
+    ];
+    assert!(!used(zero, old), "a product with zero");
 }
 
 /// A processor space at manager index `index`, for hand-built summaries.

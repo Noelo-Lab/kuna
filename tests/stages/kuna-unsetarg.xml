@@ -49,17 +49,30 @@
     An AVX-512 instruction copies its old destination aside for its mask. With {z}
     it overwrites the copy with zero before reading it, so zmasked does not use
     xmm2. Without, the mask decides whether xmm2 stays, so merged takes the product.
+
+      evex(p)                 vcvtss2sd %xmm18,%xmm18,%xmm2; vmovsd %xmm2,0x10(%rcx)
+      in_evex: as in_clear, with a call of evex
+      invoke(?, f)            mov $1,%ecx; call *%rdx
+      in_invoke(p, q): touch(p, 1); invoke(?, q[1]); q->field_0x34 = 2
+
+    The p-code of an unmasked EVEX vcvtss2sd selects its lane with a constant mask
+    of all ones, which keeps nothing of xmm2. invoke uses rdx to call it, so the slot
+    of the rcx it ignores stays in front.
 -->
-<bytechunk space="ram" offset="0x1000">4883ec28833d0501000000740c488d0d00010000e8c90000004c8d0df40000004c8d05fd000000ba10000000e8bc0000000fbe05dc0000004883c428c34883ec28488d0dcc000000e8950000004c8d0dc00000004c8d05c9000000ba20000000e8880000000fbe05a80000004883c428c34883ec28488d0d98000000e86100000041b807000000e87a0000000fbe05810000004883c428c34883ec284c8d0d710000004d89c8ba10000000e83d0000000fbe055d0000004883c428c34883ec28488d0d4d000000e816000000b907000000e8100000000fbe05370000004883c428c3c60101c3890d24000000c385d27e1431c0458a1c004130d345881c0148ffc039d07ceec344010503000000c36690000000000000000000000000000000000000000000000000000000000000000000000000662e0f1f84000000000066904883ec380f29742420488d0dc4ffffffe88dffffffba06000000e858000000660f28f041b808000000e898fffffff20f1135620000000f287424204883c438c34883ec28e8777e0000ba06000000e824000000f20f58c0f20f11053900000041b808000000e81a000000f20f1105260000004883c428c3f20f2ac2f20f590515000000c3f2410f2ac0f20f590507000000c3660f1f440000000000000000e03f534883ec204889cbba05000000e8f0fefffff20f105308f20f595310f20f1153184889d9e80d000000c74320020000004883c4205bc3c5e857d2c5f81111c390534883ec204889cbba05000000e8b0fefffff20f105308f20f595310f20f1153184889d9e843000000c74320020000004883c4205bc3534883ec204889cbba05000000e87afefffff20f105308f20f595310f20f1153184889d9e821000000c74320020000004883c4205bc3b801000000c5f892c862f1ff8910d0c5f81111c3b801000000c5f892c862f1ff0910d0c5f81111c3</bytechunk>
+<bytechunk space="ram" offset="0x1000">4883ec28833d0501000000740c488d0d00010000e8c90000004c8d0df40000004c8d05fd000000ba10000000e8bc0000000fbe05dc0000004883c428c34883ec28488d0dcc000000e8950000004c8d0dc00000004c8d05c9000000ba20000000e8880000000fbe05a80000004883c428c34883ec28488d0d98000000e86100000041b807000000e87a0000000fbe05810000004883c428c34883ec284c8d0d710000004d89c8ba10000000e83d0000000fbe055d0000004883c428c34883ec28488d0d4d000000e816000000b907000000e8100000000fbe05370000004883c428c3c60101c3890d24000000c385d27e1431c0458a1c004130d345881c0148ffc039d07ceec344010503000000c36690000000000000000000000000000000000000000000000000000000000000000000000000662e0f1f84000000000066904883ec380f29742420488d0dc4ffffffe88dffffffba06000000e858000000660f28f041b808000000e898fffffff20f1135620000000f287424204883c438c34883ec28e8777e0000ba06000000e824000000f20f58c0f20f11053900000041b808000000e81a000000f20f1105260000004883c428c3f20f2ac2f20f590515000000c3f2410f2ac0f20f590507000000c3660f1f440000000000000000e03f534883ec204889cbba05000000e8f0fefffff20f105308f20f595310f20f1153184889d9e80d000000c74320020000004883c4205bc3c5e857d2c5f81111c390534883ec204889cbba05000000e8b0fefffff20f105308f20f595310f20f1153184889d9e843000000c74320020000004883c4205bc3534883ec204889cbba05000000e87afefffff20f105308f20f595310f20f1153184889d9e821000000c74320020000004883c4205bc3b801000000c5f892c862f1ff8910d0c5f81111c3b801000000c5f892c862f1ff0910d0c5f81111c3662e0f1f8400000000006690534883ec204889cbba05000000e810fefffff20f105308f20f595310f20f1153184889d9e835000000c74320020000004883c4205bc3534883ec204889d3ba01000000e8dafdffff488b5308e820000000c74334020000004883c4205bc362e17c0810510462b16e005ad2c5fb115110c34883ec28b9010000004531c04531c9ffd24883c428c3</bytechunk>
 <symbol space="ram" offset="0x1114" name="buf"/>
 <symbol space="ram" offset="0x1216" name="clear"/>
 <symbol space="ram" offset="0x1000" name="cond"/>
+<symbol space="ram" offset="0x131e" name="evex"/>
 <symbol space="ram" offset="0x1180" name="first"/>
 <symbol space="ram" offset="0x1110" name="flag"/>
 <symbol space="ram" offset="0x11b7" name="half"/>
 <symbol space="ram" offset="0x11e0" name="in_clear"/>
+<symbol space="ram" offset="0x12c0" name="in_evex"/>
+<symbol space="ram" offset="0x12f6" name="in_invoke"/>
 <symbol space="ram" offset="0x1256" name="in_merged"/>
 <symbol space="ram" offset="0x1220" name="in_zmasked"/>
+<symbol space="ram" offset="0x1331" name="invoke"/>
 <symbol space="ram" offset="0x11c4" name="last"/>
 <symbol space="ram" offset="0x12a0" name="merged"/>
 <symbol space="ram" offset="0x10ed" name="mix"/>
@@ -106,6 +119,12 @@
   <com>lo fu in_merged</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu in_evex</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_invoke</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="unsetarg #1: cond passes the three arguments it sets, and nothing for the first" min="1" max="1">mix\(v1,0x10,0x1124,buf\);</stringmatch>
@@ -122,4 +141,6 @@
 <stringmatch name="unsetarg #9: a register clear zeroes with vxorps is not one it uses" min="1" max="1">clear\(a0\);</stringmatch>
 <stringmatch name="unsetarg #10: nor is one a zeroing mask keeps nothing of" min="1" max="1">zmasked\(a0\);</stringmatch>
 <stringmatch name="unsetarg #11: a merging mask may keep xmm2, so merged takes the product" min="1" max="1">merged\(a0,v[0-9],v[0-9]\);</stringmatch>
+<stringmatch name="unsetarg #12: nor is one an unmasked EVEX vcvtss2sd writes" min="1" max="1">evex\(a0\);</stringmatch>
+<stringmatch name="unsetarg #13: the target of an indirect call is used" min="1" max="1">invoke\(v[0-9],a1->field_0x8\);</stringmatch>
 </decompilertest>
