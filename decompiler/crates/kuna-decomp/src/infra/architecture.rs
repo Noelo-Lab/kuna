@@ -515,6 +515,10 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// PPC32 ELF symbol bounds that supply no entry-suppression evidence.
+    pub kuna_ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Anonymous interior targets with one observed caller, as (target, site).
+    pub kuna_ppc32_pc_calls: Vec<(u64, u64)>,
     /// Function entries a caller seeded without a context before the analysis
     /// commit, which the commit's discovery walk starts from beside its own roots.
     pub kuna_seeded_entries: Vec<u64>,
@@ -2957,6 +2961,8 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_ppc32_pc_bodies: Vec::new(),
+            kuna_ppc32_pc_calls: Vec::new(),
             kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,

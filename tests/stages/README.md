@@ -1933,7 +1933,8 @@ the complete emitted functions with Go pointer checks and full-array canaries.
 Between `mflr r9` and the literal load, `lfsux` writes f9 and updates r31.
 The complete body returns `a0 * 3 + 7`. A second image reads LR twice and
 returns 7 through the second copy, across an `ori` and a four-byte `lswi`.
-Both images are authored by
+A third has the first computation and a sized function symbol but no
+unwind record. All three images are authored by
 `decompiler/crates/kuna-cli/tests/fixtures/elf_unwind_fixture.rs`.
 
 `kuna-assert-callee.xml` checks `override indirect`: an indirect call and an

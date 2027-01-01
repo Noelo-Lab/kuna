@@ -503,6 +503,10 @@ pub struct AnalysisOutput {
     /// every function), so the list is empty whenever their gates are off and the
     /// suppression is a no-op.
     pub fde_bodies: Vec<(u64, u64)>,
+    /// Sized ELF symbols usable only by the PPC32 PC-read check.
+    pub ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Interior PC-read targets with exactly one direct caller.
+    pub ppc32_pc_calls: Vec<(u64, u64)>,
     /// (kuna) Function entries strictly inside an FDE body that the image itself
     /// enters from outside it — the extra entry points of a multi-entry `.cold`
     /// fragment. Added after the [`Self::fde_bodies`] suppression. Produced only by
@@ -1080,6 +1084,8 @@ impl AnalysisOutput {
         self.swift_witnesses.typed_data.extend(other.swift_witnesses.typed_data);
         self.entries.extend(other.entries);
         self.fde_bodies.extend(other.fde_bodies);
+        self.ppc32_pc_bodies.extend(other.ppc32_pc_bodies);
+        self.ppc32_pc_calls.extend(other.ppc32_pc_calls);
         self.fde_interior_entries.extend(other.fde_interior_entries);
         self.pdb_bodies.extend(other.pdb_bodies);
         self.entry_names.extend(other.entry_names);
