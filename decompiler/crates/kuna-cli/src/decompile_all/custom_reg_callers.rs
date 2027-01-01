@@ -404,6 +404,8 @@ pub(crate) fn decide_selection(
     let mut entries: BTreeMap<u64, FunctionEntry> = targets.iter().map(|t| (t.addr.get_offset(), t.clone())).collect();
     let decompile = |prog: &mut ConsoleProgram, entries: Vec<FunctionEntry>| {
         if !entries.is_empty() {
+            #[cfg(test)]
+            super::selection_cost_tests::decompiled(&entries);
             // These are no part of the run's batch: what they say of a global does not
             // count in it, and their own tail callees are not decompiled.
             let arch = prog.arch_mut();

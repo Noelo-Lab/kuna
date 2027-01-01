@@ -1685,7 +1685,9 @@ pub(crate) fn decide_selected(
         let mut redo = decision.functions();
         while !redo.is_empty() {
             decision.install(prog);
-            let again = targets.iter().filter(|t| redo.contains(&t.addr.get_offset())).cloned().collect();
+            let again: Vec<_> = targets.iter().filter(|t| redo.contains(&t.addr.get_offset())).cloned().collect();
+            #[cfg(test)]
+            selection_cost_tests::decompiled(&again);
             for result in decompile_unreconciled(prog, again, opts, &mut |_| {}) {
                 redone.insert(result.byte_address, result);
             }
@@ -4064,6 +4066,56 @@ fn usage_functions() {
          Discovering no function at all exits 1 with the reason on stderr and in\n\
          the document's `error` field (a packed image is named as such)."
     );
+}
+
+#[cfg(test)]
+mod selection_cost_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static DECOMPILED: std::cell::RefCell<BTreeMap<u64, usize>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    }
+
+    /// Count what a decision decompiles beside the selection's first pass.
+    pub(super) fn decompiled(entries: &[FunctionEntry]) {
+        DECOMPILED.with_borrow_mut(|seen| {
+            entries.iter().for_each(|entry| *seen.entry(entry.addr.get_offset()).or_default() += 1)
+        });
+    }
+
+    /// (kuna `calleereginputs`) A list decompiles nothing more often than its
+    /// functions do one by one, and a callee they share once.
+    #[test]
+    fn a_list_decompiles_no_more_than_its_functions_alone() {
+        for name in ["calleeregrich_pe_i386.exe", "calleeregbound_pe_i386.exe", "calleeregstack_pe_i386.exe"] {
+            let path = format!("{}/../kuna-analysis/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let extra = |list: &[u64]| {
+                let mut argv = vec![path.clone()];
+                argv.extend(list.iter().flat_map(|entry| ["--addr".into(), format!("{entry:#x}")]));
+                let args = parse_args(&argv, "decompile-all").unwrap();
+                let mut prog = load_program(&args, DriverDefaults::Decompile).unwrap();
+                let targets = list.iter().map(|&e| prog.resolve_entry(&EntrySelector::Numeric(e)).unwrap()).collect();
+                DECOMPILED.take();
+                decompile_selected(&mut prog, &args, targets, true, true);
+                DECOMPILED.take()
+            };
+            let args = parse_args(&[path.clone()], "decompile-all").unwrap();
+            let prog = load_program(&args, DriverDefaults::Decompile).unwrap();
+            let text = 0x401000..0x402000;
+            let all: Vec<u64> = prog.function_entries().map(|(_, at)| at.get_offset()).filter(|e| text.contains(e)).collect();
+            let mut alone: BTreeMap<u64, usize> = BTreeMap::new();
+            for entry in &all {
+                extra(&[*entry]).into_iter().for_each(|(at, n)| *alone.entry(at).or_default() += n);
+            }
+            let list = extra(&all);
+            assert!(!list.is_empty(), "{name}: something is decided");
+            for (entry, n) in &list {
+                assert!(*n <= alone.get(entry).copied().unwrap_or(0), "{name}: {entry:#x}: {list:x?}, alone {alone:x?}");
+            }
+            assert!(list.values().sum::<usize>() < alone.values().sum(), "{name}: {list:x?}, alone {alone:x?}");
+        }
+    }
 }
 
 #[cfg(test)]
