@@ -1633,7 +1633,9 @@ stack addresses point into, and `kuna-console/src/kuna_resizecheck.rs (settle)` 
 decompile before the resize with the one after it (`Layout::change`). Outside the bytes the local
 had or has, every object must have the same start and size; bytes that were part of none, because
 the C spelled their value out, may become one. Each instruction must still point into the same
-objects, with the resized local standing for those it covers, and into the whole of them. A
+objects, with the resized local standing for those it covers, and into the whole of them. An
+address kept in a local that is cut is followed through its parts; an instruction that uses one
+in only one of the two decompiles must use an object the other points into as well. A
 resize that fails is undone like a directive the output does not show, and the reason says what
 it changed, as in "With this width, the stack address used at 0x401151 would point into `v3` at
 stack - 0x2c rather than `v2` at stack - 0x28". Where the batch holds other edits that can change

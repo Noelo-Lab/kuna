@@ -123,13 +123,21 @@ impl Layout {
             return Some(format!("{} would share bytes with another local", describe(span, name)));
         }
         let class = |span: &Span| within(*span).map_or(Ok(*span), Err);
+        let classes = |objects: &BTreeSet<Span>| objects.iter().map(class).collect::<BTreeSet<_>>();
+        let everywhere = |layout: &Layout| layout.references.values().flatten().map(class).collect::<BTreeSet<_>>();
+        let (all_before, all_after) = (everywhere(self), everywhere(after));
         let none = BTreeSet::new();
         let users: BTreeSet<&Address> = self.references.keys().chain(after.references.keys()).collect();
         for user in users {
             let was = self.references.get(user).unwrap_or(&none);
             let is = after.references.get(user).unwrap_or(&none);
-            let moved = was.iter().map(class).collect::<BTreeSet<_>>() != is.iter().map(class).collect::<BTreeSet<_>>();
-            let cut = was.iter().filter(|span| within(**span).is_some()).any(|span| {
+            // A value cut at the local's end takes an address to other instructions. Those must
+            // at least use one the other decompile has too.
+            let moved = match (was.is_empty(), is.is_empty()) {
+                (false, false) => classes(was) != classes(is),
+                _ => !classes(was).is_subset(&all_after) || !classes(is).is_subset(&all_before),
+            };
+            let cut = !is.is_empty() && was.iter().filter(|span| within(**span).is_some()).any(|span| {
                 !is.iter().any(|object| object.0 <= span.0 && span.1 <= object.1)
             });
             if moved || cut {
@@ -162,6 +170,9 @@ fn users(fd: &Funcdata, address: VarnodeId) -> BTreeSet<Address> {
                 op.code(),
                 OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL
                     | OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB | OpCode::CPUI_INT_ADD | OpCode::CPUI_SEGMENTOP
+                    // An address kept in a local that was cut is stored and read in parts.
+                    | OpCode::CPUI_SUBPIECE | OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT
+                    | OpCode::CPUI_INT_LEFT | OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_AND
             );
             match op.get_out().filter(|_| passes) {
                 Some(out) => left.extend(Some(out).filter(|&out| seen.insert(out))),
@@ -202,7 +213,8 @@ mod tests {
         assert!(why(layout(&[LOCAL], &[ARRAY])).contains("no longer be used"));
         assert!(why(layout(&[ARRAY, (-10, -6)], &[ARRAY])).contains("share bytes"));
         assert!(why(layout(&[ARRAY, LOCAL], &[LOCAL])).contains("point into `v` at stack - 0xc rather than `v` at stack - 0x28"));
-        assert!(why(layout(&[ARRAY, LOCAL], &[])).contains("no stack object"));
+        // The instruction that used the array's address no longer does, and none else does.
+        assert!(why(layout(&[ARRAY, LOCAL], &[])).contains("no stack object rather than `v` at stack - 0x28"));
     }
 
     #[test]
