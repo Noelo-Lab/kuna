@@ -596,6 +596,8 @@ pub struct Cache {
     /// The registers each callee may read on entry
     /// ([`crate::p4_calls::kuna_mayread::may_read`]).
     pub(crate) may_read: HashMap<(uintb, u8), u8>,
+    /// ([`crate::p4_calls::kuna_mayread::reads_on_entry`]).
+    pub(crate) reads_on_entry: HashMap<(uintb, u8, u8), u8>,
     /// (Ghidra mode) Walks taken before the last flush, by entry and depth.
     traces: HashMap<(uintb, u8), Rc<Trace>>,
     /// (Ghidra mode) The walks under way, innermost last.
@@ -613,6 +615,7 @@ impl Cache {
         self.cut.clear();
         self.words_read.clear();
         self.may_read.clear();
+        self.reads_on_entry.clear();
         self.pages.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }

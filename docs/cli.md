@@ -2453,16 +2453,22 @@ its output can differ from the serial run's (see the `--jobs` contract below).
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
 ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
 Microsoft's linker wrote (it has a Rich header) `usercall` is the default of that
-run and of a selection (below); every other run and image defaults to `on`. Only a named value is refused or warned about: each is refused alongside
-`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
-has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+run and of a selection (below); every other run and image defaults to `on`. Only a
+named value is refused or warned about: each is refused alongside `--jobs N`, and
+`decompile-project --stream` and `decompile-graph` warn that it has no effect. A
+selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call sites. `kuna decompile` does so by default
-without a slower load, except beside `--kassert` or `--assert`; when
-either value is named it runs in process (`--raw`, `--regions`, `--kassert` and
-`--decomp-dbg` are refused with it), and an address selection keeps the
-preset's function discovery, which costs more. A whole-binary run outside the callee-first order
-(`--option protoorder off`) says on stderr that it decides nothing.
+direct callees from the image's call sites. What it may spend on that is bounded
+per selected function, by the number of instructions it decompiles besides the
+function itself: a callee or a selected function of more than 1,000 keeps the
+output of `on`, so `kuna decompile f` can print fewer arguments than
+`decompile-all` does. `kuna decompile` decides by default in every `--mode`, in
+text and in `--json`, with `--assert` and `--types` too; `--kassert` alone keeps
+`on`. When either value is named it runs in process (`--raw`, `--regions`,
+`--kassert` and `--decomp-dbg` are refused with it), and an address selection
+keeps the preset's function discovery, which costs more. A whole-binary run
+outside the callee-first order (`--option protoorder off`) says on stderr that it
+decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order

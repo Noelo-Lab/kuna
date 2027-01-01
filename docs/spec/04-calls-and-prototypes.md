@@ -1835,7 +1835,7 @@ that machinery.
   (MinGW, Delphi and Borland, clang-cl with lld), a raw image, and a run that
   neither sees the whole image callee first nor decides a selection (`--jobs N`,
   `--stream`, `decompile-graph`, `protoorder off`, `kuna decompile` with
-  `--kassert` or `--assert`, Ghidra, the browser build). The load records
+  `--kassert`, Ghidra, the browser build). The load records
   the header as an image fact (`Architecture::image_rich_header`), beside the
   one `pebnames auto` tests. A value the user names, `on` and `off` included, is
   taken as written, and only a named value makes a run that cannot decide refuse
@@ -1980,39 +1980,76 @@ that machinery.
   selection's first decompile (`decompile_all.rs (decide_selected)`). Most
   selections have nothing to decide, so the plan asks the cheapest question
   first (`custom_reg_selection.rs (plan_selection)`). A direct callee is a
-  candidate only where its code may read a custom register (`kuna_mayread.rs
-  (may_read)`, a bounded walk that errs towards a read and looks through one
-  level of calls) and where every site inside the selection sets one; a selected
-  function is one where its own decompile recorded a read, or where its code may
-  read a register and one of its callees is a candidate. Either way it is decided
-  only on registers its code may read, since a body decompiled before its callees
-  can place a local in the slot a saved register was pushed to and show a read of
-  it. With no candidate the
-  first decompile stands and nothing else of the image is read. For the
-  candidates the image's call graph is not built: one pass over the sections
-  lists every byte pattern that spells a call, a jump or the address of one
-  (`custom_reg_selection.rs (References)`), and a reference that is not a call
-  an inventory function makes bars the callee, as an address-taken one is barred
-  on a whole-binary run. An image with no object file to scan uses the call
-  graph. Each remaining callee (at most 64, the lowest by address, so the same
-  selection decides the same way on every run) is then decompiled once so its
-  reads are known, and the selection's functions and those callees are decided
-  (`custom_reg_callers.rs (decide_selection)`); a decision that costs a selected
-  function's call an argument is undone here too. A call to a function the run
-  did not decompile may change a custom register its code may read (`may_read`
-  again). There is no redo budget. Under `usercall` the selection and those
-  callees are decompiled again under the first decision and decided once more
-  (`SELECTION_ROUNDS`), and the selection is then decompiled again under the
-  decision. A selection can still differ from the whole-binary run in either
-  direction: it decides a group that run's budget drops, and it misses a
-  register a callee hands on through more than one undecided call.
+  candidate only where its code shows that it reads a custom register every site
+  inside the selection sets (`kuna_mayread.rs (reads_on_entry)`, a bounded walk
+  that errs towards no read and looks through one level of calls), and where
+  those sites set all it uses; a selected function is one where its own
+  decompile recorded a read, or where its code may read a register and one of
+  its callees is a candidate. With no candidate the first decompile stands and
+  nothing else of the image is read.
+
+  Either way a function is decided only on registers its code may read
+  (`kuna_mayread.rs (may_read)`, the same walk erring towards a read), on a
+  whole-binary run too, since a finished body can show a read the code never
+  makes. A local placed in the slot a saved register was pushed to is one; code
+  past a call that does not return is another. The walk ends a path at such a
+  call: one whose callee is known not to return, or one of a callee that has
+  `int3` padding right after another of its calls in the same function, where
+  the compiler left out the code a return would need. `mov edi,edi`, a register
+  only saved and restored, and `and r,0` or `or r,-1` read nothing.
+
+  For the candidates the image's call graph is not built: one pass over the
+  sections lists every byte pattern that spells a call, a jump or the address of
+  one (`custom_reg_selection.rs (References)`). An image with no object file to
+  scan uses the call graph. The list of sites is therefore complete however few
+  functions the run discovered (`fast_funcdisc off`, as `reliable` and an address
+  selection have it): a function the inventory lacks is never a caller that goes
+  unseen, only a site whose caller is still to be found. What the caller wrote
+  is a question of the paths from its entry, so a site counts only with an
+  entry whose code reaches it. That is the inventory's function where it does,
+  and else the nearest start below the site that the bytes show (`Starts`): a
+  call's target past a return, a jump or padding, or an aligned address past
+  `int3` padding. Without one the callee is barred, as is one whose address is
+  stored anywhere, and one a jump may reach from a function that is not its own.
+  A caller that leaves a register unset bars the callee as well, unless nothing
+  in the image refers to that caller: MSVC keeps the unused copy of a function
+  it inlined everywhere, and what never runs decides nothing.
+
+  The decision may spend a fixed amount of work (`custom_reg_callers.rs
+  (Work)`), counted in instructions the function's flow reaches
+  (`kuna_mayread.rs (code_size)`) and never in time, so the output does not
+  depend on the machine: 1,000 instructions per selected function for everything
+  decompiled besides the run's own first pass. Printing the selection again is
+  paid for first, so a selected function larger than that keeps its first
+  output. The callees that remain are decompiled once for their reads, the
+  smallest first and each only while it can be paid for; a larger one, or one
+  that jumps where the count cannot follow, is left undecided. Reading callers
+  has a bound of its own (`SCANNED_MAX`), and does not ask at first whether a
+  call in between changes more than its model says, which takes a walk through
+  the callee's own callees: that only ever takes a register away, so it is asked
+  where the rest holds. Then the selection's functions and
+  those callees are decided (`custom_reg_callers.rs (decide_selection)`); a
+  decision that costs a selected function's call an argument is undone here too,
+  for which the selection may be decompiled up to twice more. A call to a
+  function the run did not decompile may change a custom register its code may
+  read. Under `usercall` a function that calls one the first decision named is
+  decompiled again under it, where the work lasts, and decided once more
+  (`SELECTION_ROUNDS`). A selection can still differ from the whole-binary run
+  in either direction: it decides a group that run's budget drops, or one a
+  caller that never runs bars there, and it misses a large callee and a register
+  a callee hands on through more than one undecided call.
 
   `kuna decompile` takes its default decision inside the console it drives, so
   that run keeps its own light function discovery: the script prints the
   function, asks `registers decide` (`kuna-console/src/kuna_registerargs.rs`),
   and decompiles and prints it again only where something was decided
-  (`decompile_all.rs (decide_printed)`). A directive (`--kassert`, `--assert`)
-  is consumed by one drive, so a run that states any keeps its first. Naming
+  (`decompile_all.rs (decide_printed)`). A directive (`--assert`, and the
+  declarations of `--types` or `--svd`) that the drive after it consumes, or that
+  names a local of it, is stated again after the function is loaded again, and
+  its outcome is read off the drive whose text is printed
+  (`decompile/script.rs (decide_registers)`), so a name taken from the output
+  without directives is one a directive can use. A `--kassert` counts events of
+  one drive, so a run that states any keeps its first. Naming
   `custom` or `usercall` runs in process instead, on an image the value can act
   on (an x86-32 Windows language, else a 32-bit x86 PE or COFF image:
   `decompile_all.rs (custom_may_apply)`), and an address selection then keeps the

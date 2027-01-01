@@ -737,7 +737,7 @@ const FLAGS: [&str; 7] = ["CF", "PF", "AF", "ZF", "SF", "OF", "DF"];
 /// where a call takes the slot or a load reads it back ([`slot_read`]): MSVC
 /// also reserves a by-value argument's slot below the frame and builds the
 /// argument in it.
-fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
+pub(crate) fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
     let (Some(space), Some(regs)) = (entry.get_space().cloned(), registers(arch)) else { return 0 };
     let flags: Vec<VarnodeData> = FLAGS
         .iter()

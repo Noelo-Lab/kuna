@@ -2698,6 +2698,16 @@ callee, a cdecl one, `Sleep`, and a stdcall one before a call of itself;
 `zeroed`@`0x401150` and `unset`@`0x401170` push a register that is no argument of
 theirs. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
+`calleeregbound_pe_i386.exe` (7,680 bytes, PE32/i386, SHA-256
+`c2b403f07afdafe0721848cd4a137e2396218249daf70a38aa4f6375b30b1eec`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregbound_pe_i386.exe calleeregbound_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `small`@`0x4010b0` and `huge`@`0x401130` take EAX;
+`huge` has about 1,200 instructions. `saves`@`0x4010d0` saves ESI and EDI and reads
+them past a call of `fail`@`0x4010c0`, which does not return: another of its calls
+has padding after it. `inlined`@`0x401110`, which nothing refers to, calls
+`lone`@`0x401120` without setting the EAX it takes. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256

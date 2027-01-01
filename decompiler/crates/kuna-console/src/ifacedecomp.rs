@@ -3858,7 +3858,7 @@ decomp_command!(
         let prog = dcp.conf.as_mut().expect("conf checked non-None above");
         let arch = prog.arch_mut();
         let ctype = arch.print().instruction_comment_flags();
-        arch.commentdb.add_comment(ctype, &func_addr, &addr, &comment);
+        arch.commentdb.add_comment_no_duplicate(ctype, &func_addr, &addr, &comment);
         Ok(())
     }
 );

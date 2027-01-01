@@ -698,3 +698,97 @@ fn usercall_takes_ecx_with_edx_past_a_stack_probe() {
     assert_eq!(default["0x401120"], on["0x401120"], "relayed");
     assert!(default["0x4010c0"].contains("sub_401120(0x403000,9)"), "relayed's caller:\n{}", default["0x4010c0"]);
 }
+
+/// Light discovery (`reliable`, `fast`) lists few functions, and a run by
+/// address fewer still: the callers are then found in the bytes, so every mode
+/// and surface prints the arguments.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_single_run_decides_under_every_discovery() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    for mode in ["reliable", "fast", "aggressive"] {
+        for select in [&["0x4010b0", "--addr"][..], &["sub_4010b0"]] {
+            for json in [&[][..], &["--json"]] {
+                let args = [&["decompile", &fixture, "--mode", mode], select, json].concat();
+                let (out, err, ok) = run(&args);
+                assert!(ok, "{args:?}:\n{err}");
+                for call in ["sub_401010(sub_401000(5,3))", "sub_401020(2,dat_403020)", "sub_401060(6)"] {
+                    assert!(out.contains(call), "{args:?}: {call}:\n{out}");
+                }
+            }
+        }
+    }
+}
+
+/// `calleeregbound_pe_i386.exe`: a callee of more instructions than a decision
+/// may spend is not decompiled for its reads, in any run of one function; one a
+/// few instructions long is.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_single_run_leaves_a_large_callee_alone() {
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    for extra in [&[][..], &["--json"], &["--mode", "reliable"]] {
+        let of = |addr: &str| run(&[&["decompile", &fixture, addr, "--addr"], extra].concat()).0;
+        let (large, small) = (of("0x401020"), of("0x401040"));
+        assert!(large.contains("sub_401130();"), "{extra:?}:\n{large}");
+        assert!(small.contains("sub_4010b0(8);"), "{extra:?}:\n{small}");
+    }
+}
+
+/// `saves` only saves ESI and EDI, and reads them past a call that does not
+/// return: the padding after another call of the same function shows that. A
+/// function nothing refers to calls `lone` with EAX unset, and never runs.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn code_that_never_runs_decides_no_register() {
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    for mode in ["reliable", "aggressive"] {
+        let of = |addr: &str| run(&["decompile", &fixture, addr, "--addr", "--mode", mode]).0;
+        let (saves, caller, lone) = (of("0x4010d0"), of("0x401060"), of("0x401090"));
+        assert!(saves.replace("int4", "int").contains("void sub_4010d0(int a0)"), "{mode}:\n{saves}");
+        assert!(caller.contains("sub_4010d0(3);"), "{mode}:\n{caller}");
+        assert!(lone.contains("sub_401120(9);"), "{mode}:\n{lone}");
+    }
+    let whole = all_bodies(&fixture, &[]);
+    assert!(whole["0x4010d0"].contains("void sub_4010d0(int a0)"), "{}", whole["0x4010d0"]);
+    assert!(whole["0x401060"].contains("sub_4010d0(3);"), "{}", whole["0x401060"]);
+}
+
+/// A directive leaves the decision standing, in the text as in `--json`, and
+/// names a variable of the text printed without it.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_directive_keeps_the_register_arguments() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let types = common::scratch_file("calleeregrich-types", "h");
+    std::fs::write(&types, "typedef int myint;\n").unwrap();
+    let types = types.to_str().unwrap();
+    for mode in ["reliable", "aggressive"] {
+        let of = |extra: &[&str]| {
+            let (out, err, ok) = run(&[&["decompile", &fixture, "sub_4010b0", "--mode", mode], extra].concat());
+            assert!(ok && !err.contains("rejected"), "{mode} {extra:?}:\n{err}");
+            out
+        };
+        let plain = of(&[]);
+        assert!(plain.contains("v1 = sub_401020(2,dat_403020);"), "{mode}:\n{plain}");
+        for directive in [
+            &["--assert", "name v1 total"][..],
+            &["--assert", "readonly 0x401000+16"],
+            &["--assert", "comment 0x4010b0 begins"],
+            &["--types", types],
+            &["--types", types, "--assert", "name v1 total"],
+        ] {
+            let text = of(directive);
+            let document: serde_json::Value = serde_json::from_str(&of(&[directive, &["--json"]].concat())).unwrap();
+            let record = document.get("functions").map_or(&document, |functions| &functions[0]);
+            assert_eq!(text.trim(), record["code"].as_str().unwrap().trim(), "{mode} {directive:?}");
+            let named = if directive.contains(&"name v1 total") { "total" } else { "v1" };
+            for call in ["sub_401010(sub_401000(5,3))", &format!("{named} = sub_401020(2,dat_403020);")] {
+                assert!(text.contains(call), "{mode} {directive:?}: {call}:\n{text}");
+            }
+            assert_eq!(text.matches("/* begins */").count(), usize::from(directive.contains(&"comment 0x4010b0 begins")));
+        }
+    }
+    let (_, err, _) = run(&["decompile", &fixture, "sub_4010b0", "--assert", "name v99 total"]);
+    assert!(err.contains("No symbol named: v99"), "{err}");
+}

@@ -720,10 +720,9 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
     // whether a `<func>::`-qualified directive binds to the selection.
     let selected: Option<&str> = if by_address { None } else { Some(args.target.as_str()) };
     // (kuna `calleereginputs`) Only the default decides here: naming `custom` or
-    // `usercall` takes the in-process driver, and a directive is consumed by the
+    // `usercall` takes the in-process driver, and a `--kassert` counts hits of the
     // one drive it precedes, so a run that states any keeps its first.
     let decide_registers = args.kasserts.is_empty()
-        && args.assertions.is_empty()
         && !args.options.iter().any(|(name, _)| name == "calleereginputs")
         && decompile_all::custom_may_apply(&binary, args.slice.as_deref(), args.bfd_target.as_deref());
     let attempt = |injected: &[(&'static str, &'static str)], defer_fast_funcdisc: bool| {
@@ -837,7 +836,7 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
                     ),
                     regions: None,
                     failure: None,
-                    assertions: assertion_outcomes(&stdout_text, &args.assertions, selected),
+                    assertions: assertion_outcomes(&script::last_drive_transcript(&stdout_text), &args.assertions, selected),
                     name: args.target.clone(),
                     interior: None,
                     past_flow: None,
@@ -898,7 +897,7 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
             c: c_text,
             regions: regions_text,
             failure,
-            assertions: assertion_outcomes(&stdout_text, &args.assertions, selected),
+            assertions: assertion_outcomes(&script::last_drive_transcript(&stdout_text), &args.assertions, selected),
             name: decompiling_name(&stdout_text).unwrap_or_else(|| args.target.clone()),
             interior: crate::interior::from_transcript(&stdout_text),
             past_flow: crate::interior::past_flow_from_transcript(&stdout_text),
@@ -1617,6 +1616,26 @@ mod tests {
                  registers decide 1\n{drive}quit\n"
             )
         );
+    }
+
+    /// A directive is stated again for each drive, and its outcome is the one of
+    /// the drive whose text is printed.
+    #[test]
+    fn a_register_decision_restates_the_directives() {
+        let drive = "load addr 0x10\ndecompile\nrename v1 total\ndecompile\nopenfile write /tmp/o\nprint C\nclosefile\n";
+        let script = super::script::decide_registers(&format!("load file x\n{drive}quit\n"));
+        assert_eq!(
+            script,
+            format!("load file x\n{drive}registers decide 3\n{drive}registers decide 2\n{drive}registers decide 1\n{drive}quit\n")
+        );
+        let directives = [crate::assertdecl::parse_one("name v1 total").expect("parses")];
+        let transcript = "[decomp]> load file x\n[decomp]> load addr 0x10\n[decomp]> decompile\n\
+            [decomp]> rename v1 total\nExecution error: No symbol named: v1\n[decomp]> decompile\n\
+            [decomp]> registers decide 3\n[decomp]> load addr 0x10\n[decomp]> decompile\n\
+            [decomp]> rename v1 total\n[decomp]> decompile\n";
+        let report = |out: &str| super::assertion_outcomes(out, &directives, None)[0].status;
+        assert_eq!(report(transcript), "rejected");
+        assert_eq!(report(&super::script::last_drive_transcript(transcript)), "applied");
     }
 
     #[test]

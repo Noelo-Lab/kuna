@@ -114,6 +114,8 @@ enum Call {
 struct Step {
     /// The argument words loaded before they were written.
     loads: u32,
+    /// The registers whose pushed entry value is loaded back into another.
+    reloads: u8,
     targets: Vec<uintb>,
     falls: bool,
     call: Option<Call>,
@@ -136,6 +138,7 @@ fn step(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs: &Regs, st
         kind(v) == Some(spacetype::IPTR_PROCESSOR) && v.space.as_ref().map(|s| s.get_index()) != Some(regs.space)
     };
     let mut temps: Vec<(u64, u32, Held, Option<uintb>)> = Vec::new();
+    let mut loaded = 0u8;
     for (opc, out, ins) in ops {
         let temp = |v: &VarnodeData| {
             if !unique(v) { return None }
@@ -184,6 +187,7 @@ fn step(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs: &Regs, st
                     s.loads |= words(at, o.size) & !state.written;
                     let slot = state.slots.iter().find(|&&(o, _)| o == at);
                     value = slot.filter(|_| o.size == 4).map_or(Held::Other, |&(_, r)| Held::Entry(r));
+                    loaded |= slot.map_or(0, |&(_, r)| 1 << r);
                 }
             }
             (OpCode::CPUI_STORE, [_, at, v]) => {
@@ -227,18 +231,21 @@ fn step(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs: &Regs, st
             }
         }
     }
+    // `pop ecx` puts the saved value back where it came from.
+    s.reloads = (0..3).filter(|&r| loaded & (1 << r) != 0 && state.regs[r as usize] != Held::Entry(r)).fold(0, |m, r| m | 1 << r);
     s
 }
 
 /// Walk the code from `entry`. `each` sees the state at each call with the
 /// call and the address after it, before the call moves the stack; the walk
 /// returns the argument words loaded before they are written, those an import
-/// the code tail-jumps to takes included. `entry_values` ends a path that holds
+/// the code tail-jumps to takes included, and the registers whose pushed entry
+/// value is loaded back into another. `entry_values` ends a path that holds
 /// no entry value any more, and visits an instruction again in every state it is
 /// reached in.
-fn walk(arch: &Architecture, entry: &Address, entry_values: bool, mut each: impl FnMut(&State, i64, &Call, uintb)) -> u32 {
-    let (Some(space), Some(regs)) = (entry.get_space().cloned(), purge::registers(arch)) else { return 0 };
-    let mut loads = 0;
+fn walk(arch: &Architecture, entry: &Address, entry_values: bool, mut each: impl FnMut(&State, i64, &Call, uintb)) -> (u32, u8) {
+    let (Some(space), Some(regs)) = (entry.get_space().cloned(), purge::registers(arch)) else { return (0, 0) };
+    let (mut loads, mut reloads) = (0, 0);
     let mut seen: HashSet<(uintb, Option<State>)> = HashSet::default();
     let mut work = vec![(entry.get_offset(), State::at_entry())];
     for _ in 0..STEPS {
@@ -249,6 +256,7 @@ fn walk(arch: &Architecture, entry: &Address, entry_values: bool, mut each: impl
         let Some(insn) = purge::decode(arch, &space, at) else { continue };
         let s = step(&insn.0, &regs, &mut state);
         loads |= s.loads;
+        reloads |= s.reloads;
         if let Some(slot) = s.tail.filter(|_| state.regs[SP] == Held::Stack(0)) {
             loads |= purge::declared_import_words(arch, &Address::new(space.clone(), slot)) & !state.written;
         }
@@ -293,7 +301,7 @@ fn walk(arch: &Architecture, entry: &Address, entry_values: bool, mut each: impl
             work.push((next, state));
         }
     }
-    loads
+    (loads, reloads)
 }
 
 /// The argument words (bit `i`, word `i` above the return address) the function
@@ -303,7 +311,7 @@ pub(crate) fn words_read(arch: &Architecture, entry: &Address) -> u32 {
     if let Some(&hit) = arch.kuna_callee_purge.borrow().words_read.get(&entry.get_offset()) {
         return hit;
     }
-    let found = walk(arch, entry, false, |_, _, _, _| {});
+    let found = walk(arch, entry, false, |_, _, _, _| {}).0;
     arch.kuna_callee_purge.borrow_mut().words_read.insert(entry.get_offset(), found);
     found
 }
@@ -342,12 +350,23 @@ fn words_removed(arch: &Architecture, space: &Rc<AddrSpace>, mut at: uintb) -> O
 /// Which of EAX, ECX and EDX (bits 0, 1, 2) the function at `entry` pushes,
 /// with the value its caller left there, as an argument a call takes.
 pub(crate) fn pushed_arguments(arch: &Architecture, entry: &Address) -> u8 {
+    pushed(arch, entry).0
+}
+
+/// [`pushed_arguments`], and the registers whose pushed value the code loads
+/// back into another register while the slot still holds it.
+pub(crate) fn pushed_reads(arch: &Architecture, entry: &Address) -> u8 {
+    let (arguments, reloads) = pushed(arch, entry);
+    arguments | reloads
+}
+
+fn pushed(arch: &Architecture, entry: &Address) -> (u8, u8) {
     if !purge::applies(arch) {
-        return 0;
+        return (0, 0);
     }
-    let Some(space) = entry.get_space().cloned() else { return 0 };
+    let Some(space) = entry.get_space().cloned() else { return (0, 0) };
     let mut found = 0u8;
-    walk(arch, entry, true, |state, sp, call, next| {
+    let (_, reloads) = walk(arch, entry, true, |state, sp, call, next| {
         // The call has pushed its return address at `sp`.
         let pushed: Vec<(u32, u8)> = state
             .slots
@@ -374,5 +393,5 @@ pub(crate) fn pushed_arguments(arch: &Architecture, entry: &Address) -> u8 {
             }
         }
     });
-    found
+    (found, reloads)
 }
