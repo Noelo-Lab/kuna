@@ -2015,7 +2015,10 @@ fn element_type(data: &Funcdata, ev: &mut Evidence) -> Option<Rc<Datatype>> {
     let mut named_agree = true;
     let mut declared_int: Option<Rc<Datatype>> = None;
     let mut declared_agree = true;
-    for t in &ev.elem_types {
+    // (kuna `vftableshape`) An object's vftable pointer is its first word, and
+    // says nothing about the words behind it.
+    let of_object = crate::kuna_vftabletype::points_at_table;
+    for t in ev.elem_types.iter().filter(|t| !of_object(t)) {
         match &named {
             None => named = Some(Rc::clone(t)),
             Some(n) if n.type_order(t).map(|o| o == 0).unwrap_or(false) => {}
@@ -2044,6 +2047,7 @@ fn element_type(data: &Funcdata, ev: &mut Evidence) -> Option<Rc<Datatype>> {
             type_metatype::TYPE_PTR if w == ptrsize => {
                 ev.address += 1;
                 match &named {
+                    _ if of_object(p) => {}
                     None => named = Some(Rc::clone(p)),
                     Some(n) if n.type_order(p).map(|o| o == 0).unwrap_or(false) => {}
                     Some(_) => named_agree = false,

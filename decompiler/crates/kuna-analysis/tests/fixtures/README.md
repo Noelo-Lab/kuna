@@ -4385,6 +4385,25 @@ lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /safese
 
 Used by `tests/stages/kuna-vftabletypes.xml`.
 
+## vftablearray_pe_x64.exe, vftablearray_pe_x86.exe
+
+`vftablearray_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`b287510e37ec5013abc309020ebe2469892875e9258fa9773494fade87c73ed8`) and `vftablearray_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`f54f808d8b43ddbecb6527d6005998c4276424e87ad124f7a0c7a2a77e04a8d8`), stripped, are built from
+`vftablearray.cpp` with clang-cl and lld-link 21. `Poly::set` (`0x1e0001000`, `0x1f01000`) and
+`Poly::get` (`0x1e0001030`, `0x1f01020`) index an array member behind the vftable pointer.
+
+```bash
+# x86_64, x64, 0x1e0000000; for x86: i686, x86, 0x1f00000 and /safeseh:no
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablearray.cpp \
+  /Fovftablearray_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x1e0000000 \
+  /out:vftablearray_pe_x64.exe vftablearray_pe_x64.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
 ## ownvftable_x86_64
 
 `ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
