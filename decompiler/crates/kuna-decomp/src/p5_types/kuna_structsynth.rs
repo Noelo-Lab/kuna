@@ -367,12 +367,11 @@ struct Evidence {
     unit: u32,
     /// The accesses reach spaces whose addresses cover different byte counts.
     mixed_units: bool,
-    /// (kuna `vftableshape`) The word at offset 0 is a recovered vftable's
-    /// address, so the base is an object however few of its fields are read, or
-    /// however alike.
+    /// (kuna `vftableshape`) The word at offset 0 is a vftable's address, so the
+    /// base is an object however few of its fields are read, or however alike.
     polymorphic: bool,
     /// (kuna `vftableshape`) The record the base was given types a word as a
-    /// vftable nothing ties it to, so the base is measured afresh.
+    /// vftable pointer that is none, so the base is measured afresh.
     released: bool,
 }
 
@@ -1118,7 +1117,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         for (off, slot) in e.slots.iter_mut().filter(|(_, s)| s.width == ptrsize) {
             if let Some(p) = vftables.field(*base, *off) {
                 slot.pointer = Some(p);
-            } else if mistyped.iter().any(|(at, _)| at == off) {
+            } else if mistyped.contains(off) {
                 *slot = Slot { width: slot.width, ..Slot::default() };
             }
         }
@@ -1183,27 +1182,24 @@ fn synthesize(data: &mut Funcdata) -> bool {
     changed
 }
 
-/// (kuna `vftableshape`) Take a record that types a word as a vftable nothing
-/// ties it to off every base no record of its own (`measured`) replaces.
+/// (kuna `vftableshape`) Take a record that types a word as a vftable pointer
+/// that is none off every base no record of its own (`measured`) replaces.
 fn release_mistyped(data: &mut Funcdata, vftables: &crate::kuna_vftabletype::Plan, measured: &[VarnodeId]) -> bool {
     let Some(types) = data.get_arch().types_rc() else { return false };
     let ptrsize = types.get_size_of_pointer();
     let mut changed = false;
-    for (base, here) in vftables.bases() {
-        let given = vftables.mistyped(data, base);
-        let Some((off, ty)) = given.into_iter().next().filter(|_| !measured.contains(&base)) else { continue };
-        let word = match here {
-            true => ty.filter(|_| off == 0).or_else(|| types.get_base(ptrsize, type_metatype::TYPE_UINT).ok()),
-            false => types.get_type_void().ok(),
-        };
-        let Some(ct) = word.and_then(|w| types.get_type_pointer(ptrsize, w, 1).ok()) else { continue };
+    let Ok(word) = types.get_base(ptrsize, type_metatype::TYPE_UINT) else { return false };
+    for base in vftables.bases() {
+        if measured.contains(&base) || vftables.mistyped(data, base).is_empty() {
+            continue;
+        }
+        let Ok(ct) = types.get_type_pointer(ptrsize, Rc::clone(&word), 1) else { continue };
         if data.vbank().get(base).is_some_and(|v| !v.is_type_lock() && v.get_size() == ptrsize) {
             changed |= data.vn_update_type_locked(base, ct, true, false);
         }
     }
-    for (load, ty) in vftables.misread(data) {
-        let Some(ct) = ty.or_else(|| types.get_base(ptrsize, type_metatype::TYPE_UINT).ok()) else { continue };
-        changed |= data.vn_update_type_locked(load, ct, true, false);
+    for load in vftables.misread(data) {
+        changed |= data.vn_update_type_locked(load, Rc::clone(&word), true, false);
     }
     changed
 }

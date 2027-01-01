@@ -597,8 +597,7 @@ pub struct AnalysisOutput {
     /// (kuna `itaniumrtti`) The `this` of each member function of an Itanium
     /// class: an unlocked hint on the first argument register, typed `C *`.
     pub itanium_this_hints: Vec<InputHintFact>,
-    /// (kuna `vftableshape`) The recovered vftables and the functions that tie
-    /// an object to one.
+    /// (kuna `vftableshape`) The recovered vftables.
     pub vftables: Option<std::rc::Rc<kuna_decomp::kuna_vftabletype::VftableTypes>>,
     /// (kuna) Address ranges holding an **external reference** — an import slot
     /// whose contents the dynamic loader fills in with the address of a function

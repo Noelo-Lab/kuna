@@ -50,7 +50,7 @@ use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
 /// How far a store of a table's address is looked for from a function's entry.
-pub(super) const MAX_INSNS: usize = 256;
+const MAX_INSNS: usize = 256;
 
 /// The fewest code pointers a run must hold to be a candidate.
 const MIN_RUN: usize = 2;
@@ -113,7 +113,7 @@ impl AnalysisPass for VftableShapePass {
             emit(table, ptr, &mut out);
         }
         if !kept.is_empty() {
-            super::kuna_vftabletypes::emit(&walker, listing, &refs, &kept, ptr, itanium, &mut out);
+            out.vftables = super::kuna_vftabletypes::declare(ctx, &kept, ptr);
         }
         out
     }
@@ -455,7 +455,7 @@ fn tables(
     out
 }
 
-pub(super) fn table_name(base: u64) -> String {
+fn table_name(base: u64) -> String {
     format!("vftable_{base:x}")
 }
 

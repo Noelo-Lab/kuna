@@ -15,15 +15,13 @@
     it and load `vftabletypes_pe_x64.exe` (source and recipe in the fixtures
     README): clang-cl /GR- /O2, stripped.
 
-    Pass 1 (default, off) prints every virtual call raw. Pass 2 (on):
-    `Button::press`, `Panel::on_event` and `Leaf::draw` are each in one
-    table and nothing else names them, so `this` holds that table (Panel's
-    second, for on_event). `Widget::measure` is in three, so it gets the
-    shared `vftable_t`. So do the objects `made_here`, `on_stack` and `either`
-    construct and call: which table they hold is not proved. `rebuilt`
-    calls through its parameter before it constructs a Widget there,
-    `use_widget` and `fire` call through a parameter, and `file_use` through a
-    C structure of callbacks: all stay raw.
+    Pass 1 (default, off) prints every virtual call raw. Pass 2 (on) types the
+    first word of each object whose slot is called with the object itself:
+    `this` of `Button::press`, `Widget::measure`, `Panel::on_event` and
+    `Leaf::draw`, the objects `made_here`, `on_stack` and `either` construct,
+    the parameters of `rebuilt`, `use_widget` and `fire`, and the file whose
+    callbacks `file_use` calls. The two constructors store a table there. All
+    have the one record `vftable_t`, which names no table.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -122,18 +120,16 @@ c3
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #2: on, Button::press calls slot 0x10 of its own table" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,a0->field_0x10\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #3: on, only Button::press holds Button's table" min="1" max="1">^    vftable_160002010_t \*pVftable;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #4: on, Panel::on_event holds Panel's table for Listener" min="1" max="1">^    vftable_160002048_t \*pVftable;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #5: on, Leaf::draw holds Leaf's" min="1" max="1">^    vftable_160002060_t \*pVftable;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #6: on, Widget::measure is in three tables; two constructors, made_here and either have an object some table was stored in: the shared record" min="5" max="5">^    vftable_t \*pVftable;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #7: on, the constructors store the tables" min="2" max="2">a0->pVftable = \(vftable_t \*\)&amp;vftable_1600020[13]0;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #8: on, the secondary table is stored at its base" min="1" max="1">a0->pVftable_0x10 = \(vftable_t \*\)&amp;vftable_160002048;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #9: on, made_here names the slot of the object it constructed" min="1" max="1">\(\*v2->pVftable->slot_0x18\)\(v2,a0,0x160002078\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #10: on, on_stack's object, in the frame, holds a table" min="1" max="1">^  vftable_t \*v2 \[2\];</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #11: on, either calls through the shared table" min="1" max="1">v1 = v2->pVftable->slot_0x8;</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #12: rebuilt calls a virtual method before the constructor runs: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,1,a1\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #13: use_widget calls through a parameter: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,a1,1\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #14: fire calls through a parameter: raw in both passes" min="2" max="2">\(\*\*\(code \*\*\)\*a0\)\(a0,a1,5\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #15: file_use calls through a C callback table: raw in both passes" min="2" max="2">v2 = \(\*\*\(code \*\*\)\*a0\)\(a0,2\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #2: on, Button::press calls slot 0x10 of its object" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,a0->field_0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #3: no function names one table" min="0" max="0">vftable_1600020[0-9a-f]+_t</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #4: on, the constructors store the tables" min="2" max="2">a0->pVftable = \(vftable_t \*\)vftable_1600020[13]0;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #5: on, the table stored past the first word is named" min="1" max="1">a0->field_0x10 = vftable_160002048;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #6: on, made_here calls a slot of the object it constructed" min="1" max="1">\(\*v2->pVftable->slot_0x18\)\(v2,a0,0x160002078\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #7: on, on_stack's object is in the frame" min="1" max="1">^  vftable_t \*v2 \[2\];</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #8: on, either calls whichever object it constructed" min="1" max="1">v1 = v2->pVftable->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #9: off, rebuilt calls through its parameter" min="1" max="1">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,1,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #10: on, rebuilt calls a slot before the constructor runs" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,1,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #11: on, use_widget calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #12: on, fire calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x0\)\(a0,a1,5\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #13: on, file_use calls a callback with the object that holds the table" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x0\)\(a0,2\);</stringmatch>
 </decompilertest>

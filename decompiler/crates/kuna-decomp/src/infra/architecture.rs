@@ -2514,8 +2514,8 @@ pub struct Architecture {
     /// (kuna `swiftcall`) The Swift registers and the throwing model
     /// ([`crate::kuna_swiftcall`]).
     pub loader_swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
-    /// (kuna `vftableshape`) The recovered vftables and the functions that tie an
-    /// object to one ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
     pub loader_vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).

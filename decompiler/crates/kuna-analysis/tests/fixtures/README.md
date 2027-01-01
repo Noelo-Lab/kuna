@@ -4268,8 +4268,8 @@ lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro
 
 (clang 21.1.8.) The vftables are `Button`'s (`0x160002010`), `Widget`'s, which is also `Panel`'s first
 (`0x160002030`), `Panel`'s second, for `Listener` (`0x160002048`), and `Leaf`'s (`0x160002060`).
-`Button::press` (`0x160001410`), `Panel::on_event` (`0x160001460`) and `Leaf::draw` (`0x1600014a0`) are
-each in one table; `Widget::measure` (`0x1600013e0`) is in three. `made_here` (`0x1600010c0`) constructs
+`Button::press` is at `0x160001410`, `Panel::on_event` at `0x160001460`, `Leaf::draw` at `0x1600014a0`
+and `Widget::measure` at `0x1600013e0`. `made_here` (`0x1600010c0`) constructs
 the `Button` it calls, `on_stack` (`0x160001160`) a `Panel` in its frame, and `either` (`0x1600011f0`) a
 `Button` or a `Leaf`. `rebuilt` (`0x160001270`) calls a virtual method on its parameter, then constructs
 a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`) call through a
@@ -4294,6 +4294,28 @@ change class where the code around them does not show it:
   builds a `Done` (`0x170002080`) in the object. `start` (`0x170001390`) calls `run` and then `name`.
 
 Used by `tests/stages/kuna-vftablereuse.xml`.
+
+## vftablecontext_pe_x64.exe, vftablecontext_od_pe_x64.exe
+
+`vftablecontext_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`adadf1f738b2ea3d3ec83baba7dcbd369d340153122d94291dd1a739c79070ad`) is built from
+`vftablecontext_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x180000000`.
+`vftablecontext_od_pe_x64.exe` (4608 bytes, SHA-256
+`99c5558610c04ae07661ee003efe3d26e7c71515738f3cc1a5a1a4e0b598f155`) is the same source
+built with `/Od` in place of `/O2`, at `0x190000000`. Its tables hold functions that run on an object
+which does not hold that table:
+
+- `stream_ops` (`0x180002050`): `sink_use` (`0x180001000`) calls it with the sink's context, a `Stream`.
+  `s_push` (`0x1800013c0`) and `s_flush` (`0x1800013f0`) call the stream's own virtual methods.
+- `conn_ops` (`0x180002000`): the context's first member points at plain data, which `c_avail`
+  (`0x180001240`), `c_title` (`0x180001250`) and `c_left` (`0x180001270`) read. `port_use` is at
+  `0x180001060`.
+- `filter_vtbl` (`0x180002020`) is a filter's interface, in its first word, and `rend_ops`
+  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001300`) and `r_stop` (`0x180001320`) are
+  helpers that call the interface, and `f_state` (`0x1800012e0`) an interface method that calls helpers.
+
+In the `/Od` build `s_flush` is at `0x1900015f0`, `c_avail` at `0x190001360`, `c_title` at `0x190001380`
+and `c_left` at `0x1900013d0`. Used by `tests/stages/kuna-vftablecontext.xml`.
 
 ## ownvftable_x86_64
 

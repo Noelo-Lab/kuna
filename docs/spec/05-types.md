@@ -3646,89 +3646,59 @@ without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
 ### An object's first word is its vftable (`kuna_vftabletype.rs`)
 
 (kuna `vftableshape`, off by default, PE only.) The analysis recovers the
-vftables of an image built without RTTI (01-program-prep, `vftableshape`) and
-knows the functions each holds and what a function does to an object it is
-passed.
+vftables of an image built without RTTI (01-program-prep, `vftableshape`).
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_vftabletype.rs (Plan::of)`
-turns that into one fact per object of a function, and inference gives the word
-the object's vftable pointer is loaded from the type of a table:
+finds the objects of a function whose first word points at such a table, and
+inference gives that word a type, so a virtual call prints through a slot:
 
 ```text
-  (**(void (**)(struct_4 *,int,unsigned int))(a0->field_0x0 + 0x10))(a0,a1,a0->field_0x10);
-  (*a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);
+  (**(void (**)(struct_1 *,int,unsigned int))(a0->field_0x0 + 0x10))(a0,a1,a0->field_0x10);
+  (*(void (*)(struct_1 *,int,unsigned int))a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);
 ```
 
-An object is a value and a constant offset from it. What is typed, and with what:
+An object is a value and a constant offset from it. Its first word is typed when
+the function shows one of these:
 
-- `this` of a method one table holds and nothing else reaches: that table,
-  `vftable_<addr>_t`, where every read of the word comes before anything that may
-  put another table there. The method was reached through that table, so it is
-  there at entry. A store of a table's address ends that, unless it goes to the
-  frame or to memory a call returned that was not passed `this`. So does a call,
-  unless its target is known (a virtual call through the object's own table is),
-  every path of the target was followed with every call it makes, and none stores a
-  table in the object or through another pointer. A call that is not passed `this`
-  counts too: the object may be reached through a global. After any of these the
-  word has the shared record below. A program may destroy the object, build one of
-  another class in its place and go on with a laundered pointer, and that leaves no
-  trace in the method, so nothing is assumed of a call that cannot be followed.
-- `this` of a method that several tables hold, or that code calls directly: a
-  derived class overrides the pointer, so any of those tables may be there, and
-  which one is not known. What is true of all of them is that the word points at
-  an array of methods at least as long as the shortest table holding this one.
-  The word gets the shared record `vftable_t`, whose slots are named by offset
-  and which names no table or class.
-- an object that this function stores a table's address into, or passes to a
-  function that leaves one there on every path (a constructor), before every read
-  of the word: the shared record. Which table the word holds is not stated. The
-  nearest store or constructor is not proof of it: a second scope's object takes
-  over the stack slot, a call builds another object in the storage, and nothing in
-  the function that reads the word shows either. Proving it takes a proof for
-  every call between the two, and few calls in real programs have one, so no table
-  is named here. Any other value stored over the word ends the tie, and an object
-  into whose word a function stores both a table and another nonzero value gets no
-  type for it. An object in the frame is followed through the stack variable its
-  first word is, and every read of one stack address counts as one object, since
-  they print as one variable: where one of them is not tied, none is typed.
-- an object whose word the function compares with a table's address: the shared
-  record. MSVC's profile-guided build tests the word against the likeliest
-  table and dispatches on the other branch through any of them.
-- anything else: nothing. A parameter, a loaded member, a call's result and a C
-  structure of callbacks dispatch in the same way, and no evidence here tells
-  them apart, so the call stays raw.
+- it loads the word, loads a slot through it and calls that slot with the object
+  itself, adjusted or not, as the first argument;
+- it stores a recovered table's address in the word at offset 0 of what a pointer
+  points at, as a constructor does.
 
-An object of a structure whose members debug information or a header declares
-keeps its own member's type. An object whose word is read at an offset that is no whole
-slot, past the table's end or at a computed index is not typed either, nor is
-one that the function writes through.
+That a recovered table holds the function is no evidence of what its `this`
+holds. A callback in a table runs on the context it was registered with
+(`c->ops->flush(c->ctx)`), whose first word may be another table or a pointer to
+plain data.
 
-A constructor only stores tables. The field it writes has the shared record as
-well, because callers use the same structure, and the table it stores stands in
-the store: `a0->pVftable = (vftable_t *)&vftable_160002010;`.
+Every read has to agree. The object keeps what it prints with the option off when
+a slot read through the word is neither called nor compared with a function's
+address, when the word is read past the longest recovered table, between slots or
+at a computed index, or when the function writes through it, calculates with it
+or accesses a part of it. So does an object of a structure whose members debug
+information or a header declares. An object in the frame is followed through the
+stack variable its first word is. All values that variable takes count as one
+object, since they print as one variable, and each has to be a table's address,
+zero, or what a call left there.
 
-A table's record is told by a flag on the type, not by its name, so a structure of
-the program's own called `vftable_t` is an ordinary one.
+The type is one record for the whole program, `vftable_t`: as many code pointers
+as the longest recovered table has, named `slot_0x<off>`. It names no table and
+no class. Which table the word holds changes while an object is built, destroyed
+or replaced by another in the same storage, and a function that reads the word
+need not show it. A C structure of callbacks that is called with the object
+holding it (`f->ops->close(f)`) is the same thing in machine code and prints the
+same way. An object the function only passes on gets no type.
 
-The address of a table does not carry the record's type into what it is copied
-to, since a stack slot or a register that holds it may hold anything else later:
-the symbol is name-locked and not type-locked, and only a store through an
-object's pointer takes the type.
+The record is told by a flag on the type, not by its name, so a structure of the
+program's own called `vftable_t` is an ordinary one, and where the program has
+one the analysis declares no record.
 
-`structsynth` names the field `pVftable` (`pVftable_0x<off>` for a secondary
-base), and synthesizes a record for an object whose vftable pointer is the only
-field the function reads. Such a record says that a vftable is there, and may say
-which, so it must not reach an object the function does not tie to that table. A callee's parameter type does
-reach it: a function that calls a virtual method on a parameter and then
-constructs another object in its place would take the constructor's record for
-both. `kuna_structsynth.rs (release_mistyped)` takes the record off a base whose
-word it types with a table other than the one found here, and off a pointer that
-holds one of several differently constructed objects.
+`structsynth` names the field `pVftable` (`pVftable_0x<off>` for a later base),
+and synthesizes a record for an object whose vftable pointer is the only field
+the function reads. A parameter's record can come from a callee that treats the
+word as a vftable pointer where this function reads data through it.
+`kuna_structsynth.rs (release_mistyped)` takes such a record off the base.
 
-A call through a slot follows `calltargettype`: a whole-program run declares the
-slot with the type its calls agree on and prints them bare, as it does for a
-synthesized record's field, and a function printed alone casts each call. A slot
-of the shared record holds a different method in each class's table, so it is
-declared with no type and every call through it keeps its cast.
+A slot holds a different method in each class's table, so `calltargettype`
+declares it with no type and each call through it keeps its cast.
 
 ### A rounding user op takes and returns a float (`kuna_roundingops.rs`)
 

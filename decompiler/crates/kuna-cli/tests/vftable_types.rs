@@ -1,10 +1,11 @@
-//! `vftableshape`: a virtual call on an object the image ties to a recovered
-//! vftable prints through it on every surface, the table is found by name, and
+//! `vftableshape`: a virtual call on an object whose vftable pointer the function
+//! shows prints through a slot on every surface, a table is found by name, and
 //! a program's own `struct vftable_t` is not taken for one.
 //!
 //! Fixtures: `kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe` and
 //! `ownvftable_x86_64` (sources beside them). Which objects are typed is pinned
-//! by `tests/stages/kuna-vftabletypes.xml` and `kuna-vftablereuse.xml`.
+//! by `tests/stages/kuna-vftabletypes.xml`, `kuna-vftablereuse.xml` and
+//! `kuna-vftablecontext.xml`.
 
 use crate::common;
 
@@ -17,17 +18,17 @@ fn run(args: &[&str]) -> String {
 }
 
 #[test]
-fn a_whole_program_declares_the_slots_its_calls_agree_on() {
+fn a_whole_program_prints_its_virtual_calls_through_slots() {
     let binary = common::fixture(FIXTURE);
     let all = |jobs: &str| {
         run(&["decompile-all", &binary, "--jobs", jobs, "--option", "protoorder", "off", "--option", "structdefs", "on",
             "--option", "vftableshape", "on"])
     };
     let serial = all("1");
-    // A method only one table holds, and the object a function constructs.
-    assert!(serial.contains("  (*a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);"), "{serial}");
+    // A method's own object, and the object a function constructs.
+    assert!(serial.contains("a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);"), "{serial}");
     assert!(serial.contains("v2->pVftable->slot_0x18)(v2,a0,\"x\");"), "{serial}");
-    assert!(serial.contains("    vftable_160002010_t *pVftable;"), "{serial}");
+    assert!(serial.contains("    vftable_t *pVftable;") && !serial.contains("vftable_160002010_t"), "{serial}");
     assert_eq!(serial, all("4"), "a worker builds the same records");
 }
 
@@ -41,7 +42,7 @@ fn a_function_printed_alone_casts_the_call() {
 }
 
 #[test]
-fn a_header_defines_the_table_records() {
+fn a_header_defines_the_record() {
     let binary = common::fixture(FIXTURE);
     let dir = tempfile::tempdir().expect("temp dir");
     let out = dir.path().join("project");
@@ -52,7 +53,6 @@ fn a_header_defines_the_table_records() {
         .find(|p| p.extension().is_some_and(|x| x == "h"))
         .map(|p| std::fs::read_to_string(p).expect("header"))
         .expect("a header");
-    assert!(header.contains("struct vftable_160002010_t {"), "{header}");
     assert!(header.contains("struct vftable_t {"), "{header}");
 }
 

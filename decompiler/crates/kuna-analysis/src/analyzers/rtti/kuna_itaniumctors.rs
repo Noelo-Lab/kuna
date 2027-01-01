@@ -442,10 +442,10 @@ fn dtor_name(class: &str) -> String {
 }
 
 /// A fold key: storage space index, offset and width.
-pub(super) type Key = (usize, u64, u32);
+type Key = (usize, u64, u32);
 
 /// One lifted instruction: its p-code and its length.
-pub(super) type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
+type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
 
 /// What one walk saw: every vptr stored through `this`, every call target it can
 /// name, whether it ended in a trap (an exception raised and jumped through), and
@@ -454,8 +454,8 @@ pub(super) type Ops = Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>;
 #[derive(Default)]
 pub(super) struct Walk {
     stores: Vec<Store>,
-    pub(super) calls: Vec<u64>,
-    pub(super) trap: bool,
+    calls: Vec<u64>,
+    trap: bool,
     pub(super) second: bool,
     /// Every load and store through `this`: offset, width, and whether the
     /// value moves through a floating-point register.
@@ -541,8 +541,8 @@ struct State {
 pub(super) struct Walker<'a> {
     pub(super) ctx: &'a AnalysisCtx<'a>,
     deleters: std::cell::RefCell<HashMap<u64, bool>>,
-    pub(super) sp: Key,
-    pub(super) this_reg: Option<Key>,
+    sp: Key,
+    this_reg: Option<Key>,
     /// `this` passed in memory: its frame offset from the entry stack pointer.
     this_slot: Option<(i64, u32)>,
     /// Where a second pointer parameter arrives. A destructor has none; a method
@@ -551,8 +551,8 @@ pub(super) struct Walker<'a> {
     second_slot: Option<(i64, u32)>,
     /// The pointer return register, when `this` arrives in another register: a
     /// method returning its class by value returns the slot's address in it.
-    pub(super) ret_reg: Option<Key>,
-    pub(super) extrapop: i64,
+    ret_reg: Option<Key>,
+    extrapop: i64,
 }
 
 impl<'a> Walker<'a> {
@@ -881,13 +881,6 @@ impl<'a> Walker<'a> {
         is_float_register_name(&name)
     }
 
-    /// The register `this` arrives in.
-    pub(super) fn this_storage(&self) -> Option<(Address, i32)> {
-        let (space, off, size) = self.this_reg?;
-        let spc = self.ctx.arch.manage().get_space(space as i32)?;
-        Some((Address::new(Rc::clone(spc), off), size as i32))
-    }
-
     /// The register `this` arrives in, by name.
     pub(super) fn this_register(&self) -> Option<String> {
         let (space, off, size) = self.this_reg?;
@@ -904,7 +897,7 @@ impl<'a> Walker<'a> {
         )
     }
 
-    pub(super) fn lift(&self, vma: u64) -> Option<(Ops, u64)> {
+    fn lift(&self, vma: u64) -> Option<(Ops, u64)> {
         let space = Rc::clone(self.ctx.arch.manage().get_default_code_space()?);
         let mut l = Lifted { ops: Vec::new() };
         let len = self
@@ -1119,7 +1112,7 @@ fn is_sized_delete(name: &str) -> bool {
         || bare.starts_with("ZdlPvj")
 }
 
-pub(super) fn is_constant(vn: &VarnodeData) -> bool {
+fn is_constant(vn: &VarnodeData) -> bool {
     vn.space
         .as_ref()
         .is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
@@ -1170,7 +1163,7 @@ fn is_float_op(op: OpCode) -> bool {
     )
 }
 
-pub(super) fn key_of(vn: &VarnodeData) -> Option<Key> {
+fn key_of(vn: &VarnodeData) -> Option<Key> {
     let space = vn.space.as_ref()?;
     Some((space.get_index() as usize, vn.offset, vn.size))
 }
@@ -1181,7 +1174,7 @@ fn kill_overlapping(regs: &mut HashMap<Key, Val>, k: &Key) {
     regs.retain(|(s, o, sz), _| *s != space || o.wrapping_add(u64::from(*sz)) <= off || *o >= hi);
 }
 
-pub(super) fn truncate(v: u64, bits: u32) -> u64 {
+fn truncate(v: u64, bits: u32) -> u64 {
     if bits >= 64 {
         v
     } else {

@@ -8155,18 +8155,12 @@ fn commit_analysis_output(
                         import_slot
                             && matches!(s.kind, kuna_decomp::database::SymbolKind::Function { .. })
                     };
-                    // A recovered vftable's own label takes its record below.
-                    let own_label = |s: &kuna_decomp::database::Symbol| {
-                        kuna_decomp::kuna_vftabletype::is_table_record(&fact.type_)
-                            && matches!(s.kind, kuna_decomp::database::SymbolKind::Plain)
-                            && s.name == fact.name
-                    };
                     (arch.symboltab.find_function(global, &addr).is_some() && !import_slot)
                         || arch.is_lazy_entry(addr.get_offset())
                         || arch
                             .symboltab
                             .find_container_matching(global, &addr, 1, &Address::new_invalid(), |s| {
-                                !names_import(s) && !own_label(s)
+                                !names_import(s)
                             })
                             .is_some()
                 }
@@ -8204,12 +8198,11 @@ fn commit_analysis_output(
                     .0
             }
         };
-        // A lock would follow a table's address into whatever keeps it.
-        let lock = match kuna_decomp::kuna_vftabletype::is_table_record(&fact.type_) {
-            true => 0,
-            false => kuna_decomp::varnode::varnode_flags::typelock,
-        };
-        arch.symboltab.set_attribute(sid, lock | kuna_decomp::varnode::varnode_flags::namelock);
+        arch.symboltab.set_attribute(
+            sid,
+            kuna_decomp::varnode::varnode_flags::typelock
+                | kuna_decomp::varnode::varnode_flags::namelock,
+        );
     }
 
     // 4a. Loader data symbols: the defined `STT_OBJECT` entries of `.symtab` /

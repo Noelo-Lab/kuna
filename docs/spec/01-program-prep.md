@@ -6737,43 +6737,12 @@ every other binary's pass list is byte-identical to before the pass existed):
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
 
-  The same option types the objects
-  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`).
-  Each kept table is a global of the record `vftable_<addr>_t`, one code pointer
-  `slot_0x<off>` per slot, and the image's facts are handed to type inference,
-  which decides per object (05-types §5.2, `kuna_vftabletype.rs`):
-
-  - the one table each slot target belongs to. It has one when every pointer to
-    it in the image is a slot of that table, no instruction names it and the
-    image does not export it: then the function runs only when a virtual call
-    dispatches through the table, or through one of a class another module
-    derives from it. A
-    method a derived class inherits or calls directly, or that `/OPT:ICF` folded
-    with another class's, has none, and is recorded with the length of the
-    shortest table holding it. On an Itanium-ABI image a method that returns its
-    first parameter or reaches its second is left out: a by-value method is
-    passed its result slot before `this`.
-  - what a function does to the object it is passed in the `this` register
-    (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftablewrites.rs (Effects)`),
-    for every slot target, every function that names a table, and every function
-    called from one of those or from a caller of a constructor. All paths are
-    followed, and the functions the object is passed on to, with the object's
-    address tracked through registers and the frame. The result says whether the
-    first word holds a table's address at every return (a constructor does), at
-    which offsets the function stores one on some path, whether it stores one
-    through another pointer, whether the object's address went where nothing
-    follows it (a call through a pointer, an import, memory), and whether the
-    function makes such a call at all. A function with an
-    undecoded instruction, a jump through a table, more than 4000 instructions or
-    calls more than 12 deep says nothing, so it installs nothing known.
-
-  What an instruction names is read from the Listing's operands and from every
-  four bytes of executable code, as an absolute address or one relative to their
-  end, so code the walk did not reach still counts. A table's record stops at
-  the first slot something names, where a table the Listing never saw stored
-  begins; the methods past it are typed with nothing. An x86 COM method
-  (`__stdcall`) takes `this` on the stack and is not typed: its first argument
-  cannot be told from a `__thiscall` method's first parameter.
+  The same option types the objects. The pass declares one record, `vftable_t`,
+  with a code pointer `slot_0x<off>` for each slot of the longest kept table
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`),
+  and hands it to type inference with the tables' addresses. Inference decides per
+  object from what the function does with it (05-types, "An object's first word is
+  its vftable"). The tables themselves keep the symbols above and get no type.
 
   With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
   and destructors of a table by name, given `--option listing on` (the query's
