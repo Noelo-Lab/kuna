@@ -6,11 +6,12 @@ use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 
 use super::effects::{inert, plain_jump, Bytes, Effect, Facts, Regs};
+use crate::architecture::Architecture;
 use crate::p8_structure::kuna_outlinetwin::{self as twins, Body, Inst, Op, Spaces};
 
 /// What one byte holds, on either side of a pair. Two bytes hold the same
-/// value when they hold the same `Value` other than `Junk`, `Param` and
-/// `Private`.
+/// value when they hold the same `Value` other than `Junk`, `Param`, `Private`
+/// and `Gone`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Value {
     /// The caller's register byte as the region starts.
@@ -27,12 +28,14 @@ pub(super) enum Value {
     Param(u32),
     /// A register the twin was handed no value in.
     Private,
+    /// What a call left in a register that carries no result.
+    Gone,
     Junk,
 }
 
 impl Value {
     pub(super) fn is_known(self) -> bool {
-        !matches!(self, Value::Junk | Value::Param(_) | Value::Private)
+        !matches!(self, Value::Junk | Value::Param(_) | Value::Private | Value::Gone)
     }
 }
 
@@ -186,6 +189,8 @@ pub(super) struct Proof<'p> {
     pub(super) core: &'p [&'p Inst],
     /// The registers the twin's prototype takes.
     pub(super) listed: &'p Bytes,
+    /// The registers that may hold a value someone put there as the region starts.
+    pub(super) held: &'p Bytes,
     /// What the caller holds where the twin reads each parameter byte.
     pub(super) guess: BTreeMap<u32, Value>,
     pub(super) bytes: Vec<u32>,
@@ -229,7 +234,8 @@ impl<'p> Proof<'p> {
                 a: self.bytes.iter().map(|&r| Value::Before(r)).collect(),
                 ..State::default()
             };
-            if self.next_twin(self.twin.entry)? != Next::Pair(0) {
+            let mut start = start;
+            if self.next_twin(self.twin.entry, &mut start)? != Next::Pair(0) {
                 return refuse("the match starts past the twin's entry");
             }
             self.reach((0, 0), start);
@@ -270,8 +276,10 @@ impl<'p> Proof<'p> {
         }
     }
 
-    /// The pair the twin reaches from `t`, past its frame instructions.
-    pub(super) fn next_twin(&self, mut t: u64) -> Result<Next, Stop> {
+    /// The pair the twin reaches from `t`, past its frame instructions: a
+    /// register one pops is the twin's caller's again, and nothing is known of
+    /// what else one writes.
+    pub(super) fn next_twin(&self, mut t: u64, s: &mut State) -> Result<Next, Stop> {
         for _ in 0..=self.twin.insts.len() {
             if let Some(j) = self.core.iter().position(|i| i.addr == t) {
                 return Ok(Next::Pair(j));
@@ -279,7 +287,16 @@ impl<'p> Proof<'p> {
             match self.twin.insts.iter().find(|i| i.addr == t) {
                 None => return Ok(Next::Tail(t)),
                 Some(i) if i.returns() => return Ok(Next::Exit(0)),
-                Some(i) => t = i.next(),
+                Some(i) => {
+                    for v in i.ops.iter().filter_map(|o| o.out.as_ref()).filter(|v| self.sp.class(v) == 2 && !self.sp.is_sp(v)) {
+                        for b in v.offset..v.offset + u64::from(v.size) {
+                            if let Some(&k) = self.slot.get(&(b as u32)) {
+                                s.b[k] = if self.regs.kept.contains(b) { Value::Private } else { Value::Junk };
+                            }
+                        }
+                    }
+                    t = i.next();
+                }
             }
         }
         refuse("the twin loops over its frame instructions")
@@ -328,7 +345,7 @@ impl<'p> Proof<'p> {
     pub(super) fn edge(&mut self, facts: &mut Facts, tb: u64, ta: u64, mut s: State) -> Result<(), Stop> {
         s.ub.clear();
         s.ua.clear();
-        match self.next_twin(tb)? {
+        match self.next_twin(tb, &mut s)? {
             Next::Pair(j) => match self.next_caller(ta, false, &mut s)? {
                 Next::Pair(k) if j == k => self.reach((j, 0), s),
                 _ => return refuse(format!("a branch of the copy to 0x{ta:x} leaves the twin's path")),
@@ -347,7 +364,7 @@ impl<'p> Proof<'p> {
                 if ta != g {
                     return refuse("the twin ends in a jump to another function the copy does not take");
                 }
-                self.call(facts, Some(g), u32::MAX - 1, &mut s)?;
+                self.call(facts, ta, Some(g), u32::MAX - 1, &mut s)?;
                 self.tails = true;
                 self.reach(EXIT, s);
             }
@@ -490,7 +507,7 @@ impl<'p> Proof<'p> {
                         return refuse(format!("the call at 0x{:x} reaches another function", a.addr));
                     }
                     let target = (bop.opc == OpCode::CPUI_CALL).then(|| bop.ins[0].offset);
-                    self.call(facts, target, node, &mut s)?;
+                    self.call(facts, a.addr, target, node, &mut s)?;
                 }
                 OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN | OpCode::CPUI_NEW | OpCode::CPUI_CPOOLREF => {
                     return refuse(format!("an instruction at 0x{:x} the proof does not model", a.addr));
@@ -551,24 +568,27 @@ impl<'p> Proof<'p> {
         Ok(())
     }
 
-    /// Both sides call `g` (`None`: through an equal pointer).
-    pub(super) fn call(&mut self, facts: &mut Facts, g: Option<u64>, node: u32, s: &mut State) -> Result<(), Stop> {
+    /// Both sides call `g` (`None`: through an equal pointer), the region at `at`.
+    /// Each register the callee reads, or may read when nothing tells its
+    /// parameters, must hold one value on both sides or on neither.
+    fn call(&mut self, facts: &mut Facts, at: u64, g: Option<u64>, node: u32, s: &mut State) -> Result<(), Stop> {
         let callee = facts.callee(g.unwrap_or(u64::MAX), 1);
-        let (mut vb, mut va) = (Vec::new(), Vec::new());
-        for (i, &r) in self.bytes.iter().enumerate() {
-            if !callee.reads.contains(r.into()) {
-                continue;
+        for (i, r) in self.bytes.clone().into_iter().enumerate().filter(|(_, r)| callee.reads.contains((*r).into())) {
+            let (b, a) = (s.b[i], s.a[i]);
+            if !callee.exact && matches!(b, Value::Private | Value::Gone) {
+                // AL counts a variable list's vector registers: the twin has none.
+                let empty = self.regs.rax.contains(r.into()) || match a {
+                    Value::Gone => true,
+                    Value::Before(x) => x == r && !self.held.contains(r.into()),
+                    _ => false,
+                };
+                if !empty {
+                    return refuse(format!("the call at 0x{at:x} may read {}, which the copy sets and the twin does not", register_name(facts.arch, facts.regs, r.into())));
+                }
+            } else if !self.equal(&[b], &[a])? {
+                let reads = if callee.exact { "takes" } else { "may read" };
+                return refuse(format!("the call at 0x{at:x} {reads} {}, where the copy does not hold the twin's value", register_name(facts.arch, facts.regs, r.into())));
             }
-            // What the twin was never handed, or an earlier call left, is no
-            // argument of a callee that is only assumed to read it.
-            if !callee.exact && matches!(s.b[i], Value::Private) {
-                continue;
-            }
-            vb.push(s.b[i]);
-            va.push(s.a[i]);
-        }
-        if !self.equal(&vb, &va)? {
-            return refuse("an argument of a call in the copy is not the twin's");
         }
         for (i, &r) in self.bytes.iter().enumerate() {
             let b = u64::from(r);
@@ -584,11 +604,18 @@ impl<'p> Proof<'p> {
             if self.regs.results.contains(b) {
                 (s.b[i], s.a[i]) = (Value::Def(node, r), Value::Def(node, r));
             } else if self.regs.scratch.contains(b) {
-                (s.b[i], s.a[i]) = (Value::Private, Value::Junk);
+                (s.b[i], s.a[i]) = (Value::Gone, Value::Gone);
             }
         }
         Ok(())
     }
+}
+
+/// The register that holds byte `b`.
+pub(super) fn register_name(arch: &Architecture, regs: &Regs, b: u64) -> String {
+    let named = |(b, size)| arch.translate().get_register_name(&regs.space, b, size);
+    let name = [(b, 1), (b & !7, 8)].map(named).into_iter().find(|n| !n.is_empty());
+    name.unwrap_or_else(|| format!("the register at 0x{b:x}"))
 }
 
 /// The values of two states that meet at node `id`: bytes that held equal
@@ -599,7 +626,8 @@ pub(super) fn meet(id: u32, x: &State, y: &State) -> State {
     let mut join = |p: Value, q: Value| -> Value {
         count += 1;
         match (p, q) {
-            (Value::Const(_) | Value::Before(_) | Value::Own(..) | Value::Private | Value::Param(_), _) if p == q => p,
+            (Value::Const(_) | Value::Before(_) | Value::Own(..) | Value::Private | Value::Gone | Value::Param(_), _) if p == q => p,
+            (Value::Private, Value::Gone) | (Value::Gone, Value::Private) => Value::Gone,
             _ if !p.is_known() || !q.is_known() => Value::Junk,
             _ => Value::Meet(id, *names.entry((p, q)).or_insert(count)),
         }

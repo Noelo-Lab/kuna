@@ -4672,18 +4672,20 @@ call of its twin does, the function prints that call in its place.
 and the lift. x86-64 only.
 
 ```text
-int site_a(int a0,int a1,int a2) // warn: outline twin: 0x1264-0x1283 is now the call to clamp_mix (114 ops)
+int site_a(int a0,unsigned int a1,unsigned int a2) // warn: outline twin: 0x1264-0x1283 is now the call to clamp_mix at 0x1230 (114 ops)
 {
   return clamp_mix(a0,a1,a2) * 3;
 }
 ```
 
 The excision above works on basic blocks and refuses a call, a store and a second
-exit. This form does not use it. It decides on the raw p-code, before the function is
-followed, and serves the flow follower other instructions for the region's first
-addresses (`kuna_sleigh::kuna_pcodeoverlay`): copies into the argument registers, `call
-twin`, and a jump to the region's exit. Every later pass sees an ordinary call, and the
-rest of the region is never reached. The overlay is up for that one flow only.
+exit. This form does not use it. The function is decompiled as it is first, then the
+proof decides on the raw p-code. Where it holds, the function is decompiled once more,
+and the flow follower is served other instructions for the region's first addresses
+(`kuna_sleigh::kuna_pcodeoverlay`): copies into the argument registers, `call twin`, and
+a jump to the region's exit. Every later pass sees an ordinary call, and the rest of the
+region is never reached. The overlay is up for that one flow only, and the plan for that
+one drive.
 
 * **The proof.** The matched pairs run together, the twin from its entry and the region
   from its start, each register byte holding a named value: the caller's byte as the
@@ -4691,6 +4693,8 @@ rest of the region is never reached. The overlay is up for that one flow only.
   or nothing known. Where paths meet, bytes that were equal on both stay equal. On every
   path a load, a store and a branch must have equal operands, a branch must lead both
   sides to the same pair, and a call must reach the same callee with equal arguments.
+  Where nothing exact tells the callee's parameters, every argument register counts. One
+  the twin sets nothing in must be one the region sets nothing in either.
   The report's agreement score plays no part.
 * **The arguments.** The register the region first reads where the twin reads a
   parameter holds that argument; a parameter the region takes from a constant or from
@@ -4709,12 +4713,24 @@ rest of the region is never reached. The overlay is up for that one flow only.
   stays before the call and one that raises it stays after, since the call may read the
   locals. One that runs on some paths only, or that belongs between two matched
   instructions, refuses the region.
-* **The stack.** A matched instruction that uses the stack refuses the region. So does a
+* **The stack.** A matched instruction that uses the stack refuses the region. The
+  matcher leaves the twin's own frame instructions unpaired, so `frame.rs` follows them
+  along each path: a push must save a register a call keeps, still unchanged, for the
+  pop that restores it. Any other push passes an argument on the stack, which the proof
+  compares with nothing, and refuses the region. So does a
   leaf caller that keeps values below its stack pointer: the region left that red zone
   alone, and a call would push over it.
 * **The function's own result.** A value a call merely leaves in its result register is
-  not seen returned, so the function's recovered result is locked to what it is without
-  the calls, unless a declaration gives it. The lock lasts for the pipeline only.
+  not seen returned, so the function's recovered result is locked to what its first
+  decompile found, unless a declaration gives it. The lock lasts for the pipeline only.
+  A function that does not return its value in one register keeps its regions.
+* **What the function shows.** `shown.rs` compares the two decompiles. The parameters
+  with their types, the return type, the arguments of every call outside the regions and
+  the returned values must be the same, save that a value the region computed may be the
+  twin's result. It may read no register that nothing sets, or that a call leaves behind,
+  unless the first decompile reads it too. Each call inside a region
+  must also print with as many arguments as its pair in the twin's own decompile.
+  Otherwise the first decompile stands and every region of the function stays.
 
 A refused region leaves the body as it is, and the header says why:
 

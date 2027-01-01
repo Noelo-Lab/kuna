@@ -36,11 +36,20 @@
 //! the region, and every later pass sees an ordinary call at an address of the
 //! region. The call is locked to the prototype the twin is printed with: its
 //! declared one, or the one its own decompile recovers.
+//!
+//! # What is checked afterwards
+//!
+//! The function is decompiled without the calls first, and that decompile
+//! stands unless everything it shows outside the regions is the same in the one
+//! with them ([`Shown`]): its parameters, its return type and the arguments of
+//! every other call.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::error::KunaResult;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
@@ -53,10 +62,13 @@ use crate::fspec::{ParameterPieces, PrototypePieces};
 use crate::funcdata::Funcdata;
 
 mod effects;
+mod frame;
 mod proof;
+mod shown;
 
 use effects::{plain_jump, through_fixed_pointer, Bytes, Effect, Facts, Regs, REGISTER_LIMIT};
-use proof::{Proof, Stop, Value, EXIT};
+use proof::{register_name, Proof, Stop, Value, EXIT};
+use shown::Shown;
 
 /// Where a byte the caller reads after the region comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,15 +117,18 @@ struct Prototype {
     /// The parameters' registers, in order: offset and size.
     inputs: Vec<(u64, u64)>,
     output: Option<(u64, u64)>,
+    /// The twin's own decompile.
+    shown: Shown,
 }
 
-/// What the function that holds the region takes and returns in registers, as
-/// it is printed without the call.
-struct OwnPrototype {
+/// The function that holds the regions, as it is printed without the calls.
+struct Plain {
     takes: Bytes,
     returns: Bytes,
-    /// Its result, where nothing declares it.
+    /// Its result, where nothing declares it: a value a call merely leaves in
+    /// its register is not seen returned.
     output: Option<ParameterPieces>,
+    shown: Shown,
 }
 
 /// One region that became a call.
@@ -121,33 +136,36 @@ struct Site {
     insns: Vec<(u64, OverlayInsn)>,
     call: u64,
     pieces: Option<PrototypePieces>,
+    /// The addresses of the instructions it replaces.
+    replaced: Vec<u64>,
 }
 
 /// What the flow follower lifts for a function with regions replaced.
 struct Plan {
-    overlay: Option<Rc<PcodeOverlay>>,
+    entry: u64,
+    overlay: Rc<PcodeOverlay>,
     calls: Vec<(u64, PrototypePieces)>,
-    /// What the function returns without the calls, where nothing declares it: a
-    /// result that is just left in its register by a call is not seen returned.
     returns: Option<ParameterPieces>,
-    header: Vec<String>,
 }
 
-/// The plan of the function being decompiled, and each twin's prototype.
+/// How each header line of this option starts.
+pub(crate) const HEADER: &str = "WARNING: outline twin: ";
+
+/// The plan of the decompile under way, set for that one drive
+/// ([`with_calls`]).
 #[derive(Default)]
 pub struct OutlineCalls {
-    plan: Option<(u64, Rc<Plan>)>,
+    plan: Option<Rc<Plan>>,
     /// The translator serves the plan's instructions.
     serving: bool,
-    prototypes: HashMap<u64, Result<Rc<Prototype>, String>>,
 }
 
-/// Before `fd`'s flow is followed: state the plan's header lines, lock its
-/// calls' prototypes and serve its instructions, until [`withdraw`].
+/// Before `fd`'s flow is followed: lock its calls' prototypes and its result,
+/// and serve its instructions, until [`withdraw`].
 pub(crate) fn serve(arch: &mut Architecture, fd: &mut Funcdata) {
     let entry = fd.get_address().clone();
-    let plan = arch.kuna_outline_calls.plan.as_ref().filter(|(e, _)| *e == entry.get_offset());
-    let (Some(plan), Some(code)) = (plan.map(|(_, p)| Rc::clone(p)), entry.get_space()) else { return };
+    let plan = arch.kuna_outline_calls.plan.clone().filter(|p| p.entry == entry.get_offset());
+    let (Some(plan), Some(code)) = (plan, entry.get_space()) else { return };
     for (at, pieces) in &plan.calls {
         fd.get_override_mut().insert_proto_override(
             Address::new(Rc::clone(code), *at),
@@ -160,13 +178,8 @@ pub(crate) fn serve(arch: &mut Architecture, fd: &mut Funcdata) {
         own.set_output(output);
         own.set_output_lock(true);
     }
-    for line in &plan.header {
-        fd.warning_header(line);
-    }
-    if plan.overlay.is_some() {
-        arch.kuna_outline_calls.serving = true;
-        crate::kuna_deobf::install(arch, plan.overlay.clone());
-    }
+    arch.kuna_outline_calls.serving = true;
+    crate::kuna_deobf::install(arch, Some(Rc::clone(&plan.overlay)));
 }
 
 /// Once `fd`'s pipeline has run, its result counts as recovered again: a caller
@@ -174,7 +187,7 @@ pub(crate) fn serve(arch: &mut Architecture, fd: &mut Funcdata) {
 /// ([`crate::p4_calls::kuna_voidret`]), and a declared one never is.
 pub(crate) fn unlock_result(arch: &Architecture, fd: &mut Funcdata) {
     let entry = fd.get_address().get_offset();
-    if arch.kuna_outline_calls.plan.as_ref().is_some_and(|(e, p)| *e == entry && p.returns.is_some()) {
+    if arch.kuna_outline_calls.plan.as_ref().is_some_and(|p| p.entry == entry && p.returns.is_some()) {
         fd.get_func_proto_mut().set_output_lock(false);
     }
 }
@@ -293,7 +306,7 @@ fn container(b: u64) -> u64 {
 
 /// Prove that the region of `found` does what a call of its twin does, and
 /// build the instructions that call it.
-fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Prototype, own: &OwnPrototype) -> Result<Site, String> {
+fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Prototype, own: &Plain) -> Result<Site, String> {
     let regs = facts.regs;
     let a: Vec<&Inst> = body.insts.iter().collect();
     let index: HashMap<u64, usize> = a.iter().enumerate().map(|(x, i)| (i.addr, x)).collect();
@@ -313,10 +326,15 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
     if facts.uses_red_zone(&a) {
         return Err("its function keeps values below the stack pointer, where a call would write".into());
     }
+    let frame: Vec<Effect> = twin.insts.iter().map(|i| facts.effect(i, 0)).collect();
+    frame::check(facts, twin, &frame)?;
+    // An argument register an unknown callee might read, which nothing was put
+    // in before the region, holds no value.
+    let put = facts.held_at(&a, &effects, &own.takes, at[0]);
     let mut listed = Bytes::default();
     proto.inputs.iter().for_each(|&(o, n)| listed.extend(o, n));
     let mut proof = Proof {
-        sp: facts.sp, regs, a: &a, effects: &effects, at: &at, twin, core: &core, listed: &listed,
+        sp: facts.sp, regs, a: &a, effects: &effects, at: &at, twin, core: &core, listed: &listed, held: &put,
         guess: BTreeMap::new(), bytes: Vec::new(), slot: HashMap::new(), states: HashMap::new(),
         todo: Vec::new(), exit: None, tails: false, passed: BTreeSet::new(), joins: BTreeSet::new(),
     };
@@ -330,6 +348,10 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
     };
     if (0..at.len()).any(|j| !proof.states.contains_key(&(j, 0))) {
         return Err("part of the copy is not reached from its start".into());
+    }
+    // What the decompiler makes of the calls inside is not in the p-code.
+    if let Some(x) = own.shown.calls_otherwise(&proto.shown, at.iter().zip(&core).map(|(&x, i)| (a[x].addr, i.addr))) {
+        return Err(format!("the call at 0x{x:x} prints with other arguments than in the twin"));
     }
 
     // The region: the pairs, the caller's instructions between them and what
@@ -362,9 +384,6 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
             w.union(&effects[f].reads);
         }
     }
-    // An argument register an unknown callee might read, which nothing was put
-    // in before the region, is no value the call must keep.
-    let put = facts.held_at(&a, &effects, &own.takes, at[0]);
 
     // What the region itself writes, and where each wanted byte comes from.
     let mut written = Bytes::default();
@@ -381,7 +400,10 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
     let mut last: Option<(u64, Source)> = None;
     for t in wanted.and(&changed).iter() {
         let from = if !written.contains(t) {
-            if !needed.contains(t) && !put.contains(t) {
+            // What nothing put there is garbage, unless it is the second half of
+            // a call's result or the function is printed reading it.
+            let read = needed.contains(t) && (regs.results.contains(t) || own.shown.reads_unset(t));
+            if !put.contains(t) && !read {
                 continue;
             }
             Source::Before(t)
@@ -397,9 +419,12 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
                 (None, Value::Before(_) | Value::Const(_)) => Source::of(v).unwrap(),
                 (None, Value::Own(f, _)) if before.contains(&(f as usize)) => Source::of(v).unwrap(),
                 _ => {
-                    let name = facts.arch.translate().get_register_name(&regs.space, t, 1);
-                    let what = if name.is_empty() { String::new() } else { format!(" (in {name})") };
-                    return Err(format!("the caller goes on to use a value{what} the twin does not return"));
+                    let name = register_name(facts.arch, facts.regs, t);
+                    return Err(if needed.contains(t) {
+                        format!("the caller goes on to use a value (in {name}) the twin does not return")
+                    } else {
+                        format!("a later call may read what the copy leaves in {name}")
+                    });
                 }
             }
         };
@@ -529,133 +554,192 @@ fn prove(facts: &mut Facts, body: &Body, found: &Found, twin: &Body, proto: &Pro
         let length = host.next().wrapping_sub(host.addr) as i32;
         insns.push((host.addr, OverlayInsn { ops, length, mnemonic: String::new(), body: String::new() }));
     }
-    Ok(Site { insns, call: hosts[call_at].addr, pieces: proto.pieces.clone() })
+    let replaced = region.iter().map(|&x| a[x].addr).collect();
+    Ok(Site { insns, call: hosts[call_at].addr, pieces: proto.pieces.clone(), replaced })
 }
 
-/// The registers of a storage list, or why one is no register.
-fn in_registers(regs: &Regs, storage: impl IntoIterator<Item = (Address, int4)>) -> Result<Vec<(u64, u64)>, String> {
-    storage
-        .into_iter()
-        .map(|(a, n)| {
-            let register = a.get_space().is_some_and(|s| s.get_index() == regs.space.get_index());
-            if register { Ok((a.get_offset(), n.max(0) as u64)) } else { Err("the twin takes an argument on the stack".to_string()) }
-        })
-        .collect()
+/// The registers of a storage list, or `None` where one is no register.
+fn in_registers(regs: &Regs, storage: impl IntoIterator<Item = (Address, int4)>) -> Option<Vec<(u64, u64)>> {
+    let register = |a: &Address| a.get_space().is_some_and(|s| s.get_index() == regs.space.get_index());
+    storage.into_iter().map(|(a, n)| register(&a).then(|| (a.get_offset(), n.max(0) as u64))).collect()
 }
 
-/// The prototype the function at `entry` is printed with: its declared one, or
-/// the one its own decompile recovers.
+/// The prototype the twin at `entry` is printed with, its declared one or the
+/// one its own decompile recovers, and what that decompile shows.
 fn prototype(arch: &mut Architecture, regs: &Regs, entry: &Address) -> Result<Prototype, String> {
     use crate::p4_calls::kuna_protoorder::{model_return, model_storage, recovered_pieces, Decline};
-    let declared = arch.symboltab.function_proto_pieces_across_scopes(entry).cloned();
-    let (pieces, storage) = match &declared {
-        Some(p) => (p.clone(), None),
-        None => crate::decompile_drive::recover_callee_prototype(arch, entry, |proto| match recovered_pieces(proto, "") {
-            Ok((p, s)) => Some((p, Some((s, proto.get_output_type().and_then(|_| {
+    let (recovered, shown) = crate::decompile_drive::recover_callee_shape(arch, entry, |fd| {
+        let proto = fd.get_func_proto();
+        let recovered = match recovered_pieces(proto, "") {
+            Ok((p, s)) => Some((p, s, proto.get_output_type().and_then(|_| {
                 let o = proto.get_output();
                 (o.get_size() > 0 && !o.get_address().is_invalid()).then(|| (o.get_address(), o.get_size()))
-            }))))),
-            Err(Decline::VoidVoid) => Some((PrototypePieces::default(), Some((Vec::new(), None)))),
+            }))),
+            Err(Decline::VoidVoid) => Some((PrototypePieces::default(), Vec::new(), None)),
             Err(_) => None,
-        })
-        .ok_or("no prototype is recovered for it")?,
-    };
-    if declared.is_some() && pieces.first_var_arg_slot >= 0 {
+        };
+        Shown::of(regs, fd).map(|s| (recovered, s))
+    })
+    .ok_or("its twin does not decompile")?;
+    let declared = arch.symboltab.function_proto_pieces_across_scopes(entry).cloned();
+    if declared.as_ref().is_some_and(|p| p.first_var_arg_slot >= 0) {
         return Err("the twin takes a variable argument list".into());
     }
+    let (pieces, storage) = match (&declared, recovered) {
+        (Some(p), _) => (p.clone(), None),
+        (None, Some((p, inputs, output))) => (p, Some((inputs, output))),
+        (None, None) => return Err("no prototype is recovered for the twin".into()),
+    };
     let void = arch.types().get_type_void().map_err(|_| "no void type")?;
     let pieces = PrototypePieces {
         first_var_arg_slot: -1,
         outtype: Some(pieces.outtype.clone().unwrap_or(void)),
         ..pieces
     };
-    let inputs = model_storage(&pieces, arch).ok_or("its prototype has no storage")?;
+    let inputs = model_storage(&pieces, arch).ok_or("the twin's prototype has no storage")?;
     let returns = pieces.outtype.as_ref().filter(|t| t.get_metatype() != crate::dtype::type_metatype::TYPE_VOID);
+    let wide = "the twin does not return its value in one register";
     let output = match returns {
-        Some(t) => Some(model_return(t, arch).ok_or("its result is not in a register")?),
+        Some(t) => Some(model_return(t, arch).ok_or(wide)?),
         None => None,
     };
     if let Some((recovered, result)) = storage {
         if recovered != inputs || (output.is_some() && result != output) {
-            return Err("its recovered prototype is not where the convention puts it".into());
+            return Err("the twin's recovered prototype is not where the convention puts it".into());
         }
     }
     Ok(Prototype {
-        inputs: in_registers(regs, inputs)?,
-        output: in_registers(regs, output)?.pop(),
+        inputs: in_registers(regs, inputs).ok_or("the twin takes an argument on the stack")?,
+        output: in_registers(regs, output).ok_or(wide)?.pop(),
         pieces: declared.is_none().then_some(pieces),
+        shown,
     })
 }
 
-/// Work out, before the function at `entry` is followed, which of its regions
-/// become calls. Is there a plan for it? Inert without `outline twin`.
-pub fn prepare(arch: &mut Architecture, entry: &Address) -> bool {
-    if arch.outline_spec.is_empty() {
-        return false;
+/// What the finished decompile `fd` says of the function that holds the regions.
+fn plain(regs: &Regs, fd: &mut Funcdata) -> Result<Plain, String> {
+    let shown = Shown::of_holder(regs, fd).ok_or("no prototype is recovered for its function")?;
+    let proto = fd.get_func_proto();
+    let mut takes = Bytes::default();
+    for p in (0..proto.num_params()).filter_map(|i| proto.get_param(i)) {
+        for (o, n) in in_registers(regs, [(p.get_address(), p.get_size())]).into_iter().flatten() {
+            takes.extend(o, n);
+        }
     }
-    arch.kuna_outline_calls.plan = None;
-    let Some(want) = super::kuna_outline::OutlineSpec::parse(&arch.outline_spec).ok().and_then(|s| s.twin) else { return false };
+    let type_ = proto.get_output_type().cloned().ok_or("no return type is recovered for its function")?;
+    let addr = proto.get_output().get_address();
+    let mut returns = Bytes::default();
+    if type_.get_metatype() != crate::dtype::type_metatype::TYPE_VOID {
+        let one = in_registers(regs, [(addr.clone(), proto.get_output().get_size())]);
+        one.ok_or("its function does not return its value in one register")?.iter().for_each(|&(o, n)| returns.extend(o, n));
+    }
+    let output = (!proto.is_output_locked()).then(|| ParameterPieces { addr, type_: Some(type_), ..Default::default() });
+    Ok(Plain { takes, returns, output, shown })
+}
+
+/// Does `--option outline twin` apply to this run?
+pub(crate) fn wanted(arch: &Architecture) -> bool {
+    !arch.outline_spec.is_empty() && twin_calls(arch).is_some()
+}
+
+fn twin_calls(arch: &Architecture) -> Option<super::kuna_outline::TwinCalls> {
+    super::kuna_outline::OutlineSpec::parse(&arch.outline_spec).ok()?.twin
+}
+
+/// `fd` is a function's finished decompile. Return it decompiled once more with
+/// each region proved to do what a call of its twin does lifted as that call,
+/// or as it is where there is none or where the calls change anything else it
+/// shows. Its header says what became of each region. `before` is what `fd`'s
+/// own drive started from, and `drive` decompiles the function again.
+pub(crate) fn with_calls(
+    arch: &mut Architecture,
+    mut fd: Funcdata,
+    before: &crate::kuna_mba::Before,
+    mut drive: impl FnMut(&mut Architecture) -> KunaResult<Funcdata>,
+) -> Funcdata {
+    let entry = fd.get_address().clone();
     let at = entry.get_offset();
-    let Some((sp, index)) = twins::index_for(arch, want.params) else { return false };
-    let Some((body, found)) = twins::matches(arch, &sp, &index, at) else { return false };
+    // A function decompiled again states its regions again.
+    let forget = |arch: &mut Architecture| {
+        arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.starts_with(HEADER));
+    };
+    forget(arch);
+    let Some(want) = twin_calls(arch) else { return fd };
+    let Some((sp, index)) = twins::index_for(arch, want.params) else { return fd };
+    let Some((body, found)) = twins::matches(arch, &sp, &index, at) else { return fd };
     let found: Vec<Found> = found.into_iter().filter(|f| want.entry.is_none_or(|e| e == f.cand.twin)).collect();
+    let state = |arch: &mut Architecture, line: String| {
+        arch.commentdb.add_comment_no_duplicate(
+            crate::architecture::comment_type::warningheader, &entry, &entry, &format!("{HEADER}{line}"),
+        );
+    };
     if found.is_empty() {
-        return false;
+        return fd;
     }
     let Some(regs) = Regs::of(arch) else {
-        let header = vec!["outline twin: calls are made for x86-64 only".to_string()];
-        arch.kuna_outline_calls.plan = Some((at, Rc::new(Plan { overlay: None, calls: Vec::new(), returns: None, header })));
-        return true;
+        state(arch, "calls are made for x86-64 only".into());
+        return fd;
     };
-    let code = Rc::clone(&sp.code);
-    for f in &found {
-        if !arch.kuna_outline_calls.prototypes.contains_key(&f.cand.twin) {
-            let p = prototype(arch, &regs, &Address::new(Rc::clone(&code), f.cand.twin)).map(Rc::new);
-            arch.kuna_outline_calls.prototypes.insert(f.cand.twin, p);
+    let own = plain(&regs, &mut fd);
+    let mut prototypes: BTreeMap<u64, Result<Prototype, String>> = BTreeMap::new();
+    for twin in found.iter().map(|f| f.cand.twin).filter(|_| own.is_ok()) {
+        if let Entry::Vacant(slot) = prototypes.entry(twin) {
+            slot.insert(prototype(arch, &regs, &Address::new(Rc::clone(&sp.code), twin)));
         }
     }
-    let own = match prototype(arch, &regs, entry) {
-        Ok(p) => {
-            let bytes = |v: &[(u64, u64)]| {
-                let mut b = Bytes::default();
-                v.iter().for_each(|&(o, n)| b.extend(o, n));
-                b
-            };
-            let output = p.pieces.map(|q| ParameterPieces {
-                addr: p.output.map_or(Address::new_invalid(), |(o, _)| Address::new(Rc::clone(&regs.space), o)),
-                type_: q.outtype,
-                ..Default::default()
-            });
-            OwnPrototype { takes: bytes(&p.inputs), returns: bytes(p.output.as_slice()), output }
-        }
-        Err(_) => OwnPrototype { takes: Bytes::all(), returns: regs.results.clone(), output: None },
-    };
-    let mut overlay = PcodeOverlay::new(code.get_index());
-    let (mut calls, mut header) = (Vec::new(), Vec::new());
     let mut facts = Facts { arch, sp: &sp, regs: &regs, entries: index.entries(), callees: HashMap::new() };
-    for f in &found {
-        let c = &f.cand;
-        let site = match &facts.arch.kuna_outline_calls.prototypes[&c.twin] {
-            Err(why) => Err(why.clone()),
-            Ok(p) => {
-                let p = Rc::clone(p);
-                match twins::walk_body(facts.arch, &sp, c.twin, index.entries()) {
-                    Some(twin) => prove(&mut facts, &body, f, &twin, &p, &own),
-                    None => Err("its twin does not decode".into()),
-                }
-            }
+    let mut sites: Vec<Result<Site, String>> = found.iter().map(|f| {
+        let own = own.as_ref().map_err(String::clone)?;
+        let proto = prototypes[&f.cand.twin].as_ref().map_err(String::clone)?;
+        let twin = twins::walk_body(facts.arch, &sp, f.cand.twin, index.entries()).ok_or("its twin does not decode")?;
+        prove(&mut facts, &body, f, &twin, proto, own)
+    }).collect();
+
+    let mut chosen = fd;
+    if let (Ok(own), true) = (&own, sites.iter().any(Result::is_ok)) {
+        let proved = || sites.iter().flatten();
+        let mut overlay = PcodeOverlay::new(sp.code.get_index());
+        proved().for_each(|s| overlay.insns.extend(s.insns.iter().cloned()));
+        let calls: BTreeSet<u64> = proved().map(|s| s.call).collect();
+        let replaced: BTreeSet<u64> = proved().flat_map(|s| s.replaced.iter().copied()).collect();
+        let plan = Rc::new(Plan {
+            entry: at,
+            overlay: Rc::new(overlay),
+            calls: proved().filter_map(|s| s.pieces.clone().map(|p| (s.call, p))).collect(),
+            returns: own.output.clone(),
+        });
+        let mut again = |arch: &mut Architecture| -> Result<Funcdata, String> {
+            let deadline = arch.kuna_fn_deadline;
+            before.restore_comments(arch);
+            forget(arch);
+            arch.kuna_outline_calls.plan = Some(Rc::clone(&plan));
+            let driven = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(arch)));
+            withdraw(arch);
+            arch.kuna_outline_calls.plan = None;
+            arch.kuna_fn_deadline = deadline;
+            let mut fd = driven.ok().and_then(Result::ok).ok_or("its function does not decompile with the call")?;
+            let new = Shown::of_holder(&regs, &mut fd).ok_or("no prototype is recovered for its function with the call")?;
+            own.shown.changed(&new, |a| replaced.contains(&a), &calls, |b| register_name(arch, &regs, b)).map_or(Ok(fd), Err)
         };
-        let name = twins::twin_name(facts.arch, c.twin);
-        header.push(match site {
-            Ok(site) => {
-                overlay.insns.extend(site.insns);
-                calls.extend(site.pieces.map(|p| (site.call, p)));
-                format!("outline twin: 0x{:x}-0x{:x} is now the call to {name} ({} ops)", c.start, c.end, c.ops)
+        let between = crate::kuna_mba::Before::take(arch, &entry);
+        // A structure only the discarded decompile measured answers nothing.
+        let driven = again(arch).and_then(|fd| if before.discard_minted(arch) { again(arch) } else { Ok(fd) });
+        match driven {
+            Ok(fd) => chosen = fd,
+            Err(why) => {
+                between.discard_minted(arch);
+                between.restore_comments(arch);
+                sites.iter_mut().filter(|s| s.is_ok()).for_each(|s| *s = Err(format!("with the call, {why}")));
             }
-            Err(why) => format!("outline twin: 0x{:x}-0x{:x} repeats {name} at 0x{:x} but stays: {why}", c.start, c.end, c.twin),
+        }
+    }
+    for (f, site) in found.iter().zip(&sites) {
+        let c = &f.cand;
+        let name = twins::twin_name(arch, c.twin);
+        state(arch, match site {
+            Ok(_) => format!("0x{:x}-0x{:x} is now the call to {name} at 0x{:x} ({} ops)", c.start, c.end, c.twin, c.ops),
+            Err(why) => format!("0x{:x}-0x{:x} repeats {name} at 0x{:x} but stays: {why}", c.start, c.end, c.twin),
         });
     }
-    let overlay = (!overlay.is_empty()).then(|| Rc::new(overlay));
-    arch.kuna_outline_calls.plan = Some((at, Rc::new(Plan { returns: own.output.filter(|_| overlay.is_some()), overlay, calls, header })));
-    true
+    chosen
 }

@@ -7,7 +7,8 @@
      inside the copy writes the register the copy has just read, and goes before
      the call. In site_c, a loop body, the pointer step does. In site_d the
      copy's result ends in another register. Under twin@0x1380 (ctl1, which
-     nothing repeats) and under the default (off) site_b keeps its body. -->
+     nothing repeats) and under the default (off) site_b keeps its body. Switched off again, site_a has
+     its body back and no header line. -->
 <binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x1060" readonly="true">f30f1efa5589fdbe030000004883ec3064488b042528000000488944242831c0893c2448b80300000004000000897c24104889e74889442418c74424040100000048c744240832000000c744241402000000e8d901000089efe872020000ba00000000488d7c24108d04ed0000000029e8b963000000be0400000083c0030f48c2ba0900000039d00f4fc289c2c1fa0331d031d2448d1c4044035c240ce8be010000ba03000000be0200000089ef4101c3e8ea0200004401d8488b54242864482b14252800000075064883c4305dc3e81cffffff662e0f1f8400000000006690f30f1efa31ed4989d15e4889e24883e4f050544531c031c9488d3d01ffffffff15732e0000f4662e0f1f840000000000488d3da12e0000488d059a2e00004839f87415488b05562e00004885c07409ffe00f1f8000000000c30f1f8000000000488d3d712e0000488d356a2e00004829fe4889f048c1ee3f48c1f8034801c648d1fe7414488b05252e00004885c07408ffe0660f1f440000c30f1f8000000000f30f1efa803d2d2e000000752b5548833d022e0000004889e5740c488b3d062e0000e839feffffe864ffffffc605052e0000015dc30f1f00c30f1f8000000000f30f1efae977ffffff0f1f8000000000f30f1efa8d04fd0000000029f883c00339f00f4cc639d00f4fc289c2c1fa0331d029f0c366662e0f1f84000000000090f30f1efa8d04fd0000000029f883c00339f00f4cc639d00f4fc289c2c1fa0331d029f08d0440c3660f1f840000000000f30f1efa8b178b4f048d04d50000000029d08b570883c00339c80f4cc139d00f4fc289c2c1fa0331d029c889470cc390f30f1efa4189d14189ca85f67e528d46ff4531c0488d4c87040f1f80000000008b178d04d50000000029d083c0034439c8410f4cc14439d0410f4fc24883c70489c2c1fa0331d04429c84101c04839f975ce4489c0c3662e0f1f8400000000004531c04489c0c3660f1f840000000000f30f1efa8d04f500000000558d6c3f0129f083c00339e80f4cc539f80f4fc789c7c1ff0331c7488b05b32c000029ef89fa89feffd089ea89ee89ef488b059e2c00005dffe066662e0f1f840000000000f30f1efa01f78d0cbf89c829d039d10f4fc88d04b50000000009c8c30f1f4000f30f1efac1ef0431fa40f6c6010f45fa8d04ff01f0c3662e0f1f840000000000f30f1efa39d70f4ed739f20f4fd683e70f0fafd289d029f8c30f1f8000000000f30f1efa29f789d029f829d70f48f8d1ff8d470bc366662e0f1f840000000000f30f1efa4189f84189f24189d1e86effffff4489c24489ce4489d789c1e87effffff4489d24489c64489cf01c1e88effffff4489d24489ce4489c701c1e89effffff01c8c366662e0f1f840000000000f30f1efa8d443f01c30f1f8000000000f30f1efa488b05a52b000089fa89feffe0</bytechunk>
 <bytechunk space="ram" offset="0x4000">000000000000000008400000000000003012000000000000</bytechunk>
@@ -47,13 +48,18 @@
   <com>lo fu site_d</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option outline off</com>
+  <com>lo fu site_a</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Outline twin #1: site_b keeps its body when off and when another twin is named" min="2" max="2">v2 = \*a0 \* 7 \+ 3;</stringmatch>
-<stringmatch name="Outline twin #2: four copies became calls" min="4" max="4">outline twin: 0x[0-9a-f]*-0x[0-9a-f]* is now the call to clamp_mix \(114 ops\)</stringmatch>
+<stringmatch name="Outline twin #2: four copies became calls" min="4" max="4">outline twin: 0x[0-9a-f]*-0x[0-9a-f]* is now the call to clamp_mix at 0x1230 \(114 ops\)</stringmatch>
 <stringmatch name="Outline twin #3: site_a" min="1" max="1">return clamp_mix\(a0,a1,a2\) \* 3;</stringmatch>
 <stringmatch name="Outline twin #4: site_b" min="1" max="1">a0\[3\] = clamp_mix\(v1,v2,v3\);</stringmatch>
 <stringmatch name="Outline twin #5: site_c" min="1" max="1">\+= clamp_mix\(</stringmatch>
 <stringmatch name="Outline twin #6: site_d" min="1" max="1">= clamp_mix\(a1,v1,a0\);</stringmatch>
-<stringmatch name="Outline twin #7: no copy is left" min="2" max="2">&gt;&gt; 3</stringmatch>
+<stringmatch name="Outline twin #7: no copy is left but site_b's two and site_a's after the option is off" min="3" max="3">&gt;&gt; 3</stringmatch>
+<stringmatch name="Outline twin #8: site_a's body is back" min="1" max="1">= a0 \* 7 \+ 3;</stringmatch>
 </decompilertest>

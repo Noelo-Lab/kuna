@@ -150,7 +150,7 @@ fn inline_copies_print_as_calls_that_do_the_same() {
     let text = printed("outlinecall_gcc_O2_x86_64", &all, "1");
     for (site, helper) in SITES {
         let body = function(&text, site);
-        assert!(body.contains(&format!("is now the call to {helper} (")) && body.matches(&format!("{helper}(")).count() == 1, "{site}:\n{body}");
+        assert!(body.contains(&format!("is now the call to {helper} at 0x")) && body.matches(&format!("{helper}(")).count() == 1, "{site}:\n{body}");
     }
     for (site, helper, why) in KEPT {
         let body = function(&text, site);
@@ -172,4 +172,34 @@ fn the_report_fixture_s_four_sites_print_as_calls() {
     assert!(alone.contains("return clamp_mix(a0,a1,a2) * 3;") && alone.contains("is now the call to clamp_mix"), "{alone}{err}");
     let source = TWIN.split("int main(").next().unwrap();
     round_trip("outlinetwin", source, &all, &text, TWIN_MAIN);
+}
+
+/// Copies a call would print wrongly, the function of each and why it stays.
+const WRONG: &[(&str, &str)] = &[
+    ("stacked_other", "the twin passes an argument on the stack"),
+    ("handed_other", "which the copy sets and the twin does not"),
+    ("pair_zero", "its function does not return its value in one register"),
+    ("one_param", "with the call, the type of its parameter 1 would change"),
+];
+
+#[test]
+fn a_copy_whose_call_would_print_otherwise_stays() {
+    let path = common::fixture("outlineargs_gcc_O1_x86_64.so");
+    let names = WRONG.iter().map(|(site, _)| *site).chain(["handed_same"]).collect::<Vec<_>>().join(",");
+    let run = |spec: &str| {
+        let (text, err, rc) = common::run_kuna(&["decompile-all", &path, "--functions", &names, "--option", "outline", spec]);
+        assert_eq!(rc, 0, "{err}");
+        text
+    };
+    let (off, on) = (run("off"), run("twin:10:60"));
+    for (site, why) in WRONG {
+        let (off, on) = (function(&off, site), function(&on, site));
+        assert!(on.contains("but stays: ") && on.contains(why), "{site}:\n{on}");
+        let header = on.find(" // warn: outline twin").expect("a header");
+        let end = header + on[header..].find('\n').expect("a line");
+        assert_eq!(format!("{}{}", &on[..header], &on[end..]), off, "{site}");
+    }
+    // What neither side sets for the callee is no argument of either.
+    let same = function(&on, "handed_same");
+    assert!(same.contains("is now the call to handed at 0x1144 (") && same.contains("= handed(a0);"), "{same}");
 }

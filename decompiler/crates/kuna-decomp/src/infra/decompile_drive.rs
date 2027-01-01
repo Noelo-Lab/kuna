@@ -2325,18 +2325,18 @@ fn recover_own_export(
     stated.map(|types| (key, types))
 }
 
-/// (kuna `outline twin`) What `read` takes from the prototype the function at
-/// `entry` recovers decompiled from here: a copy of its body calls what it
+/// (kuna `outline twin`) What `read` takes from the function at `entry`
+/// decompiled from here: a copy of its body calls what it
 /// calls, so what is stated of those is what its own decompile sees. It states
 /// and mints nothing, so the run's own statements and structure names stay.
-pub(crate) fn recover_callee_prototype<T>(
+pub(crate) fn recover_callee_shape<T>(
     arch: &mut Architecture,
     entry: &Address,
-    read: impl FnOnce(&crate::fspec::FuncProto) -> Option<T>,
+    read: impl FnOnce(&Funcdata) -> Option<T>,
 ) -> Option<T> {
     let prior = arch.kuna_protoorder_types.clone();
     let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
-    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd.get_func_proto()));
+    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd));
     arch.struct_synth = structures;
     arch.kuna_protoorder_types = prior;
     found
@@ -2697,7 +2697,8 @@ pub fn decompile_func_full_with_objects(
             purpose,
         )
     };
-    if !arch.simplifies_mba() {
+    let (mba, twin) = (arch.simplifies_mba(), crate::p8_structure::kuna_outlinecall::wanted(arch));
+    if !mba && !twin {
         return drive(arch, prefollowed);
     }
     let staged = (
@@ -2706,11 +2707,23 @@ pub fn decompile_func_full_with_objects(
         arch.kuna_pending_proto_model.clone(),
     );
     let before = crate::kuna_mba::Before::take(arch, &funcaddr);
-    let first = drive(arch, prefollowed)?;
-    crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
+    let again = |arch: &mut Architecture| {
         (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();
         drive(arch, None)
-    })
+    };
+    let shorter = |arch: &mut Architecture, first: Funcdata| {
+        if mba { crate::kuna_mba::unless_it_prints_longer(arch, first, &before, again) } else { Ok(first) }
+    };
+    let first = drive(arch, prefollowed)?;
+    let fd = shorter(arch, first)?;
+    // (kuna `outline twin`) Only a function decompiled to be printed.
+    if !twin || !arch.kuna_drive_publishes() || CONTRACT_DEPTH.with(|d| d.get()) != 0 {
+        return Ok(fd);
+    }
+    Ok(crate::p8_structure::kuna_outlinecall::with_calls(arch, fd, &before, |arch| {
+        let first = again(arch)?;
+        shorter(arch, first)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2796,10 +2809,6 @@ fn decompile_func_full_with_objects_inner(
         };
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
-    // (kuna `outline twin`) Which regions the flow lifts as calls. A body the
-    // console followed already was lifted without them.
-    let planned = CONTRACT_DEPTH.with(|d| d.get()) == 0 && crate::p8_structure::kuna_outlinecall::prepare(arch, &funcaddr);
-    let prefollowed = prefollowed.filter(|_| !planned);
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
                        walks: StoreWalks,
