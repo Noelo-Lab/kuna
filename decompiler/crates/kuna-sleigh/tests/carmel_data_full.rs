@@ -270,6 +270,29 @@ fn late_pointer_reaches_the_shifter_and_the_shared_arithmetic_port() {
     }
 }
 
+/// The p-code of a shift by a constant has one direction only. It has to give what the
+/// shift by a register gives for the same count.
+#[test]
+fn a_shift_by_a_constant_equals_one_by_a_register() {
+    const VALUES: [u64; 9] =
+        [0, 1, 0x80, 0x7fff_ffff, 0x8000_0000, 0xff_8000_0000, 0x7f_ffff_ffff, 0x80_0000_0001, 0xa5_5a3c_c3e7];
+    for (constant, register) in [(0x3e0000, 0x3ff002), (0x3a0000, 0x3bf002)] {
+        // a0 <<= a1l, signed and (unsigned)
+        let by_register = Machine::program(&[[register, NOP[1]], NOP]);
+        for count in 0..0x80 {
+            let by_constant = Machine::program(&[[constant | count << 1, NOP[1]], NOP]);
+            for (a0, ecfg, est) in VALUES.into_iter().flat_map(|a0| [0, 4, 8].map(|ecfg| (a0, ecfg, 0x7fff * (a0 & 1)))) {
+                let registers = [("a0", a0), ("a1l", count.into()), ("ecfg", ecfg), ("est", est)];
+                let [x, y] = [&by_constant, &by_register].map(|program| {
+                    let m = Machine::for_program(program, &registers, &[]).run(2);
+                    (m.get("a0"), m.get("est"))
+                });
+                assert_eq!(x, y, "{constant:x} by {count:#x}: a0 {a0:#x} ecfg {ecfg} est {est:#x}");
+            }
+        }
+    }
+}
+
 #[test]
 fn widths_and_a_long_across_the_end_of_data() {
     let words = [(0xffff, 0x5678), (0, 0x8234), (1, 0x9abc)];

@@ -63,6 +63,19 @@ macro shiftLong(dst, src, n, arithmetic, room) {
     finishLong(dst, value, last:1 & 1, count, arithmetic, room);
 }
 
+# A count in the instruction is known, and so is the direction. The other one would
+# read bits that the shift does not. `at` is the place of the last bit out: for a count
+# of 0 there is none, and past the end it is the last bit of the accumulator.
+macro shiftLeftBy(dst, src, count, at, arithmetic, room) {
+    local input:5 = src;
+    local last:5 = input >> at;
+    finishLong(dst, input << count, last:1 & 1, count, arithmetic, room);
+}
+macro shiftRightBy(dst, src, count, at, shifted, arithmetic, room) {
+    local last:5 = src s>> at;
+    finishLong(dst, shifted, last:1 & 1, count, arithmetic, room);
+}
+
 # A half takes bits 16 to 31. C is the bit beside it: 32 after a left shift,
 # 15 after a right one.
 macro shiftHalf(dst, word, value, count, arithmetic, room) {
@@ -194,6 +207,10 @@ ShiftCount: dataSrc is (shiftOp11=0x7e | $(SHIFT_WORD5)) & dataSrc {
 ShiftCount: shiftConst6 is shiftOp16=1 & shiftConst6 { export *[const]:2 shiftConst6; }
 ShiftCount: shiftConst7 is (shiftOp16=0 | shiftOp14=8) & shiftConst7 { export *[const]:2 shiftConst7; }
 
+ShiftLeftEdge: at is shiftConst7 [ at = (40 - shiftConst7) & ~((40 - shiftConst7) >> 31); ] { export *[const]:2 at; }
+ShiftRightEdge: at is shiftConst7 [ at = -1 - shiftConst7; ] { export *[const]:2 at; }
+ShiftDistance: at is shiftConst7 [ at = -shiftConst7; ] { export *[const]:2 at; }
+
 # The text before the count is shorter when the destination is the source.
 ShiftAccTo: ShiftAcc "=" ShiftKind^ShiftAccSource "<<" is ShiftAcc & ShiftKind & ShiftAccSource { export ShiftAcc; }
 ShiftAccTo: ShiftKind^ShiftAcc "<<=" is ((shiftOp11=0x7e & wideIndex=shiftIndex5) | (shiftOp14=8 & shiftIndex11=wideIndex)) & ShiftAcc & ShiftKind & ShiftAccSource { export ShiftAcc; }
@@ -209,6 +226,24 @@ with Left : shiftTop=7 & pred=0 {
     :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & ShiftAccTo & ShiftCount & ShiftKind {
      <<EVALUATE>>
         shiftLong(leftWide, leftWide, ShiftCount, ShiftKind, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=0 & ShiftAccTo & ShiftCount & ShiftKind & ShiftLeftEdge {
+     <<EVALUATE>>
+        shiftLeftBy(leftWide, leftWide, ShiftCount, ShiftLeftEdge, ShiftKind, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=1 & shiftSigned=1 & ShiftAccTo & ShiftCount & ShiftKind & ShiftRightEdge & ShiftDistance {
+     <<EVALUATE>>
+        shiftRightBy(leftWide, leftWide, ShiftCount, ShiftRightEdge, leftWide s>> ShiftDistance, 1:1, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=1 & shiftSigned=0 & ShiftAccTo & ShiftCount & ShiftKind & ShiftRightEdge & ShiftDistance {
+     <<EVALUATE>>
+        shiftRightBy(leftWide, leftWide, ShiftCount, ShiftRightEdge, leftWide >> ShiftDistance, 0:1, 0xfff8:2);
      <<COMMIT>>
         ShiftAccTo = leftWide;
     }

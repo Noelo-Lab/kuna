@@ -2512,6 +2512,22 @@ fn a_register_that_only_a_pending_write_lets_through_is_no_argument() {
     assert!(function(&c, "sub_60").contains("entryR5()"), "{c}");
 }
 
+/// `a0 << 8 >> 8` drops the guard byte, so nobody has to supply it.
+#[test]
+fn a_shift_to_the_left_asks_for_no_guard_byte_that_it_drops() {
+    // call 0x60; *(r0+5) = a0l; return
+    let mut code = [&call(0x20)[..], &[0x900005, 0xc36082], &RETURN].concat();
+    code.resize(0x20, N);
+    // a0 <<= 8; a0 <<= -8; return
+    code.extend([0xbe0010, 0x3e00f0, N, N]);
+    code.extend(RETURN);
+    code.extend([N; 8]);
+    let file = write("shift-drops-guard", &raw(&code));
+    let (c, h, _) = export(&file, &RAW);
+    std::fs::remove_file(file).unwrap();
+    assert!(!c.contains("entryGuard"), "{h}\n{c}");
+}
+
 /// A test of bit 15 reads one byte of the accumulator, so it asks for no guard byte.
 #[test]
 fn a_bit_test_asks_for_no_guard_byte_of_its_accumulator() {
