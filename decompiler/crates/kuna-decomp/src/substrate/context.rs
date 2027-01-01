@@ -1457,6 +1457,10 @@ pub struct ArchContext {
     /// left out, so a spec-declared model always wins.  Read by
     /// [`ActionX64Syscall`](crate::p2_lift::kuna_x64syscall::ActionX64Syscall).
     pub x64_syscall_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at calls.
+    pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
+    /// The barrier user operations the language declares; empty under `off`.
+    pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
     /// The Octeon atomic, reservation and ordering operations the language
@@ -2178,6 +2182,8 @@ impl ArchContext {
             zext_word_writes: false,
             stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
+            slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off,
+            slot_barrier_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),

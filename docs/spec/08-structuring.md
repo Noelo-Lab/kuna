@@ -857,7 +857,12 @@ region path is never *worse* than upstream.
 **The rest of the file.** The same module carries the structuring-adjacent
 actions from upstream: `blockaction.rs (ActionNodeJoin)` /
 `(ConditionalJoin)` rejoin a split conditional (two blocks computing the same
-branch condition merge into one decision point). Both merge discovery and
+branch condition merge into one decision point). Upstream puts each value the
+two blocks carry differently into a temporary. The current versions of a stack
+slot `option slotbarrier` guards (chapter 03) are joined in the slot instead
+when another variable also takes the value on (`kuna_slotbarrier.rs (joined_slot)`):
+slot and variable cannot both be the temporary, which would then be written back
+to the slot, a store the machine code does not have. Both merge discovery and
 exit-edge repair inspect every MULTIEQUAL in each exit block. Stack analysis
 can replace an earlier stack-pointer phi with an INT_ADD in place, leaving
 other live phis behind it. Rejoining two predecessor edges must still merge

@@ -248,6 +248,11 @@ kuna_options! { self, p1;
         self.be_join = mode;
         Ok(msg)
     },
+    "slotbarrier" => {
+        let (mode, msg) = crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::parse(p1)?;
+        self.slot_barrier = mode;
+        Ok(msg)
+    },
     "octeoneffects" => {
         let (mode, msg) = crate::kuna_octeoneffects::OcteonEffectsMode::parse(p1)?;
         self.octeon_effects = mode;

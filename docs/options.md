@@ -1243,6 +1243,10 @@ Three tiers:
 | a function that returns an int prints unsigned long long | [`pairleftover`](#pairleftover----on--off-default-on) |
 | return CONCAT44(v1,...) whose upper half is a quotient or an uninitialized variable | [`pairleftover`](#pairleftover----on--off-default-on) |
 | a TriCore function that divides by a constant returns 64 bits | [`pairleftover`](#pairleftover----on--off-default-on) |
+| while( true ) around a futex, a memory barrier or an empty body where the binary compares a stack variable on every turn | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
+| the code after a wait loop is missing and the function never returns | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
+| a test of a stack variable after a lock-prefixed or store-exclusive instruction is missing, with the branch it guards | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
+| a stack variable passed to another thread or to the kernel is replaced by the constant last stored in it | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
 
 ## Toggleable transforms
 
@@ -3663,6 +3667,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** On by default. The same code can come from a function that replaces the lower word of a pair it also inspects (`g = r >> 32; return (r & ~0xffffffffull) | h;`), whose upper word is then lost. Set it off for such a function to get both registers back.
 - **Where / provenance:** P4/output-prototype · kuna · correctness-fix · kuna-pairleftover
 - **Example:** `option pairleftover off`
+
+### `slotbarrier` -- off | sync | poll, default `poll`
+
+- **Symptoms:** while( true ) around a futex, a memory barrier or an empty body where the binary compares a stack variable on every turn; the code after a wait loop is missing and the function never returns; a test of a stack variable after a lock-prefixed or store-exclusive instruction is missing, with the branch it guards; a stack variable passed to another thread or to the kernel is replaced by the constant last stored in it.
+- **What it does:** Reread a stack variable whose address was handed out where another thread, an interrupt handler or the kernel can have written it. Only a call or a store through a pointer used to count as such a write, so `state = 1; while (state == 1) futex_wait(&state);` printed `while( true )` with the system call inside, and the code behind the loop was dropped. `sync` also counts system calls, memory barriers and atomic instructions: x86 `syscall` and `lock` or `xchg`, AArch64 and ARM `svc`, `dmb`, `dsb`, `wfe` and `wfi`, MIPS `syscall` and `sync`, PowerPC `sc`, `sync`, `lwsync`, `eieio` and `isync`, RISC-V `ecall` and `fence`, LoongArch `syscall` and `dbar`, their equivalents on the other processors, and the read half of a load-linked or an atomic read-modify-write. A system call counts for every such variable. A barrier counts only for one the function tests and does not use as a pointer, and an x86 atomic on another object only if the variable was also set to a constant, so inlined reference counting stays as it was. Where the function has waited for one variable, the others are reread as well. A user operation that only computes (vector, crypto, floating point, `cpuid`) stays without effect. `poll`, the default, also counts the reads of a loop that calls nothing, stores through no pointer, never writes the variable and is left on its value alone: a compiler that knew the variable to be private would have read it once ahead of the loop. A variable whose address never escapes is never affected. A single reread that no instruction marks is still taken as the stored value: x86 `mfence` and `pause` leave no operation behind, and neither does AArch64 `ldar`. `off` counts calls and stores only, as upstream does.
+- **When to flip:** Leave `poll` on. Set `off` to compare with upstream, or when a function full of barriers rereads variables that you know no other thread sees. Set `sync` when a waiting loop that you know to be endless prints a condition.
+- **Where / provenance:** P3/heritage-guard · kuna · correctness-fix · escaped-slot-barrier
+- **Example:** `option slotbarrier off`
 
 ## Programmatic use
 
