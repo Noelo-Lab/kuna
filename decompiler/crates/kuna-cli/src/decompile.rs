@@ -719,6 +719,13 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
     // The selected function's name, or `None` for an `--addr` run — what decides
     // whether a `<func>::`-qualified directive binds to the selection.
     let selected: Option<&str> = if by_address { None } else { Some(args.target.as_str()) };
+    // (kuna `calleereginputs`) Only the default decides here: naming `custom` or
+    // `usercall` takes the in-process driver, and a directive is consumed by the
+    // one drive it precedes, so a run that states any keeps its first.
+    let decide_registers = args.kasserts.is_empty()
+        && args.assertions.is_empty()
+        && !args.options.iter().any(|(name, _)| name == "calleereginputs")
+        && decompile_all::custom_may_apply(&binary, args.slice.as_deref(), args.bfd_target.as_deref());
     let attempt = |injected: &[(&'static str, &'static str)], defer_fast_funcdisc: bool| {
         let script = build_script_for_input(
             args,
@@ -729,7 +736,7 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
             defer_fast_funcdisc,
             regions_path.as_deref(),
         );
-
+        let script = if decide_registers { script::decide_registers(&script) } else { script };
 
         let mut cmd = engine.command();
         cmd.arg("-s").arg(&specs).env("SLEIGHHOME", &specs);
@@ -858,9 +865,13 @@ fn decompile(args: &DecompileArgs) -> Result<DecompileOutcome, String> {
         // alive and `print C` rendered the un-decompiled shell above, so the C
         // is non-empty and only this notice distinguishes the failure from a
         // genuinely empty function.  Report it; `run` exits non-zero.
-        let failure = find_pipeline_failure(&stdout_text)
+        // (kuna `calleereginputs`) Where the function was decompiled again, the
+        // verdict is the last drive's, whose text is the one printed.
+        let last_drive = stdout_text.rfind("[decomp]> decompile").filter(|_| decide_registers).unwrap_or(0);
+        let drive = &stdout_text[last_drive..];
+        let failure = find_pipeline_failure(drive)
             .or_else(|| {
-                let reason = decompile_command_failure(&stdout_text)?;
+                let reason = decompile_command_failure(drive)?;
                 let func = decompiling_name(&stdout_text)
                     .unwrap_or_else(|| args.target.clone());
                 Some((func, reason))
@@ -1595,6 +1606,19 @@ fn decompile_one(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_register_decision_repeats_the_drive_and_what_it_prints() {
+        let drive = "decompile\nopenfile write /tmp/o\nprint C\nclosefile\n";
+        let script = format!("load file x\nload addr 0x10\n{drive}quit\n");
+        assert_eq!(
+            super::script::decide_registers(&script),
+            format!(
+                "load file x\nload addr 0x10\n{drive}registers decide 3\n{drive}registers decide 2\n{drive}\
+                 registers decide 1\n{drive}quit\n"
+            )
+        );
+    }
+
     #[test]
     fn engine_panic_is_read_off_stderr() {
         let stderr = "note\n\nthread 'main' (7) panicked at crates/x/src/y.rs:885:9:\nattempt to shift left with overflow\nstack backtrace:\n";

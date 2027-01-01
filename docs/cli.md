@@ -2452,17 +2452,16 @@ its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
 ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
-Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
-Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
-can print fewer arguments than `decompile-all` does until `usercall` is named.
-Only a named value is refused or warned about: each is refused alongside
+Microsoft's linker wrote (it has a Rich header) `usercall` is the default of that
+run and of a selection (below); every other run and image defaults to `on`. Only a named value is refused or warned about: each is refused alongside
 `--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
 has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call graph, so `kuna decompile` runs in process
-when either value is named (`--raw`, `--regions`, `--kassert` and
+direct callees from the image's call sites. `kuna decompile` does so by default
+without a slower load, except beside `--kassert` or `--assert`; when
+either value is named it runs in process (`--raw`, `--regions`, `--kassert` and
 `--decomp-dbg` are refused with it), and an address selection keeps the
-preset's function discovery. A whole-binary run outside the callee-first order
+preset's function discovery, which costs more. A whole-binary run outside the callee-first order
 (`--option protoorder off`) says on stderr that it decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:

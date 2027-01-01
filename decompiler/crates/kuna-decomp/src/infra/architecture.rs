@@ -1800,7 +1800,9 @@ pub struct Architecture {
     /// registers (EBX 1, ESI 2, EDI 4) the function's own body read on entry,
     /// plus 8 when it also read ECX or EDX, recorded after each decompile from
     /// the post-heritage entry reads. The callee half of the two-sided decision.
-    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u8>,
+    /// `usercall` adds the scratch registers, in both bytes
+    /// ([`crate::p4_calls::kuna_calleereginputs::PUSHED_SHIFT`]).
+    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u16>,
     /// (kuna `calleereginputs custom`) Per callee entry, every `(caller entry,
     /// call instruction)` a decompile printed a direct call to it from: a callee
     /// some decompile reaches from a site the call graph does not attribute to
@@ -3680,7 +3682,7 @@ impl Architecture {
         self.ptr_from_use = crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void; // (kuna) option ptrfromuse default void: 0/675 datatests, stages PARITY OK, type_match 0 worse over 10,748 decbench functions; evidence in docs/features/ptrfromuse/default-on-evaluation.md
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
-        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` on a whole-binary run of an MSVC-linked image, else `on`
+        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` where a run over an MSVC-linked image can decide it, else `on`
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost

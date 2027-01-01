@@ -1826,27 +1826,20 @@ that machinery.
   with only their two operands on the x87 stack, spilling anything else first,
   so no value the caller keeps there sits below the popped slot.
   (kuna `calleereginputs`, default `auto`) What `auto` is depends on the image
-  and on the run, never on the function. On a whole-binary run (`decompile-all`,
-  `decompile-project`) of an x86-32 PE with the Rich header Microsoft's linker
-  writes, it is `usercall` (below)
+  and on the run, never on the function. On an x86-32 PE with the Rich header
+  Microsoft's linker writes it is `usercall` (below) for a whole-binary
+  callee-first run (`decompile-all`, `decompile-project`) and for a run that
+  selects its functions (`kuna decompile`, `--addr`, `--functions`)
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleereginputs.rs
   (resolve_auto)`). Everywhere else it is `on`: an image without that header
-  (MinGW, Delphi and Borland, clang-cl with lld), a raw image, and every run
-  that does not decompile the whole image callee first (`kuna decompile`,
-  `--addr`, `--functions`, a triage filter that drops any, `--jobs N`, `--stream`,
-  `decompile-graph`, `protoorder off`, Ghidra, the browser build). So
-  `kuna decompile f` can print fewer arguments for `f` and its calls than
-  `decompile-all` does on the same image. A selection is left on `on` because
-  deciding one needs the image's full function discovery and its callees'
-  decompiles, which multiplies the run's time (about twice the CPU
-  over 398 functions a whole run changes, up to 21 times the wall time on one); naming
-  `usercall` there asks for it. The load records the header as an image fact
-  (`Architecture::image_rich_header`), beside the one `pebnames auto` tests, and
-  `decompile_all/callee_first.rs (decompile_callee_first)` resolves the value
-  for a run whose targets are the whole inventory, before its first decompile.
-  A value the user names, `on` and `off` included, is taken as written, and only
-  a named value makes a run that cannot decide refuse or warn: `auto` is `on`
-  there and says nothing.
+  (MinGW, Delphi and Borland, clang-cl with lld), a raw image, and a run that
+  neither sees the whole image callee first nor decides a selection (`--jobs N`,
+  `--stream`, `decompile-graph`, `protoorder off`, `kuna decompile` with
+  `--kassert` or `--assert`, Ghidra, the browser build). The load records
+  the header as an image fact (`Architecture::image_rich_header`), beside the
+  one `pebnames auto` tests. A value the user names, `on` and `off` included, is
+  taken as written, and only a named value makes a run that cannot decide refuse
+  or warn: `auto` is `on` there and says nothing.
 
   (kuna `calleereginputs on`) On x86-32 Windows, under a compiler spec
   whose default model leaves extrapop unknown (`x86win.cspec`), a direct call with no
@@ -1887,8 +1880,9 @@ that machinery.
 
   (kuna `calleereginputs custom`) The `custom` value adds the callee-saved
   registers EBX, ESI and EDI as custom arguments where a two-sided rule holds,
-  and it acts only in a whole-binary callee-first run (`decompile-all`,
-  `decompile-project`), the only run that holds both halves. The callee half is
+  and it acts in a whole-binary callee-first run (`decompile-all`,
+  `decompile-project`), which holds both halves, and for a selection, which
+  looks its half of the callers up (below). The callee half is
   the register's entry value being genuinely read before it is written: the
   post-heritage entry reads `passthrough` records (`kuna_entryreads.rs`), filed
   per function after each decompile (`kuna_calleereginputs.rs (record)`) together
@@ -1982,31 +1976,50 @@ that machinery.
 
   (kuna `calleereginputs custom`, selection) A run that selects its functions
   (`kuna decompile`, `--addr` or `--functions` on `decompile-all` or
-  `decompile-project`) decides them and their direct callees from the image's
-  call graph (`decompile_all.rs (decide_selected)`). After the selection's
-  first decompile, each direct callee the plan lists (at most 64) is
-  decompiled once so its reads are known; the selection's functions are
-  decided as callees against every site the call graph lists, and so are those
-  callees (`custom_reg_callers.rs (decide_selection)`); one that costs a selected
-  function's call an argument is undone here too. A call to a function
-  the run did not decompile may change every custom register (`Kills::of` with
-  the run's known set), so its caller half is stricter than the whole-binary
-  run's, and its callees' reads can differ, as they are decompiled outside the
-  callee-first order. There is no redo budget, so a selection also decides a
-  group the whole-binary run's budget drops: a function's prototype and calls
-  under a selection can differ from the whole-binary run's in either direction.
-  When more than 64 direct callees qualify, the 64 lowest by address are taken,
-  so the same selection decides the same way on every run. Under `usercall` the
-  selection and those callees are decompiled again under the first decision and
-  decided once more (`SELECTION_ROUNDS`), and the selection is then decompiled
-  again under the decision. On an image the value can act on (an x86-32 Windows
-  language, else a 32-bit x86 PE or COFF image:
-  `decompile_all.rs (custom_may_apply)`), `kuna decompile` runs in process when
-  either value is named, and an address selection keeps the preset's function
-  discovery so the call graph lists every caller; elsewhere naming the value
-  changes nothing. A narrowed callee-first run (`--option
-  protoorder` named) limits the plan the same way. A whole-binary run outside
-  the callee-first order says on stderr that it decides nothing.
+  `decompile-project`) decides them and their direct callees after the
+  selection's first decompile (`decompile_all.rs (decide_selected)`). Most
+  selections have nothing to decide, so the plan asks the cheapest question
+  first (`custom_reg_selection.rs (plan_selection)`). A direct callee is a
+  candidate only where its code may read a custom register (`kuna_mayread.rs
+  (may_read)`, a bounded walk that errs towards a read and looks through one
+  level of calls) and where every site inside the selection sets one; a selected
+  function is one where its own decompile recorded a read, or where its code may
+  read a register and one of its callees is a candidate. Either way it is decided
+  only on registers its code may read, since a body decompiled before its callees
+  can place a local in the slot a saved register was pushed to and show a read of
+  it. With no candidate the
+  first decompile stands and nothing else of the image is read. For the
+  candidates the image's call graph is not built: one pass over the sections
+  lists every byte pattern that spells a call, a jump or the address of one
+  (`custom_reg_selection.rs (References)`), and a reference that is not a call
+  an inventory function makes bars the callee, as an address-taken one is barred
+  on a whole-binary run. An image with no object file to scan uses the call
+  graph. Each remaining callee (at most 64, the lowest by address, so the same
+  selection decides the same way on every run) is then decompiled once so its
+  reads are known, and the selection's functions and those callees are decided
+  (`custom_reg_callers.rs (decide_selection)`); a decision that costs a selected
+  function's call an argument is undone here too. A call to a function the run
+  did not decompile may change a custom register its code may read (`may_read`
+  again). There is no redo budget. Under `usercall` the selection and those
+  callees are decompiled again under the first decision and decided once more
+  (`SELECTION_ROUNDS`), and the selection is then decompiled again under the
+  decision. A selection can still differ from the whole-binary run in either
+  direction: it decides a group that run's budget drops, and it misses a
+  register a callee hands on through more than one undecided call.
+
+  `kuna decompile` takes its default decision inside the console it drives, so
+  that run keeps its own light function discovery: the script prints the
+  function, asks `registers decide` (`kuna-console/src/kuna_registerargs.rs`),
+  and decompiles and prints it again only where something was decided
+  (`decompile_all.rs (decide_printed)`). A directive (`--kassert`, `--assert`)
+  is consumed by one drive, so a run that states any keeps its first. Naming
+  `custom` or `usercall` runs in process instead, on an image the value can act
+  on (an x86-32 Windows language, else a 32-bit x86 PE or COFF image:
+  `decompile_all.rs (custom_may_apply)`), and an address selection then keeps the
+  preset's function discovery, which costs more than the decision does. A
+  narrowed callee-first run (`--option protoorder` named) limits the plan the
+  same way. A whole-binary run outside the callee-first order says on stderr
+  that it decides nothing.
 
   (kuna `calleereginputs usercall`) The `usercall` value adds the scratch
   registers EAX, ECX and EDX to the same two-sided rule: the further inputs an
@@ -2014,10 +2027,11 @@ that machinery.
   ECX and EDX). A scratch register's entry value is often junk the code never
   meant to read, so the callee half follows it more strictly
   (`kuna_calleereginputs.rs (reaches_use)`): a call reads the input only as its
-  target or a register parameter, and a callee that hands one only to a call's
-  stack arguments is left to `custom` (`SCRATCH_STACK_ARGUMENT`), since copy
+  target or a register parameter, and one that reaches a call only as a stack
+  argument is not counted here (`SCRATCH_STACK_ARGUMENT`), since copy
   propagation folds the slot a prologue `push ecx` reserves into a later
-  call's stack arguments just as it folds a register pushed for the call; a
+  call's stack arguments just as it folds a register pushed for the call (the
+  instructions decide that one, below); a
   value merged into a stack local (`mov byte [ebp-1],al` over that slot) is
   followed through the local, which is not followed past a call that may
   write it through its address; the bytes a partial write leaves above it
@@ -2065,6 +2079,23 @@ that machinery.
   (`callee_first.rs (custom_reg_round)`) decides a callee that only hands its
   EAX, ECX or EDX on to a callee the first round decided, once its redo shows
   the call taking the register.
+
+  A register the callee only pushes for a call (`push eax; call f`) is the one
+  the finished body cannot place: it prints the same as a reserved slot, or is
+  dropped from the call as unset. The instructions tell them apart
+  (`kuna_pushedentry.rs (pushed_arguments)`). A walk over every path from the
+  entry tracks the stack pointer and the slots that still hold an entry value,
+  and a pushed register is an argument only where a call takes that very word:
+  the callee's own code loads it before writing it (`words_read`), or the import
+  it reaches declares a parameter there. A slot that is written first, lies at or
+  above an address the code forms (`lea eax,[ebp-4]`, `mov ecx,esp`), is popped by a
+  callee that never reads it, or that no call takes, is none; and where the walk
+  loses the stack pointer it claims nothing further. A call to a callee that pops
+  nothing takes at most the words an `add esp,N` right after it removes
+  (`words_removed`), so a slot below the caller's own arguments is not one of them. Such a register still needs
+  every call site to set it. Two more rounds decide these after the two above,
+  on a budget of their own (`PUSHED_ARGS_BUDGET_PCT`), so they never take a redo
+  from a decision the run makes without them.
 
   A register the callee reads is an argument whatever the caller's own data
   flow says, and the trial scoring that would let it veto the stack slots

@@ -2438,7 +2438,7 @@ pub struct Statements {
     callable: Option<crate::kuna_gottailcall::Callee>,
     flows: Option<crate::kuna_structflow::Summary>,
     callbacks: Option<crate::kuna_callbacktype::CallerFacts>,
-    custom_reads: Option<u8>,
+    custom_reads: Option<u16>,
 }
 
 /// What a function had stated before a redo, for a round that compares the

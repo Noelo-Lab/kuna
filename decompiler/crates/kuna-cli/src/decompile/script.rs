@@ -200,3 +200,22 @@ pub(super) fn build_script_for_input(
     lines.push("quit".into());
     lines.join("\n") + "\n"
 }
+
+/// (kuna `calleereginputs`) The redos a register decision gets: one under it, and
+/// one for each round of decisions taken back.
+const REGISTER_REDOS: usize = 3;
+
+/// (kuna `calleereginputs`) Have `script` decide which registers the printed
+/// function and its callees take, once it has printed it: `registers decide`
+/// ends the script where that changes nothing, and else the function is
+/// decompiled and printed again.
+pub(super) fn decide_registers(script: &str) -> String {
+    let Some((_, print)) = script.strip_suffix("quit\n").and_then(|s| s.rsplit_once("\ndecompile\n")) else {
+        return script.to_string();
+    };
+    let mut out = script.strip_suffix("quit\n").unwrap_or(script).to_string();
+    for left in (1..=REGISTER_REDOS).rev() {
+        out += &format!("registers decide {left}\ndecompile\n{print}");
+    }
+    out + "quit\n"
+}

@@ -1659,23 +1659,27 @@ pub(crate) fn decompile_selected(
 pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionEntry>, bool) -> Vec<FuncResult> + 'a;
 
 /// (kuna `calleereginputs custom`, `usercall`) Decompile a selection with
-/// `decompile` and, where the value applies, decide the selected functions and
-/// their direct callees from the call graph after that first pass
-/// ([`custom_reg_callers::decide_selection`]); the selection is decompiled
-/// again (`decompile`'s flag `false`) when anything was decided, and once more
-/// without each decision that cost one of its calls an argument. A whole-binary
-/// run outside the callee-first order, or one with no call graph, says it
-/// decides nothing.
+/// `decompile` and, where the value applies (the default takes `usercall` on an
+/// image Microsoft's linker wrote), decide the selected functions and
+/// their direct callees after that first pass ([`RegisterDecision`]); the
+/// selection is decompiled again (`decompile`'s flag `false`) when anything was
+/// decided, and once more without each decision that cost one of its calls an
+/// argument. A whole-binary run outside the callee-first order says it decides
+/// nothing.
 pub(crate) fn decide_selected(
     prog: &mut ConsoleProgram,
     args: &Args,
     targets: Vec<FunctionEntry>,
     decompile: &mut SelectionPass<'_>,
 ) -> Vec<FuncResult> {
+    let whole = args.addrs.is_empty() && args.names.is_none();
+    if !whole {
+        kuna_decomp::kuna_calleereginputs::resolve_auto(prog.arch_mut());
+    }
     if !kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
         return decompile(prog, targets, true);
     }
-    if args.addrs.is_empty() && args.names.is_none() {
+    if whole {
         let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
         eprintln!(
             "note: --option calleereginputs {value} acts on a whole-binary run only in the \
@@ -1685,34 +1689,107 @@ pub(crate) fn decide_selected(
         );
         return decompile(prog, targets, true);
     }
-    let plan = match CallGraph::build(prog, &args.binary, args.slice_pref()) {
-        Ok(graph) => custom_reg_callers::analyze(prog, &graph, args),
-        Err(e) => {
-            let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
-            eprintln!("note: --option calleereginputs {value}: no call graph for {}: {e}", args.binary);
-            custom_reg_callers::CustomRegPlan::empty()
-        }
-    };
     let first = decompile(prog, targets.clone(), true);
-    if plan.is_empty() {
+    let Some(mut decision) =
+        RegisterDecision::make(prog, &args.binary, args.slice_pref(), &args.entry_seeds, &targets)
+    else {
         return first;
-    }
-    let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
-    let before = custom_reg_callers::printed_calls(prog, &selected);
-    let mut keys = custom_reg_callers::decide_selection(prog, plan, &targets);
-    while !keys.is_empty() {
+    };
+    loop {
         let result = decompile(prog, targets.clone(), false);
-        // A decision that costs a call an argument is taken back.
-        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys, &keys);
-        let decided = keys.len();
-        let printed = &prog.arch().kuna_custom_reg_args;
-        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
-        if keys.len() == decided {
+        if !decision.take_back_lost(prog) {
             return result;
         }
-        custom_reg_callers::install(prog, &keys);
+        if decision.is_empty() {
+            return first;
+        }
     }
-    first
+}
+
+/// (kuna `calleereginputs usercall`) [`decide_selected`] for the console a
+/// `kuna decompile` text run drives, one step per drive of the `printed`
+/// function: the decision after the first, then what it cost after each redo.
+/// The last redo `left` allows runs without any decision where one was lost,
+/// and so does the one after a drive that did not finish.
+pub(crate) fn decide_printed(
+    prog: &mut ConsoleProgram,
+    printed: &FunctionEntry,
+    finished: bool,
+    left: usize,
+) -> bool {
+    thread_local! {
+        static STANDING: std::cell::RefCell<Option<RegisterDecision>> = const { std::cell::RefCell::new(None) };
+    }
+    STANDING.with_borrow_mut(|standing| match standing {
+        Some(decision) => {
+            let lost = !decision.is_empty() && (!finished || decision.take_back_lost(prog));
+            if lost && (left == 1 || !finished) {
+                decision.drop_all(prog);
+            }
+            lost
+        }
+        None if !finished => false,
+        None => {
+            let binary = prog.image_path();
+            let pref = kuna_analysis::loader::macho_fat::SlicePref::default();
+            *standing = RegisterDecision::make(prog, &binary, pref, &[], std::slice::from_ref(printed));
+            standing.is_some()
+        }
+    })
+}
+
+/// The registers a selection's functions and their direct callees were decided
+/// to take ([`custom_reg_callers::decide_selection`]), installed on the program.
+pub(crate) struct RegisterDecision {
+    selected: std::collections::BTreeSet<u64>,
+    /// The calls the selection printed before anything was decided.
+    before: std::collections::BTreeMap<(u64, u64), kuna_decomp::kuna_calleereginputs::PrintedCall>,
+    keys: std::collections::BTreeMap<u64, u16>,
+}
+
+impl RegisterDecision {
+    /// Decide for `targets`, which were decompiled once; `None` where nothing is.
+    fn make(
+        prog: &mut ConsoleProgram,
+        binary: &str,
+        pref: SlicePref,
+        seeds: &[EntrySelector],
+        targets: &[FunctionEntry],
+    ) -> Option<Self> {
+        let plan = custom_reg_callers::plan_selection(prog, binary, pref, seeds, targets);
+        if plan.is_empty() {
+            return None;
+        }
+        let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
+        let before = custom_reg_callers::printed_calls(prog, &selected);
+        let keys = custom_reg_callers::decide_selection(prog, plan, targets);
+        (!keys.is_empty()).then_some(RegisterDecision { selected, before, keys })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    fn drop_all(&mut self, prog: &mut ConsoleProgram) {
+        self.keys.clear();
+        custom_reg_callers::install(prog, &self.keys);
+    }
+
+    /// Take back each decision that cost a call of the redone selection an
+    /// argument; was there one?
+    fn take_back_lost(&mut self, prog: &mut ConsoleProgram) -> bool {
+        let lost =
+            custom_reg_callers::lost_arguments(prog, &self.selected, &self.before, &Default::default(), &self.keys);
+        let decided = self.keys.len();
+        let printed = &prog.arch().kuna_custom_reg_args;
+        self.keys
+            .retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
+        if self.keys.len() == decided {
+            return false;
+        }
+        custom_reg_callers::install(prog, &self.keys);
+        true
+    }
 }
 
 /// Enumerate the program's full callable-symbol inventory, one
