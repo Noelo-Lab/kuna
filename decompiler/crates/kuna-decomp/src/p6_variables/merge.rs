@@ -516,6 +516,11 @@ pub trait MergeContext: HighContext {
     fn stack_copy_moves_write(&self, _storage: HighVariableId, _value: HighVariableId) -> bool {
         false
     }
+    /// (kuna) Is `storage` memory whose reads name an address, not a value, while `value` has no
+    /// memory of its own? The cover of `storage` then says nothing about those reads.
+    fn storage_reads_unseen(&self, _storage: HighVariableId, _value: HighVariableId) -> bool {
+        false
+    }
     /// (kuna) [`crate::p6_variables::kuna_slotloadorder::load_sees_write`].
     fn slot_load_sees_write(&self, _slot: HighVariableId, _value: HighVariableId) -> bool {
         false
@@ -668,6 +673,8 @@ impl Merge {
 
         if ctx.stack_copy_moves_write(high_out, high_in)
             || ctx.stack_copy_moves_write(high_in, high_out)
+            || ctx.storage_reads_unseen(high_out, high_in)
+            || ctx.storage_reads_unseen(high_in, high_out)
         {
             return false;
         }

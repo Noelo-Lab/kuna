@@ -17,6 +17,17 @@ pub(crate) fn untyped_data(data: &Funcdata, addr: &Address, size: i32) -> bool {
         && !arch.query_container_global(addr, size, &Address::new_invalid()).is_some_and(|o| o.is_type_locked())
 }
 
+/// Does `high` hold nothing but copies of the word at `at`, and joins of them? A read that the program
+/// makes is an operation of its own, so these copies come from the merge: a loop around a store cuts
+/// the join of the word. Kept apart they would print reads and writes that are not there.
+pub(crate) fn copies_of_word(data: &Funcdata, high: crate::context::HighVariableId, at: &Address) -> bool {
+    data.high_bank().get(high).is_some_and(|high| (0..high.num_instances()).all(|i| {
+        let def = data.vbank().get(high.get_instance(i)).and_then(|v| v.get_def()).and_then(|id| data.obank().get(id));
+        def.is_some_and(|op| op.code() == OpCode::CPUI_MULTIEQUAL || op.code() == OpCode::CPUI_COPY
+            && op.get_in(0).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.get_addr() == at))
+    }))
+}
+
 /// An annotation only names an address. Use the actual read's output for
 /// width and type; never infer a read from a write or an unrelated userop.
 pub(crate) fn read_value(data: &Funcdata, vn: VarnodeId) -> Option<&crate::varnode::Varnode> {

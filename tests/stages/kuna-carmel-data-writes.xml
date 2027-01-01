@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A read of DATA without a stated type names the address, not a value. Nothing else may take the name of that word. -->
+<!-- guarded: a2h = 9; cmp( a0l, 0 ); if( eq1 ) goto L; a2h = *0xe810; L: *0xe810 = a2h -->
+<bytechunk space="CODE" offset="0x0">
+129431 00ec2b 00008f 4242c2 181c28 00ec2b 10e8b8 6862c3 00ec2b 00ec2b 00ec2b 00ec2b 10e89a e260c3 00ec2b 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- swap: rep(3) block { a2h = *0xe810; a2l = *0xe811; *0xe811 = a2h; *0xe810 = a2l } -->
+<bytechunk space="CODE" offset="0x3c">
+30032a 00ec2b 10e8b8 6862c3 11e8b8 4862c3 00ec2b 00ec2b 11e89a e260c3 10e892 e260c3 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="guarded"/>
+<symbol space="CODE" offset="0x3c" name="swap"/>
+</binaryimage>
+<script>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pendingExtReadyAt 0</com>
+  <com>set track pendingExtMiddleAt 0</com>
+  <com>set track pendingExtYoungAt 0</com>
+  <com>set track pendingP0 0</com>
+  <com>set track pendingP1 0</com>
+  <com>set track pendingD1 0</com>
+  <com>set track pendingD2 0</com>
+  <com>set track pendingDA 0</com>
+  <com>set track pendingOF 0</com>
+  <com>set track activeMode 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pstatus 0</com>
+  <com>load function guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function swap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel data writes: the old word is read before it is written" min="1" max="1">^  (?:v[0-9]+|a2h?) = 9;$
+^  if \(a0\)$
+^    (?:v[0-9]+|a2h?) = dat_\w+;$
+^  dat_\w+ = (?:v[0-9]+|a2h?);$</stringmatch>
+<stringmatch name="Carmel data writes: no value but the last is written" min="0" max="0">dat_\w+ = (?:9|dat_\w+);</stringmatch>
+<stringmatch name="Carmel data writes: a swap reads both words first" min="1" max="1">^    (?:v[0-9]+|a2[hl]?) = dat_\w+;$
+^    (?:v[0-9]+|a2[hl]?) = dat_\w+;$</stringmatch>
+</decompilertest>

@@ -3574,6 +3574,11 @@ write to both words. The extent of a volatile read comes from its result,
 not its address annotation. When a STORE does become a COPY to untyped DATA,
 the write stays live even if a later store replaces it: an intervening
 volatile read names an address, not an SSA value.
+For the same reason no value takes the name of such a word
+(`funcdata_merge.rs (storage_reads_unseen)`): the cover of the word does not show those
+reads, so `v = 9; if (c) v = word; word = v;` would lose the old word.
+A variable of copies of the word and joins of these holds no other value, and
+still joins it (`kuna_storecopyeffects.rs (copies_of_word)`).
 
 **Retyping an op mid-rule.** A rule that rewrites an op in place usually changes
 its op-code, and the op-code is not just a tag: `set_opcode` caches the
