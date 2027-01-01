@@ -291,10 +291,10 @@ program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) t
 the header does not name, so they need `--target`.
 A little-endian `EM_HEXAGON` (164) ELF takes
 `Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
-A linked ELF32 with `EM_XTENSA` (94) takes `Xtensa:LE:32:default` or
+A linked ELF32 (`ET_EXEC` or `ET_DYN`) with `EM_XTENSA` (94) takes `Xtensa:LE:32:default` or
 `Xtensa:BE:32:default` by its byte order
-(`decompiler/crates/kuna-analysis/src/loader/kuna_xtensatarget.rs`). A relocatable
-Xtensa object still needs `--target`, because kuna applies no Xtensa relocations.
+(`decompiler/crates/kuna-analysis/src/loader/kuna_xtensatarget.rs`). Any other
+ELF type still needs `--target`; kuna applies no relocations to a relocatable object.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can

@@ -1,13 +1,15 @@
-//! (kuna) Xtensa ELF selection. Both byte orders are 32-bit only. A relocatable
-//! object stays unsupported: kuna applies no Xtensa relocations, so its calls
-//! and literals would name wrong addresses.
+//! (kuna) Xtensa ELF selection for linked images, executable or shared. Both
+//! byte orders are 32-bit only. A relocatable object stays unsupported: kuna
+//! applies no Xtensa relocations, so its calls and literals would name wrong
+//! addresses.
 use object::{elf, File, Object, ObjectKind};
 
 pub(crate) fn language_id(file: &File) -> Option<String> {
     let File::Elf32(image) = file else {
         return None;
     };
-    (image.elf_header().e_machine.get(image.endian()) == elf::EM_XTENSA && file.kind() != ObjectKind::Relocatable)
+    (image.elf_header().e_machine.get(image.endian()) == elf::EM_XTENSA
+        && matches!(file.kind(), ObjectKind::Executable | ObjectKind::Dynamic))
         .then(|| id(image.is_little_endian()))
 }
 
@@ -41,7 +43,11 @@ mod tests {
             (1, 1, elf::ET_EXEC, elf::EM_XTENSA, Some("Xtensa:LE:32:default:default")),
             (1, 2, elf::ET_EXEC, elf::EM_XTENSA, Some("Xtensa:BE:32:default:default")),
             (1, 1, elf::ET_DYN, elf::EM_XTENSA, Some("Xtensa:LE:32:default:default")),
+            (1, 2, elf::ET_DYN, elf::EM_XTENSA, Some("Xtensa:BE:32:default:default")),
+            (1, 1, elf::ET_NONE, elf::EM_XTENSA, None),
             (1, 1, elf::ET_REL, elf::EM_XTENSA, None),
+            (1, 1, elf::ET_CORE, elf::EM_XTENSA, None),
+            (1, 1, 0xfe00, elf::EM_XTENSA, None),
             (2, 1, elf::ET_EXEC, elf::EM_XTENSA, None),
             (1, 1, elf::ET_EXEC, elf::EM_ARM, None),
         ] {
