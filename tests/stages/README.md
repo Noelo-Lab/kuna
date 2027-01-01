@@ -2546,6 +2546,12 @@ use the flag of the condition code they name, so selects and branches on several
 their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
 case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6). A NaN test before `c.ule` stays (#9).
 
+`kuna-loongarchvalues.xml` checks the values of eight LoongArch instructions: `fmax.d`
+returns the number beside a NaN, `fmadd.d` adds its third register, `fcmp.cne.d` is false
+for unordered operands and `movcf2gr` returns the flag alone, `bytepick.d` and `revh.d`
+place every byte, `ldle.d` loads eight, an `ll.d`/`sc.d` retry loop is one store, and
+`sc.w` returns whether it stored.
+
 `kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
 the loop inside it apart. Before, the condition waited for that loop and was printed as a
 bare statement.
