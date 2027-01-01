@@ -201,7 +201,7 @@ impl Algebra {
         if let Node::Const(c) = node {
             return Some(Poly::constant(c));
         }
-        if cut == 0 || matches!(node, Node::Leaf(_)) || atoms.contains(&e) {
+        if cut == 0 || matches!(node, Node::Leaf(_)) || self.is_known(e, atoms) {
             return self.atom_poly(e, atoms);
         }
         if let (true, Node::ShiftBy(toward, a, by)) = (self.pushes_shifts, node) {
@@ -241,6 +241,14 @@ impl Algebra {
         poly.constant = if atom.complemented { mask } else { 0 };
         poly.add_uniform(1 << atom.index, coef, mask);
         Some(poly)
+    }
+
+    fn is_known(&mut self, e: ExprId, atoms: &[ExprId]) -> bool {
+        atoms.contains(&e)
+            || self.splits_masked_values
+                && atoms
+                    .iter()
+                    .any(|&known| self.proven(e, known, Relation::Complement))
     }
 
     fn atom(&mut self, e: ExprId, atoms: &mut Vec<ExprId>) -> Option<AtomRef> {
@@ -344,7 +352,7 @@ impl Algebra {
                 }
             }));
         }
-        if cut > 0 && !atoms.contains(&e) {
+        if cut > 0 && !self.is_known(e, atoms) {
             match node {
                 Node::Not(a) => return Some(self.columns(a, cut - 1, atoms, inputs)?.map(|c| !c)),
                 Node::Bin(op, a, b) if op.is_bitwise() => {

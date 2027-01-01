@@ -1804,7 +1804,14 @@ where the sum has exactly it.
 
 `Algebra::simplify` runs the passes without all this first. Only where their result still
 multiplies two unknowns and has a bitwise term does it run them once more with it, from the
-same tree and on what is left of the same budget. The second result is taken only if it is
+same tree and on what is left of the same budget. Three more steps belong to that run, because
+`v * k` can be hidden as `(v & k) * (v | k) + (v & ~k) * (~v & k)` with a `v` too large to
+multiply out, which must then be one unknown. A constant inside a chain of one bitwise operation
+moves to its end (`with_masks_outermost`), so `(k & ~x) & y` shows the `~x & y` that the other
+factors read. A value proven to be the complement of an unknown already found is read as that
+unknown (`kuna_mba/normal.rs (Algebra::is_known)`), as `x | ~y` is here. And `v | k` is `k` where
+`k` sets every bit that is read of it, so `v * (v | 7) & 2` is `v * 7 & 2`. The second result is
+taken only if it is
 shorter and multiplies no unknowns: one that only trades products for others can hide the
 form that a later phase would have solved. So
 `x + (y << 31) - (y << 31 & x) * (12 * x + 7)` is `x | y << 31`.
@@ -1984,7 +1991,9 @@ comparisons need casts, a comparison becomes short enough for the printer to rep
 instead of naming it, or two variables no longer merge. No single tree shows this. So a
 function with 1 to 64 rewrites, a comparison `opaquepredicate` folds under `mba` included,
 is decompiled a second time without `mba`, and if that copy prints fewer `goto`s, or as many
-and fewer lines, or as many of both and fewer characters, it is the one kept. A rewrite that is
+and fewer lines, or as many of both and fewer characters, it is the one kept. A line counts once
+for each 120 columns it fills: a plain copy with everything in one line of 1,900 characters is
+not shorter than one that names a value in a line of its own. A rewrite that is
 right and shorter can still leave the structurer a shape it needs a jump for. Both copies need
 the same switches with as many cases, because a copy that lost one prints shorter. More than
 64 rewrites are taken as obfuscation and are not checked, and neither are a body recovered
@@ -2065,11 +2074,12 @@ or its load. Most functions stay far below it; a long chain of values that each 
 several readers, such as the collision check of SHA-1, reads every link's tree on every
 pass and reaches it.
 
-The size of a tree says little about how long its solver runs, so a function also has 20
+The size of a tree says little about how long its solver runs, so a function also has 40
 million units of solver effort (`MAX_EFFORT`): 16 for each expression solved at one depth
 and one for each step spent on joining low bits. Past it the rule stops in the same way. A
 kept answer costs the effort it took to find, so the output does not depend on what was
-decompiled before. Large functions recovered from a virtual machine reach it.
+decompiled before. Of the 150 largest compiled GreySynth functions none takes more than 37
+million. The largest functions recovered from a virtual machine reach the limit.
 
 Solved trees outlive a reset (`kuna_mba/cache.rs (Cache::simplify)`). For each
 state the solver started from (the nodes in order, how the shifts were written, the
