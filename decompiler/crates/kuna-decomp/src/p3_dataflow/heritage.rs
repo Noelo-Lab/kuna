@@ -671,6 +671,9 @@ pub struct LoadGuard {
     /// (kuna `stackstoreguard`) The size of a LOAD whose pointer walks down to an end that
     /// is not known (`kuna_stackstoreguard.rs (falls_into)`).
     pub falls: Option<int4>,
+    /// (kuna) The LOAD's pointer is a choice of fixed addresses that are not neighbours, so
+    /// the range runs from one object to another.
+    pub choice: bool,
 }
 
 impl LoadGuard {
@@ -688,6 +691,7 @@ impl LoadGuard {
             dynamic_stack: false,
             through_spill: false,
             falls: None,
+            choice: false,
         }
     }
 
@@ -857,7 +861,7 @@ mod heritage_flags {
 /// Path-traversal configuration flags for the indexed-stack-pointer DFS (C++
 /// `Heritage::StackNode` anonymous enum).  Carried for the load/store guard
 /// discovery — `// STUB(W4)`.
-mod stacknode_flags {
+pub(super) mod stacknode_flags {
     #![allow(non_upper_case_globals)]
     #![allow(dead_code)]
     use kuna_base::types::uint4;

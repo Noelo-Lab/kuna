@@ -9,6 +9,7 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::op::pcodeop_flags;
+use crate::p6_variables::kuna_storereach::store_walk;
 
 pub(super) fn build(
     fd: &mut Funcdata,
@@ -327,9 +328,28 @@ pub(super) fn prune(fd: &mut Funcdata, guards: &[(OpId, OpId)]) {
             break;
         }
     }
-    for &(indirect, store) in guards {
-        if !resolved.contains_key(&store) {
-            remove(fd, indirect);
+    // A pointer that moves in a loop has no constant address, but may have a known walk.
+    let base = fd.find_spacebase_input(&stack);
+    let bits = stack.offset_bits() - 1;
+    for store in stores.into_iter().filter(|store| !resolved.contains_key(store)) {
+        // One fixed address is none: its store crosses the end of the address space.
+        // A walk down starts one past its array. That prints as the next variable, and with
+        // the slots kept apart the C would store there.
+        let walk = base
+            .and_then(|base| store_walk(fd, store, base, &stack))
+            .filter(|walk| !walk.down && (walk.stride != 0 || walk.entries.len() > 1));
+        let width = fd.obank().get(store).and_then(|op| op.get_in(2)).and_then(|vn| fd.vbank().get(vn)).map_or(1, |vn| vn.get_size());
+        for &indirect in &grouped[&store] {
+            let slot = fd.obank().get(indirect).and_then(|op| op.get_out()).and_then(|vn| fd.vbank().get(vn));
+            let written = walk.as_ref().zip(slot).is_some_and(|(walk, slot)| {
+                let at = kuna_base::address::sign_extend(slot.get_offset() as i64, bits);
+                // A store that wrote the slot its own pointer comes from would end the walk.
+                !fd.obank().get(indirect).and_then(|op| op.get_out()).is_some_and(|out| walk.behind.contains(&out))
+                    && walk.may_reach(width, at, slot.get_size())
+            });
+            if !written {
+                remove(fd, indirect);
+            }
         }
     }
 }

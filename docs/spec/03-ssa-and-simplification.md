@@ -1408,7 +1408,8 @@ before the pass placed its guards, and the rerun after renaming found them too
 late for the ranges already renamed: a direct write that only such a LOAD reads
 was removed as dead. The states written to a slot are therefore joined, to the
 lowest offset and the union of the traversal flags
-(`kuna_spillstate.rs (SpillStates)`), and the walk is repeated, its guards and
+(`kuna_spillstate.rs (SpillStates)`; two different plain addresses, as unoptimized
+code writes for `p = t;` and `p++;`, make a pointer that moves), and the walk is repeated, its guards and
 spill records taken back, while a slot was walked with less than its join. A
 slot written in one state is walked once, as before. Of 999 Tigress
 `Virtualize` samples this accounts for 63 of the 83 whose printed C computed
@@ -2200,8 +2201,8 @@ base with the stack pointer's full width on byte-addressed stacks, and retains
 only guards overlapping that proven destination. Wrapping pointer arithmetic
 uses the stack mask, but a memory access crossing the address-space boundary
 is left to the existing policy. It removes
-guards on other slots, and all guards for pointers whose destination remains
-unresolved, including MULTIEQUALs and call effects. Removal repeats until no
+guards on other slots, and all guards for pointers that come from a call or from
+outside the frame. Removal repeats until no
 more destinations resolve, so an unrelated provisional guard cannot prevent
 a later spilled pointer from resolving. Closed frames with at least sixteen
 spills can prefilter ranges using a whole-function proof: every located write
@@ -2216,6 +2217,16 @@ The retained guards keep later reads
 linked to the write through its conversion to a located COPY; they do not
 change the general indexed-store policy. Like the other pointer guards, this
 repair is disabled by `indexaliasguard off`.
+A STORE whose pointer moves in a loop has no constant
+destination here. Its guards stay for the slots its walk may write (`kuna_storereach.rs (store_walk)`,
+`tests/stages/kuna-spillwalk.xml`). Where the end of the loop is not known, that is every slot the
+walk itself does not rule out by its direction or stride (`PointerWalk::may_reach`,
+`tests/stages/kuna-spillreach.xml`). A pointer that
+comes from the stack pointer after this moved by a run-time amount has no walk: it lies in
+allocated stack (`tests/stages/kuna-spillalloca.xml`). The slot the pointer comes from loses its guard only where the
+pointer passes that guard on its way round the loop. A gap between the slots, or one of
+another size, does not show where an object ends. A walk down is left to the existing policy: its
+start is one past its array, which prints as the next variable.
 
 **Seeding dead-code elimination.** `ActionDeadCode` records whether any
 value stays automatically live after applying stack holds and clearing

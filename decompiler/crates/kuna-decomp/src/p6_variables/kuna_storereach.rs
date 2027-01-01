@@ -1141,13 +1141,15 @@ pub(crate) struct PointerWalk {
     pub extent: Option<(intb, intb)>,
     /// The entries that a way with constants alone leads to.
     pub exact: Vec<intb>,
+    /// The values the pointer has behind a store or call, in a slot that this may write.
+    pub behind: Vec<VarnodeId>,
 }
 
 impl PointerWalk {
     /// May `width` bytes stored through the pointer touch `[lo, lo + size)`?
     pub fn touches(&self, width: int4, lo: intb, size: int4) -> bool {
-        let (width, size) = (width.max(1) as intb, size.max(1) as intb);
-        self.entries.iter().any(|&entry| match self.stride as intb {
+        let (width, size, lo) = (i128::from(width.max(1)), i128::from(size.max(1)), i128::from(lo));
+        self.entries.iter().map(|&entry| i128::from(entry)).any(|entry| match i128::from(self.stride) {
             0 => entry < lo + size && lo < entry + width,
             stride => {
                 let past = (lo - entry).rem_euclid(stride);
@@ -1169,6 +1171,19 @@ impl PointerWalk {
         (self.down && self.extent.is_none() && self.stride == width.max(1) as uintb).then(|| self.exact.first().copied())?
     }
 
+    /// May the store write `[lo, lo + size)`, however many steps the walk makes? Only what
+    /// the walk itself rules out is left out: the other direction, the bytes its stride
+    /// passes over, and what lies behind a known end. Neither a gap between the slots nor
+    /// one of another size shows where an object ends.
+    pub fn may_reach(&self, width: int4, lo: intb, size: int4) -> bool {
+        let (bytes, past) = (i128::from(width.max(1)), i128::from(lo) + i128::from(size.max(1)));
+        self.touches(width, lo, size)
+            && match self.extent {
+                Some((first, last)) => i128::from(first) < past && i128::from(lo) < i128::from(last) + bytes,
+                None => self.stride == 0 || self.down || self.entries.iter().any(|&entry| i128::from(entry) < past),
+            }
+    }
+
     /// May the store write `[lo, lo + size)`? Without an extent it is taken to make
     /// `elements` steps from an entry, each no shorter than the store.
     pub fn may_write(&self, width: int4, lo: intb, size: int4, elements: intb) -> bool {
@@ -1182,6 +1197,12 @@ impl PointerWalk {
                     lo < entry + reach && entry - below < lo + bytes_read
                 }),
             }
+    }
+
+    /// Is it a choice of objects: fixed addresses that are not neighbours of `width` bytes?
+    pub fn is_choice(&self, width: int4) -> bool {
+        let width = u64::from(width.unsigned_abs());
+        self.stride == 0 && self.entries.windows(2).any(|pair| pair[1].abs_diff(pair[0]) != width)
     }
 
     /// Does the walk need more than the window above its pointer's one base?
@@ -1217,6 +1238,7 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
     let mut stride: uintb = 0;
     let (mut back, mut forward): (intb, Option<intb>) = (0, None);
     let mut exact = BTreeSet::new();
+    let mut behind = Vec::new();
     // Each value with what the way from it to `ptr` adds, whether that is all of it, and
     // the place in `seen` of the value that the way comes from.
     let mut seen: Vec<(VarnodeId, intb, bool, usize)> = Vec::new();
@@ -1262,14 +1284,25 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
             }
             continue;
         }
-        let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
+        // `p = NULL;` before the pointer is set adds no address.
+        let value = fd.vbank().get(vn)?;
+        // The stack pointer itself, moved by pushes or by a run-time amount: what lies there
+        // is the stack it allocated, and no array of the frame.
+        if value.get_addr() == fd.vbank().get(sb)?.get_addr() {
+            return None;
+        }
+        if value.is_constant() && value.get_offset() == 0 {
+            continue;
+        }
+        let op = fd.obank().get(value.get_def()?)?;
         let (from, moved) = match op.code() {
-            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => {
+            code @ (OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT) => {
+                if code == OpCode::CPUI_INDIRECT {
+                    behind.push(vn);
+                }
                 work.push((op.get_in(0)?, added, all, here));
                 continue;
             }
-            // The stack pointer itself, moved by pushes: it walks no array.
-            OpCode::CPUI_MULTIEQUAL if fd.vbank().get(vn)?.get_addr() == fd.vbank().get(sb)?.get_addr() => return None,
             OpCode::CPUI_MULTIEQUAL => {
                 for k in 0..op.num_input() {
                     work.push((op.get_in(k)?, added, all, here));
@@ -1316,6 +1349,7 @@ fn pointer_walk(fd: &Funcdata, ptr: VarnodeId, sb: VarnodeId, space: &Rc<AddrSpa
         down,
         extent: None,
         exact: exact.into_iter().collect(),
+        behind,
     })
 }
 
@@ -2468,16 +2502,40 @@ mod tests {
     use super::{max_and, PointerWalk};
 
     #[test]
+    fn a_walk_without_a_known_end_reaches_all_that_it_does_not_rule_out() {
+        // `p = t + 7; while (n--) *p-- = x;` and its way up.
+        let down = PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-0x1c], stride: 4, down: true, extent: None };
+        assert!((1..100).all(|k| down.may_reach(4, -0x1c - 4 * k, 4)));
+        let up = PointerWalk { down: false, entries: vec![-0x1000], ..down.clone() };
+        assert!(up.may_reach(4, -0x20, 4) && up.may_reach(4, -0x22, 2) && up.may_reach(4, -0x24, 8));
+        assert!(!up.may_reach(4, -0x1004, 4));
+        let high = PointerWalk { entries: vec![i64::MIN], ..up.clone() };
+        assert!(high.may_reach(4, i64::MAX - 3, 8) && PointerWalk { extent: Some((i64::MAX - 7, i64::MAX - 3)), ..high }.may_reach(4, i64::MAX, 4));
+        let twos = PointerWalk { stride: 8, ..up.clone() };
+        assert!(twos.may_reach(4, -0xff8, 4) && !twos.may_reach(4, -0xffc, 4));
+        let known = PointerWalk { extent: Some((-0x1000, -0xff8)), ..up };
+        assert!(known.may_reach(4, -0xff8, 4) && !known.may_reach(4, -0xff4, 4));
+    }
+
+    #[test]
+    fn neighbours_are_no_choice_and_the_ends_of_the_address_space_are() {
+        let of = |entries: Vec<i64>| PointerWalk { behind: Vec::new(), exact: Vec::new(), entries, stride: 0, down: false, extent: None };
+        assert!(!of(vec![-8, -4, 0]).is_choice(4));
+        assert!(of(vec![-0x98, -0x58]).is_choice(8));
+        assert!(of(vec![i64::MIN, i64::MAX]).is_choice(4));
+    }
+
+    #[test]
     fn a_stride_leaves_the_bytes_between_its_steps_alone() {
         // 8 bytes at -0x80 and every 16 after it.
-        let walk = PointerWalk { exact: Vec::new(), entries: vec![-0x80], stride: 16, down: false, extent: None };
+        let walk = PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-0x80], stride: 16, down: false, extent: None };
         assert!(walk.touches(8, -0x80, 8) && walk.touches(8, -0x20, 1));
         assert!(!walk.touches(8, -0x52, 2) && !walk.touches(8, -0x78, 8));
         assert!(walk.touches(8, -0x74, 8), "runs into the next step");
         assert!(walk.touches(8, -0x90, 4), "the pointer may also move down");
-        let still = PointerWalk { exact: Vec::new(), entries: vec![-0x80, -0x60], stride: 0, down: false, extent: None };
+        let still = PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-0x80, -0x60], stride: 0, down: false, extent: None };
         assert!(still.touches(4, -0x5e, 2) && !still.touches(4, -0x70, 4));
-        assert!(PointerWalk { exact: Vec::new(), entries: vec![-7], stride: 1, down: false, extent: None }.touches(1, 40, 1));
+        assert!(PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-7], stride: 1, down: false, extent: None }.touches(1, 40, 1));
     }
 
     #[test]
@@ -2495,12 +2553,12 @@ mod tests {
     #[test]
     fn a_window_holds_four_steps_however_long_they_are() {
         // The int at offset 4 of each 16 bytes.
-        let up = PointerWalk { exact: Vec::new(), entries: vec![-0x44], stride: 16, down: false, extent: None };
+        let up = PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-0x44], stride: 16, down: false, extent: None };
         for step in 0..4 {
             assert!(up.may_write(4, -0x44 + 16 * step, 4, 4), "step {step}");
         }
         assert!(!up.may_write(4, -0x04, 4, 4) && !up.may_write(4, -0x54, 4, 4) && !up.may_write(4, -0x40, 4, 4));
-        let down = PointerWalk { exact: Vec::new(), entries: vec![-0xc], stride: 4, down: true, extent: None };
+        let down = PointerWalk { behind: Vec::new(), exact: Vec::new(), entries: vec![-0xc], stride: 4, down: true, extent: None };
         assert!(down.may_write(4, -0x18, 4, 4) && !down.may_write(4, -0x1c, 4, 4));
         assert!(!PointerWalk { down: false, ..down }.may_write(4, -0x10, 4, 4));
         // A known end leaves out what lies behind it.

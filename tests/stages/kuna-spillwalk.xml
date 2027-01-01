@@ -1,0 +1,51 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Unoptimized code keeps the pointer of a loop in the frame. Its slot is written with two
+    plain addresses, `p = t;` and `p++;`, and so passed for a pointer that does not move.
+    `fill` returned the values from before the loop (`*a1 = 5;`), and `sum` lost the stores
+    that only the loop reads.
+
+    gcc 15 -O0 -fno-stack-protector -fcf-protection=none -fno-pie, .text at 0x100000:
+
+        void fill(int in, int *out) {
+            int t[4], *p, i;
+            t[0] = 5; t[1] = 6; t[2] = 7; t[3] = 8;
+            p = t;
+            for (i = 0; i < 3; i++) { *p = in + i; p++; }
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3]; }
+        int sum(int in, int n) {
+            int t[4], *p, i, s = 0;
+            t[0] = in; t[1] = n; t[2] = 7; t[3] = 8;
+            p = t + 1;
+            for (i = 0; i < 3; i++) { s = s * 3 + p[-1]; p++; }
+            return s; }
+
+    Stage / sub-stage: P3 heritage guards (`kuna_spillstate.rs`, `kuna_spillstoreguard.rs`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e5897ddc488975d0c745e005000000c745e406000000c745e807000000
+c745ec08000000488d45e0488945f8c745f400000000eb178b55dc8b45f401c2
+488b45f88910488345f8048345f401837df4027ee38b55e0488b45d08910488b
+45d0488d50048b45e48902488b45d0488d50088b45e88902488b45d0488d500c
+8b45ec8902905dc3554889e5897ddc8975d8c745f0000000008b45dc8945e08b
+45d88945e4c745e807000000c745ec08000000488d45e04883c004488945f8c7
+45f400000000eb218b55f089d001c001c2488b45f84883e8048b0001d08945f0
+488345f8048345f401837df4027ed98b45f05dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100088" name="sum"/>
+</binaryimage>
+<script>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLWALK #1: what the loop writes is read after it" min="3" max="3">^\s*(\*a1|a1\[[12]\]) = v[0-9]+\[[0-2]\];$</stringmatch>
+<stringmatch name="SPILLWALK #2: no value from before the loop" min="0" max="0">^\s*(\*a1|a1\[[12]\]) = [5-7];$</stringmatch>
+<stringmatch name="SPILLWALK #3: what only a loop reads is stored" min="1" max="1">^\s*v[0-9]+\[1\] = a1;$</stringmatch>
+</decompilertest>

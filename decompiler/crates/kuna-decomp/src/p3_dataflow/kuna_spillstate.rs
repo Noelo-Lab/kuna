@@ -10,7 +10,9 @@
 //! LOAD behind it got no guard until the pass had renamed the ranges it reads.
 //! Here every state a slot is written with is joined, to the lowest offset and
 //! the union of the traversals, and the walk is repeated while a slot was
-//! walked with less than its join.
+//! walked with less than its join. Two different plain addresses are a pointer
+//! that moves, as the one unoptimized code keeps in the frame: `p = t;` and
+//! `p = p + 1;` in a loop.
 //!
 //! A phi has the same trouble: the walk goes through it once, with the state of
 //! the path it took first. After `if (a) p++; if (b) p++;` that may be the
@@ -36,7 +38,8 @@ type State = (uintb, uint4);
 /// stack of 16-bit words has 17.
 fn join(a: State, b: State, bits: int4) -> State {
     let signed = |offset: uintb| kuna_base::address::sign_extend(offset as i64, bits - 1);
-    (if signed(b.0) < signed(a.0) { b.0 } else { a.0 }, a.1 | b.1)
+    let moves = if a.0 == b.0 { 0 } else { super::heritage::stacknode_flags::multiequal };
+    (if signed(b.0) < signed(a.0) { b.0 } else { a.0 }, a.1 | b.1 | moves)
 }
 
 /// The states of the meetings of one discovery.
@@ -111,8 +114,8 @@ mod tests {
         assert_eq!(states.walk(SLOT, (0xffff_ffff_ffff_ff68, 0)), (0xffff_ffff_ffff_ff68, 0));
         assert!(states.repeat());
         states.meet(SLOT, (0xffff_ffff_ffff_ff68, 0));
-        assert_eq!(states.walk(SLOT, (0xffff_ffff_ffff_ff68, 0)), (0xffff_ffff_ffff_ff58, 1));
-        states.meet(SLOT, (0xffff_ffff_ffff_ff58, 1));
+        assert_eq!(states.walk(SLOT, (0xffff_ffff_ffff_ff68, 0)), (0xffff_ffff_ffff_ff58, 3));
+        states.meet(SLOT, (0xffff_ffff_ffff_ff58, 3));
         assert!(!states.repeat());
     }
 

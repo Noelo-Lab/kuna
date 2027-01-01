@@ -1633,7 +1633,8 @@ impl Funcdata {
             return None;
         }
         let mut step = guard.get_step();
-        if step == 0 {
+        // (kuna) Nor is a choice between objects, `c ? a : b`, one.
+        if step == 0 || guard.choice {
             return None; // No definitive sign of array access
         }
         let op = guard.op;

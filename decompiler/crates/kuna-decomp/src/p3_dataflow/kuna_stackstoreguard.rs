@@ -366,6 +366,7 @@ pub(super) fn cover_walk(fd: &crate::funcdata::Funcdata, guard: &mut super::heri
     }
     let width = fd.obank().get(guard.op).and_then(|op| op.get_out()).and_then(|out| fd.vbank().get(out)).map_or(1, |out| out.get_size());
     guard.falls = walk.falls_from(width).map(|_| width);
+    guard.choice = walk.is_choice(width);
 }
 
 /// May a LOAD that walks down read the slot `[addr, addr + size)` below its range?
