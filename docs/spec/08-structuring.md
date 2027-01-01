@@ -3070,8 +3070,11 @@ splits such a block once per predecessor with
 `decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs
 (Funcdata::node_split_calls)`, the `node_split` clone with CALL and INDIRECT
 cloning enabled: each cloned call gets its own copy of the original call spec
-(`FuncCallSpecs::clone_for_op`, a fresh fspec handle), and a cloned INDIRECT's
-iop input names the cloned call. Each path then prints its own call:
+(`FuncCallSpecs::clone_for_split_call`, a fresh fspec handle), and a cloned
+INDIRECT's iop input names the cloned call. Both this split and `errtail`
+keep the recovered argument locations and any required zero extensions.
+For example, if the caller passes the low 16 bits of a product, each path
+must truncate the product before C promotes it. Each path prints its own call:
 `if (c) return f(b, 2); return f(a, 1);`.
 
 A block qualifies when it has no successors, two to four distinct

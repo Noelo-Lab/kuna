@@ -4645,7 +4645,7 @@ impl CloneBlockOps {
     /// original's call spec; returns the new spec's fspec handle.
     fn clone_call_spec(&self, data: &mut Funcdata, orig_op: OpId, clone_op: OpId) -> Option<uintb> {
         let idx = data.get_call_specs_index(orig_op)?;
-        let spec = data.get_call_specs(idx).clone_for_op(clone_op);
+        let spec = data.get_call_specs(idx).clone_for_split_call(clone_op);
         let new_idx = data.push_call_specs(spec);
         let handle = crate::flow::next_fspec_handle();
         let style = data.get_arch().kuna_name_style();

@@ -7477,6 +7477,15 @@ impl FuncCallSpecs {
         res
     }
 
+    /// Splitting a shared tail substitutes the incoming values but keeps the
+    /// argument slots. Unlike a partial flow clone, it won't recover them again.
+    pub(crate) fn clone_for_split_call(&self, newop: OpId) -> FuncCallSpecs {
+        let mut res = self.clone_for_op(newop);
+        res.final_input_storage = self.final_input_storage.clone();
+        res.zext_trimmed = self.zext_trimmed.clone();
+        res
+    }
+
     // -- FuncProto base access ----------------------------------------------
 
     /// The `FuncProto` base (C++ upcast to `FuncProto`).

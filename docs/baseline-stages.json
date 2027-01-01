@@ -7966,6 +7966,8 @@
     "data:sparc64-or-masked-spill #1: the argument spill is kept",
     "data:sparc64-or-masked-spill #2: the byte is read back through the spilled local",
     "data:spill and CTR effects acquire no terminal contract",
+    "data:split call inputs: both paths truncate before zero extension",
+    "data:split call inputs: signed products still sign extend",
     "data:split caller stays untyped with protoorder off",
     "data:split caller takes the callee type by default",
     "data:splitinit #10: an indexed array behind a scalar stays apart",
