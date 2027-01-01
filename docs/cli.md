@@ -3608,6 +3608,50 @@ apply to `kuna functions` — which never spawns a pool — exactly as they do t
   side and misses it on the other will move the document for reasons that have
   nothing to do with the lanes.
 
+## `kuna arm-unwind` — look up one ARM EHABI record
+
+```sh
+kuna arm-unwind program.elf 0x10004 --json
+kuna arm-unwind library.so 0x1a30
+```
+
+Use a hexadecimal link-time PC in an ARM ELF32 executable or shared
+object. This read-only query emits JSON. The file is limited to 256 MiB
+and the index to 1 MiB. The query needs no compiler spec or function
+symbols. Usage errors exit 2, file and format errors exit 1. A lookup
+result exits 0, including an absent or malformed index.
+
+`table` names the source, virtual address, file offset and byte count.
+`record` includes the actual eight bytes, both field locations, the signed
+PREL31 reference and the half-open index range. The last row runs to the
+32-bit address limit. A range can cover more than one function. Check
+`relation` for an exact start or coverage by an earlier record.
+
+`mode` describes the queried PC. Function and mapping symbols may identify
+A32, Thumb or data. A mapping symbol describes the bytes at the PC
+more precisely than a function entry tag. Thumb, data, conflicting
+mappings and extended symbol section indices give an unsupported
+result. With `unknown`, a recipe describes the index alone.
+An even index address cannot confirm A32 execution.
+
+| Status | Interpretation |
+| --- | --- |
+| `compact` | Inline personality zero, with a complete supported recipe |
+| `partial` | Supported operations up to the first unknown instruction |
+| `cantunwind` | Explicit entry with descriptor 1 |
+| `missing`, `uncovered` | No index or PC before the first row |
+| `outside_code` | No executable backing for this PC, including an end marker outside code |
+| `unsupported` | Outside A32 or outside the supported personality or encoding |
+| `malformed` | Inconsistent bounds, invalid table or unreadable reference |
+
+`recipe` records positive virtual SP adjustments, core-register pops and
+Finish. Restore offsets are bytes relative to initial virtual SP. For
+example, 0x8001a8b0 places r4 at offset 8 and LR at 12, with final SP
+advance 16. External records expose a reference and header when readable.
+No personality is run. Compare the metadata with `kuna raw-pcode` separately.
+A recipe alone cannot establish which instructions have run, whether a
+saved word is intact, or where a function returns.
+
 ## `kuna xrefs` — cross-references
 
 ```bash
