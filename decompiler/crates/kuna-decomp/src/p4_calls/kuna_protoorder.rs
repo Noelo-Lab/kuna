@@ -2437,6 +2437,7 @@ pub struct Statements {
     elemptr: Option<Rc<crate::kuna_elemptr::Stated>>,
     callable: Option<crate::kuna_gottailcall::Callee>,
     flows: Option<crate::kuna_structflow::Summary>,
+    uses: Option<crate::kuna_structflow::Uses>,
     callbacks: Option<crate::kuna_callbacktype::CallerFacts>,
     custom_reads: Option<u16>,
 }
@@ -2501,6 +2502,7 @@ impl Statements {
             elemptr: key.and_then(|k| crate::kuna_elemptr::statement(arch, k)),
             callable: key.and_then(|k| arch.kuna_gottailcall.callable.get(&k).copied()),
             flows: key.and_then(|k| arch.kuna_structflow.summaries.get(&k).cloned()),
+            uses: key.and_then(|k| arch.kuna_structflow.uses.get(&k).cloned()),
             callbacks: key.and_then(|k| arch.kuna_callbacktype.by_caller.get(&k).cloned()),
             custom_reads: key.and_then(|k| arch.kuna_custom_reg_reads.get(&k.1).copied()),
         }
@@ -2520,6 +2522,7 @@ impl Statements {
         crate::kuna_elemptr::restore(arch, k, self.elemptr.clone());
         put_back!(arch.kuna_gottailcall.callable, k, self.callable);
         put_back!(arch.kuna_structflow.summaries, k, self.flows.clone());
+        put_back!(arch.kuna_structflow.uses, k, self.uses.clone());
         put_back!(arch.kuna_callbacktype.by_caller, k, self.callbacks.clone());
         put_back!(arch.kuna_custom_reg_reads, k.1, self.custom_reads);
     }

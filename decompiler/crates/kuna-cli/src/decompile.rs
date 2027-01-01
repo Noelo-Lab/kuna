@@ -443,6 +443,9 @@ fn assertion_outcomes(
         .filter_map(|raw| console_text(raw.trim()).strip_prefix("Prototype call warning for ")?.rsplit_once('\t'))
         .collect();
     let failures = command_failures(out);
+    let late: std::collections::BTreeSet<&str> =
+        out.lines().filter_map(|raw| console_text(raw.trim()).strip_prefix("Applied ")).collect();
+    let applied_late = |line: &str| late.contains(line.trim());
     let refusals: String = out
         .lines()
         .filter(|raw| console_text(raw.trim()).starts_with("Rejected "))
@@ -459,7 +462,12 @@ fn assertion_outcomes(
                     .cloned()
                     .unwrap_or_else(|| Some(SCRIPT_NOT_REACHED.into()))
                 {
-                    Some(reason) => (Some(reason), false),
+                    // An edit that failed is tried again once one in its way was undone.
+                    Some(_) if applied_late(&form.line) => (None, false),
+                    Some(reason) => match pipeline_refusal(out, &form.line) {
+                        Some(last) => (Some(last), true),
+                        None => (Some(reason), false),
+                    },
                     // The console line itself ran clean, which for a DEFERRED
                     // directive says only that it was taken: an `override flow`
                     // answers "Successfully added override" and is applied later,

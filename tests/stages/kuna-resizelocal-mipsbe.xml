@@ -1,0 +1,46 @@
+<!-- A `retype` that changes a stack local's width, on big-endian MIPS code gcc 12 -O0 built from
+     kuna-analysis/tests/fixtures/resizelocal_x86_64.c. `four` keeps four adjacent bytes, and one
+     type makes them one word whose bytes the loop still updates one by one. In
+     `split`, a word declared a byte, its most significant one here, leaves the other three to a byte
+     and a halfword. -->
+<decompilertest>
+<binaryimage arch="MIPS:BE:32:default:default">
+  <bytechunk space="ram" offset="0x401000" readonly="true">27bdfff8afbe000403a0f025afc400088fc3000800601025000210c0004310233042000403c0e8258fbe000427bd000803e000080000000027bdfff8afbe0004</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">03a0f025afc400088fc200088c420000244300038fc20008ac4300000000000003c0e8258fbe000427bd000803e000080000000027bdffe0afbf001cafbe0018</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">03a0f025afc400208fc20020a3c200108fc20020304200ff24420001a3c200118fc20020304200ff00401825006010250002104000431021a3c200128fc20020</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">00021103a3c20013afc000141000001c0000000093c3001093c2001300621021a3c2001093c3001193c2001200621026a3c2001193c3001293c2001100621021</bytechunk>
+  <bytechunk space="ram" offset="0x401100" readonly="true">a3c2001293c3001393c2001000621023a3c2001393c20010004020250c10040000000000104000030000000093c20011a3c200138fc2001424420001afc20014</bytechunk>
+  <bytechunk space="ram" offset="0x401140" readonly="true">8fc20014284200031440ffe20000000093c4001093c300110060102500021040004310210082202693c5001293c3001300601025000210800043102100a21026</bytechunk>
+  <bytechunk space="ram" offset="0x401180" readonly="true">0082102103c0e8258fbf001c8fbe001827bd002003e000080000000027bdffd8afbf0024afbe002003a0f025afc4002827c200140000282500002025ac450004</bytechunk>
+  <bytechunk space="ram" offset="0x4011c0" readonly="true">ac440000afc000101000001d0000000093c300148fc20010304200ff00621021304200ffa3c2001497c2001693c30014004310213042ffffa7c200168fc20018</bytechunk>
+  <bytechunk space="ram" offset="0x401200" readonly="true">97c3001600431026afc200188fc20010004020250c10040000000000104000050000000093c2001524420001304200ffa3c200158fc2001024420001afc20010</bytechunk>
+  <bytechunk space="ram" offset="0x401240" readonly="true">8fc300108fc200280062102b1440ffe00000000093c200140040202593c200150040182500601025000210400043102100821021004028258fc3001800601025</bytechunk>
+  <bytechunk space="ram" offset="0x401280" readonly="true">000210c00043182397c20016004020250080102500021080004410210062102100a2102103c0e8258fbf00248fbe002027bd002803e0000800000000</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401038" name="sink"/>
+  <symbol space="ram" offset="0x401074" name="four"/>
+  <symbol space="ram" offset="0x40119c" name="split"/>
+</binaryimage>
+<script>
+  <com>load function four</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v1 unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function split</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v6 unsigned char</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="One word after" min="1" max="1">^  uint4 v1; // stack - 0x10$</stringmatch>
+<stringmatch name="Byte 0 is the most significant" min="1" max="1">\*\(uint1 \*\)&amp;v1 \+= \(uint1\)v1;</stringmatch>
+<stringmatch name="Byte 3 is the least significant" min="1" max="1">\(\(uint1 \*\)&amp;v1\)\[3\] -= \*\(uint1 \*\)&amp;v1;</stringmatch>
+<stringmatch name="One byte after" min="1" max="1">^  uint1 v6; // stack - 0x14$</stringmatch>
+<stringmatch name="The byte after it" min="1" max="1">^  uint1 v8; // stack - 0x13$</stringmatch>
+<stringmatch name="The halfword after it" min="1" max="1">^  uint2 v4; // stack - 0x12$</stringmatch>
+<stringmatch name="Its own update" min="1" max="1">v8 \+= 1;$</stringmatch>
+</decompilertest>

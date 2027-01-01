@@ -198,6 +198,9 @@ pub mod shard;
 /// pointer to a record of its own, or to the record that holds it.
 mod nest;
 
+/// (kuna `structmerge flow`) The record a function returns on some paths and a
+/// null on the others, and what a caller reads past the record a callee stated.
+pub(crate) mod returned;
 
 /// The largest constant offset that is still believed to be a field.
 const MAX_FIELD_OFFSET: intb = 0x8000;
@@ -1090,10 +1093,24 @@ fn synthesize(data: &mut Funcdata) -> bool {
     let ptrsize = types.get_size_of_pointer();
     let mut asks = Vec::new();
     let field_type = data.get_arch().field_type;
+    // (kuna `structmerge flow`) The values the function returns as one base.
+    let flows = data.get_arch().struct_merge.flows() && data.get_arch().struct_synth.locals();
+    let family = if flows { returned::family(data, &raw) } else { None };
     for (base, e) in by_creation(data, &raw) {
         let mut e = e.pruned();
+        let (mut bases, mut returned) = (vec![*base], false);
         if !accepts(data, *base, &e, &raw) {
-            continue;
+            let Some(f) = family.as_ref().filter(|f| f.base == *base) else {
+                if flows {
+                    returned::note_result(data, types.as_ref(), *base, &e);
+                }
+                continue;
+            };
+            e = f.evidence.pruned();
+            if !f.note(data, types.as_ref(), &e) || !f.typable(data, &e) {
+                continue;
+            }
+            (bases, returned) = (f.members.clone(), true);
         }
         if field_type {
             let chosen = {
@@ -1118,7 +1135,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         } else {
             Vec::new()
         };
-        asks.push((*base, e.slots.len(), fields, size, e.unclaimed_ranges(), selfs, e.unit()));
+        asks.push(((bases, returned), e.slots.len(), fields, size, e.unclaimed_ranges(), selfs, e.unit()));
     }
     // A function whose own later layout contains its earlier one would see its
     // earlier answer superseded, which a `--jobs` replay cannot reproduce; asked
@@ -1129,22 +1146,28 @@ fn synthesize(data: &mut Funcdata) -> bool {
     }
 
     let mut installs: Vec<(VarnodeId, Rc<Datatype>)> = Vec::new();
-    for (base, _, fields, size, unclaimed, selfs, unit) in asks {
+    for ((bases, returned), _, fields, size, unclaimed, selfs, unit) in asks {
         // (kuna `structmerge flow`) A parameter whose record was merged with the
         // records of the values passed to it takes the union where it fits.
         let flowed = data.kuna_structflow_unions().and_then(|_| {
             let want = ledger::layout_of_fields(&fields, size, &selfs);
             let own: Vec<ledger::Member> = fields.iter().map(|f| ledger::Member::of_with(f, &selfs)).collect();
-            crate::kuna_structflow::fits(data, base, &want, &own, &unclaimed, unit)
+            crate::kuna_structflow::fits(data, &bases, &want, &own, &unclaimed, unit)
         });
-        let Some(st) = flowed.or_else(|| answer(data, types.as_ref(), fields, size, &unclaimed, &selfs)) else {
-            continue;
+        let st = match flowed {
+            Some(u) => u,
+            // A returned family is typed only with its union.
+            None if returned => continue,
+            None => match answer(data, types.as_ref(), fields, size, &unclaimed, &selfs) {
+                Some(s) => s,
+                None => continue,
+            },
         };
         // The pointer is taken only once the structure is COMPLETE: completing a
         // structure mints a fresh `Rc`, and merge compares high types by `Rc`
         // identity, so a pointer to the incomplete shell would never match.
         let Ok(ptr) = types.get_type_pointer(ptrsize, st, unit) else { continue };
-        installs.push((base, ptr));
+        installs.extend(bases.into_iter().map(|vn| (vn, Rc::clone(&ptr))));
     }
 
     let mut changed = false;
