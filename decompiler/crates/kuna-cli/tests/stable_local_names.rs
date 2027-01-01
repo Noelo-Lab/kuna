@@ -524,8 +524,12 @@ fn a_dwarf_local_takes_its_rename_and_retype() {
 /// The `--json` outcome of each directive on `function`, after checking that
 /// the text surface prints the same C and exits 1 only where one was undone.
 fn outcomes(fixture: &str, function: &str, directives: &[&str]) -> (String, Vec<(String, Option<String>)>) {
-    let binary = common::fixture(fixture);
-    let mut args = vec!["decompile", binary.as_str(), function];
+    outcomes_of(&[&common::fixture(fixture), function], directives)
+}
+
+/// [`outcomes`] of the input and function `target` names.
+fn outcomes_of(target: &[&str], directives: &[&str]) -> (String, Vec<(String, Option<String>)>) {
+    let mut args = [&["decompile"], target].concat();
     for directive in directives {
         args.extend(["--assert", directive]);
     }
@@ -1000,6 +1004,53 @@ fn an_edit_a_refused_one_stood_in_the_way_of_is_applied() {
     assert!(out.contains("Ambiguous name: a0"), "{out}");
     assert!(out.contains("int4 low(int4 from)") && out.contains("int4 v1; // stack - 0x8"), "{out}");
     assert!(out.contains("Rejected retype v1 unsigned char a0: ") && out.contains("Applied rename a0 from\n"), "{out}");
+}
+
+/// `LATE` is `unsigned long long late(unsigned long long a, unsigned int n)` of arm-linux-gnueabihf
+/// gcc 12.2 `-marm -O0`, which copies `a` to eight bytes, stores a halfword three bytes in and
+/// reads them back in parts. Eight bytes at `v3` cover `v5`, so the type of `v5` fails, and split
+/// the word before them, so they are undone. Only then can `v5` be resized, which splits that word
+/// too: it was reported as applied.
+#[test]
+fn a_resize_possible_only_after_another_is_undone_is_checked_too() {
+    const LATE: &str = "\
+    f0082de910b08de23cd04de2f4044be148200be548201be50230a0e18331a0e1023043e018300be524304be244204be2 \
+    030092e8030083e818301be57320ffe648301be57330ffe6023023e07330ffe6b6324be124304be2033083e2b6225be1 \
+    b020c3e10030a0e327304be524304be2033083e20030d3e527304be518201be50230a0e10331a0e1023083e027205be5 \
+    023083e018300be50030a0e32c300be524304be2033083e2003093e52c300be518201be50230a0e10331a0e1022083e0 \
+    2c301be5033082e018300be50030a0e330300be530304be20320a0e11f304be2b010d3e10230d3e5b010c2e10230c2e5 \
+    18201be50230a0e10331a0e1022083e030301be5033082e018300be5d4224be1fc234be10030a0e31c300be518301be5 \
+    0020a0e30340a0e10250a0e1dc234be1026024e0037025e00620a0e10730a0e10200a0e10310a0e110d04be2f008bde8 \
+    1eff2fe1";
+    let image = common::scratch_file("late", "bin");
+    let bytes: Vec<u8> = (0..LATE.len()).step_by(2).map(|i| u8::from_str_radix(&LATE[i..i + 2], 16).unwrap()).collect();
+    std::fs::write(&image, bytes).unwrap();
+    let target = [
+        image.to_str().unwrap(), "0x10000", "--raw-image", "--base", "0x10000", "--target", "ARM:LE:32:v8", "--isa", "arm",
+    ];
+    let plain = outcomes_of(&target, &[]).0;
+    for line in ["unsigned int v2; // stack - 0x28", "char v3; // stack - 0x24", "char v5; // stack - 0x21"] {
+        assert!(plain.contains(line), "`{line}`:\n{plain}");
+    }
+    let (code, rows) = outcomes_of(&target, &["type v3 unsigned long long", "type v5 unsigned long long"]);
+    for (status, detail) in &rows {
+        assert_eq!(status, "rejected", "{rows:?}");
+        assert!(detail.as_deref().unwrap_or_default().contains("the 4 bytes of `v2` at stack - 0x28 would be split"), "{rows:?}");
+    }
+    assert_eq!(code, plain);
+    std::fs::remove_file(&image).unwrap();
+}
+
+/// A structure nothing defines has no size. Its Symbol was made only after the local's own was
+/// gone, so the local lost its name although the directive was refused.
+#[test]
+fn a_type_of_no_size_leaves_the_local_as_it_was() {
+    let alone = outcomes("resizeindex_x86_64", "folded", &["name a0 from"]).0;
+    assert!(alone.contains("char v2 [16]; // stack - 0x20"), "{alone}");
+    let (code, rows) = outcomes("resizeindex_x86_64", "folded", &["type v2 struct nosuch", "name a0 from"]);
+    assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("rejected", "applied"), "{rows:?}");
+    assert_eq!(rows[0].1.as_deref(), Some("The type `nosuch` has no known size"));
+    assert_eq!(code, alone);
 }
 
 /// The halfword that starts a structure is declared as one, though eight-byte stores clear it: a

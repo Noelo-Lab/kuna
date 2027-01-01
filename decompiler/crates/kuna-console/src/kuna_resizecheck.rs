@@ -60,27 +60,34 @@ impl Run {
 /// returns `None` where it applied nothing or failed.
 pub(crate) fn settle(run: impl FnMut(&BTreeSet<usize>) -> Option<Run>) -> Vec<(usize, String)> {
     let mut batch = Batch { run, refused: Vec::new(), last: BTreeSet::new() };
-    let Some(whole) = batch.without(&[]) else { return batch.refused };
-    let bytes: Vec<_> = whole.resized.iter().map(|resized| resized.bytes).collect();
-    let Some(reason) = whole.before.change(&whole.after, &bytes).filter(|_| !bytes.is_empty()) else {
-        return batch.refused;
-    };
-    match &whole.resized[..] {
-        [only] if !whole.others => batch.refuse(only, &reason),
-        // Another edit may have made the change, or one resize of several: add them one at a time.
-        _ => {
-            let mut waiting = VecDeque::from(whole.resized.clone());
-            let mut layout = batch.without(&edits(&waiting)).map_or(whole.before, |run| run.after);
-            while let Some(next) = waiting.pop_front() {
-                let Some(run) = batch.without(&edits(&waiting)) else { continue };
-                match layout.change(&run.after, &[next.bytes]) {
-                    Some(reason) => batch.refuse(&next, &reason),
-                    None => layout = run.after,
+    // An edit that a refused one stood in the way of applies once that one is undone, so the
+    // frame is checked again after each refusal.
+    while let Some(whole) = batch.without(&[]) {
+        let bytes: Vec<_> = whole.resized.iter().map(|resized| resized.bytes).collect();
+        let Some(reason) = whole.before.change(&whole.after, &bytes).filter(|_| !bytes.is_empty()) else {
+            break;
+        };
+        let refused = batch.refused.len();
+        match &whole.resized[..] {
+            [only] if !whole.others => batch.refuse(only, &reason),
+            // Another edit may have made the change, or one resize of several: add them one at a time.
+            _ => {
+                let mut waiting = VecDeque::from(whole.resized.clone());
+                let mut layout = batch.without(&edits(&waiting)).map_or(whole.before, |run| run.after);
+                while let Some(next) = waiting.pop_front() {
+                    let Some(run) = batch.without(&edits(&waiting)) else { continue };
+                    match layout.change(&run.after, &[next.bytes]) {
+                        Some(reason) => batch.refuse(&next, &reason),
+                        None => layout = run.after,
+                    }
                 }
             }
         }
+        if batch.refused.len() == refused {
+            batch.finish();
+            break;
+        }
     }
-    batch.finish();
     batch.refused
 }
 

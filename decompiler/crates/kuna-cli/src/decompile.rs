@@ -462,9 +462,12 @@ fn assertion_outcomes(
                     .cloned()
                     .unwrap_or_else(|| Some(SCRIPT_NOT_REACHED.into()))
                 {
-                    // Applied after all, once an edit in its way was undone.
+                    // An edit that failed is tried again once one in its way was undone.
                     Some(_) if applied_late(&form.line) => (None, false),
-                    Some(reason) => (Some(reason), false),
+                    Some(reason) => match pipeline_refusal(out, &form.line) {
+                        Some(last) => (Some(last), true),
+                        None => (Some(reason), false),
+                    },
                     // The console line itself ran clean, which for a DEFERRED
                     // directive says only that it was taken: an `override flow`
                     // answers "Successfully added override" and is applied later,
@@ -1226,16 +1229,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .find(|(name, _)| name == "calleereginputs")
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
-    // (kuna `--assert`) An edit of a local is checked against the decompile that
-    // follows it and may be undone, so the text and `--json` take one path. The
-    // console checks its own (`kuna_localedits`) for the output only it has.
-    let edits_locals = !raw
-        && !regions
-        && kasserts.is_empty()
-        && decomp_dbg.is_none()
-        && std::env::var_os("KUNA_DECOMP_DBG").is_none_or(|path| path.is_empty())
-        && crate::assertdecl::needs_second_pass(&assertions, (!addr).then_some(target.as_str()));
-    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() || edits_locals {
+    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
         if let Some(flag) = record_flag.filter(|_| !json) {
             return Err(format!("{flag} selects --json record keys; add --json"));
         }
@@ -1525,7 +1519,7 @@ fn run_in_process(req: &SingleRequest) -> i32 {
         ),
     };
     let status = crate::output::emit_with_status(&text, i32::from(failure.is_some()));
-    if let Some(message) = failure.filter(|message| !message.is_empty()) {
+    if let Some(message) = failure {
         eprintln!("error: {message}");
     }
     status
@@ -1539,8 +1533,7 @@ fn run_in_process(req: &SingleRequest) -> i32 {
 /// was asked about exactly that function — so `--json` cannot turn the text
 /// surface's non-zero verdict into a success; the reason is in the document too,
 /// as the record's `error` and as the run-level one. A failure keeps the
-/// declarations' notes for the document that reports it. The reason is empty
-/// where the text surface has said it already, for each `--assert` directive.
+/// declarations' notes for the document that reports it.
 fn decompile_one(
     args: &AllArgs,
     target: &str,
@@ -1581,13 +1574,12 @@ fn decompile_one(
     // A rejected assertion is reported and the run continues; `--assert-strict`
     // makes it the run's verdict (see `report_rejected_assertions`).
     let rejected = decompile_all::report_rejected_assertions(&assertions);
-    let run_level = |message: String| if args.json { message } else { String::new() };
     // A directive the pipeline refused is the run's verdict AND belongs in the
     // document: the caller asked for a decompile under that directive and did not
     // get one, so the run-level `error` says so rather than leaving `assertions[]`
     // as the only place a reader could notice.
     if failure.is_none() && decompile_all::any_refused_assertion(&assertions) {
-        failure = Some(run_level(format!("--assert directive refused by the pipeline in {}", args.binary)));
+        failure = Some(format!("--assert directive refused by the pipeline in {}", args.binary));
     }
     let text = if args.json { decompile_all::render_result_json(
         &args.binary,
@@ -1604,7 +1596,7 @@ fn decompile_one(
         }).collect::<String>()
     };
     if failure.is_none() && args.assert_strict && rejected {
-        failure = Some(run_level(format!("--assert directive rejected in {}", args.binary)));
+        failure = Some(format!("--assert directive rejected in {}", args.binary));
     }
     Ok((text, failure))
 }

@@ -68,8 +68,8 @@ pub struct EditLog {
     before: LocalState,
     /// The frame before them.
     layout: Layout,
-    /// Each edit that parsed, and whether it could be applied.
-    edits: Vec<(LocalEdit, bool)>,
+    /// Each edit that parsed, and why it could not be applied, if so.
+    edits: Vec<(LocalEdit, Result<(), String>)>,
     /// The sequence number of the last edit command.
     last: u64,
     /// Only edits ran since the first one, so `before` and `edits` say all that changed.
@@ -134,7 +134,7 @@ impl IfaceDecompData {
         let index = self.edit_log.as_ref().map_or(0, |log| log.edits.len());
         let applied = self.apply_edit(&edit, index);
         if let Some(log) = self.edit_log.as_mut() {
-            log.edits.push((edit, applied.is_ok()));
+            log.edits.push((edit, applied.clone()));
         }
         applied
     }
@@ -174,7 +174,7 @@ impl IfaceDecompData {
 /// way may be gone.
 pub(crate) fn settle(status: &mut IfaceStatus, stream: &mut CommandStream, log: EditLog) -> IfaceResult<()> {
     let EditLog { before, layout, edits, .. } = log;
-    let mut outcomes: Vec<Result<(), String>> = edits.iter().map(|(_, applied)| applied.then_some(()).ok_or_else(String::new)).collect();
+    let mut outcomes: Vec<Result<(), String>> = edits.iter().map(|(_, applied)| applied.clone()).collect();
     let mut first = true;
     let mut failed = None;
     let refused = crate::kuna_resizecheck::settle(|left_out| {
@@ -207,8 +207,9 @@ pub(crate) fn settle(status: &mut IfaceStatus, stream: &mut CommandStream, log: 
         outcomes[i] = Err(reason);
     }
     let report = edits.iter().zip(outcomes).filter_map(|((edit, applied), outcome)| match outcome {
-        Err(reason) => applied.then(|| format!("Rejected {}: {reason}\n", edit.line())),
-        Ok(()) => (!applied).then(|| format!("Applied {}\n", edit.line())),
+        outcome if outcome == *applied => None,
+        Err(reason) => Some(format!("Rejected {}: {reason}\n", edit.line())),
+        Ok(()) => Some(format!("Applied {}\n", edit.line())),
     });
     crate::ifacedecomp::dcp_mut(status)?.refused_edits = report.collect();
     Ok(())
@@ -219,7 +220,7 @@ fn rerun(
     status: &mut IfaceStatus,
     stream: &mut CommandStream,
     before: &LocalState,
-    edits: &[(LocalEdit, bool)],
+    edits: &[(LocalEdit, Result<(), String>)],
     left_out: &BTreeSet<usize>,
 ) -> IfaceResult<Vec<Result<(), String>>> {
     crate::ifacedecomp::dcp_mut(status)?.rebuild_from = Some(before.clone());

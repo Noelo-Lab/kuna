@@ -486,6 +486,10 @@ pub fn apply_local(
     maxduplicates: u32,
     arch: Option<&Architecture>,
 ) -> Result<Option<SymbolId>, String> {
+    // Mapping a Symbol of no size fails only after its old storage is gone.
+    if let Some(ct) = retype.as_ref().filter(|ct| ct.get_size() <= 0) {
+        return Err(format!("The type `{}` has no known size", ct.get_display_name()));
+    }
     let key = VariableKey::parse(name).transpose()?;
     if let Some(key) = &key {
         // A key names a variable of the decompile the batch is applied to. A

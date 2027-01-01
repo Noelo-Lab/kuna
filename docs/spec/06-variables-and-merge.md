@@ -1544,9 +1544,9 @@ keeps what that decompile would carry over, and the next one starts from there
 without the refused edit, unless a command that is no edit ran among them. One that
 does not parse or finds no local is an edit that failed, and both paths try it again
 in that second decompile, as what it clashed with may be gone; the console then
-prints `Applied <command>`. `kuna decompile` prints the same C with `--json` and
-without: with an edit of a local among the directives both decompile in process, and
-only `--raw`, `--regions`, `--kassert` and `--decomp-dbg` take the console. Before, the
+prints `Applied <command>`, or `Rejected` with the last reason, which `kuna decompile`
+reads for its text output (`kuna-cli/src/decompile.rs (assertion_outcomes)`). Which edits hold is thus decided by
+the same code for the text and for `--json`. Before, the
 directive was reported refused over C it had reshaped: `type v1 unsigned char` on
 a word whose low byte holds nothing printed three variables and no `v1`. The check also showed the console dropping every rename
 of a DWARF local: `kuna-console/src/ifacedecomp.rs (IfcDecompile)` re-seeded the
@@ -1640,8 +1640,9 @@ resize that fails is undone like a directive the output does not show, and the r
 it changed, as in "With this width, the stack address used at 0x401151 would point into `v3` at
 stack - 0x2c rather than `v2` at stack - 0x28". Where the batch holds other edits that can change
 the frame, each resize is compared with the decompile without it, one at a time, so only those
-that fail are refused. The check says nothing about the C without the directive, which an index
-may already leave its array in.
+that fail are refused. An edit one of them stood in the way of applies only once it is gone, and
+may be a resize itself, so the check runs again after each round of refusals. It says nothing
+about the C without the directive, which an index may already leave its array in.
 
 A later `name`, `type` or `isolate` of a local a wider one now covers is
 refused too (`check_covered`), as two declarations would own the same bytes. A
