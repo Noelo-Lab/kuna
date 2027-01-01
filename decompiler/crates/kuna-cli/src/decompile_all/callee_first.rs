@@ -408,7 +408,7 @@ fn custom_reg_round(
         if settled {
             continue;
         }
-        let decision = super::custom_reg_callers::decide(prog, custom_plan, pushes);
+        let decision = super::custom_reg_callers::decide(prog, custom_plan, pushes, &mut Default::default());
         let lines: BTreeMap<u64, usize> = plan
             .iter()
             .filter_map(|&(index, _)| vote_key(&targets[index]).map(|k| (k.1, slots.lines(index))))
@@ -481,7 +481,9 @@ fn custom_reg_round(
                 }
             }
             let failed = lost.clone();
-            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &keys, &installed));
+            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &keys, &installed, &|c| {
+                prog.arch().kuna_custom_reg_args.params(c)
+            }));
             // A function no decision stands for can lose one in the redo itself,
             // which sees more than its first decompile did: it keeps that one.
             let decided: BTreeSet<u64> =

@@ -318,6 +318,14 @@ fn register_model_for(arch: &Architecture, entry: &Address) -> Option<Rc<ProtoMo
     arch.get_model(name).cloned()
 }
 
+/// (a selection) The function at `entry` is decompiled next: put the decision
+/// made for it in place, where the run made one per function.
+pub fn enter(arch: &mut Architecture, entry: u64) {
+    if !arch.kuna_custom_reg_each.is_empty() {
+        arch.kuna_custom_reg_callers = arch.kuna_custom_reg_each.get(&entry).cloned().unwrap_or_default();
+    }
+}
+
 /// Look up the synthesized model the whole-image rule decided for `entry` in the
 /// prebuilt per-callee maps.
 fn custom_model(

@@ -2476,11 +2476,12 @@ named value is refused or warned about: each is refused alongside `--jobs N`, an
 `decompile-project --stream` and `decompile-graph` warn that it has no effect. A
 selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call sites. What it may spend on that is bounded
-per selected function, by the number of instructions it decompiles besides the
-function itself: a callee or a selected function of more than 1,000 keeps the
-output of `on`, so `kuna decompile f` can print fewer arguments than
-`decompile-all` does. `kuna decompile` decides by default in every `--mode`, in
+direct callees from the image's call sites. Each selected function is decided by
+itself, with the result it has when it is selected alone, and may spend 1,000
+instructions on it, its second decompile and its callees' counted: a larger
+function or callee keeps the output of `on`, so `kuna decompile f` can print
+fewer arguments than `decompile-all` does. Only the functions something is
+decided for are decompiled again. `kuna decompile` decides by default in every `--mode`, in
 text and in `--json`, with `--assert` and `--types` too; `--kassert` alone keeps
 `on`. When either value is named it runs in process (`--raw`, `--regions`,
 `--kassert` and `--decomp-dbg` are refused with it), and an address selection

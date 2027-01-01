@@ -98,6 +98,7 @@ impl Architecture {
         self.kuna_custom_reg_args = Default::default();
         // The whole-binary run's records, and what it decided from them.
         self.kuna_custom_reg_callers = Default::default();
+        self.kuna_custom_reg_each.clear();
         self.kuna_custom_reg_models = Default::default();
         self.kuna_elemptr = Default::default();
         self.kuna_calleevote = Default::default();

@@ -1528,42 +1528,6 @@ pub(crate) fn parse_max_fn_memory(v: &str) -> Result<u64, String> {
     Ok(mib)
 }
 
-/// Arm the per-function watchdog and run the decompile loop over `targets` — the
-/// body `decompile-all` and `kuna decompile --json` share, so the two answer with
-/// one policy as well as one schema.
-///
-/// The watchdog (`--max-fn-seconds`, default 10 for an unfiltered fast batch and
-/// 120 otherwise, 0 disables) is driver policy, not a stage-model option: the
-/// decompile drive arms a cooperative deadline from this budget for EACH
-/// function, so one pathological function becomes a per-function `error` record
-/// instead of hanging the whole batch.
-///
-/// `pointer_arguments` is whether the returned batch reconciles scalar
-/// addresses with the parameter declarations printed in it.  `tail_callees`
-/// (a selection with no callee-first order behind it) has each function state
-/// its tail callees' prototypes first, as `kuna decompile` does.
-pub(crate) fn decompile_entries(
-    prog: &mut ConsoleProgram,
-    args: &Args,
-    targets: Vec<FunctionEntry>,
-    pointer_arguments: bool,
-    tail_callees: bool,
-) -> Vec<FuncResult> {
-    arm_fn_budgets(prog, args);
-    let opts = DecompileOptions {
-        no_vars: args.no_vars,
-        want_provenance: args.wants_provenance(),
-        want_tokens: args.omit.tokens,
-        single_target: targets.len() == 1,
-        want_pointer_arguments: pointer_arguments,
-        ..DecompileOptions::default()
-    };
-    prog.arch_mut().kuna_tail_callee_batch = tail_callees;
-    let funcs = kuna_console::project::decompile_targets_with(prog, targets, &opts);
-    prog.arch_mut().kuna_tail_callee_batch = false;
-    funcs
-}
-
 /// (kuna `protoorder`) Whether this run takes the callee-first order, and
 /// whether the option was named on the command line.
 ///
@@ -1642,8 +1606,22 @@ pub(crate) fn custom_may_apply(binary: &str, slice: Option<&str>, target: Option
     }
 }
 
-/// [`decompile_entries`] for a run that selects its targets (`kuna decompile`,
-/// a narrowed `decompile-all`).
+/// Arm the per-function watchdog and run the decompile loop over `targets` — the
+/// body `decompile-all` and `kuna decompile --json` share, so the two answer with
+/// one policy as well as one schema.
+///
+/// The watchdog (`--max-fn-seconds`, default 10 for an unfiltered fast batch and
+/// 120 otherwise, 0 disables) is driver policy, not a stage-model option: the
+/// decompile drive arms a cooperative deadline from this budget for EACH
+/// function, so one pathological function becomes a per-function `error` record
+/// instead of hanging the whole batch.
+///
+/// `pointer_arguments` is whether the returned batch reconciles scalar
+/// addresses with the parameter declarations printed in it.  `tail_callees`
+/// (a selection with no callee-first order behind it) has each function state
+/// its tail callees' prototypes first, as `kuna decompile` does. A run
+/// that selects its targets (`kuna decompile`, a narrowed `decompile-all`) decides
+/// their register arguments too ([`decide_selected`]).
 pub(crate) fn decompile_selected(
     prog: &mut ConsoleProgram,
     args: &Args,
@@ -1651,36 +1629,44 @@ pub(crate) fn decompile_selected(
     pointer_arguments: bool,
     tail_callees: bool,
 ) -> Vec<FuncResult> {
-    decide_selected(prog, args, targets, &mut |prog, targets, _| {
-        decompile_entries(prog, args, targets, pointer_arguments, tail_callees)
-    })
+    arm_fn_budgets(prog, args);
+    let opts = DecompileOptions {
+        no_vars: args.no_vars,
+        want_provenance: args.wants_provenance(),
+        want_tokens: args.omit.tokens,
+        single_target: targets.len() == 1,
+        want_pointer_arguments: pointer_arguments,
+        ..DecompileOptions::default()
+    };
+    prog.arch_mut().kuna_tail_callee_batch = tail_callees;
+    let funcs = decide_selected(prog, args, targets, &opts, &mut |_| {});
+    prog.arch_mut().kuna_tail_callee_batch = false;
+    funcs
 }
 
-/// One decompile pass over a selection; the flag is `true` on the first.
-pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionEntry>, bool) -> Vec<FuncResult> + 'a;
-
-/// (kuna `calleereginputs custom`, `usercall`) Decompile a selection with
-/// `decompile` and, where the value applies (the default takes `usercall` on an
-/// image Microsoft's linker wrote), decide the selected functions and
-/// their direct callees after that first pass ([`RegisterDecision`]); the
-/// selection is decompiled again (`decompile`'s flag `false`) when anything was
-/// decided, and once more without each decision that cost one of its calls an
-/// argument. A whole-binary run outside the callee-first order says it decides
-/// nothing.
+/// (kuna `calleereginputs custom`, `usercall`) Decompile a selection under
+/// `opts` and, where the value applies (the default takes `usercall` on an
+/// image Microsoft's linker wrote), decide each selected function and its
+/// direct callees after that first pass ([`RegisterDecision`]). The functions
+/// something was decided for are decompiled again, each under its own decision,
+/// and once more without each decision that cost one of its calls an argument;
+/// the others keep their first body, so a function prints what it prints alone.
+/// `landed` is told each result of the first pass. A whole-binary run outside
+/// the callee-first order says it decides nothing.
 pub(crate) fn decide_selected(
     prog: &mut ConsoleProgram,
     args: &Args,
     targets: Vec<FunctionEntry>,
-    decompile: &mut SelectionPass<'_>,
+    opts: &DecompileOptions,
+    landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    use kuna_console::project::{decompile_unreconciled, redo_replaces, superseded_struct_names};
     let whole = args.addrs.is_empty() && args.names.is_none();
     if !whole {
         kuna_decomp::kuna_calleereginputs::resolve_auto(prog.arch_mut());
     }
-    if !kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
-        return decompile(prog, targets, true);
-    }
-    if whole {
+    let applies = kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch());
+    if applies && whole {
         let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
         eprintln!(
             "note: --option calleereginputs {value} acts on a whole-binary run only in the \
@@ -1688,23 +1674,36 @@ pub(crate) fn decide_selected(
              custom register is an argument",
             targets.len()
         );
-        return decompile(prog, targets, true);
     }
-    let first = decompile(prog, targets.clone(), true);
-    let Some(mut decision) =
-        RegisterDecision::make(prog, &args.binary, args.slice_pref(), &args.entry_seeds, &targets)
-    else {
-        return first;
-    };
-    loop {
-        let result = decompile(prog, targets.clone(), false);
-        if !decision.take_back_lost(prog) {
-            return result;
+    let mut results = decompile_unreconciled(prog, targets.clone(), opts, landed);
+    let decision = (applies && !whole)
+        .then(|| RegisterDecision::make(prog, &args.binary, args.slice_pref(), &args.entry_seeds, &targets))
+        .flatten();
+    if let Some(mut decision) = decision {
+        let settled = superseded_struct_names(prog);
+        let mut redone = std::collections::BTreeMap::new();
+        let mut redo = decision.functions();
+        while !redo.is_empty() {
+            decision.install(prog);
+            let again = targets.iter().filter(|t| redo.contains(&t.addr.get_offset())).cloned().collect();
+            for result in decompile_unreconciled(prog, again, opts, &mut |_| {}) {
+                redone.insert(result.byte_address, result);
+            }
+            let lost = decision.take_back_lost(prog, &redo);
+            redo = decision.functions().intersection(&lost).copied().collect();
         }
-        if decision.is_empty() {
-            return first;
+        for first in &mut results {
+            let entry = first.byte_address;
+            if let Some(again) = redone.remove(&entry).filter(|again| decision.holds(entry) && redo_replaces(first, again)) {
+                *first = again;
+            }
         }
+        decision.install(prog);
+        kuna_console::project::converge_newer_structs(prog, opts, &targets, &mut results, &settled);
+        decision.uninstall(prog);
     }
+    kuna_console::project::reconcile_batch(opts, &mut results);
+    results
 }
 
 /// (kuna `calleereginputs usercall`) [`decide_selected`] for the console a
@@ -1721,11 +1720,16 @@ pub(crate) fn decide_printed(
     thread_local! {
         static STANDING: std::cell::RefCell<Option<RegisterDecision>> = const { std::cell::RefCell::new(None) };
     }
+    let own = printed.addr.get_offset();
     STANDING.with_borrow_mut(|standing| match standing {
         Some(decision) => {
-            let lost = !decision.is_empty() && (!finished || decision.take_back_lost(prog));
-            if lost && (left == 1 || !finished) {
-                decision.drop_all(prog);
+            let lost = decision.holds(own)
+                && (!finished || decision.take_back_lost(prog, &std::collections::BTreeSet::from([own])).contains(&own));
+            if lost {
+                if left == 1 || !finished {
+                    decision.drop_all();
+                }
+                decision.install(prog);
             }
             lost
         }
@@ -1734,18 +1738,22 @@ pub(crate) fn decide_printed(
             let binary = prog.image_path();
             let pref = kuna_analysis::loader::macho_fat::SlicePref::default();
             *standing = RegisterDecision::make(prog, &binary, pref, &[], std::slice::from_ref(printed));
+            if let Some(decision) = standing {
+                decision.install(prog);
+            }
             standing.is_some()
         }
     })
 }
 
-/// The registers a selection's functions and their direct callees were decided
-/// to take ([`custom_reg_callers::decide_selection`]), installed on the program.
-pub(crate) struct RegisterDecision {
-    selected: std::collections::BTreeSet<u64>,
-    /// The calls the selection printed before anything was decided.
+/// The registers each function of a selection and its direct callees were
+/// decided to take ([`custom_reg_callers::decide_selection`]), by function.
+pub(crate) struct RegisterDecision(std::collections::BTreeMap<u64, FunctionDecision>);
+
+struct FunctionDecision {
+    /// The calls the function printed before anything was decided.
     before: std::collections::BTreeMap<(u64, u64), kuna_decomp::kuna_calleereginputs::PrintedCall>,
-    keys: std::collections::BTreeMap<u64, u16>,
+    decided: custom_reg_callers::Decided,
 }
 
 impl RegisterDecision {
@@ -1757,39 +1765,71 @@ impl RegisterDecision {
         seeds: &[EntrySelector],
         targets: &[FunctionEntry],
     ) -> Option<Self> {
-        let plan = custom_reg_callers::plan_selection(prog, binary, pref, seeds, targets);
-        if plan.is_empty() {
+        let plans = custom_reg_callers::plan_selection(prog, binary, pref, seeds, targets);
+        if plans.is_empty() {
             return None;
         }
-        let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
-        let before = custom_reg_callers::printed_calls(prog, &selected);
-        let keys = custom_reg_callers::decide_selection(prog, plan, targets);
-        (!keys.is_empty()).then_some(RegisterDecision { selected, before, keys })
+        let mut before: std::collections::BTreeMap<u64, _> =
+            plans.keys().map(|&f| (f, custom_reg_callers::printed_calls(prog, &[f].into()))).collect();
+        let decided = custom_reg_callers::decide_selection(prog, plans, targets);
+        let each = decided.into_iter().filter_map(|(f, decided)| {
+            Some((f, FunctionDecision { before: before.remove(&f)?, decided }))
+        });
+        Some(RegisterDecision(each.collect())).filter(|decision| !decision.0.is_empty())
     }
 
-    fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+    /// The functions something is decided for.
+    fn functions(&self) -> std::collections::BTreeSet<u64> {
+        self.0.keys().copied().collect()
     }
 
-    fn drop_all(&mut self, prog: &mut ConsoleProgram) {
-        self.keys.clear();
-        custom_reg_callers::install(prog, &self.keys);
+    /// Is something decided for `function`?
+    fn holds(&self, function: u64) -> bool {
+        self.0.contains_key(&function)
     }
 
-    /// Take back each decision that cost a call of the redone selection an
-    /// argument; was there one?
-    fn take_back_lost(&mut self, prog: &mut ConsoleProgram) -> bool {
-        let lost =
-            custom_reg_callers::lost_arguments(prog, &self.selected, &self.before, &Default::default(), &self.keys);
-        let decided = self.keys.len();
+    fn drop_all(&mut self) {
+        self.0.clear();
+    }
+
+    fn install(&self, prog: &mut ConsoleProgram) {
+        custom_reg_callers::install_each(prog, self.0.iter().map(|(&f, one)| (f, &one.decided.keys)));
+    }
+
+    fn uninstall(mut self, prog: &mut ConsoleProgram) {
+        self.drop_all();
+        self.install(prog);
+    }
+
+    /// Take back each decision that cost a call of a function of `redone`,
+    /// decompiled under it, an argument; returns the functions one was taken
+    /// from, which are to be decompiled again.
+    fn take_back_lost(
+        &mut self,
+        prog: &ConsoleProgram,
+        redone: &std::collections::BTreeSet<u64>,
+    ) -> std::collections::BTreeSet<u64> {
         let printed = &prog.arch().kuna_custom_reg_args;
-        self.keys
-            .retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
-        if self.keys.len() == decided {
-            return false;
+        let mut lost = std::collections::BTreeSet::new();
+        for &function in redone {
+            let Some(FunctionDecision { before, decided }) = self.0.get_mut(&function) else { continue };
+            // A function that was not decompiled for this decision is not known to
+            // it, whatever else the run selects.
+            let params = |callee: u64| {
+                if callee == function { printed.params(callee) } else { decided.params.get(&callee).copied() }
+            };
+            let held = Default::default();
+            if custom_reg_callers::lost_arguments(prog, &[function].into(), before, &held, &decided.keys, &params).is_empty() {
+                continue;
+            }
+            let decisions = decided.keys.len();
+            decided.keys.retain(|c, _| *c != function && !printed.of(function).any(|(_, call)| call.callee == Some(*c)));
+            if decided.keys.len() != decisions {
+                lost.insert(function);
+            }
         }
-        custom_reg_callers::install(prog, &self.keys);
-        true
+        self.0.retain(|_, one| !one.decided.keys.is_empty());
+        lost
     }
 }
 

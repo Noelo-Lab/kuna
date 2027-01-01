@@ -34,29 +34,33 @@ use crate::image::image_bytes;
 /// second round takes a callee that only forwards one.
 const THROUGH: u8 = 1;
 
-/// The plan of a run that decompiled only `targets`, once: the call sites of
-/// each function they call that shows it reads a custom register every site
-/// sets, and of each of them that reads one, or may once such a callee takes
-/// it. Empty where there is none, which most selections are, before anything of
-/// the image is read, and where the work of printing the selection again is
-/// more than the decision may spend ([`Work`]).
+/// The plan of each of `targets`, which were decompiled once, by entry: the call
+/// sites of each function it calls that shows it reads a custom register every
+/// site sets, and of itself where it reads one, or may once such a callee takes
+/// it. A function has none where there is no such callee, which most have not,
+/// before anything of the image is read, and where the work of printing it
+/// again is more than its decision may spend ([`Work`]).
+///
+/// Each plan is the one the function gets when it is selected alone: the others
+/// share what was read for it, and count towards its limits all the same.
 pub(crate) fn plan_selection(
     prog: &ConsoleProgram,
     binary: &str,
     pref: SlicePref,
     seeds: &[EntrySelector],
     targets: &[FunctionEntry],
-) -> CustomRegPlan {
+) -> BTreeMap<u64, CustomRegPlan> {
+    let none = BTreeMap::new();
     let arch = prog.arch();
     if !custom_applies(arch) {
-        return CustomRegPlan::empty();
+        return none;
     }
     let usercall = usercall_applies(arch);
     let tracked = if usercall { CUSTOM_MASK | USERCALL_MASK } else { CUSTOM_MASK };
     let (Some(code), Some(registers)) =
         (arch.manage().get_default_code_space().cloned(), arch.manage().get_space_by_name("register").cloned())
     else {
-        return CustomRegPlan::empty();
+        return none;
     };
     let regs = custom_regs(prog, usercall);
     // What a call keeps is asked when a callee is decided.
@@ -67,181 +71,241 @@ pub(crate) fn plan_selection(
         reads: BTreeMap::new(),
         seen: Default::default(),
         result: if usercall { EAX_BIT } else { 0 },
-        known: None,
+        selection: true,
         lenient: true,
     };
-    let mut scans = Scans { map: BTreeMap::new(), instructions: 0, scan: |entry: u64, extent: u64| {
+    let mut scans = Scans { map: BTreeMap::new(), scan: |entry: u64, extent: u64| {
         scan_caller(prog, &code, registers.get_index(), &regs, &kills, entry, extent)
     } };
-    let at = |vma: u64| Address::new(code.clone(), vma);
     let selected: BTreeMap<u64, u64> = targets.iter().map(|t| (t.addr.get_offset(), t.size)).collect();
-    // Per callee to ask about, the registers it may read, and those it uses; a
-    // selected function's body says which.
-    let mut asked: BTreeMap<u64, u8> = BTreeMap::new();
-    let mut needs: BTreeMap<u64, u8> = BTreeMap::new();
-    for &entry in selected.keys() {
-        let read = arch.kuna_custom_reg_reads.get(&entry).copied().unwrap_or(0);
-        if (read as u8 | (read >> PUSHED_SHIFT) as u8) & tracked != 0 {
-            asked.insert(entry, tracked);
-            needs.insert(entry, read as u8 & tracked);
-        }
-    }
-    // The selected function each printed call is in.
-    let mut printed: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut work = Work::of(selected.len());
+    let mut calls: BTreeMap<u64, BTreeMap<u64, Vec<u64>>> = BTreeMap::new();
     for (&callee, sites) in &arch.kuna_custom_reg_calls {
-        let mut sites = sites.iter().filter(|(caller, _)| selected.contains_key(caller)).peekable();
-        printed.extend(sites.clone().map(|&(caller, site)| (site, caller)));
-        if selected.contains_key(&callee) || sites.peek().is_none() {
-            continue;
-        }
-        // What every one of them sets; only that is looked for.
-        let written: Option<Vec<u8>> =
-            sites.map(|&(caller, site)| Some(scans.at(caller, selected[&caller], site)?.every_path)).collect();
-        let Some(written) = written else { continue };
-        let set = written.iter().fold(tracked, |all, w| all & w);
-        let entry = at(callee);
-        let shown = reads_on_entry(arch, &entry, THROUGH, set);
-        if shown == 0 || callee_register_model(arch, &entry).is_some() {
-            continue;
-        }
-        let may = may_read(arch, &entry, THROUGH) & tracked;
-        let need = uses_on_entry(arch, &entry) & may;
-        let mut enough = Enough::new(need, may);
-        if shown & may == 0 || !written.iter().all(|&w| enough.with(w)) {
-            continue;
-        }
-        if let Some(cost) = Work::cost(arch, &entry) {
-            work.costs.insert(callee, cost);
-            needs.insert(callee, need);
-            asked.insert(callee, may);
+        for &(caller, site) in sites.iter().filter(|(caller, _)| selected.contains_key(caller)) {
+            calls.entry(caller).or_default().entry(callee).or_default().push(site);
         }
     }
-    if asked.is_empty() {
-        return CustomRegPlan::empty();
-    }
-    // Printing the selection again is paid for first.
-    for &entry in selected.keys() {
-        let Some(cost) = code_size(arch, &at(entry), work.left) else { return CustomRegPlan::empty() };
-        work.costs.insert(entry, cost.instructions);
-        if !work.spend(entry) {
-            return CustomRegPlan::empty();
-        }
-    }
-    // A selected function can read a register only to hand it to one of those.
-    for &entry in selected.keys() {
-        let may = may_read(arch, &at(entry), THROUGH) & tracked;
-        if may != 0 {
-            asked.insert(entry, may);
-        } else {
-            asked.remove(&entry);
-        }
+    let mut asks: Vec<Ask> = selected
+        .iter()
+        .filter_map(|(&entry, &extent)| {
+            Ask::of(prog, &code, tracked, (entry, extent), calls.remove(&entry).unwrap_or_default(), &mut scans)
+        })
+        .collect();
+    if asks.is_empty() {
+        return none;
     }
     if prog.image_view().is_some() || prog.headerless_image().is_some() {
         // No object file to scan: the graph walks the loaded bytes.
-        return CallGraph::build(prog, binary, pref)
-            .map(|graph| CustomRegPlan { may: asked, work, ..super::analyze(prog, &graph, binary, pref, seeds) })
-            .unwrap_or_else(|_| CustomRegPlan::empty());
+        let Ok(graph) = CallGraph::build(prog, binary, pref) else { return none };
+        let whole = super::analyze(prog, &graph, binary, pref, seeds);
+        return asks
+            .into_iter()
+            .map(|ask| {
+                let sites = whole.sites.iter().filter(|(callee, _)| **callee == ask.entry || ask.may.contains_key(callee));
+                let plan = CustomRegPlan {
+                    sites: sites.map(|(&callee, sites)| (callee, sites.clone())).collect(),
+                    entries: whole.entries.clone(),
+                    usercall: whole.usercall,
+                    may: ask.may,
+                    work: ask.work,
+                    ..CustomRegPlan::empty()
+                };
+                (ask.entry, plan)
+            })
+            .filter(|(_, plan)| !plan.is_empty())
+            .collect();
     }
-    let Ok(bytes) = image_bytes(binary, pref) else { return CustomRegPlan::empty() };
-    let Ok(file) = kuna_analysis::loadimage_object::parse_object(&bytes) else { return CustomRegPlan::empty() };
+    let Ok(bytes) = image_bytes(binary, pref) else { return none };
+    let Ok(file) = kuna_analysis::loadimage_object::parse_object(&bytes) else { return none };
     let usercall = usercall && !borland_image(&file, &bytes);
 
     let mut entries: Vec<(u64, u64)> =
         prog.function_entries_canonical().iter().map(|e| (e.addr.get_offset(), e.size)).collect();
-    entries.extend(selected.iter().map(|(&entry, &extent)| (entry, extent)));
     entries.sort_unstable();
     entries.dedup_by_key(|(entry, _)| *entry);
+    let entries = std::rc::Rc::new(entries);
+    // How far the functions in front of each one reach.
+    let reach: Vec<u64> = std::iter::once(0)
+        .chain(entries.iter().scan(0u64, |reach, &(entry, extent)| {
+            *reach = (*reach).max(entry.saturating_add(extent));
+            Some(*reach)
+        }))
+        .collect();
     let sections: Vec<(u64, &[u8], bool)> = file
         .sections()
         .filter(|section| section.kind() != object::SectionKind::UninitializedData)
         .filter_map(|section| Some((section.address(), section.data().ok()?, section.kind() == object::SectionKind::Text)))
         .collect();
     let starts = Starts::new(&sections);
-    let mut reach = 0u64;
-    for &(entry, extent) in &entries {
-        if entry < reach && !starts.holds(entry) {
-            asked.remove(&entry);
-        }
-        reach = reach.max(entry.saturating_add(extent));
+    for ask in &mut asks {
+        let (own, extent) = (ask.entry, ask.extent);
+        ask.may.retain(|&entry, _| {
+            let at = entries.partition_point(|(e, _)| *e < entry);
+            if entry != own && entries.get(at).is_none_or(|(e, _)| *e != entry) {
+                return starts.holds(entry);
+            }
+            let own = if own < entry { own.saturating_add(extent) } else { 0 };
+            entry >= reach[at].max(own) || starts.holds(entry)
+        });
     }
-    asked.retain(|entry, _| entries.binary_search_by_key(entry, |(e, _)| *e).is_ok() || starts.holds(*entry));
 
-    let mut plan = CustomRegPlan { entries, usercall, work, ..CustomRegPlan::empty() };
     let outside: BTreeSet<u64> =
         file.exports().unwrap_or_default().iter().map(|e| e.address()).chain([file.entry()]).collect();
-    let refer = |asked: BTreeSet<u64>| {
-        let mut references = References::new(asked);
-        for &(base, data, text) in &sections {
-            references.scan(base, data, text);
-        }
-        references.barred.extend(&outside);
-        references
-    };
-    let references = refer(asked.keys().copied().collect());
+    let mut references = References::new(asks.iter().flat_map(|ask| ask.may.keys().copied()).collect());
+    for &(base, data, text) in &sections {
+        references.scan(base, data, text);
+    }
+    references.barred.extend(&outside);
     // A function nothing refers to, such as the copy of one inlined everywhere,
     // never runs, so what it leaves unset decides nothing.
-    let mut dead: BTreeMap<u64, bool> = BTreeMap::new();
-    let mut never_runs = |owner: u64| {
-        let looked = dead.len();
-        *dead.entry(owner).or_insert_with(|| {
-            looked < DEAD_MAX && !starts.called(owner) && {
-                let to = refer(BTreeSet::from([owner]));
-                to.calls.is_empty() && to.jumps.is_empty() && !to.barred.contains(&owner)
-            }
-        })
+    let mut named: Option<Named> = None;
+    let mut nothing_refers = |owner: u64| {
+        !outside.contains(&owner) && named.get_or_insert_with(|| Named::new(&sections)).lacks(owner)
     };
+    let mut found: BTreeMap<(u64, u64, u64), Found> = BTreeMap::new();
 
-    // The callees with the fewest calls to read first.
-    let mut order: Vec<(usize, u64, u8)> =
-        asked.iter().map(|(&callee, &may)| (references.calls.get(&callee).map_or(0, Vec::len), callee, may)).collect();
-    order.sort_unstable();
-    for (_, callee, may) in order {
-        if references.barred.contains(&callee) {
-            continue;
+    let mut plans = BTreeMap::new();
+    for ask in asks {
+        let Ask { entry: own, extent, may, needs, work, printed, mut read } = ask;
+        let mut plan = CustomRegPlan { entries: entries.clone(), usercall, work, ..CustomRegPlan::empty() };
+        if entries.binary_search_by_key(&own, |(e, _)| *e).is_err() {
+            plan.add_entry(own, extent);
         }
-        let mut enough = Enough::new(needs.get(&callee).copied().unwrap_or(0) & may, may);
-        // A function's own call to its entry is a recursion, and its own branch a loop.
-        let mut owned = |site: u64| {
-            if scans.instructions > SCANNED_MAX * selected.len().max(1) {
-                return None;
+        let mut never_runs = |owner: u64| !starts.called(owner) && nothing_refers(owner);
+        // The callees with the fewest calls to read first.
+        let mut order: Vec<(usize, u64, u8)> =
+            may.iter().map(|(&callee, &may)| (references.calls.get(&callee).map_or(0, Vec::len), callee, may)).collect();
+        order.sort_unstable();
+        for (_, callee, may) in order {
+            if references.barred.contains(&callee) {
+                continue;
             }
-            let listed = printed.get(&site).copied().or_else(|| plan.owner_of(site)).map(|owner| (owner, plan.extent(owner)));
-            let found = listed.and_then(|(owner, extent)| Some((owner, scans.at(owner, extent, site)?)));
-            let (owner, written) = match found {
-                Some(found) => found,
-                None => {
-                    let (owner, extent) = starts.before(site)?;
-                    let written = scans.at(owner, extent, site)?;
-                    plan.add_entry(owner, extent);
-                    (owner, written)
+            let mut enough = Enough::new(needs.get(&callee).copied().unwrap_or(0) & may, may);
+            // A function's own call to its entry is a recursion, and its own branch a loop.
+            let mut owned = |site: u64| {
+                if read.instructions > SCANNED_MAX {
+                    return None;
                 }
+                let listed = printed.contains(&site).then_some(own).or_else(|| plan.owner_of(site));
+                let listed = listed.map(|owner| (owner, plan.extent(owner)));
+                let found = listed.and_then(|(owner, extent)| Some((owner, scans.at(owner, extent, site, &mut read)?)));
+                let (owner, written) = match found {
+                    Some(found) => found,
+                    None => {
+                        let (owner, extent) = starts.before(site)?;
+                        let written = scans.at(owner, extent, site, &mut read)?;
+                        plan.add_entry(owner, extent);
+                        (owner, written)
+                    }
+                };
+                let sets = written.every_path & may;
+                if owner != callee && sets != may && owner != own && never_runs(owner) {
+                    return Some(None);
+                }
+                (owner == callee || enough.with(sets)).then_some(Some((site, owner)))
             };
-            let sets = written.every_path & may;
-            if owner != callee && sets != may && !selected.contains_key(&owner) && never_runs(owner) {
-                return Some(None);
+            let sites: Option<Vec<Option<(u64, u64)>>> =
+                references.calls.get(&callee).into_iter().flatten().map(|&site| owned(site)).collect();
+            let Some(sites) = sites else { continue };
+            let sites: Vec<(u64, u64)> = sites.into_iter().flatten().filter(|&(_, owner)| owner != callee).collect();
+            let mut jumped = || {
+                references.jumps.get(&callee).into_iter().flatten().any(|&from| {
+                    let listed = plan.owner_of(from).map(|owner| (owner, plan.extent(owner)));
+                    let seen: Vec<(u64, Found)> = listed
+                        .into_iter()
+                        .chain(starts.before(from))
+                        .map(|(owner, extent)| {
+                            let at = found.entry((owner, extent, from));
+                            (owner, *at.or_insert_with(|| bytes_of(prog, &code, owner, extent, from)))
+                        })
+                        .collect();
+                    !seen.iter().any(|&(owner, found)| found == Found::Inside || found == Found::Instruction && owner == callee)
+                        || seen.iter().any(|&(owner, found)| found == Found::Instruction && owner != callee)
+                })
+            };
+            if !sites.is_empty() && !jumped() {
+                plan.sites.insert(callee, sites);
             }
-            (owner == callee || enough.with(sets)).then_some(Some((site, owner)))
-        };
-        let sites: Option<Vec<Option<(u64, u64)>>> =
-            references.calls.get(&callee).into_iter().flatten().map(|&site| owned(site)).collect();
-        let Some(sites) = sites else { continue };
-        let sites: Vec<(u64, u64)> = sites.into_iter().flatten().filter(|&(_, owner)| owner != callee).collect();
-        let jumped = || {
-            references.jumps.iter().filter(|(_, to)| *to == callee).any(|&(from, _)| {
-                let listed = plan.owner_of(from).map(|owner| (owner, plan.extent(owner)));
-                let owners = listed.into_iter().chain(starts.before(from));
-                let seen = owners.map(|(owner, extent)| (owner, bytes_of(prog, &code, owner, extent, from)));
-                !seen.clone().any(|(owner, found)| found == Found::Inside || found == Found::Instruction && owner == callee)
-                    || seen.clone().any(|(owner, found)| found == Found::Instruction && owner != callee)
-            })
-        };
-        if !sites.is_empty() && !jumped() {
-            plan.sites.insert(callee, sites);
+        }
+        plan.may = may;
+        if !plan.is_empty() {
+            plans.insert(own, plan);
         }
     }
-    plan.may = asked;
-    plan
+    plans
+}
+
+/// What the decision of one selected function asks of the image.
+struct Ask {
+    entry: u64,
+    extent: u64,
+    /// The registers each callee it may decide may read, itself included.
+    may: BTreeMap<u64, u8>,
+    /// Those each of them uses; the selected function's body says which.
+    needs: BTreeMap<u64, u8>,
+    work: Work,
+    /// The calls it prints.
+    printed: BTreeSet<u64>,
+    read: Read,
+}
+
+impl Ask {
+    /// What the selected function at `entry`, which prints `calls`, asks; `None`
+    /// where nothing is to be decided for it.
+    fn of<F: Fn(u64, u64) -> (BTreeMap<u64, Written>, usize)>(
+        prog: &ConsoleProgram,
+        code: &std::rc::Rc<kuna_base::space::AddrSpace>,
+        tracked: u8,
+        (entry, extent): (u64, u64),
+        calls: BTreeMap<u64, Vec<u64>>,
+        scans: &mut Scans<F>,
+    ) -> Option<Ask> {
+        let arch = prog.arch();
+        let at = |vma: u64| Address::new(code.clone(), vma);
+        let own = arch.kuna_custom_reg_reads.get(&entry).copied().unwrap_or(0);
+        let mut asked = (own as u8 | (own >> PUSHED_SHIFT) as u8) & tracked != 0;
+        let (mut may, mut needs) = (BTreeMap::new(), BTreeMap::from([(entry, own as u8 & tracked)]));
+        let (mut work, mut read) = (Work::full(), Read::default());
+        for (&callee, sites) in calls.iter().filter(|(callee, _)| **callee != entry) {
+            // What every one of them sets; only that is looked for.
+            let written: Option<Vec<u8>> =
+                sites.iter().map(|&site| Some(scans.at(entry, extent, site, &mut read)?.every_path)).collect();
+            let Some(written) = written else { continue };
+            let set = written.iter().fold(tracked, |all, w| all & w);
+            let to = at(callee);
+            let shown = reads_on_entry(arch, &to, THROUGH, set);
+            if shown == 0 || callee_register_model(arch, &to).is_some() {
+                continue;
+            }
+            let reads = may_read(arch, &to, THROUGH) & tracked;
+            let need = uses_on_entry(arch, &to) & reads;
+            let mut enough = Enough::new(need, reads);
+            if shown & reads == 0 || !written.iter().all(|&w| enough.with(w)) {
+                continue;
+            }
+            if let Some(cost) = Work::cost(arch, &to) {
+                work.costs.insert(callee, cost);
+                needs.insert(callee, need);
+                may.insert(callee, reads);
+                asked = true;
+            }
+        }
+        if !asked {
+            return None;
+        }
+        // Printing the function again is paid for first.
+        let cost = code_size(arch, &at(entry), work.left)?;
+        work.costs.insert(entry, cost.instructions);
+        if !work.spend(entry) {
+            return None;
+        }
+        // It can read a register only to hand it to one of those.
+        let reads = may_read(arch, &at(entry), THROUGH) & tracked;
+        if reads != 0 {
+            may.insert(entry, reads);
+        }
+        let printed = calls.into_values().flatten().collect();
+        Some(Ask { entry, extent, may, needs, work, printed, read })
+    }
 }
 
 /// Whether the calls of a callee seen so far set what its decision needs: under
@@ -269,31 +333,33 @@ impl Enough {
     }
 }
 
-/// Instructions the callers of the callees asked about are read for, per
-/// selected function; a callee whose calls take more is left alone.
+/// Instructions the callers of the callees a selected function asks about are
+/// read for; a callee whose calls take more is left alone.
 const SCANNED_MAX: usize = 60_000;
 
-/// Callers looked at for whether anything refers to them, each a pass over the
-/// image.
-const DEAD_MAX: usize = 8;
-
 /// What the callers read so far write before each of their calls, by
-/// `(entry, extent)`.
+/// `(entry, extent)`, with the instructions each took.
 struct Scans<F> {
-    map: BTreeMap<(u64, u64), BTreeMap<u64, Written>>,
-    instructions: usize,
+    map: BTreeMap<(u64, u64), (BTreeMap<u64, Written>, usize)>,
     scan: F,
+}
+
+/// The callers one selected function's decision read, whether or not another's
+/// had read them before.
+#[derive(Default)]
+struct Read {
+    callers: BTreeSet<(u64, u64)>,
+    instructions: usize,
 }
 
 impl<F: Fn(u64, u64) -> (BTreeMap<u64, Written>, usize)> Scans<F> {
     /// What the function at `entry` has written at its call `site`; `None`
     /// where its code does not reach one.
-    fn at(&mut self, entry: u64, extent: u64, site: u64) -> Option<Written> {
-        let calls = self.map.entry((entry, extent)).or_insert_with(|| {
-            let (calls, instructions) = (self.scan)(entry, extent);
-            self.instructions += instructions;
-            calls
-        });
+    fn at(&mut self, entry: u64, extent: u64, site: u64, read: &mut Read) -> Option<Written> {
+        let (calls, instructions) = self.map.entry((entry, extent)).or_insert_with(|| (self.scan)(entry, extent));
+        if read.callers.insert((entry, extent)) {
+            read.instructions += *instructions;
+        }
         calls.get(&site).copied()
     }
 }
@@ -454,64 +520,129 @@ fn bytes_of(
     }
 }
 
-/// What the image's bytes say of the `asked` entries, at any offset.
+/// How the bytes of an image name an address.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Call,
+    Jump,
+    /// A pointer word, an immediate operand.
+    Word,
+}
+
+/// Every byte pattern of the section at `base`, at any offset, that names an
+/// address `asked` holds, to `found` as `(how, from, to)`.
+fn references(
+    base: u64,
+    data: &[u8],
+    code: bool,
+    asked: impl Fn(u64) -> bool,
+    mut found: impl FnMut(Reference, u64, u64),
+) {
+    for (i, w) in data.windows(4).enumerate() {
+        let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64;
+        if asked(word) {
+            found(Reference::Word, base + i as u64, word);
+        }
+    }
+    if !code {
+        return;
+    }
+    for (i, &byte) in data.iter().enumerate() {
+        let at = base + i as u64;
+        let relative = |skip: usize| {
+            let d = data.get(i + skip..i + skip + 4)?;
+            let d = i32::from_le_bytes([d[0], d[1], d[2], d[3]]) as i64;
+            Some((at + skip as u64 + 4).wrapping_add_signed(d) & 0xffff_ffff).filter(|&to| asked(to))
+        };
+        let jump = match byte {
+            0xe8 => {
+                if let Some(to) = relative(1) {
+                    found(Reference::Call, at, to);
+                }
+                None
+            }
+            0xe9 => relative(1),
+            0x0f if data.get(i + 1).is_some_and(|b| b & 0xf0 == 0x80) => relative(2),
+            0x70..=0x7f | 0xe0..=0xe3 | 0xeb => data
+                .get(i + 1)
+                .map(|&d| (at + 2).wrapping_add_signed(d as i8 as i64) & 0xffff_ffff)
+                // A jump to what follows it is the end of some other instruction.
+                .filter(|&to| to != at + 2 && asked(to)),
+            _ => None,
+        };
+        // `jmp` over the padding up to a function is part of the padding.
+        let pads = |to: u64| {
+            byte == 0xeb && data.get(i + 2..i + to.wrapping_sub(at) as usize).is_some_and(|p| p.iter().all(|b| matches!(b, 0x90 | 0xcc)))
+        };
+        if let Some(to) = jump.filter(|&to| to <= at || !pads(to)) {
+            found(Reference::Jump, at, to);
+        }
+    }
+}
+
+/// What the image's bytes say of the `asked` entries.
 #[derive(Default)]
 struct References {
     asked: BTreeSet<u64>,
+    /// The low bits of each, so that an address that is none is told apart
+    /// without a search.
+    low: Vec<bool>,
     /// The `call rel32` sites of each, ascending within a section.
     calls: BTreeMap<u64, Vec<u64>>,
-    /// Each jump to one of them, as `(from, to)`.
-    jumps: Vec<(u64, u64)>,
-    /// Those whose address is somewhere: a pointer word, an immediate operand.
+    /// The jumps to each.
+    jumps: BTreeMap<u64, Vec<u64>>,
+    /// Those whose address is somewhere.
     barred: BTreeSet<u64>,
 }
 
 impl References {
     fn new(asked: BTreeSet<u64>) -> Self {
-        References { asked, ..Default::default() }
+        let mut low = vec![false; 1 << 16];
+        asked.iter().for_each(|entry| low[*entry as usize & 0xffff] = true);
+        References { asked, low, ..Default::default() }
     }
 
     fn scan(&mut self, base: u64, data: &[u8], code: bool) {
-        let (Some(&lo), Some(&hi)) = (self.asked.first(), self.asked.last()) else { return };
-        let asked = |to: u64| (lo..=hi).contains(&to) && self.asked.contains(&to);
-        for w in data.windows(4) {
-            let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64;
-            if asked(word) {
-                self.barred.insert(word);
+        let References { asked, low, calls, jumps, barred } = self;
+        references(base, data, code, |to| low[to as usize & 0xffff] && asked.contains(&to), |how, from, to| match how {
+            Reference::Call => calls.entry(to).or_default().push(from),
+            Reference::Jump => jumps.entry(to).or_default().push(from),
+            Reference::Word => {
+                barred.insert(to);
             }
-        }
-        if !code {
-            return;
-        }
-        for (i, &byte) in data.iter().enumerate() {
-            let at = base + i as u64;
-            let relative = |skip: usize| {
-                let d = data.get(i + skip..i + skip + 4)?;
-                let d = i32::from_le_bytes([d[0], d[1], d[2], d[3]]) as i64;
-                Some((at + skip as u64 + 4).wrapping_add_signed(d) & 0xffff_ffff).filter(|&to| asked(to))
-            };
-            let jump = match byte {
-                0xe8 => {
-                    if let Some(to) = relative(1) {
-                        self.calls.entry(to).or_default().push(at);
-                    }
-                    None
+        });
+    }
+}
+
+/// Every address of the code the image's bytes name.
+struct Named {
+    /// Per code section, its base and whether each of its bytes is named.
+    sections: Vec<(u64, Vec<bool>)>,
+}
+
+impl Named {
+    fn new(sections: &[(u64, &[u8], bool)]) -> Self {
+        let code = sections.iter().filter(|(_, _, text)| *text);
+        let mut named = Named { sections: code.map(|&(base, data, _)| (base, vec![false; data.len()])).collect() };
+        let ranges: Vec<(u64, u64)> = named.sections.iter().map(|(base, seen)| (*base, *base + seen.len() as u64)).collect();
+        for &(base, data, text) in sections {
+            let asked = |to: u64| ranges.iter().any(|&(lo, hi)| (lo..hi).contains(&to));
+            references(base, data, text, asked, |_, _, to| {
+                if let Some(seen) = named.at(to) {
+                    *seen = true;
                 }
-                0xe9 => relative(1),
-                0x0f if data.get(i + 1).is_some_and(|b| b & 0xf0 == 0x80) => relative(2),
-                0x70..=0x7f | 0xe0..=0xe3 | 0xeb => data
-                    .get(i + 1)
-                    .map(|&d| (at + 2).wrapping_add_signed(d as i8 as i64) & 0xffff_ffff)
-                    // A jump to what follows it is the end of some other instruction.
-                    .filter(|&to| to != at + 2 && asked(to)),
-                _ => None,
-            };
-            // `jmp` over the padding up to a function is part of the padding.
-            let pads = |to: u64| {
-                byte == 0xeb && data.get(i + 2..i + to.wrapping_sub(at) as usize).is_some_and(|p| p.iter().all(|b| matches!(b, 0x90 | 0xcc)))
-            };
-            self.jumps.extend(jump.filter(|&to| to <= at || !pads(to)).map(|to| (at, to)));
+            });
         }
+        named
+    }
+
+    fn at(&mut self, to: u64) -> Option<&mut bool> {
+        self.sections.iter_mut().find_map(|(base, seen)| seen.get_mut(usize::try_from(to.checked_sub(*base)?).ok()?))
+    }
+
+    /// Is `entry` code nothing names?
+    fn lacks(&mut self, entry: u64) -> bool {
+        self.at(entry).is_some_and(|seen| !*seen)
     }
 }
 
@@ -533,8 +664,19 @@ mod tests {
         // A data section holds pointers, not calls.
         found.scan(0x500000, &[0xe8, 0x08, 0x00, 0xf0, 0xff, 0x00, 0x10, 0x40, 0x00], false);
         assert_eq!(found.calls, BTreeMap::from([(0x401000, vec![0x400000])]));
-        assert_eq!(found.jumps, [(0x400005, 0x401010), (0x40102c, 0x401030)]);
+        assert_eq!(found.jumps, BTreeMap::from([(0x401010, vec![0x400005]), (0x401030, vec![0x40102c])]));
         assert_eq!(found.barred, BTreeSet::from([0x401000, 0x401020]));
+    }
+
+    #[test]
+    fn code_nothing_names_is_told_apart() {
+        let mut code = [0xcc; 0x40];
+        code[..5].copy_from_slice(&[0xe8, 0x0b, 0x00, 0x00, 0x00]); // 0x401000: call 0x401010
+        code[5..7].copy_from_slice(&[0x74, 0x19]); // 0x401005: je 0x401020
+        let pointer = 0x401030u32.to_le_bytes();
+        let mut named = Named::new(&[(0x401000, &code, true), (0x402001, &pointer, false)]);
+        assert!([0x401010, 0x401020, 0x401030].iter().all(|&entry| !named.lacks(entry)));
+        assert!(named.lacks(0x401000) && !named.lacks(0x402001), "only code can be unnamed");
     }
 
     #[test]

@@ -735,6 +735,49 @@ fn a_single_run_leaves_a_large_callee_alone() {
     }
 }
 
+/// A function prints in a list what it prints alone, whatever the others are
+/// and in any order: each has its own budget, decision and redo, so one that is
+/// over its budget stays as it is beside small ones, and one decided beside a
+/// caller that cannot afford the callee keeps its decision.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_function_prints_in_a_list_what_it_prints_alone() {
+    for name in ["calleeregbound_pe_i386.exe", "calleeregrich_pe_i386.exe", "calleeregstack_pe_i386.exe"] {
+        let fixture = common::fixture(name);
+        for mode in ["reliable", "aggressive"] {
+            let of = |list: &[String]| {
+                let select: Vec<&str> = list.iter().flat_map(|a| ["--addr", a.as_str()]).collect();
+                all_bodies(&fixture, &[&["--mode", mode, "--option", "structsynth", "off"], &select[..]].concat())
+            };
+            let mut all: Vec<String> = all_bodies(&fixture, &["--mode", mode]).into_keys().collect();
+            all.sort();
+            let alone: Vec<String> = all.iter().map(|a| of(std::slice::from_ref(a)).remove(a).unwrap()).collect();
+            let halves: Vec<String> = all.iter().step_by(2).cloned().collect();
+            let back: Vec<String> = all.iter().rev().cloned().collect();
+            for list in [&all, &back, &halves] {
+                let bodies = of(list);
+                for (entry, alone) in all.iter().zip(&alone).filter(|(entry, _)| list.contains(entry)) {
+                    assert_eq!(&bodies[entry], alone, "{name} {mode}: {entry} in {list:?}");
+                }
+            }
+        }
+    }
+    // Over its budget, beside a function a few instructions long.
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    let (list, err, ok) = run(&["decompile-all", &fixture, "--functions", "sub_401130,sub_401040"]);
+    assert!(ok && list.contains("sub_401130(void)"), "{err}{list}");
+    // The export of a list decides the same way.
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let out = common::scratch_file("calleeregrich-list", "kuna");
+    let select = ["--addr", "0x401190", "--addr", "0x4010b0", "-o", out.to_str().unwrap()];
+    let (_, err, ok) = run(&[&["decompile-project", &fixture], &select[..]].concat());
+    assert!(ok, "{err}");
+    let c = std::fs::read_to_string(out.join("calleeregrich_pe_i386.exe.c")).unwrap();
+    for call in ["sub_401010(sub_401000(5,3))", "sub_401190(3,dat_403020)", "sub_401190(unsigned int a0,int a1)"] {
+        assert!(c.contains(call), "{call}:\n{c}");
+    }
+}
+
 /// `saves` only saves ESI and EDI, and reads them past a call that does not
 /// return: the padding after another call of the same function shows that. A
 /// function nothing refers to calls `lone` with EAX unset, and never runs.

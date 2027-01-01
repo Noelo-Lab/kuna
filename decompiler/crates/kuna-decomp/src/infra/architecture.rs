@@ -1800,6 +1800,10 @@ pub struct Architecture {
     /// single-function mode (then no custom register is an argument, consistently
     /// on both sides) and empty with the `custom` extension off.
     pub kuna_custom_reg_callers: Rc<std::collections::HashMap<uintb, u16>>,
+    /// (kuna `calleereginputs custom`) Per function of a selection, the map
+    /// [`Self::kuna_custom_reg_callers`] holds while it is decompiled
+    /// ([`crate::p4_calls::kuna_calleereginputs::enter`]); empty elsewhere.
+    pub kuna_custom_reg_each: std::collections::HashMap<uintb, Rc<std::collections::HashMap<uintb, u16>>>,
     /// (kuna `calleereginputs custom`) The synthesized model for each input-register
     /// key, built once beside the map so the caller call site and the callee's
     /// own evaluation share one model instance.
@@ -3259,6 +3263,7 @@ impl Architecture {
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),
             kuna_custom_reg_callers: Rc::new(std::collections::HashMap::new()),
+            kuna_custom_reg_each: std::collections::HashMap::new(),
             kuna_custom_reg_models: Rc::new(std::collections::HashMap::new()),
             kuna_custom_reg_reads: std::collections::HashMap::new(),
             kuna_custom_reg_calls: std::collections::HashMap::new(),

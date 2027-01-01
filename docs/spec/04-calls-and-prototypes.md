@@ -2015,29 +2015,45 @@ that machinery.
   in the image refers to that caller: MSVC keeps the unused copy of a function
   it inlined everywhere, and what never runs decides nothing.
 
-  The decision may spend a fixed amount of work (`custom_reg_callers.rs
+  Each selected function has a decision of its own, and it is the one the
+  function gets when it is selected alone: what else is selected, and in which
+  order, changes nothing in it. Its work is fixed (`custom_reg_callers.rs
   (Work)`), counted in instructions the function's flow reaches
   (`kuna_mayread.rs (code_size)`) and never in time, so the output does not
-  depend on the machine: 1,000 instructions per selected function for everything
-  decompiled besides the run's own first pass. Printing the selection again is
-  paid for first, so a selected function larger than that keeps its first
-  output. The callees that remain are decompiled once for their reads, the
-  smallest first and each only while it can be paid for; a larger one, or one
-  that jumps where the count cannot follow, is left undecided. Reading callers
-  has a bound of its own (`SCANNED_MAX`), and does not ask at first whether a
-  call in between changes more than its model says, which takes a walk through
-  the callee's own callees: that only ever takes a register away, so it is asked
-  where the rest holds. Then the selection's functions and
-  those callees are decided (`custom_reg_callers.rs (decide_selection)`); a
-  decision that costs a selected function's call an argument is undone here too,
-  for which the selection may be decompiled up to twice more. A call to a
-  function the run did not decompile may change a custom register its code may
-  read. Under `usercall` a function that calls one the first decision named is
-  decompiled again under it, where the work lasts, and decided once more
-  (`SELECTION_ROUNDS`). A selection can still differ from the whole-binary run
-  in either direction: it decides a group that run's budget drops, or one a
-  caller that never runs bars there, and it misses a large callee and a register
-  a callee hands on through more than one undecided call.
+  depend on the machine: 1,000 instructions for everything decompiled besides
+  the run's own first pass. Printing the function again is paid for first, so a
+  selected function larger than that keeps its first output. The callees that
+  remain are decompiled once for their reads, the smallest first and each only
+  while it can be paid for; a larger one, or one that jumps where the count
+  cannot follow, is left undecided. Reading callers has a bound of its own
+  (`SCANNED_MAX`), and does not ask at first whether a call in between changes
+  more than its model says, which takes a walk through the callee's own callees:
+  that only ever takes a register away, so it is asked where the rest holds. A
+  call may change every custom register the code of the function it reaches may
+  read, whether or not the run decompiled that function.
+
+  Then the function and those callees are decided (`custom_reg_callers.rs
+  (decide_selection)`). Under `usercall` a function that calls one the first
+  decision named is decompiled again under it, where the work lasts, and decided
+  once more (`SELECTION_ROUNDS`). Two selected functions share what was read for
+  either: the pass over the sections, what each caller writes, the decompile of a
+  callee, and its decision where both list the same sites for it (`Verdicts`).
+  Each still pays for it in full, or the bound would depend on the list.
+
+  Only the functions something was decided for are decompiled again, each with
+  its own decision in place (`kuna_calleereginputs.rs (enter)`), since one of two
+  callers of a callee may have been unable to pay for it. A decision that costs
+  such a function's call an argument is undone here too, for which that function
+  may be decompiled up to twice more. What a list still prints otherwise than a
+  run of one function is what it did before: an array global is typed only in a
+  run of one function or a whole callee-first one (`elemptr`), an argument is
+  cast to the parameter type another function of the list prints, and `struct_N`
+  counts over the run.
+
+  A selection can differ from the whole-binary run in either direction: it
+  decides a group that run's budget drops, or one a caller that never runs bars
+  there, and it misses a large callee and a register a callee hands on through
+  more than one undecided call.
 
   `kuna decompile` takes its default decision inside the console it drives, so
   that run keeps its own light function discovery: the script prints the
@@ -9105,7 +9121,7 @@ forwarder `ldr x8,[x3]; cbz x8,L; b target` the selected function printed
 `target(); // tail-call` while `kuna decompile` printed
 `target(a0,a1,a2,a3,a4); // tail-call`. Such a batch now runs the same
 bootstrap for each of its functions (`Architecture::kuna_tail_callee_batch`,
-set around the loop by `decompile_entries`, and around a selection's export by
+set around the loop by `decompile_selected`, and around a selection's export by
 `decompile_project.rs (decompile_project)`), under the same two bounds, and a
 callee stated for one function of the batch is not decompiled again for the
 next. A whole-program run, callee-first or not, does not run it. Over the first
