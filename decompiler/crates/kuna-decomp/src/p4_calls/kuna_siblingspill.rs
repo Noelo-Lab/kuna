@@ -1,5 +1,5 @@
 //! (kuna `spillargtrial sibling`) A call through a pointer keeps the argument
-//! its caller also spills, when every other call through that pointer passes it.
+//! its caller also spills, when another call through that pointer passes it.
 //!
 //! # The gap
 //!
@@ -22,24 +22,39 @@
 //!
 //! The store alone cannot settle it. A value the callee does not take, kept in a
 //! caller-saved register across the call, is saved and restored by the same
-//! instructions, which is why `spillargtrial reload` is not the default. What
-//! settles it is that the other calls through the same pointer pass that
-//! register: a pointer has one prototype.
+//! instructions, which is why `spillargtrial reload` is not the default. The other
+//! calls through the same pointer add what is missing: a pointer mostly has one
+//! prototype, so a register they pass is likely passed here.
 //!
 //! # The rule
 //!
 //! [`note`] marks a register trial of a `CALLIND` that upstream refuses and
-//! that passes once a store of the value itself into the caller's frame no
-//! longer counts. [`capture`] keeps the marked trials of a call whose list came
-//! out short. At the end of the pass, when every list is final,
-//! [`extend_pending`] adds them when:
+//! that passes once stores of the value into the caller's frame no longer
+//! count. [`capture`] keeps the marked trials of a call whose list came out
+//! short. At the end of the pass, when every list is final, [`extend_pending`]
+//! compares the calls through the same pointer. The longest list counts when
+//! every other call recovered the same one, or recovered its leading run and has
+//! a marked trial. A short call whose missing registers are all marked then takes
+//! them one at a time, and stops at the first that has nothing to show it is passed
+//! here ([`passed`]):
 //!
-//! * the calls through the same pointer agree on one register list. A call that
-//!   recovered less than the longest list disagrees with it, unless it has a
-//!   marked trial of its own and its list is the leading run. A variadic
-//!   callback, or one of these lists being wrong, shows as a disagreement;
-//! * this call's own list is the leading run of that list; and
-//! * every register it is missing is one of the marked trials.
+//! * the register holds the value that a call with the full list passes in it, or
+//!   the caller saves it before this call and loads it back after. A frame store
+//!   somewhere else in the function is no evidence: clang -O0 stores every
+//!   assignment to a local, and the register it did that in is left over;
+//! * it does not hold the target of this call; and
+//! * a variadic callee cannot be expecting fewer arguments ([`Variadic`]). For
+//!   `log(ctx,"start"); log(ctx,"%d",x)` both lists are right, and `x` can still be
+//!   in its register, or saved around the first call. A missing first argument
+//!   needs only the two points above, since every variadic function has one. Past
+//!   it, a pointer known to be variadic gains nothing. Where the convention does not
+//!   say, the caller has to restore the value to the same register, as only a
+//!   register allocator does, and no argument before it may be a constant: a format
+//!   or a request code can ask for fewer.
+//!
+//! What stays undecidable is a pointer cast to functions of different arity, and,
+//! where the convention does not mark a variadic call, a real save around a
+//! variadic call whose earlier arguments are all computed.
 //!
 //! Two calls go through the same pointer when following copies, the guards calls
 //! leave on a value, and merges leads both back to one value ([`source`]). Two
@@ -59,16 +74,30 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{OpId, VarnodeId};
 use crate::fspec::FuncCallSpecs;
 use crate::funcdata::Funcdata;
+use crate::p4_calls::kuna_heldvalue::{head, is_fixed, saved_around, Held, Save, MAX_VALUES};
 use crate::p4_calls::kuna_spillargtrial::LEVEL_SIBLING;
+use crate::p4_calls::kuna_varargretreg::VarargFloats;
 
-/// The most values [`source`] follows a call target through.
-const MAX_VALUES: usize = 4096;
+/// A register trial [`note`] marked.
+struct Spilled {
+    storage: (Address, int4),
+    value: VarnodeId,
+    save: Option<Save>,
+}
+
+/// Can a pointer hold a variadic function?
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Variadic {
+    No,
+    Yes,
+    Unknown,
+}
 
 /// A call through a pointer that finalized without a trial [`note`] marked.
 pub struct PendingSpill {
     op: OpId,
     recovered: Vec<(Address, int4)>,
-    spilled: Vec<(Address, int4, VarnodeId)>,
+    spilled: Vec<Spilled>,
 }
 
 /// Is `op` a live call through a pointer?
@@ -77,7 +106,8 @@ fn through_pointer(data: &Funcdata, op: OpId) -> bool {
 }
 
 /// Mark the refused register trial `i` of call spec `idx` when only a store of
-/// its value into the caller's frame refused it.
+/// its value into the caller's frame refused it, and whether the caller saves it
+/// around this call.
 pub(crate) fn note(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId, maxlevel: int4) {
     let op = data.get_call_specs(idx).get_op();
     if data.get_arch().spill_arg_trial < LEVEL_SIBLING || !through_pointer(data, op) {
@@ -88,7 +118,15 @@ pub(crate) fn note(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId, maxle
     let only = data.ancestor_op_use(maxlevel, vn, op, &mut trial, 0, 0);
     data.kuna_set_spill_scoring(false);
     if only {
-        data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).set_spilled();
+        let save = saved_around(data, op, vn);
+        let trial = data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i);
+        trial.set_spilled();
+        if save.is_some() {
+            trial.set_saved_around();
+        }
+        if save == Some(Save::Restored) {
+            trial.set_restored();
+        }
     }
 }
 
@@ -106,9 +144,10 @@ pub(crate) fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingSpil
         if t.is_used() {
             recovered.push(place);
         } else if t.is_spilled() && !t.is_definitely_not_used() {
-            let vn = data.obank().get(op).and_then(|o| o.get_in(t.get_slot()))?;
-            if data.vbank().get(vn).map(|v| v.get_size()) == Some(place.1) {
-                spilled.push((place.0, place.1, vn));
+            let value = data.obank().get(op).and_then(|o| o.get_in(t.get_slot()))?;
+            if data.vbank().get(value).map(|v| v.get_size()) == Some(place.1) {
+                let kind = if t.is_restored() { Save::Restored } else { Save::Reloaded };
+                spilled.push(Spilled { storage: place, value, save: t.is_saved_around().then_some(kind) });
             }
         }
     }
@@ -168,6 +207,36 @@ fn agreed_list(data: &Funcdata, through: &[OpId], pending: &[PendingSpill]) -> O
     (agree && longest.iter().all(|(a, _)| in_register(a))).then(|| longest.to_vec())
 }
 
+/// Can the pointer the calls `through` go through hold a variadic function?
+/// x86-64 System V callers set `al` for one. No other convention marks the call.
+fn variadic(data: &Funcdata, through: &[OpId]) -> Variadic {
+    if data.get_arch().vararg_floats != VarargFloats::VectorCount {
+        Variadic::Unknown
+    } else if through.iter().any(|op| data.kuna_readarg_vararg_calls().contains(op)) {
+        Variadic::Yes
+    } else {
+        Variadic::No
+    }
+}
+
+/// Does the call with the inputs `inputs`, its target first, pass the marked trial
+/// `s` as its next argument? The calls `full` pass one there.
+fn passed(data: &Funcdata, held: &Held, inputs: &[VarnodeId], s: &Spilled, full: &[OpId], callee: Variadic) -> bool {
+    if head(data, inputs[0]) == head(data, s.value) {
+        return false;
+    }
+    let given = |f: &OpId| data.obank().get(*f).and_then(|o| o.get_in(inputs.len() as int4));
+    let tied = || s.save.is_some() || full.iter().filter_map(given).any(|v| held.same(data, v, s.value));
+    match callee {
+        _ if inputs.len() == 1 => tied(),
+        Variadic::No => tied(),
+        Variadic::Yes => false,
+        Variadic::Unknown => {
+            s.save == Some(Save::Restored) && !inputs[1..].iter().any(|&v| is_fixed(data, v))
+        }
+    }
+}
+
 /// Add the marked trials the other calls through the same pointer pass.
 pub(crate) fn extend_pending(data: &mut Funcdata, pending: &[PendingSpill]) {
     if pending.is_empty() {
@@ -197,14 +266,32 @@ fn extend_one(
     if o.num_input() as usize != keep + 1 || list.len() <= keep || list[..keep] != p.recovered[..] {
         return None;
     }
+    let missing = list[keep..]
+        .iter()
+        .map(|storage| p.spilled.iter().find(|s| s.storage == *storage && data.vbank().get(s.value).is_some()))
+        .collect::<Option<Vec<_>>>()?;
+    let full: Vec<OpId> = through
+        .iter()
+        .copied()
+        .filter(|&f| {
+            data.get_call_specs_index(f).is_some_and(|i| data.get_call_specs(i).final_input_storage() == &list[..])
+        })
+        .collect();
+    let held = Held::new(data);
+    let callee = variadic(data, &through);
     let mut inputs = (0..o.num_input()).map(|k| o.get_in(k)).collect::<Option<Vec<_>>>()?;
-    for (addr, size) in &list[keep..] {
-        let &(_, _, vn) = p.spilled.iter().find(|(a, s, _)| a == addr && s == size)?;
-        data.vbank().get(vn)?;
-        inputs.push(vn);
+    for s in missing {
+        if !passed(data, &held, &inputs, s, &full, callee) {
+            break;
+        }
+        inputs.push(s.value);
+    }
+    let taken = inputs.len() - 1;
+    if taken == keep {
+        return None;
     }
     let idx = data.get_call_specs_index(p.op)?;
     data.op_set_all_input(p.op, &inputs).ok()?;
-    data.get_call_specs_mut(idx).set_final_input_storage(list);
+    data.get_call_specs_mut(idx).set_final_input_storage(list[..taken].to_vec());
     Some(())
 }

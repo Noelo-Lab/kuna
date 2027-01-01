@@ -17,13 +17,23 @@
       rax, as Control Flow Guard does: o->a(o, end), then o->b(o) with a cursor
       spilled from rsi
 
+    int shortlog(char *dst, char *src, int max, void (*log)(void *, int, ...), void *ctx)
+      clang -O0 style: log(ctx, 1) while rdx still holds dst + 1, which the code
+      stored to a local much earlier; then log(ctx, 2, len)
+    void heldlog(void (*log)(void *, int, ...), void *ctx, long x)
+      log(ctx, 1) with x * 3 saved around it; then log(ctx, 2, x * 3)
+    int tail(struct obj *o, void *ctx)
+      jmp rcx with three arguments; on the other path a call, with rdx and rcx
+      saved around it, before the same jmp rcx
+
   onlyOpUse refuses a trial whose value is also stored, so with the option off
   the second call in drain loses its argument. The default takes it back from the
   other call through the same pointer. The calls in keep and vary spill the
   same way and must stay as they are: no other call passes the register in keep,
   the other calls disagree in vary, and guarded calls two functions through one
-  pointer. The reload level invents an argument
-  in keep.
+  pointer. In shortlog the store has nothing to do with the call, in heldlog the
+  constant before the register can ask for fewer arguments, and in tail rcx is the
+  target. The reload level invents an argument in keep.
 -->
 <bytechunk space="ram" offset="0x100000">
 415455534883ec3048897c24184989f489d54889cb488d7424204c89e7488b44
@@ -49,6 +59,23 @@ c04531e448897424084889df488b4308ff154a0e0000488b7424084101c48906
 <bytechunk space="ram" offset="0x100200">
 ffe0
 </bytechunk>
+<bytechunk space="ram" offset="0x100300">
+554889e54883ec4048897df0488975e88955e448894dd84c8945d0c745cc0000
+0000488b45e8803800744c488b45e84889c14883c10148894de88a08488b45f0
+4889c24883c201488955f088088b45cc83c0018945cc3b45e4751a488b4dd848
+8b7dd0be01000000b000ffd1c745fcffffffffeb30ebab488b45f0c60000488b
+4dd8488b7dd0488b55f0486375cc31c04829f04801c2be02000000b000ffd18b
+45cc8945fc8b45fc4883c4405dc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100400">
+53554883ec184889fb4889f5488d145248895424084889efbe0100000031c0ff
+d3488b5424084889efbe0200000031c0ffd34883c4185d5bc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100480">
+554889e541544883ec18488b074989fc4889f2488b4828488b4018837f100075
+0e488b77484c89e74c8b65f8c9ffe1488955e048894de8ffd0488b55e04c89e7
+488b4de84889c64c8b65f8c9ffe1
+</bytechunk>
 <bytechunk space="ram" offset="0x101000" readonly="true">
 0002100000000000
 </bytechunk>
@@ -56,6 +83,9 @@ ffe0
 <symbol space="ram" offset="0x100080" name="keep"/>
 <symbol space="ram" offset="0x100100" name="vary"/>
 <symbol space="ram" offset="0x100180" name="guarded"/>
+<symbol space="ram" offset="0x100300" name="shortlog"/>
+<symbol space="ram" offset="0x100400" name="heldlog"/>
+<symbol space="ram" offset="0x100480" name="tail"/>
 </binaryimage>
 <script>
   <com>option spillargtrial off</com>
@@ -75,6 +105,15 @@ ffe0
   <com>lo fu guarded</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu shortlog</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu heldlog</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option spillargtrial reload</com>
   <com>lo fu keep</com>
   <com>decompile</com>
@@ -86,5 +125,10 @@ ffe0
 <stringmatch name="SPILLED CALLBACK ARG #3: the one-argument callback in keep gains nothing" min="1" max="1">= \(\*a0\)\(v[0-9]+\);</stringmatch>
 <stringmatch name="SPILLED CALLBACK ARG #4: disagreeing calls in vary leave the third call alone" min="1" max="1">\(\*a0\)\(3,a1\);</stringmatch>
 <stringmatch name="SPILLED CALLBACK ARG #6: the one-argument method in guarded gains nothing from the other method" min="1" max="1">\(a0\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #7: a stale register stored to an unrelated local is not passed by the short variadic call" min="1" max="1">\(\*a3\)\(a4,1\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #8: the long call in shortlog keeps its three arguments" min="1" max="1">\(\*a3\)\(a4,2,</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #9: a value saved around the short variadic call is not passed by it" min="1" max="1">\(\*a0\)\(a1,1\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #10: the long call in heldlog keeps its three arguments" min="1" max="1">\(\*a0\)\(a1,2,a2 \* 3\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG #11: the first tail call takes the shared third argument and not its own target" min="1" max="1">\(a0,[^;]*0x48[^;,]*,a1\);</stringmatch>
 <stringmatch name="SPILLED CALLBACK ARG #5: reload invents a second argument in keep" min="1" max="1">= \(\*a0\)\(v[0-9]+,v[0-9]+\);</stringmatch>
 </decompilertest>

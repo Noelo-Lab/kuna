@@ -3002,12 +3002,39 @@ classified:
   `only_op_use` refuses is scored once more with stores of the value itself into
   the caller's frame left out, and marked when it then passes. It stays inactive,
   so nothing changes for the other calls being scored. Once every list in the
-  pass is final, a call that came out short takes its marked trials when the
-  calls through the same pointer agree on one register list, its own list is the
-  leading run of that list, and every register it is missing is marked. A call
-  with a shorter list and no marked trial, or with a different list, is a
-  disagreement and nothing is added, which is what a variadic callback looks
-  like. A pointer counts as the same when copies, the INDIRECTs calls leave and
+  pass is final, the lists of the calls through the same pointer are compared. A
+  call with a shorter list and no marked trial, or with a different list, is a
+  disagreement and nothing is added. Otherwise a short call whose missing
+  registers are all marked takes them in order, up to the first that nothing ties
+  to this call. Two things tie it: the register holds
+  the value a call with the full list passes in it, or the caller stores the value
+  after the last call before this one and loads the slot again on a way on from
+  here (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_heldvalue.rs (Held, saved_around)`).
+  A frame store elsewhere is not enough: clang `-O0` stores each assignment to a
+  local, and the register it used is still marked at the next call. A register
+  that holds the call's own target is never taken; gcc saves the target of
+  `jmp rcx` around an earlier call in the register of the fourth argument.
+
+  A leading run does not show that the short call is wrong: for
+  `log(ctx,"start"); log(ctx,"%d",x)` both lists are right, and `x` can still be
+  in its register, or saved around the first call. So what more is taken depends
+  on whether the pointer can be variadic. A missing first argument needs only one of
+  the two ties, since every variadic function has one. Past the first, a pointer that is not variadic
+  takes what either tie shows, and one that is takes nothing: x86-64 System V
+  callers set `al` for a variadic callee, so there the calls say which it is. No
+  other convention marks the call. There the caller has to restore the value to the
+  register it was in, as a register allocator does and clang or gcc `-O0` code
+  with its variables in memory does not, and no argument before the register may be
+  made only of constants and loads from constant addresses, because a format or a
+  request code can ask for fewer. Two cases stay undecidable and can still gain an
+  argument: a pointer cast to function types of different arity, and, off x86-64
+  System V, a real save around a variadic call whose earlier arguments are all
+  computed.
+
+  The same step runs at `reload` and `spill`, after the trials those levels accept
+  by themselves.
+
+  A pointer counts as the same when copies, the INDIRECTs calls leave and
   merges lead both targets back to one value; two LOADs through one address do
   not count, because the memory can hold another function each time. A pointer in
   read-only memory does not either: a Control Flow Guard build makes every

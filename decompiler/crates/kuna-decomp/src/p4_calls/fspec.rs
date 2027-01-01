@@ -1034,6 +1034,11 @@ pub mod param_trial_flags {
     /// (kuna) `spillargtrial sibling`: only a store of the value into the
     /// caller's frame refused the trial.
     pub const SPILLED: uint4 = 0x100000;
+    /// (kuna) `spillargtrial sibling`: the caller saves the value before this call
+    /// and restores it after.
+    pub const SAVED_AROUND: uint4 = 0x200000;
+    /// (kuna) As `SAVED_AROUND`, and the restore is to the trial's own register.
+    pub const RESTORED: uint4 = 0x400000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1211,6 +1216,10 @@ impl ParamTrial {
     /// (kuna) `spillargtrial sibling`: only the caller's own spill refused it.
     pub fn set_spilled(&mut self) { self.flags |= param_trial_flags::SPILLED; }
     pub fn is_spilled(&self) -> bool { self.flags & param_trial_flags::SPILLED != 0 }
+    pub fn set_saved_around(&mut self) { self.flags |= param_trial_flags::SAVED_AROUND; }
+    pub fn is_saved_around(&self) -> bool { self.flags & param_trial_flags::SAVED_AROUND != 0 }
+    pub fn set_restored(&mut self) { self.flags |= param_trial_flags::RESTORED; }
+    pub fn is_restored(&self) -> bool { self.flags & param_trial_flags::RESTORED != 0 }
     pub fn has_frame_reload(&self) -> bool { self.flags & param_trial_flags::FRAME_RELOAD != 0 }
     /// (kuna) `calleefilledarg`: the callee writes this register before it
     /// could read it, and the caller put nothing in it.

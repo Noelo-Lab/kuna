@@ -38,8 +38,9 @@
 //!
 //! * [`LEVEL_OFF`] — upstream-faithful; every STORE rejects.
 //! * [`LEVEL_SIBLING`] (default) — every STORE still rejects, but a call through
-//!   a pointer takes back a spilled argument that every other call through that
-//!   pointer passes ([`crate::p4_calls::kuna_siblingspill`]).
+//!   a pointer takes back a spilled argument that another call through that
+//!   pointer passes, when the value or the save shows it is passed here too
+//!   ([`crate::p4_calls::kuna_siblingspill`]). The two levels below do this as well.
 //! * [`LEVEL_RELOAD`] — reject unless the store is one half of a genuine
 //!   caller-save **spill/reload pair**: a later `CPUI_LOAD` reads the same frame
 //!   slot at the same width.  A value that is stored and never read back is a
@@ -79,8 +80,8 @@ use crate::funcdata::Funcdata;
 pub const LEVEL_OFF: int4 = 0;
 
 /// `option spillargtrial sibling` — every STORE still rejects, and a call through
-/// a pointer then takes back the spilled argument every other call through that
-/// pointer passes. See [`crate::p4_calls::kuna_siblingspill`].
+/// a pointer then takes back a spilled argument another call through that pointer
+/// passes. See [`crate::p4_calls::kuna_siblingspill`].
 pub const LEVEL_SIBLING: int4 = 1;
 
 /// `option spillargtrial reload` — tolerate a frame store only when a later LOAD

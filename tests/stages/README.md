@@ -69,7 +69,11 @@ descriptor's size beside a `.name` symbol.
 passes it, and loses it under `off`. A cursor saved around a one-argument
 callback, one saved around a variadic callback whose other calls disagree, and
 one saved around a call through a Control Flow Guard style dispatch pointer, add
-nothing. `reload` invents an argument at the first of these.
+nothing. Neither do two variadic callbacks called with one short and one long list:
+clang -O0 code whose stale `rdx` is stored to an unrelated local, and a value saved
+around `log(ctx, 1)`. A tail call `jmp rcx` takes the third argument it shares with
+the other call and not `rcx` itself. `reload` invents an argument for the
+one-argument callback.
 
 `kuna-selfcopysplit.xml` and `kuna-selfcopysplit-be.xml` check that an 8-byte
 move from a pointer back to itself, which covers two `int` fields, prints as one
