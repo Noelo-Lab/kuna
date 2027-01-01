@@ -3766,6 +3766,8 @@ merged with another value has no type, because the two may print as one variable
 and the other value may be an object. Inference does not carry the type through a
 copy, a comparison, a call or a load, and types an object without a record as a
 pointer to a plain word: `vftable_t **` would make tables of its other fields.
+Nor does a loaded word become an object by value, which the record of an object
+with no other field is as wide as.
 
 The record is told by a flag on the type, not by its name, so a structure of the
 program's own called `vftable_t` is an ordinary one, and where the program has

@@ -231,11 +231,15 @@ pub fn is_field(f: &TypeField) -> bool {
 /// is stored. What the pointer is copied to, merged or compared with or passed to
 /// may hold anything, and so may the other words of an object, which
 /// `vftable_t **` would make an array of: only a record's field has that address,
-/// and an object points at a plain word.
+/// and an object points at a plain word. Nor is a loaded word an object, as the
+/// record of one with no other field would have it.
 pub fn crossing(data: &Funcdata, op: OpId, to: VarnodeId, ct: Rc<Datatype>) -> Option<Rc<Datatype>> {
     let code = data.obank().get(op).map(|o| o.code());
     if points_at_table(&ct) {
         return (code == Some(OpCode::CPUI_STORE) && constant(data, to).is_some()).then_some(ct);
+    }
+    if ct.get_metatype() == type_metatype::TYPE_STRUCT && ct.get_size() == ct.get_field(0).map_or(0, |f| f.field_type.get_size()) {
+        return (!ct.get_field(0).is_some_and(|f| points_at_table(&f.field_type))).then_some(ct);
     }
     if !ct.get_ptr_to().is_some_and(|t| points_at_table(&t)) {
         return Some(ct);
