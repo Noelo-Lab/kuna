@@ -152,7 +152,7 @@
 //! callee first: `kuna decompile`, `--jobs N`, `--stream` and `protoorder
 //! off|lock` behave as `off`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -1681,9 +1681,23 @@ fn handed_on_offsets(fd: &Funcdata, roots: &[VarnodeId], unit: u32) -> BTreeSet<
     out
 }
 
+/// A shared phi may be reachable with different budgets. Keep its answers
+/// local to one query with fixed roots, including failures at the depth limit.
+type InteriorJoins = HashMap<(VarnodeId, usize), Option<intb>>;
+
 /// The offset of the address `vn` from one of `roots`, as [`peel_base`] finds
 /// it, also through the inputs of a `MULTIEQUAL` that all peel to one address.
 fn interior_of(fd: &Funcdata, vn: VarnodeId, roots: &[VarnodeId], depth: usize) -> Option<intb> {
+    interior_path(fd, vn, roots, depth, &mut InteriorJoins::new())
+}
+
+fn interior_path(
+    fd: &Funcdata,
+    vn: VarnodeId,
+    roots: &[VarnodeId],
+    depth: usize,
+    joins: &mut InteriorJoins,
+) -> Option<intb> {
     if depth > MAX_COPIES {
         return None;
     }
@@ -1693,22 +1707,16 @@ fn interior_of(fd: &Funcdata, vn: VarnodeId, roots: &[VarnodeId], depth: usize) 
     let v = fd.vbank().get(vn)?;
     let op = fd.obank().get(v.get_def()?)?;
     match op.code() {
-        OpCode::CPUI_COPY | OpCode::CPUI_CAST => interior_of(fd, op.get_in(0)?, roots, depth + 1),
-        OpCode::CPUI_INDIRECT if !op.is_indirect_creation() => interior_of(fd, op.get_in(0)?, roots, depth + 1),
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => interior_path(fd, op.get_in(0)?, roots, depth + 1, joins),
+        OpCode::CPUI_INDIRECT if !op.is_indirect_creation() => interior_path(fd, op.get_in(0)?, roots, depth + 1, joins),
         OpCode::CPUI_MULTIEQUAL => {
-            let mut seen: Option<intb> = None;
-            for i in 0..op.num_input() {
-                let input = op.get_in(i)?;
-                if input == vn {
-                    continue;
-                }
-                let got = interior_of(fd, input, roots, depth + 1)?;
-                if seen.is_some_and(|s| s != got) {
-                    return None;
-                }
-                seen = Some(got);
+            // Only joins branch. Straight-line pointer arithmetic needs no table entries.
+            if let Some(&answer) = joins.get(&(vn, depth)) {
+                return answer;
             }
-            seen
+            let answer = interior_join(fd, vn, op, roots, depth, joins);
+            joins.insert((vn, depth), answer);
+            answer
         }
         OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
             let c = fd.vbank().get(op.get_in(1)?)?;
@@ -1716,7 +1724,7 @@ fn interior_of(fd: &Funcdata, vn: VarnodeId, roots: &[VarnodeId], depth: usize) 
                 return None;
             }
             let bits = 64 - 8 * c.get_size().clamp(1, 8) as u32;
-            let off = interior_of(fd, op.get_in(0)?, roots, depth + 1)?;
+            let off = interior_path(fd, op.get_in(0)?, roots, depth + 1, joins)?;
             Some(off.wrapping_add(((c.get_offset() << bits) as intb) >> bits))
         }
         OpCode::CPUI_PTRADD => {
@@ -1726,11 +1734,34 @@ fn interior_of(fd: &Funcdata, vn: VarnodeId, roots: &[VarnodeId], depth: usize) 
             }
             let bits = 64 - 8 * i.get_size().clamp(1, 8) as u32;
             let index = ((i.get_offset() << bits) as intb) >> bits;
-            let off = interior_of(fd, op.get_in(0)?, roots, depth + 1)?;
+            let off = interior_path(fd, op.get_in(0)?, roots, depth + 1, joins)?;
             Some(off.wrapping_add(index.wrapping_mul(e.get_offset() as intb)))
         }
         _ => None,
     }
+}
+
+fn interior_join(
+    fd: &Funcdata,
+    vn: VarnodeId,
+    op: &PcodeOp,
+    roots: &[VarnodeId],
+    depth: usize,
+    joins: &mut InteriorJoins,
+) -> Option<intb> {
+    let mut seen: Option<intb> = None;
+    for i in 0..op.num_input() {
+        let input = op.get_in(i)?;
+        if input == vn {
+            continue;
+        }
+        let got = interior_path(fd, input, roots, depth + 1, joins)?;
+        if seen.is_some_and(|s| s != got) {
+            return None;
+        }
+        seen = Some(got);
+    }
+    seen
 }
 
 /// Hand a function about to be decompiled the unions its parameters take.

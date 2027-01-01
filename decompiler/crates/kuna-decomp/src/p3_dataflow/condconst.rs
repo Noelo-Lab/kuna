@@ -1,4 +1,4 @@
-//! Port of `ActionConditionalConst` (`decompiler/cpp/coreaction.cc:4292-4780`) —
+//! Port of `ActionConditionalConst` (`decompiler/cpp/coreaction.cc:4292-4780`) вЂ”
 //! constant propagation down conditional branches and through MULTIEQUAL (phi)
 //! edges.
 //!
@@ -26,6 +26,8 @@
 //! `vector<PcodeOpNode>` edge lists reuse [`crate::expression::PcodeOpNode`].
 //! `uintb` is `u64`; `executeSimple` is reproduced via the engine `OpBehavior`
 //! table exactly as `RuleCollapseConstants` does.
+
+use std::collections::VecDeque;
 
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
@@ -340,7 +342,7 @@ fn execute_simple(data: &Funcdata, op: OpId, in_vals: &[uintb]) -> Option<uintb>
 /// Try to push the constant at the front point through to the output of the
 /// given PcodeOp (C++ `ActionConditionalConst::pushConstant`,
 /// `coreaction.cc:4487`).
-fn push_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, op: OpId) {
+fn push_constant(data: &mut Funcdata, points: &mut VecDeque<ConstPoint>, op: OpId) {
     if (data.obank().get(op).expect("pushConstant: stale op").get_eval_type() & pcodeop_flags::special) != 0 {
         return;
     }
@@ -351,7 +353,7 @@ fn push_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, op: OpId) {
     // C++ `Varnode *outvn = op->getOut();` then immediately reads
     // `outvn->getSize()`.  An op with no output (a void CPUI_CALL, a STORE, a
     // branch) can never have a constant pushed *to* its result, so there is
-    // nothing to do — return.  (In C++ `op->getOut()` is null here and the next
+    // nothing to do вЂ” return.  (In C++ `op->getOut()` is null here and the next
     // `outvn->getSize()` reads past a null pointer; the practical effect is the
     // size compares `> sizeof(uintb)` and the function returns.  The defined
     // transcription reaches that same "no constant pushed" outcome directly.)
@@ -386,7 +388,7 @@ fn push_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, op: OpId) {
         Some(v) => v,
         None => return, // evalError
     };
-    points.push(ConstPoint::from_value(out_vn, outval, front.const_block, front.in_slot, front.block_is_dom));
+    points.push_back(ConstPoint::from_value(out_vn, outval, front.const_block, front.in_slot, front.block_is_dom));
 }
 
 /// Replace MULTIEQUAL edges with a constant if there is no alternate flow (C++
@@ -488,16 +490,17 @@ fn test_alternate_path(data: &Funcdata, vn: VarnodeId, op: OpId, slot: int4, dep
 /// At each ConstPoint, replace reads of the Varnode down the constant path with
 /// a constant Varnode (C++ `ActionConditionalConst::propagateConstant`,
 /// `coreaction.cc:4617`).  Returns the number of rewrites made.
-fn propagate_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, use_multiequal: bool) -> int4 {
+fn propagate_constant(data: &mut Funcdata, points: &mut VecDeque<ConstPoint>, use_multiequal: bool) -> int4 {
     let mut count: int4 = 0;
     let mut phi_node_edges: Vec<PcodeOpNode> = Vec::new();
-    while !points.is_empty() {
-        let var_vn = points[0].vn;
-        let mut const_vn: Option<VarnodeId> = points[0].const_vn;
-        let const_block = points[0].const_block;
-        let point_value = points[0].value;
-        let point_in_slot = points[0].in_slot;
-        let point_block_is_dom = points[0].block_is_dom;
+    // push_constant reads the current point while appending derived facts.
+    while let Some(&front) = points.front() {
+        let var_vn = front.vn;
+        let mut const_vn: Option<VarnodeId> = front.const_vn;
+        let const_block = front.const_block;
+        let point_value = front.value;
+        let point_in_slot = front.in_slot;
+        let point_block_is_dom = front.block_is_dom;
 
         // Snapshot the descend list (the C++ advances an iterator while erasing
         // descendants, which it handles by skipping duplicate `*iter == op`).
@@ -622,7 +625,7 @@ fn propagate_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, use_mul
             count += handle_phi_nodes(data, var_vn, const_vn.unwrap(), &mut phi_node_edges);
             phi_node_edges.clear();
         }
-        points.remove(0);
+        points.pop_front();
     }
     count
 }
@@ -632,7 +635,7 @@ fn propagate_constant(data: &mut Funcdata, points: &mut Vec<ConstPoint>, use_mul
 /// `coreaction.cc:4712`).
 fn find_const_compare(
     data: &Funcdata,
-    points: &mut Vec<ConstPoint>,
+    points: &mut VecDeque<ConstPoint>,
     bool_vn: VarnodeId,
     bl: BlockId,
     block_dom: &[bool; 2],
@@ -679,7 +682,7 @@ fn find_const_compare(
     }
     let out_block = data.bblocks_ref().block(bl).get_out(const_edge);
     let rev_index = data.bblocks_ref().block(bl).get_out_rev_index(const_edge);
-    points.push(ConstPoint::from_const_vn(
+    points.push_back(ConstPoint::from_const_vn(
         data,
         var_vn,
         const_vn,
@@ -716,7 +719,7 @@ pub(crate) fn condconst_apply(data: &mut Funcdata) -> int4 {
             use_multiequal = false;
         }
     }
-    let mut points: Vec<ConstPoint> = Vec::new();
+    let mut points: VecDeque<ConstPoint> = VecDeque::new();
     let block_count = data.bblocks_get_size();
     for i in 0..block_count {
         let bl = data.bblocks_get_block(i);
@@ -748,14 +751,14 @@ pub(crate) fn condconst_apply(data: &mut Funcdata) -> int4 {
             let true_out = data.bblocks_ref().block(bl).get_true_out();
             let rev0 = data.bblocks_ref().block(bl).get_out_rev_index(0);
             let rev1 = data.bblocks_ref().block(bl).get_out_rev_index(1);
-            points.push(ConstPoint::from_value(
+            points.push_back(ConstPoint::from_value(
                 bool_vn,
                 if flip_edge { 1 } else { 0 },
                 false_out,
                 rev0,
                 block_dom[0],
             ));
-            points.push(ConstPoint::from_value(
+            points.push_back(ConstPoint::from_value(
                 bool_vn,
                 if flip_edge { 0 } else { 1 },
                 true_out,
@@ -767,4 +770,65 @@ pub(crate) fn condconst_apply(data: &mut Funcdata) -> int4 {
         count += propagate_constant(data, &mut points, use_multiequal);
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::ArchContext;
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in};
+    use std::rc::Rc;
+
+    #[test]
+    fn derived_values_keep_their_branch_when_the_queue_grows() {
+        let fixture = build_fd();
+        let mut arch = ArchContext::new_shared(Rc::clone(&fixture.get_arch().manage));
+        arch.opbehaviors.resize_with(OpCode::CPUI_MAX as usize, || None);
+        arch.opbehaviors[OpCode::CPUI_INT_ADD as usize] = Some(Rc::new(kuna_num::opbehavior::OpBehaviorIntAdd));
+        let addr = fixture.get_address().clone();
+        let mut fd = Funcdata::new("test", "test", Rc::new(arch), addr.clone(), 0x1000_0000, 0x40).unwrap();
+        let x = make_sp_in(&mut fd);
+        let root = fd.bblocks_ref().root.unwrap();
+        let [entry, left, right] = [0, 1, 2].map(|i| {
+            let b = fd.bblocks_mut().new_block_basic(root);
+            fd.bblocks_mut().block_mut(b).set_index(i);
+            b
+        });
+        fd.bblocks_mut().add_edge(entry, left);
+        fd.bblocks_mut().add_edge(entry, right);
+        fd.bblocks_mut().calc_forward_dominator(root, &[entry]);
+
+        // Each pre-branch result has a consumer on each side. Its meaning
+        // must stay attached to the original edge while more facts queue up.
+        let mut reads = Vec::new();
+        for i in 0..16 {
+            let add = fd.new_op(2, addr.clone());
+            fd.op_set_opcode_code(add, OpCode::CPUI_INT_ADD);
+            let k = fd.new_constant(8, i);
+            fd.op_set_input(add, x, 0).unwrap();
+            fd.op_set_input(add, k, 1).unwrap();
+            let sum = fd.new_unique_out(8, add).unwrap();
+            fd.op_insert_end(add, entry);
+            for (block, base) in [(left, 10), (right, 40)] {
+                let read = fd.new_op(1, addr.clone());
+                fd.op_set_opcode_code(read, OpCode::CPUI_INT_NEGATE);
+                fd.op_set_input(read, sum, 0).unwrap();
+                fd.new_unique_out(8, read).unwrap();
+                fd.op_insert_end(read, block);
+                reads.push((read, base + i));
+            }
+        }
+        let mut points = VecDeque::from([
+            ConstPoint::from_value(x, 10, left, 0, true),
+            ConstPoint::from_value(x, 40, right, 0, true),
+        ]);
+        assert_eq!(propagate_constant(&mut fd, &mut points, false), 32);
+        assert!(points.is_empty());
+        for (read, expected) in reads {
+            let input = fd.obank().get(read).unwrap().get_in(0).unwrap();
+            let value = fd.vbank().get(input).unwrap();
+            assert!(value.is_constant());
+            assert_eq!(value.get_offset(), expected);
+        }
+    }
 }

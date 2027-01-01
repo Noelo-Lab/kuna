@@ -67,6 +67,43 @@ struct FuncRange {
     high: u64,
 }
 
+/// Between two endpoints the same subprograms are active. The first DIE in
+/// the unit wins, even when a later one starts at a lower address.
+struct LineOwners(Vec<(u64, Option<u64>)>);
+
+impl LineOwners {
+    fn new(ranges: &[FuncRange]) -> Self {
+        let mut endpoints = Vec::with_capacity(ranges.len() * 2);
+        for (i, range) in ranges.iter().enumerate() {
+            if range.low < range.high {
+                endpoints.extend([(range.low, i), (range.high, i)]);
+            }
+        }
+        endpoints.sort_unstable_by_key(|&(addr, _)| addr);
+
+        let mut active = std::collections::BTreeSet::new();
+        let mut owners = Vec::new();
+        for group in endpoints.chunk_by(|a, b| a.0 == b.0) {
+            let addr = group[0].0;
+            for &(_, i) in group {
+                if ranges[i].low == addr {
+                    active.insert(i);
+                } else {
+                    active.remove(&i);
+                }
+            }
+            // Record gaps too. A line program may jump back to an earlier PC.
+            owners.push((addr, active.first().map(|&i| ranges[i].low)));
+        }
+        Self(owners)
+    }
+
+    fn at(&self, addr: u64) -> Option<u64> {
+        let past = self.0.partition_point(|&(start, _)| start <= addr);
+        self.0[past.checked_sub(1)?].1
+    }
+}
+
 impl AnalysisPass for DwarfLinesPass {
     fn phase(&self) -> Phase {
         Phase::P1
@@ -179,6 +216,7 @@ fn collect_line_comments(
     let Some(program) = unit.line_program.clone() else {
         return;
     };
+    let owners = LineOwners::new(ranges);
     let mut rows = program.rows();
     // next_row drives the state machine: (header, row) per emitted matrix row.
     while let Ok(Some((header, row))) = rows.next_row() {
@@ -190,7 +228,7 @@ fn collect_line_comments(
         let addr = row.address();
         // Bucket the row into the function whose body contains its address. A row
         // outside every known range has no function to render against — drop it.
-        let Some(func) = ranges.iter().find(|r| addr >= r.low && addr < r.high) else {
+        let Some(func_addr) = owners.at(addr) else {
             continue;
         };
         // The source line; a row with line 0 (`DW_LNE_set_address` with no real
@@ -200,7 +238,7 @@ fn collect_line_comments(
         };
         let file = file_name(dwarf, unit, header, row.file_index());
         let text = format!("{file}:{}", line.get());
-        out.push(CommentFact { func_addr: func.low, addr, text });
+        out.push(CommentFact { func_addr, addr, text });
     }
 }
 
