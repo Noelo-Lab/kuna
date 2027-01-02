@@ -1017,6 +1017,8 @@
     "data:CUSTOM-CALL-STORAGE #7: return-only declaration keeps the inferred input across rebuilds",
     "data:CUSTOM-CALL-STORAGE #8: return-only body retains its incoming value",
     "data:CUSTOM-CALL-STORAGE #9: return-only declaration never claims no inputs",
+    "data:CUTCONSTANT #1: no part of zero is cut again",
+    "data:CUTCONSTANT #2: each sign is a comparison with zero",
     "data:CXXALLOC #1: new[] takes the size",
     "data:CXXALLOC #2: copy3 is handed the first parameter",
     "data:CXXALLOC #3: cmp3 is handed the second",

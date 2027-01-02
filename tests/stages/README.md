@@ -2632,3 +2632,5 @@ reads it through an op that stays.
 that one subtracted from the returned value stays too.
 `kuna-pushedarray.xml` checks that an indexed array in the eight bytes of a `push rax` is one
 array and that no value of the pushed register is printed.
+`kuna-cutconstant.xml` checks that a part of a zeroed vector register is zero where gcc -O2
+takes the signs of eight shorts from a comparison with it.

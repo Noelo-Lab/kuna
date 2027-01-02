@@ -1,0 +1,25 @@
+<decompilertest>
+<!--
+Eight shorts summed as ints. gcc -O2 takes their signs from a comparison with a zeroed vector register, and the engine
+cut that zero twice:
+
+    int sum(const short *v) { int total = 0; for (int i = 0; i < 8; i++) total += v[i]; return total; }
+
+It printed v5 = SUB1614(0,2) for a char v5 [14] of its own, and compared v4 < SUB142(v5,10). Two cuts of a constant are
+one cut of it, and a part of zero is zero: v4 < 0.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+f30f6f07660fefc9660f65c8660f6fd0660f61d1660f69c1660ffec2660f6fc8660f73d908660ffec1660f6fc8660f73d904660ffec1660f7ec0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="sum"/>
+</binaryimage>
+<script>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CUTCONSTANT #1: no part of zero is cut again" min="0" max="0">SUB1614|SUB142</stringmatch>
+<stringmatch name="CUTCONSTANT #2: each sign is a comparison with zero" min="7" max="7">&lt; 0\)</stringmatch>
+</decompilertest>
