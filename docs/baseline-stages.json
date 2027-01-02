@@ -6365,6 +6365,7 @@
     "data:computed branches and callee fallthrough retain their return",
     "data:computed interior entry retains returning tail call",
     "data:concrete origin keeps input and result roles",
+    "data:condexe value #1: the store keeps its condition",
     "data:condexeret #10: a threaded merge in front of the sfp body keeps comp void",
     "data:condexeret #11: the same merge behind the body keeps comp2 void",
     "data:condexeret #12: tworet and tworet7 never lose their return value",
