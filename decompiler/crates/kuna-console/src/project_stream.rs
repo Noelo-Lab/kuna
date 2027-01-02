@@ -22,6 +22,7 @@ use std::io::{self, Write};
 
 use kuna_sleigh::loadimage::section_flags;
 
+use crate::disasm::{crosses_marked_switch, instruction_grid, resume_span};
 use crate::engine::{ConsoleProgram, FunctionEntry};
 use crate::project::{self, AssemblyScratch, FuncResult};
 
@@ -269,7 +270,8 @@ fn note_word_targets(prog: &ConsoleProgram, addr: u64, out: &mut String) {
 }
 
 /// Sweep one unit at `addr`: the labels anchored there, then either the
-/// instruction that decodes there or one raw byte.  Returns the bytes consumed.
+/// instruction that decodes there or the raw bytes up to where the next one can
+/// start ([`resume_span`]).  Returns the bytes consumed.
 fn sweep_one(
     prog: &ConsoleProgram,
     labels: &BTreeMap<u64, Vec<AsmLabel>>,
@@ -293,13 +295,17 @@ fn sweep_one(
         out.push_str(line);
     }
     // Never decode across the next label (a mis-sync would otherwise swallow a
-    // function label into an instruction's byte extent), a function's end or
-    // the section end.
+    // function label into an instruction's byte extent), a function's end, the
+    // section end or a switch between A32 and Thumb that a mapping symbol marks.
     let next_label = labels.range(addr + 1..).next().map(|(&a, _)| a);
     let next_end = ends.range(addr + 1..).next().map(|(&a, _)| a);
     let next_stop = next_label.into_iter().chain(next_end).fold(end, u64::min);
     match prog.disassemble_at_into(addr, &mut scratch.mnem, &mut scratch.body) {
-        Ok(len) if len > 0 && addr + len as u64 <= next_stop => {
+        Ok(len)
+            if len > 0
+                && addr + len as u64 <= next_stop
+                && !crosses_marked_switch(prog, addr, len as u64) =>
+        {
             scratch.flush_db(out);
             prog.read_bytes_into(addr, len as usize, &mut scratch.raw);
             scratch.emit_instruction(prog.output_code_offset(addr), out);
@@ -312,15 +318,19 @@ fn sweep_one(
             len as u64
         }
         _ => {
-            // Decode failure (or a decode that would cross the next label): one
-            // raw byte, coalesced into up-to-8-byte `db` lines.
-            if prog.read_bytes_into(addr, 1, &mut scratch.raw) {
-                scratch.push_db(prog.output_code_offset(addr), scratch.raw[0], out);
-            } else {
-                scratch.flush_db(out);
-                scratch.emit_unreadable(prog.output_code_offset(addr), out);
+            // Decode failure (or a decode that would cross one of those stops): raw
+            // bytes to the next instruction boundary, coalesced into
+            // up-to-8-byte `db` lines.
+            let span = resume_span(prog, addr, instruction_grid(prog, addr), Some(next_stop));
+            for at in addr..addr.saturating_add(span) {
+                if prog.read_bytes_into(at, 1, &mut scratch.raw) {
+                    scratch.push_db(prog.output_code_offset(at), scratch.raw[0], out);
+                } else {
+                    scratch.flush_db(out);
+                    scratch.emit_unreadable(prog.output_code_offset(at), out);
+                }
             }
-            1
+            span
         }
     }
 }
@@ -351,7 +361,7 @@ pub fn render_variables_section(results: &[FuncResult]) -> String {
 
 /// `; --- data ---`: the `.asm` data tail, identical to the one
 /// [`crate::project::build_asm`] appends.
-pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> String {
+pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &project::DatNames) -> String {
     let mut out = String::new();
     project::emit_data_tail(prog, &prog.sections(), dat_addrs, None, &mut out);
     out
@@ -363,7 +373,7 @@ pub fn render_data_tail(prog: &ConsoleProgram, dat_addrs: &BTreeSet<u64>) -> Str
 /// operands its sweep printed ([`AsmSweep::take_operands`]).
 pub fn render_selection_data_tail(
     prog: &ConsoleProgram,
-    dat_addrs: &BTreeSet<u64>,
+    dat_addrs: &project::DatNames,
     scope: &crate::kuna_asmscope::TailScope,
 ) -> String {
     let mut out = String::new();

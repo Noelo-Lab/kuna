@@ -29,7 +29,7 @@ import { createHover } from './hover.js';
 import { createSync } from './sync.js';
 import { Session, cliCommand, TEXT_LIMITS, directiveTextProblem, declarationProblem } from './session.js';
 import {
-  validateIdent, validateCType, parseSignature, parseRustSignature, buildPrototype, typeSize, knownTypes, normalizeType,
+  validateIdent, validateCType, parseSignature, parseRustSignature, buildPrototype, typeSize, resizeNote, knownTypes, normalizeType,
 } from './ctype.js';
 import { hashBytes, sessionKey, SessionStore } from './persist.js';
 import { entryOffset, bare, addrHex as hexAddr, AddressUnits, BYTES, wordOf } from './addr.js';
@@ -1535,7 +1535,7 @@ function intoWords(addrHex) {
   return d >= 0 ? `${d} byte${d === 1 ? '' : 's'} into ${displayName(fn)}` : `${-d} bytes before ${displayName(fn)}`;
 }
 
-const INVENTED = /^(?:v\d+|a\d+|param_\d+|local_[0-9a-f]+|[a-z]{1,3}Var\d+|dat_[0-9a-f]+|DAT_[0-9a-f]+|sub_[0-9a-f]+|FUN_[0-9a-f]+)$/i;
+const INVENTED = /^(?:v\d+|a\d+|param_\d+|local_[0-9a-f]+|[a-z]{1,3}Var\d+|dat_(?:[a-z][a-z0-9]*_)?[0-9a-f]+|DAT_[0-9a-f]+|sub_[0-9a-f]+|FUN_[0-9a-f]+)$/i;
 
 /** `undefined8` → `8 bytes of unknown type`; other types as written. */
 function typeWords(type) {
@@ -2652,12 +2652,9 @@ async function retypeSelected() {
     note: param ? 'This is an input of the function; changing it updates the signature.' : varSummary(target.name),
     fields: [{ name: 'type', label: 'Type (in C, like int or char *)', value: current, list: typeOptions(), validate: validateCType }],
     submitLabel: 'Change type',
-    warn: (v) => {
-      const next = typeSize(v.type, sizeModel());
-      return size && next && next !== size
-        ? `${target.name} takes ${size} bytes and ${normalizeType(v.type)} takes ${next}, so this change will not apply. Pick a type of the same size.`
-        : '';
-    },
+    warn: (v) => resizeNote({
+      name: target.name, size, type: v.type, next: typeSize(v.type, sizeModel()), storage: describeVar(target.name).raw,
+    }),
   });
   if (!res || normalizeType(res.type) === normalizeType(current)) return;
   const type = normalizeType(res.type);

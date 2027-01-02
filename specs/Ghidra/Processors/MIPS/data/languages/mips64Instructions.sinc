@@ -74,9 +74,11 @@
 :dmfc1 RT, $(FREG64)            is $(AMODE) & prime=17 & copop=1 & RT & $(FREG64) & bigfunct=0 {
     RT = $(FREG64);
 }
+@ifndef OCTEON
 :dmfc2 RT, immed                is $(AMODE) & prime=18 & copop=1 & RT & immed {
     RT = getCopReg(2:1, immed:4);
 }
+@endif
 
 # 0100 0000 101t tttt dddd d000 0000 0eee
 :dmtc0 RTsrc, RD0               is $(AMODE) & prime=16 & copop=5 & RTsrc & RD0 & zero6=0 {    
@@ -86,9 +88,11 @@
 :dmtc1 RTsrc, $(FREG64)         is $(AMODE) & prime=17 & copop=5 & RTsrc & $(FREG64) & bigfunct=0 {
     $(FREG64) = RTsrc;
 }
+@ifndef OCTEON
 :dmtc2 RTsrc, immed             is $(AMODE) & prime=18 & copop=5 & RTsrc & immed {
     setCopReg(2:1, immed:4, RTsrc);
 }
+@endif
 
 # 0000 0000 001t tttt dddd daaa aa11 1010
 :drotr RD, RTsrc, sa            is $(AMODE) & prime=0x0 & zero1=0x0 & bit21=0x1 & fct=0x3A & RD & RTsrc & sa {
@@ -110,7 +114,7 @@
     shift:8 = RSsrc & 0x3f;
     tmp:8 = RTsrc;
     tmp1:8 = tmp >> shift;
-    tmp2:8 = tmp << (32 - shift);
+    tmp2:8 = tmp << (64 - shift);
     RD = tmp1 + tmp2;
 }
 

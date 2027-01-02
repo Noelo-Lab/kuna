@@ -43,6 +43,7 @@ mod mips_target_tests;
 // table is missing or unusable and whose `.dynsym`/`.rela.*`/`.plt*` are
 // therefore invisible.
 pub mod elf_dynseg;
+pub mod kuna_exidx;
 pub mod elf_plt;
 // (kuna `globalref`) The sections a program's own data objects live in.
 pub mod kuna_globalref;

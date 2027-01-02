@@ -151,6 +151,21 @@ impl FuncDetail {
         }
     }
 
+    /// Follow the casts dropped and the record fields declared where a batch's
+    /// calls through them agree (`kuna_calledfields`): in `edits`, byte spans of
+    /// `before` with the text each reads in `after`, an empty text is a cast
+    /// taken out, whose tokens go with it, and any other is a member of a
+    /// record's definition, a whole line of which is one token. A map that then
+    /// fails to rebuild `after` is withdrawn with the reason.
+    pub fn follow_called_fields(&mut self, before: &str, edits: &[(usize, usize, String)], after: &str) {
+        if self.tokens_error.is_some() {
+            return;
+        }
+        if let Err(error) = self.try_follow_renames(before, edits, after, &|spelled: &str| Some(spelled.to_owned())) {
+            self.withdraw_tokens(format!("after the called fields' declarations: {error}"));
+        }
+    }
+
     /// Follow a jump stub's parameter list respelled as `(KUNA_ANY_ARGS)`
     /// ([`kuna_decomp::kuna_unitcalls::unknown_stub_params`]): `void`, at
     /// `void` in `before`, reads `KUNA_ANY_ARGS` in `after`, and the tokens
@@ -194,6 +209,17 @@ impl FuncDetail {
             let line = head.matches('\n').count() + 1;
             let col = head[head.rfind('\n').map_or(0, |i| i + 1)..].encode_utf16().count();
             let (old_width, new_width) = (old.encode_utf16().count(), to.encode_utf16().count());
+            if to.is_empty() {
+                let first = self.tokens.partition_point(|t| (t.line, t.col) < (line, col));
+                let held = self.tokens[first..].iter().take_while(|t| t.line == line && t.col + t.len <= col + old_width);
+                let last = first + held.count();
+                self.tokens.drain(first..last);
+                self.token_globals.drain(first..last);
+                for t in self.tokens[first..].iter_mut().take_while(|t| t.line == line) {
+                    t.col = t.col.checked_sub(old_width).ok_or("a dropped cast moved a token before its line")?;
+                }
+                continue;
+            }
             let held = self
                 .tokens
                 .iter()

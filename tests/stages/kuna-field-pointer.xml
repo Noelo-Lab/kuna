@@ -1,0 +1,36 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A pointer loaded from a field keeps the type that the field is stated to have.
+
+        struct sending { unsigned *put, *take; unsigned due; };
+        struct sender { struct sending *state; int *busy; int gain; void *where; };
+        void walk(struct sender *s, int n)
+        {
+            void *p = s->busy;
+            *(int *)p += s-&gt;gain;
+            if (n) p = s->state;
+            s->where = p;
+        }
+
+    gcc -m32 -O2. `edx` holds `s->busy`, an `int *`, and then on one path `s->state`. The
+    type of the join went back to the load, so the sum went through `v1->put`, a member
+    of a record that `s->busy` does not point to.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+8b4424048b50048b4808010a8b4c240885c974028b1089500cc3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="walk"/>
+</binaryimage>
+<script>
+  <com>parse line struct sending { uint4 *put; uint4 *take; uint4 due; };</com>
+  <com>parse line struct sender { struct sending *state; int4 *busy; int4 gain; void *where; };</com>
+  <com>parse line extern void walk(struct sender *s,int4 n);</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="field pointer #1: the sum goes through the int pointer of the field" min="1" max="1">\*(s-&gt;busy|v[0-9]+) (\+= s-&gt;gain|= \*(s-&gt;busy|v[0-9]+) \+ s-&gt;gain);</stringmatch>
+<stringmatch name="field pointer #2: and through no member of the other record" min="0" max="0">-&gt;put</stringmatch>
+</decompilertest>

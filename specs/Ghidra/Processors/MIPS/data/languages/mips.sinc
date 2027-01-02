@@ -348,11 +348,23 @@ define register offset=0x2500 size=$(REGSIZE) [
     DataLo.5        DataHi.5        cop0_reg30.5    $(CP0_31_5)
 ];
 
+@ifdef OCTEON
+@define CP0_9_6 "CVMCount"
+@define CP0_9_7 "CVMCtl"
+@define CP0_11_6 "PowThrottle"
+@define CP0_11_7 "CVMMemCtl"
+@else
+@define CP0_9_6 "cop0_reg9.6"
+@define CP0_9_7 "cop0_reg9.7"
+@define CP0_11_6 "cop0_reg11.6"
+@define CP0_11_7 "cop0_reg11.7"
+@endif
+
 # COP-0 control registers, sel=6
 define register offset=0x2600 size=$(REGSIZE) [
     cop0_reg0.6     VPEScheFBack    TCSchedule      cop0_reg3.6
     cop0_reg4.6     cop0_reg5.6     cop0_reg6.6     cop0_reg7.6
-    cop0_reg8.6     cop0_reg9.6     cop0_reg10.6    cop0_reg11.6
+    cop0_reg8.6     $(CP0_9_6)     cop0_reg10.6    $(CP0_11_6)
     cop0_reg12.6    cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
     cop0_reg16.6    cop0_reg17.6    WatchLo.6       WatchHi.6
     cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    cop0_reg23.6
@@ -364,7 +376,7 @@ define register offset=0x2600 size=$(REGSIZE) [
 define register offset=0x2700 size=$(REGSIZE) [
     cop0_reg0.7     VPEOpt          TCScheFBack     cop0_reg3.7
     cop0_reg4.7     cop0_reg5.7     cop0_reg6.7     cop0_reg7.7
-    cop0_reg8.7     cop0_reg9.7     cop0_reg10.7    cop0_reg11.7
+    cop0_reg8.7     $(CP0_9_7)     cop0_reg10.7    $(CP0_11_7)
     cop0_reg12.7    cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
     cop0_reg16.7    cop0_reg17.7    WatchLo.7       WatchHi.7
     cop0_reg20.7    cop0_reg21.7    cop0_reg22.7    cop0_reg23.7
@@ -516,6 +528,9 @@ define token instr(32)
 @ifdef OCTEON
     oct_p = (6,10)
     oct_len = (11,15)
+    oct_cpr = (11,15)
+    oct_hyp = (11,20)
+    oct_hyp_zero = (21,24)
     oct_bit = (16,20)
     oct_imm = (6,15) signed
 @endif
@@ -638,6 +653,7 @@ define token instr(32)
     spec2       = (9,10)
     svrs_s1     = (10,10)
     spec3       = (8,10)
+    fpcc        = (8,10)
     simmed9     = (7,15) signed
     zero2       = (7,10)
     code        = (6,15)
@@ -806,7 +822,7 @@ attach variables [ rd0_5 ] [
 attach variables [ rd0_6 ] [
     cop0_reg0.6     VPEScheFBack    TCSchedule      cop0_reg3.6
     cop0_reg4.6     cop0_reg5.6     cop0_reg6.6     cop0_reg7.6
-    cop0_reg8.6     cop0_reg9.6     cop0_reg10.6    cop0_reg11.6
+    cop0_reg8.6     $(CP0_9_6)     cop0_reg10.6    $(CP0_11_6)
     cop0_reg12.6    cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
     cop0_reg16.6    cop0_reg17.6    WatchLo.6       WatchHi.6
     cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    cop0_reg23.6
@@ -817,7 +833,7 @@ attach variables [ rd0_6 ] [
 attach variables [ rd0_7 ] [
     cop0_reg0.7     VPEOpt          TCScheFBack     cop0_reg3.7
     cop0_reg4.7     cop0_reg5.7     cop0_reg6.7     cop0_reg7.7
-    cop0_reg8.7     cop0_reg9.7     cop0_reg10.7    cop0_reg11.7
+    cop0_reg8.7     $(CP0_9_7)     cop0_reg10.7    $(CP0_11_7)
     cop0_reg12.7    cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
     cop0_reg16.7    cop0_reg17.7    WatchLo.7       WatchHi.7
     cop0_reg20.7    cop0_reg21.7    cop0_reg22.7    cop0_reg23.7

@@ -112,6 +112,11 @@ pub trait DatabaseArch {
     /// registration in `kuna_stages.cc`); the architecture porter wires this to
     /// the `option namestyle` toggle.
     fn name_style_angr(&self) -> bool;
+    /// (kuna) The generated name of the data at `addr`, which carries the space
+    /// of a memory other than the default data space.
+    fn global_data_name(&self, addr: &Address) -> String {
+        kuna_global_data_name(addr)
+    }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the (recursive) data-type
     /// name prefix `buildVariableName` prepends in the ghidra naming style
     /// (`iVar`/`<type>Ram`, etc).  STUB(W6): the real per-type renderer lives in
@@ -3903,7 +3908,7 @@ impl Database {
             } else {
                 if arch.name_style_angr() {
                     // (kuna) angr-style: global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(addr));
+                    return self.make_name_unique(scope, &arch.global_data_name(addr));
                 }
                 if let Some(c) = ct {
                     s.push_str(&arch.type_name_base(c));
@@ -4020,7 +4025,7 @@ impl Database {
                     .is_empty()
                 {
                     // global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(&naddr));
+                    return self.make_name_unique(scope, &arch.global_data_name(&naddr));
                 }
             }
             // everything else -> vN
@@ -4553,6 +4558,11 @@ impl Database {
         // The stable sort keeps ties intact because type-locked entries block
         // propagation after their endpoint.
         entries.sort_by_key(|(_, _, curoff)| *curoff);
+        // (kuna) A locked Symbol outlives the pass, and an address handed out can come to light in
+        // a later one: upstream keeps the first verdict, and the stores only a call reads are lost.
+        for (sym, ..) in &entries {
+            self.symbols[*sym].flags &= !varnode_flags::nolocalalias;
+        }
         let space_idx_i32 = space_index as i32;
 
         let mut aliason = false;
@@ -4761,7 +4771,7 @@ impl WireSymbol {
         encoder.write_string(&ATTRIB_NAME, self.name.as_bytes());
         encoder.write_unsigned_integer(&ATTRIB_ID, self.id);
         encoder.write_signed_integer(&ATTRIB_CAT, -1);
-        self.dtype.encode_ref(encoder)?;
+        self.dtype.encode_symbol_ref(encoder)?;
         encoder.close_element(&kuna_base::marshal::ELEM_SYMBOL);
         if self.hash != 0 {
             encoder.open_element(&ELEM_HASH);
@@ -4857,7 +4867,7 @@ impl Symbol {
     /// database.cc:466-470): the data-type reference.
     pub fn encode_body(&self, encoder: &mut dyn kuna_base::marshal::Encoder) -> KunaResult<()> {
         match &self.dtype {
-            Some(t) => t.encode_ref(encoder),
+            Some(t) => t.encode_symbol_ref(encoder),
             None => Err(KunaError::lowlevel("Symbol::encode: symbol has no data-type")),
         }
     }
