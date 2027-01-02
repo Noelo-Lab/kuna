@@ -162,7 +162,7 @@ fn scaled_bits(w: u32) -> Option<u32> {
     (w & 0xf81f == 0x1008 && mb < 62).then(|| 62 - mb)
 }
 
-/// Index the possible writes once, only for images with a dispatch.
+/// Index possible writes once, on the first dispatch or mapped entry offset.
 pub(super) struct Image {
     relocs: elfv1::WordRelocations,
     relro: Option<(u64, u64)>,

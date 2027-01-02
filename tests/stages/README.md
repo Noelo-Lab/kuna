@@ -1,5 +1,10 @@
 # Stage-model issue testcases
 
+`kuna-ppc64-entry-offset.xml` checks the load after a PowerPC64 global
+entry rewritten by the linker. On the same executable, the CLI test
+in `xrefs_ppc64_toc.rs` checks which instructions reference a mapped
+low half of the TOC offset.
+
 `kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
 ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
 and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.

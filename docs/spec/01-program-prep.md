@@ -12913,7 +12913,17 @@ base. One is the ELFv2 global entry, `addis r2,r12,ha; addi r2,r2,lo` when the
 pair's address plus the two constants is the TOC base, or the `lis r2,hi; addi
 r2,r2,lo` the linker makes of it in a position-dependent executable when the two
 constants are; a pair is believed wherever the body has it, since a walk runs
-past a call that does not return into the next function. The other is the reload
+past a call that does not return into the next function. In ELFv2 the low
+half of a verified entry pair is an offset even in a fixed executable.
+The walk withdraws the scalar data reference from that `addi` when
+both words are in a code section in read-only executable memory, form
+the TOC base and nothing else enters the second instruction. For the
+form using `r12`, a function symbol must declare a local entry just
+past the pair. Its global entry must be a walk seed with no incoming
+branch or fall-through. The same relocation check as for a TOC switch
+must rule out writes to executable segments. A failed decode in code
+can hide a branch into a pair, so the walk then keeps the scalar rows.
+A standalone `addi` still follows `regoffset`. The other is the reload
 after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
 and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
 word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,

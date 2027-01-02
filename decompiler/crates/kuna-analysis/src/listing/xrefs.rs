@@ -1283,6 +1283,7 @@ fn descend_once(
     let mut toc_rows = kuna_ppc64toc::Pending::default();
     let mut toc_dispatches = Vec::new();
     let mut toc_fallthroughs = HashSet::new();
+    let mut toc_decode_gap = false;
     let toc_image = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
@@ -1572,6 +1573,7 @@ fn descend_once(
                         toc_rows.reset();
                         toc_dispatches.clear();
                         toc_fallthroughs.clear();
+                        toc_decode_gap = false;
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1906,6 +1908,9 @@ fn descend_once(
             }
             let cached = frame_cache.replay(vma, translate, &code_space, &mut cap);
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
+                // A branch past an unlifted instruction can bypass the
+                // high half even when no decoded edge enters the addi.
+                toc_decode_gap |= toc.is_some() && in_range(&exec_set, vma);
                 continue; // undecodable (or zero-length): stop this path
             };
             // Finish direct paths first. A longer default path can branch
@@ -2448,6 +2453,7 @@ fn descend_once(
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
+    let mut superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
     if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
         let rows = toc_rows.finish(toc, &st.funcs, file);
@@ -2457,11 +2463,29 @@ fn descend_once(
             .map(|site| site.jump)
             .collect();
         if !rejected.is_empty() { return Err(rejected); }
+        // The same proof as a TOC switch needs stable code and a single
+        // path into the second instruction. PIC already omits these offsets.
+        if let Some(pool) = pool.as_ref().filter(|_| !displacements && !toc_decode_gap) {
+            let unbranched = |at| matches!(st.entries.at(at), kuna_switchflow::Entry::Unentered);
+            // A focus alone cannot establish the incoming value of r12.
+            let global_entry = |at| extent_entries.contains(&at) && unbranched(at) && !toc_fallthroughs.contains(&at);
+            for (half, lo) in toc_rows.entry_offsets(toc, file, pool, &mapped, global_entry) {
+                if st.funcs.contains(&half) || file.entry() == half || !unbranched(half) {
+                    continue;
+                }
+                // A query in an unflagged section skips the other functions
+                // there, including any branches they make into the pair.
+                if !in_range(&exec_set, half) || !in_range(&exec_set, half - 4) { continue; }
+                if toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).is_none() {
+                    break;
+                }
+                superseded.insert((half, lo));
+            }
+        }
         for (vma, to, kind) in rows {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
-    let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
     // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
     if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
