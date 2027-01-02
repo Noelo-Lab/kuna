@@ -94,11 +94,12 @@ pub(crate) const ENTRY_LOCAL: &str = "entryStack";
 /// The start of the warning, which has a kind of its own.
 pub(crate) const INCOMPLETE: &str = "Incomplete without entryStackPointer";
 
-/// A loop that pushes a runtime number of words can carry the original SP
-/// through an explicit COPY rather than a stack-space PTRSUB.
+/// A loop cursor can start at the incoming SP, copied directly or cast to an
+/// element pointer, without a stack-space PTRSUB.
 pub(crate) fn copied_sp(fd: &Funcdata, op: crate::context::OpId) -> bool {
+    use kuna_num::opcodes::OpCode;
     let Some(copy) = fd.obank().get(op) else { return false };
-    if copy.code() != kuna_num::opcodes::OpCode::CPUI_COPY || copy.not_printed() {
+    if !matches!(copy.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST) || copy.not_printed() {
         return false;
     }
     let Some(input) = copy.get_in(0).and_then(|v| fd.vbank().get(v)) else { return false };

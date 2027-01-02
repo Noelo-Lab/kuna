@@ -375,6 +375,28 @@ fn the_bound_of_a_size_is_no_address() {
     assert!(c.contains("if (0xff <= a1)\n    a1 = 0xff;") && !c.contains("&object"), "{c}");
 }
 
+#[test]
+fn a_typed_cursor_can_start_at_the_incoming_stack_pointer() {
+    // link(r7,-7); r3 = r7; r6 = r7+1; while (r3 != r7-4) *--r6 = *--r3;
+    // load the last pair; leave(r7); return.
+    let code: [u32; 24] = [
+        0xbffff9, 0xc6029f, 0xabec00, 0x2bec00, 0xac38ce, 0x2c39ae, 0x2b0030, 0x2bec00,
+        0xaca266, 0x31a686, 0x3150d4, 0x2bec00, 0x80fffc, 0xc04e94, 0xb1a28a, 0x20b874,
+        0x281fe0, 0x2bec00, 0xa700ff, 0xc36221, 0x2c580e, 0x2bec00, 0x2bd800, 0x2bec00,
+    ];
+    let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes().into_iter().take(3)).collect();
+    let file = common::scratch_file("carmel-entry-cursor", "bin");
+    std::fs::write(&file, bytes).unwrap();
+    let (c, stderr, status) = common::run_kuna(&[
+        "decompile-all", file.to_str().unwrap(), "--raw-image", "--target", "Carmel:LE:24:default", "--base", "0x40",
+        "--entry", "0x40", "--define-function", "0x40-0x58=f", "--option", "carmelc", "tasking",
+    ]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(c.matches("entryStackPointer()").count(), 1, "{c}");
+    assert!(c.contains("*)entryStack;") && !c.contains("Register0074"), "{c}");
+}
+
 /// Registers saved in the first pass of a loop go through pointers that start at the entry stack
 /// pointer. No local is there, and C has no name for the storage.
 #[test]

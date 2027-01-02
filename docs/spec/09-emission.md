@@ -5748,8 +5748,8 @@ does not link until the user supplies a function that stops.
 An address of the return address that the caller saved prints as
 `((void *)((int *)entryStack + 1))`, or `+ 2` for its high word
 (`kuna_callerstack.rs (saved_return)`). In TASKING C the entry stack pointer itself prints as
-`entryStack`, where no local is there. A loop that starts pushing at a copy of the
-incoming SP takes its initial address from the same local. A function that pops its return address reads it
+`entryStack`, where no local is there. A loop that copies the incoming SP or casts it
+to an element pointer takes its initial address from the same local. A function that pops its return address reads it
 there, and the check of a `return` that shares its issue with another read uses the
 zones of both words. Such a function declares
 `void *entryStack = entryStackPointer();` ahead of its statements

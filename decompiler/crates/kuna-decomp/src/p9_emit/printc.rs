@@ -13891,6 +13891,15 @@ impl PrintC {
         if !stack_pointer_storage && self.push_data_words(fd, arch, vn, op, &loc, size) {
             return;
         }
+        if stack_pointer_storage && arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op) {
+            if let Some(local) = &self.entry_stack {
+                self.push_atom(&Atom::with_op_vn(
+                    local.clone(), TagType::VarToken, crate::printlanguage::SyntaxHighlight::var_color,
+                    op_key(op), vn_key(vn),
+                ));
+                return;
+            }
+        }
         let name = match if stack_pointer_storage {
             kuna_storage_location_name(&loc)
         } else {
