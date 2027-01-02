@@ -3718,8 +3718,24 @@ at all — an extension describes the operand it widened, not the widened value,
 so `int v = *p;` off an `unsigned char *` and `uintmax_t max = (long)(int)n;`
 off a `movslq` are both ordinary C. Nothing else changes: no Varnode type, no
 inference pass, no cast decision, and no prototype or symbol type — so the
-`variables` JSON surface and every recovered signature are byte-identical, and
-so is the whole output under `upstream`.
+`variables` JSON surface is byte-identical, as is every recovered signature but
+for the function's own result (next paragraph), and so is the whole output under
+`upstream`.
+
+**(kuna) signedness — a function that returns a negative number returns a signed
+one.** The declaration walk ends at a `return`, which is neutral, so a function
+that only moves constants (`if (!p) return -1; … return 0;`) has no demand at all:
+it was declared `unsigned int`, returned `0xffffffff`, and every caller testing the
+sign cast the call. The result is decided earlier, in `ActionOutputPrototype`
+(chapter 04), before the casts are set and before callers take the type
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_resultsign.rs (result_type)`).
+It follows the values the RETURNs hand back through copies and merges. A constant
+from -4096 to -2, a -1 beside a returned 0, or a signed comparison of a returned
+value makes the result signed. An unsigned comparison, division, right shift or
+extension refuses, as does any other constant with the top bit set: UEFI's
+`0x8000000e` belongs to an unsigned type. A lone -1 is not enough, because it is
+often the largest unsigned value (`uid_t`, "no such index"). Only a four-byte
+integer that inference left unsigned or unknown changes, and only its sign.
 
 Which arm ships. `auto` is the default: it moves a declaration only when every
 signedness-sensitive reader of the value agrees and nothing vetoes it, so the

@@ -101,7 +101,7 @@ f88b45fc83e01085c074088b45fcc1e81ceb1c488d4df88b45ecba0000000048
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="castobject #1: under option castobject off exit_code's out-parameter is declared uint4 (bug reproduces; with kept's, two_widths' and mixed's in both passes, seven times)" min="7" max="7">^(uint4 (exit_code|kept|mixed)|uint8 two_widths)\([^\n]+$
+<stringmatch name="castobject #1: under option castobject off exit_code's out-parameter is declared uint4 (bug reproduces; with kept's, two_widths' and mixed's in both passes, seven times)" min="7" max="7">^(int4 (exit_code|kept)|uint4 mixed|uint8 two_widths)\([^\n]+$
 ^\{$
 ^  uint4 v1; // ([^\n]+ \| )?stack - 0xc( \| [^\n]+)?$</stringmatch>
 <stringmatch name="castobject #2: and the call casts its address (bug reproduces; with kept's and mixed's in both passes, five times)" min="5" max="5">^  if \(waitpid\(a0,\(int4 \*\)&amp;v1,0\) &lt;= -1\)$</stringmatch>
