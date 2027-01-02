@@ -1,0 +1,54 @@
+<decompilertest>
+<!--
+An index that code without optimization keeps in the frame (clang, AArch64 -O0). Its bound is known only once
+that slot is renamed, so the store seemed to write four elements at most:
+
+  int masked(unsigned char *p, unsigned n, int c) {
+    int y[8]; for (int i = 0; i &lt; 8; i++) y[i] = p[i];
+    unsigned k = n &amp; 7; y[k] = c; return y[6] + y[2] * 3; }
+  int odd(...)    { ... unsigned k = n &amp; 3; y[2 * k + 1] = c; return y[5]; }
+  int before(...) { ... int a = y[6]; unsigned k = n &amp; 7; y[k] = c; return a + y[6] * 3; }
+
+The first two read behind the store. `before` reads y[6] on both sides of it.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff0301d1e01f00f9e13700b9e23300b9ff0f00b901000014e80f40b908210071
+aa01005401000014e81f40f9e90f80b908696938ea0f80b9e943009128792ab8
+01000014e80f40b908050011e80f00b9f2ffff17e83740b908090012e80b00b9
+e83340b9e90b40b9ea03092ae943009128792ab8e82b40b9e91b40b96a008052
+297d0a1b0001090bff030191c0035fd6ff0301d1e01f00f9e13700b9e23300b9
+ff0f00b901000014e80f40b908210071aa01005401000014e81f40f9e90f80b9
+08696938ea0f80b9e943009128792ab801000014e80f40b908050011e80f00b9
+f2ffff17e83740b908050012e80b00b9e83340b9ea0b40b949008052297d0a1b
+2a050011e943009128592ab8e02740b9ff030191c0035fd6ff0301d1e01f00f9
+e13700b9e23300b9ff0f00b901000014e80f40b908210071aa01005401000014
+e81f40f9e90f80b908696938ea0f80b9e943009128792ab801000014e80f40b9
+08050011e80f00b9f2ffff17e9430091e82b40b9e80b00b9e83740b908090012
+e80700b9e83340b9ea0740b928792ab8e80b40b9e92b40b96a008052297d0a1b
+0001090bff030191c0035fd6ff4300d1e00f00b9e00f40b9ff430091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="masked"/>
+<symbol space="ram" offset="0x100090" name="odd"/>
+<symbol space="ram" offset="0x100118" name="before"/>
+<symbol space="ram" offset="0x1001ac" name="unused_callee"/>
+</binaryimage>
+<script>
+  <com>lo fu masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu odd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="RELOADEDINDEX-A64 #1: masked reads both elements behind the store" min="1" max="1">^\s*v\d\[a1 &amp; 7\] = a2;$
+^\s*return v\d\[6\] \+ v\d\[2\] \* 3;$</stringmatch>
+<stringmatch name="RELOADEDINDEX-A64 #2: odd reads its element behind the store" min="1" max="1">^\s*v\d\[\(a1 &amp; 3\) \* 2 \+ 1\] = a2;$
+^\s*return v\d\[5\];$</stringmatch>
+<stringmatch name="RELOADEDINDEX-A64 #3: before reads its element ahead of the store and again behind it" min="1" max="1">^\s*v\d\[a1 &amp; 7\] = a2;$
+^\s*return v\d \+ v\d\[6\] \* 3;$</stringmatch>
+</decompilertest>

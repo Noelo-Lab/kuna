@@ -131,7 +131,7 @@ fn an_unknown_pointer_is_no_proof_that_a_guard_is_wrong() {
         let indirect = guard(&mut data, &stack, st, 0x20, 4);
         let mut stores = MergedFrameStores::default();
         stores.record(indirect, st, evidence);
-        stores.prune(&mut data);
+        stores.prune(&mut data, &mut []);
         assert_eq!(data.obank().get(indirect).is_some_and(|op| !op.is_dead()), kept, "{then:?} evidence={evidence}");
         assert_eq!(stores.guards.len(), kept as usize);
     }
@@ -155,7 +155,7 @@ fn a_spilled_pointer_reaches_what_its_slot_was_given() {
     let indirect = guard(&mut data, &stack, st, 0x30, 4);
     let mut stores = MergedFrameStores::default();
     stores.record(indirect, st, true);
-    stores.prune(&mut data);
+    stores.prune(&mut data, &mut []);
     assert_eq!(stores.guards.len(), 1);
 }
 
@@ -176,11 +176,11 @@ fn a_waiting_guard_becomes_a_known_one_when_its_arms_are_linked() {
         stores.record(indirect, st, false);
         let first = at(&mut data, sp, 0x40);
         data.op_set_input(phi, first, 0).unwrap();
-        stores.prune(&mut data);
+        stores.prune(&mut data, &mut []);
         assert_eq!(stores.guards.iter().map(|g| g.evidence).collect::<Vec<_>>(), [false]);
         let last = at(&mut data, sp, second);
         data.op_set_input(phi, last, 1).unwrap();
-        stores.prune(&mut data);
+        stores.prune(&mut data, &mut []);
         assert_eq!(stores.guards.iter().map(|g| g.evidence).collect::<Vec<_>>(), vec![true; kept as usize]);
         if kept {
             // The frame address is still in there, only no longer readable.
@@ -188,7 +188,7 @@ fn a_waiting_guard_becomes_a_known_one_when_its_arms_are_linked() {
             let index = data.set_input_varnode(index).unwrap();
             let moved = value(&mut data, OpCode::CPUI_INT_ADD, &[last, index]);
             data.op_set_input(phi, moved, 1).unwrap();
-            stores.prune(&mut data);
+            stores.prune(&mut data, &mut []);
             assert_eq!(stores.guards.len(), 1);
         }
     }
@@ -249,7 +249,7 @@ fn a_looping_pointer_is_left_to_the_indexed_guards() {
         let indirect = guard(&mut data, &stack, st, 0x20, 4);
         let mut stores = MergedFrameStores::default();
         stores.record(indirect, st, evidence);
-        stores.prune(&mut data);
+        stores.prune(&mut data, &mut []);
         assert_eq!(data.obank().get(indirect).is_some_and(|op| !op.is_dead()), evidence);
     }
 }

@@ -228,7 +228,7 @@ mod shortcircuit {
     use crate::context::{ArchContext, OpId, VarnodeId};
     use crate::funcdata::Funcdata;
 
-    use super::super::chain_reaches_short_circuit_rhs;
+    use super::super::{chain_reaches_short_circuit_rhs, expression_contains_foldable_call};
 
     fn build_fd() -> Funcdata {
         let mut m = AddrSpaceManager::new();
@@ -261,6 +261,56 @@ mod shortcircuit {
         }
         let out = fd.new_unique_out(out_size, o).unwrap();
         (o, out)
+    }
+
+    #[test]
+    fn foldable_call_search_visits_only_printed_inputs_and_stops_at_explicit_values() {
+        for (code, slots, printed) in [
+            (OpCode::CPUI_LOAD, 2, 1),
+            (OpCode::CPUI_PTRADD, 3, 0),
+            (OpCode::CPUI_SEGMENTOP, 3, 2),
+        ] {
+            for slot in 0..slots {
+                let mut fd = build_fd();
+                let graph = fd.bblocks_root_pub();
+                let block = fd.bblocks_mut().new_block_basic(graph);
+                let target = fd.new_constant(8, 0x2000);
+                let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 8);
+                let mut inputs: Vec<_> = (0..slots).map(|_| fd.new_constant(8, 1)).collect();
+                inputs[slot] = result;
+                let (reader, value) = op(&mut fd, code, &inputs, 8);
+                fd.op_insert_end(call, block);
+                fd.op_insert_end(reader, block);
+                assert_eq!(expression_contains_foldable_call(&fd, value), slot == printed, "{code:?} {slot}");
+                fd.vbank_mut().get_mut(result).unwrap().set_explicit();
+                assert!(!expression_contains_foldable_call(&fd, value));
+                assert!(expression_contains_foldable_call(&fd, result));
+            }
+        }
+    }
+
+    #[test]
+    fn foldable_call_search_handles_shared_inputs_cycles_and_late_matches() {
+        let mut fd = build_fd();
+        let graph = fd.bblocks_root_pub();
+        let block = fd.bblocks_mut().new_block_basic(graph);
+        let seed = fd.new_constant(4, 1);
+        let (first, mut value) = op(&mut fd, OpCode::CPUI_COPY, &[seed], 4);
+        for _ in 0..512 {
+            value = op(&mut fd, OpCode::CPUI_INT_ADD, &[value, value], 4).1;
+        }
+        assert!(!expression_contains_foldable_call(&fd, value));
+        fd.op_set_input(first, value, 0).unwrap();
+        assert!(!expression_contains_foldable_call(&fd, value));
+
+        let target = fd.new_constant(8, 0x2000);
+        let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 4);
+        let (reader, sum) = op(&mut fd, OpCode::CPUI_INT_ADD, &[value, result], 4);
+        fd.op_insert_end(call, block);
+        fd.op_insert_end(reader, block);
+        assert!(expression_contains_foldable_call(&fd, sum));
+        fd.vbank_mut().get_mut(result).unwrap().set_explicit();
+        assert!(!expression_contains_foldable_call(&fd, sum));
     }
 
     /// `r = tick(); t = (r == 0); c = other && t` (or `||`): the call reaches
@@ -336,6 +386,7 @@ mod shortcircuit {
             let old = fd.new_constant(8, 0);
             let effect = fd.new_varnode_iop(if own_effect { call } else { other });
             let (indirect, updated) = op(&mut fd, OpCode::CPUI_INDIRECT, &[old, effect], 8);
+            fd.vbank_mut().get_mut(updated).unwrap().set_flags_pub(crate::varnode::varnode_flags::persist);
             fd.op_insert_end(indirect, block);
             fd.op_insert_end(call, block);
             let zero = fd.new_constant(4, 0);
@@ -374,25 +425,85 @@ mod shortcircuit {
         }
     }
 
+    /// `u64 m = mark(&t); return t + m;` reads `t` after the call, and C may read it first in
+    /// `t + mark(&t)`.
+    #[test]
+    fn a_read_of_the_calls_effect_in_its_own_statement_keeps_the_call_apart() {
+        for own_effect in [false, true] {
+            let mut fd = build_fd();
+            let root = fd.bblocks_root_pub();
+            let block = fd.bblocks_mut().new_block_basic(root);
+            let target = fd.new_constant(8, 0x2000);
+            let (other, _) = op(&mut fd, OpCode::CPUI_CALL, &[target], 8);
+            let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 8);
+            let old = fd.new_constant(8, 0);
+            let effect = fd.new_varnode_iop(if own_effect { call } else { other });
+            let (indirect, updated) = op(&mut fd, OpCode::CPUI_INDIRECT, &[old, effect], 8);
+            fd.vbank_mut().get_mut(updated).unwrap().set_flags_pub(crate::varnode::varnode_flags::persist);
+            let (sum, total) = op(&mut fd, OpCode::CPUI_INT_ADD, &[updated, result], 8);
+            fd.vbank_mut().get_mut(total).unwrap().set_explicit();
+            for op in [other, indirect, call, sum] {
+                fd.op_insert_end(op, block);
+            }
+            assert_eq!(super::super::fold_print_point_is_order_safe(&fd, result), !own_effect);
+        }
+    }
+
+    /// `*p + mark(p)` may read `*p` too early; `*f()` can only read after the call, and a value loaded
+    /// before the call is not read again.
+    #[test]
+    fn a_load_beside_the_call_keeps_it_apart_and_a_load_of_its_result_does_not() {
+        for (through_result, loads_first) in [(false, false), (true, false), (false, true)] {
+            let mut fd = build_fd();
+            let root = fd.bblocks_root_pub();
+            let block = fd.bblocks_mut().new_block_basic(root);
+            let target = fd.new_constant(8, 0x2000);
+            let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 8);
+            let space = fd.new_constant(8, 0);
+            let other = fd.new_constant(8, 0x3000);
+            let pointer = if through_result { result } else { other };
+            let (load, loaded) = op(&mut fd, OpCode::CPUI_LOAD, &[space, pointer], 8);
+            fd.vbank_mut().get_mut(loaded).unwrap().set_implied();
+            let second = if through_result { fd.new_constant(8, 1) } else { result };
+            let (sum, total) = op(&mut fd, OpCode::CPUI_INT_ADD, &[loaded, second], 8);
+            fd.vbank_mut().get_mut(total).unwrap().set_explicit();
+            for op in if loads_first { [load, call, sum] } else { [call, load, sum] } {
+                fd.op_insert_end(op, block);
+            }
+            assert_eq!(super::super::fold_print_point_is_order_safe(&fd, result), through_result || loads_first);
+        }
+    }
+
+    /// A value behind the call's INDIRECT counts only where the call can write its storage: `is_global`.
     #[test]
     fn an_unclassified_input_expression_cannot_hide_a_call_effect_read() {
         for derived in [OpCode::CPUI_CAST, OpCode::CPUI_INT_ADD] {
-            for explicit_input in [false, true] {
+            for (explicit_input, is_global) in [(false, true), (true, true), (false, false)] {
                 let mut fd = build_fd();
+                let root = fd.bblocks_root_pub();
+                let block = fd.bblocks_mut().new_block_basic(root);
                 let target = fd.new_constant(8, 0x2000);
                 let (call, _) = op(&mut fd, OpCode::CPUI_CALL, &[target], 4);
                 let old = fd.new_constant(8, 0);
                 let effect = fd.new_varnode_iop(call);
-                let (_, updated) = op(&mut fd, OpCode::CPUI_INDIRECT, &[old, effect], 8);
+                let (indirect, updated) = op(&mut fd, OpCode::CPUI_INDIRECT, &[old, effect], 8);
+                if is_global {
+                    fd.vbank_mut().get_mut(updated).unwrap().set_flags_pub(crate::varnode::varnode_flags::persist);
+                }
                 let one = fd.new_constant(8, 1);
                 let inputs = if derived == OpCode::CPUI_CAST { vec![updated] } else { vec![updated, one] };
-                let (_, expression) = op(&mut fd, derived, &inputs, 8);
+                let (derive, expression) = op(&mut fd, derived, &inputs, 8);
                 if explicit_input {
                     fd.vbank_mut().get_mut(expression).unwrap().set_explicit();
                 }
                 let (copy, snapshot) = op(&mut fd, OpCode::CPUI_COPY, &[expression], 8);
                 fd.vbank_mut().get_mut(snapshot).unwrap().set_explicit();
-                assert_eq!(super::super::statement_reads_indirect_output_of(&fd, copy, call), !explicit_input, "derived={derived:?} explicit_input={explicit_input}");
+                for op in [indirect, call, derive, copy] {
+                    fd.op_insert_end(op, block);
+                }
+                let reads = super::super::statement_reads_effect_of(&fd, copy, call, &[]);
+                let case = format!("derived={derived:?} explicit_input={explicit_input} is_global={is_global}");
+                assert_eq!(reads, !explicit_input && is_global, "{case}");
             }
         }
     }

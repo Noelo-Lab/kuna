@@ -1,0 +1,38 @@
+<decompilertest>
+<!--
+A store at a remainder, which GCC -O2 computes with multiplications.
+
+  int rest(const unsigned char *p, unsigned a, int c) {
+    int y[15]; for (int i = 0; i &lt; 15; i++) y[i] = p[i];
+    y[a % 15] ^= c; return y[7] + y[5] * 3; }
+  long last(...) { long y[7]; ... y[a % 7] = c; return y[5]; }
+
+The bound of the index shows only after the frame is guarded, so the store was taken for one that
+writes four elements. The elements behind those were read ahead of it.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+31c04c8d4424b8662e0f1f840000000000662e0f1f8400000000000f1f440000
+0fb60c0741890c804883c0014883f80f75ee89f0b989888888480fafc148c1e8
+2389c1c1e10429c129ce3154b4b88b4424cc8d0440034424d4c3660f1f440000
+89f14989d0488d7424b831c0662e0f1f840000000000662e0f1f840000000000
+0fb61407488914c64883c0014883f80775ee89ca89c84869d22549922448c1ea
+2029d0d1e801d0c1e8028d14c50000000029c229d14c8944ccb8488b4424e0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="rest"/>
+<symbol space="ram" offset="0x100060" name="last"/>
+</binaryimage>
+<script>
+  <com>lo fu rest</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="REMAINDERINDEX #1: rest reads both elements behind the store" min="1" max="1">^\s*v\d\[a1 % 0xf\] = v\d\[a1 % 0xf\] \^ a2;$
+^\s*return v\d\[5\] \* 3 \+ v\d\[7\];$</stringmatch>
+<stringmatch name="REMAINDERINDEX #2: so does last" min="1" max="1">^\s*v\d\[a1 % 7\] = a2;$
+^\s*return v\d\[5\];$</stringmatch>
+</decompilertest>

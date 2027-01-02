@@ -1,0 +1,252 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: virtual calls typed through a vftable recovered
+    without RTTI (`option vftableshape on|off`, default off).
+
+    Issue:      kuna GH-1970 - a virtual call in a PE built /GR- prints
+                `(**(void (**)(void *))(*a0 + 0x10))(a0)`.
+    Stage:      P5 type-propagation, from the facts of a P1 pass
+                (`analyzers/rtti/kuna_vftabletypes.rs`,
+                `p5_types/kuna_vftabletype.rs`).
+    P0 assert:  `option vftableshape on|off`.
+
+    The XML wrapper only provides the harness architecture. Passes 1 and 2
+    clear it and load `vftabletypes_pe_x64.exe` (source and recipe in the fixtures
+    README): clang-cl /GR- /O2, stripped.
+
+    Pass 1 (default, off) prints every virtual call raw. Pass 2 (on) types the
+    first word of each object whose slot is called with the object itself:
+    `this` of `Button::press`, `Widget::measure`, `Panel::on_event` and
+    `Leaf::draw`, the objects `made_here` and `either` construct, the
+    parameters of `rebuilt`, `use_widget` and `fire`, and the file whose
+    callbacks `file_use` calls. The two constructors store a table there. All
+    have the one record `vftable_t`, which names no table. The object `on_stack`
+    has in its frame stays raw.
+
+    Pass 3 (on) loads `vftabledeclared_pe_x64.exe`, mingw-w64 gcc 15 with debug
+    info. `copy_out` and `put_in` call the methods of a declared interface held
+    in a union, which keep their names; `poke` calls an undeclared object.
+
+    Pass 4 (on) loads `vftablepast_pe_x64.exe`, mingw-w64 gcc 15, stripped. A
+    constructor clears 32 bytes behind the last member it stores on its own.
+    They are not the vftable pointer of a second object, `a0[1].pVftable`.
+
+    Passes 5 and 6 (on) load `vftablewide_pe_x64.exe` (mingw-w64 gcc 15) and
+    `vftablewide_pe_x86.exe` (clang-cl), stripped. The constructors clear two
+    members with one store, of 16 and 8 bytes, and then set the first, which is
+    a member of the record too. `Blank` only clears them: a record of its vftable
+    pointer alone would end before them, so it gets none.
+
+    Passes 7 and 8 (on) load `vftablearray_pe_x64.exe` and `_x86.exe`, clang-cl,
+    stripped: `Poly::set` and `Poly::get` index an array member by a variable.
+    The elements are numbers, not vftable pointers as the object's first word is.
+
+    Pass 9 (on) loads `vftablefill_pe_x86.exe`, clang-cl /Od, stripped:
+    `Filled::Filled` stores its table and fills an array member in a loop. The
+    table's address does not make the elements pointers. The x64 program needs
+    the base constructor's type first: `kuna-cli/tests/vftable_types.rs`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load addr 0x160001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001460</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600014a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabletypes_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>option structdefs on</com>
+  <com>read symbols</com>
+  <com>load addr 0x160001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001460</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600014a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600011f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1600010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x160001050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftabledeclared_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1a0001010</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1a0001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1a0001080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablepast_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1b0001100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablewide_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1c0001160</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1c0001120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1c00010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablewide_pe_x86.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1d01080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1d010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1d010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablearray_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1e0001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1e0001030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablearray_pe_x86.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1f01000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1f01020</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablefill_pe_x86.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x20012b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-VFTABLETYPES #1: off, Button::press calls a raw double dereference" min="1" max="1">\(\*\*\(code \*\*\)\(a0->field_0x0 \+ 0x10\)\)\(a0,a1,a0->field_0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #2: on, Button::press calls slot 0x10 of its object" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,a0->field_0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #3: no function names one table" min="0" max="0">vftable_1600020[0-9a-f]+_t</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #4: on, the constructors store the tables" min="2" max="2">a0->pVftable = \(vftable_t \*\)vftable_1600020[13]0;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #5: on, the table stored past the first word is named" min="1" max="1">a0->field_0x10 = vftable_160002048;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #6: on, made_here calls a slot of the object it constructed" min="1" max="1">\(\*v2->pVftable->slot_0x18\)\(v2,a0,0x160002078\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #7: on_stack's object is in the frame: raw in both passes" min="2" max="2">v1 = \*\(code \*\*\)\(v2\[0\] \+ 8\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #8: on, either calls whichever object it constructed" min="1" max="1">v1 = v2->pVftable->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #9: off, rebuilt calls through its parameter" min="1" max="1">\(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0,1,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #10: on, rebuilt calls a slot before the constructor runs" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,1,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #11: on, use_widget calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #12: on, fire calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x0\)\(a0,a1,5\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #13: on, file_use calls a callback with the object that holds the table" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x0\)\(a0,2\);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #14: on, a declared interface in a union keeps its methods' names" min="2" max="2">lpVtbl-&gt;(Read\)\(v[0-9]+.u.stream|Release\)\(v[0-9]+\))</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #15: on, a declared interface read from memory keeps its methods' names" min="1" max="1">lpVtbl-&gt;Write;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #16: on, an undeclared object beside it goes through a slot" min="1" max="1">v1 = \(\*\(vftable_t \*\*\)object\)->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #17: on, no second object is made of the bytes behind a record" min="0" max="0">\[1\]\.pVftable</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #18: on, the bytes behind the record are cleared by address" min="2" max="2">\(\w+\)a0 \+ 0x[45]0</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #19: on, x64, the member under a 16-byte store is a field" min="2" max="2">^  a0-&gt;field_0x8 = (a1|"name");</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #20: on, x64, no record ends before a member only a wide store reaches" min="1" max="1">\*a0 = \(?.*vftable_1c0002020;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #21: on, x86, the member under an 8-byte store is a field" min="2" max="2">^  a0-&gt;field_0x4 = (a1|"name");</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #22: on, x86, no record ends before a member only a wide store reaches" min="1" max="1">\*a0 = \(?.*vftable_1d02010;</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #23: on, x64 and x86, no object is an array of vftable pointers" min="0" max="0">vftable_t \*\*a0</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #24: on, x64, an indexed element is a number" min="2" max="2">(a0\[a1 \+ 1LL\] = a2|return a0\[a1 \+ 1LL\]);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #25: on, x86, an indexed element is a number" min="2" max="2">(a0\[v1 \+ 1\] = v2|return a0\[v1 \+ 1\]);</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #26: on, x86, an element filled in a loop is a number" min="1" max="1">^    a0\[v1 \+ 1\] = v1;</stringmatch>
+</decompilertest>

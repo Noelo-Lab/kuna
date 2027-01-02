@@ -1,0 +1,32 @@
+<decompilertest>
+<!-- kuna `map entry-register`: two functions call a function and return r11. `keeper` writes only eax,
+     by way of a call that writes only ecx, so the value stated for the entry is returned. What `clobber`
+     calls writes r11, so it is not. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">31c0e809000000c3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">31c9c3</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">31c0e809000000c3</bytechunk>
+<bytechunk space="ram" offset="0x1030" readonly="true">4531dbc3</bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">e8bbffffff4c89d8c3</bytechunk>
+<bytechunk space="ram" offset="0x1050" readonly="true">e8cbffffff4c89d8c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="keeper"/>
+<symbol space="ram" offset="0x1010" name="keeps"/>
+<symbol space="ram" offset="0x1020" name="clobber"/>
+<symbol space="ram" offset="0x1030" name="clobbers"/>
+<symbol space="ram" offset="0x1040" name="stays"/>
+<symbol space="ram" offset="0x1050" name="changes"/>
+</binaryimage>
+<script>
+  <com>map entry-register * R11 0x111111111111</com>
+  <com>lo fu stays</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu changes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="entry-register calls #1: a call that never writes the register leaves its entry value" min="1" max="1">return 0x111111111111;</stringmatch>
+<stringmatch name="entry-register calls #2: after a call whose own call writes it the value is not known" min="1" max="1">clobber\(\);
+  return v[0-9]+;</stringmatch>
+</decompilertest>

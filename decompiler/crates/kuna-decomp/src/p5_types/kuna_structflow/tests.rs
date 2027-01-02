@@ -55,6 +55,70 @@ fn node(f: u64, slot: usize) -> Node {
     ((0, f), Source::Param(slot))
 }
 
+fn pointer_op(fd: &mut Funcdata, code: OpCode, inputs: &[VarnodeId]) -> VarnodeId {
+    let op = fd.new_op(inputs.len() as int4, fd.get_address().clone());
+    fd.op_set_opcode_code(op, code);
+    for (slot, &input) in inputs.iter().enumerate() {
+        fd.op_set_input(op, input, slot as int4).unwrap();
+    }
+    fd.new_unique_out(8, op).unwrap()
+}
+
+#[test]
+fn shared_joins_keep_their_offset_and_respect_each_paths_depth() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let mut value = root;
+    for _ in 0..MAX_COPIES / 2 {
+        let a = fd.new_constant(8, 8);
+        let b = fd.new_constant(8, 8);
+        let left = pointer_op(&mut fd, OpCode::CPUI_INT_ADD, &[value, a]);
+        let right = pointer_op(&mut fd, OpCode::CPUI_PTRSUB, &[value, b]);
+        value = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[left, right]);
+    }
+    assert_eq!(interior_of(&fd, value, &[root], 0), Some(8 * (MAX_COPIES / 2) as intb));
+    assert_eq!(interior_of(&fd, value, &[root], 1), None);
+
+    // The short arm reaches the input at exactly the limit. Reusing its
+    // answer for the longer arm in the same query would accept this join.
+    let shared = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[root, root]);
+    let longer = pointer_op(&mut fd, OpCode::CPUI_COPY, &[shared]);
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[shared, longer]);
+    assert_eq!(interior_of(&fd, join, &[root], MAX_COPIES - 3), Some(0));
+    assert_eq!(interior_of(&fd, join, &[root], MAX_COPIES - 2), None);
+}
+
+#[test]
+fn shared_joins_use_the_roots_of_this_query() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in, reg_addr};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let other = fd.new_varnode(8, &reg_addr(&fd, 0x40), None);
+    let other = fd.set_input_varnode(other).unwrap();
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[root, other]);
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+    assert_eq!(interior_of(&fd, join, &[root, other], 0), Some(0));
+    assert_eq!(interior_of(&fd, join, &[other], 0), None);
+}
+
+#[test]
+fn interior_joins_reject_disagreement_and_follow_only_nonself_inputs() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let minus_one = fd.new_constant(1, 0xff);
+    let left = pointer_op(&mut fd, OpCode::CPUI_INT_ADD, &[root, minus_one]);
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[left, root]);
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+    let def = fd.vbank().get(join).unwrap().get_def().unwrap();
+    fd.op_set_input(def, join, 1).unwrap();
+    assert_eq!(interior_of(&fd, join, &[root], 0), Some(-1));
+    let cycle = pointer_op(&mut fd, OpCode::CPUI_COPY, &[join]);
+    fd.op_set_input(def, cycle, 1).unwrap();
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+}
+
 #[test]
 fn option_parses_flow_and_flow_is_not_the_sibling_rule() {
     let (mode, _) = crate::kuna_structmerge::OptionStructMerge.apply("flow").unwrap();
@@ -152,13 +216,13 @@ fn the_cap_keeps_a_thin_reader_off_a_far_larger_union() {
     let thin = ledger::layout_of(&record(&f, &[(0, Ty::CharPtr), (8, Ty::Long)])).unwrap();
     let spec: Vec<(int4, Ty)> = (0..8).map(|i| (i * 8, if i == 0 { Ty::CharPtr } else { Ty::Long })).collect();
     let eight = ledger::layout_of(&record(&f, &spec)).unwrap();
-    assert!(capped(&eight, eight.size, &thin));
+    assert!(capped(&eight, eight.size, &thin, Spare::default()));
     let spec: Vec<(int4, Ty)> = (0..9).map(|i| (i * 8, if i == 0 { Ty::CharPtr } else { Ty::Long })).collect();
     let nine = ledger::layout_of(&record(&f, &spec)).unwrap();
-    assert!(!capped(&nine, nine.size, &thin));
+    assert!(!capped(&nine, nine.size, &thin, Spare::default()));
     // The size bound: two claims spread over more than eight times the bytes.
     let far = ledger::layout_of(&record(&f, &[(0, Ty::CharPtr), (0x80, Ty::Long)])).unwrap();
-    assert!(!capped(&far, far.size, &thin));
+    assert!(!capped(&far, far.size, &thin, Spare::default()));
 }
 
 /// gnulib `fts_stat` hands `&p->fts_stat` (offset 0x70) to `fstatat` and
@@ -334,7 +398,7 @@ fn a_member_typed_with_a_record_the_merge_renames_follows_the_rename() {
         let field = (0..job_union.num_depend()).filter_map(|i| job_union.get_field(i)).find(|fl| fl.offset == 0x18).unwrap();
         assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), owner_union.get_name());
         assert_eq!(field.field_type.get_word_size(), Some(unit));
-        assert!(m.taken[&job].1.contains(owner_of.get_name()), "the reader that named the old record takes the union");
+        assert!(m.taken[&job].records.contains(owner_of.get_name()), "the reader that named the old record takes the union");
     }
 }
 
@@ -358,7 +422,7 @@ fn a_member_whose_pointee_is_its_own_class_is_a_self_pointer_every_reader_takes(
     let u = m.resolve(root).unwrap();
     let field = (0..u.num_depend()).filter_map(|i| u.get_field(i)).find(|fl| fl.offset == 0x18).unwrap();
     assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), u.get_name());
-    let takers = &m.taken[&root].1;
+    let takers = &m.taken[&root].records;
     assert!(takers.contains(key.get_name()) && takers.contains(parent.get_name()));
 }
 
@@ -408,4 +472,123 @@ fn a_member_past_every_record_of_its_class_is_not_typed() {
     assert_eq!(u.get_size(), 0x20, "the union stays one node");
     let field = (0..u.num_depend()).filter_map(|i| u.get_field(i)).find(|fl| fl.offset == 0).unwrap();
     assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), u.get_name());
+}
+
+fn returns(f: u64) -> Node {
+    ((0, f), Source::Return)
+}
+
+/// What a function measured of the record it returns and did not type.
+fn measured(f: &TypeFactoryImpl, spec: &[(int4, Ty)], record_alone: bool) -> Claims {
+    let r = record(f, spec);
+    let claims = crate::kuna_structmerge::claims_of(&r).unwrap().0;
+    let (fields, size) = crate::kuna_structmerge::plan(f, &claims, 0).unwrap();
+    Claims { fields, size, record: record_alone }
+}
+
+/// A constructor measured `{0: char *, 8: int}` of the object it returns or a
+/// null, its caller reads the long at 0x18 of the result and hands it to a
+/// reader of `{0: char *, 0x10: long}`: one record, which the constructor
+/// takes as its return.
+#[test]
+fn a_returned_object_joins_what_its_callers_read_of_it() {
+    let f = core_factory();
+    let (new, got) = (returns(0x1000), value(0x2000, 4));
+    let made = measured(&f, &[(0, Ty::CharPtr), (8, Ty::Int)], true);
+    let reads = measured(&f, &[(0x18, Ty::Long)], false);
+    let due = record(&f, &[(0, Ty::CharPtr), (0x10, Ty::Long)]);
+    let mut classes = Classes::default();
+    assert!(classes.add(node(0x3000, 0), Some(&due)));
+    assert!(classes.add_measured(got, None, Some(&reads)) && classes.union(got, node(0x3000, 0)));
+    assert!(classes.add_measured(new, None, Some(&made)));
+    assert!(classes.agree(new, &[got]) && classes.union(new, got));
+    let root = classes.find(new);
+    assert_eq!(claimed(&classes.class[&root]), vec![0, 8, 0x10, 0x18]);
+    let mut m = minter(&f, &mut classes);
+    let u = m.resolve(root).unwrap();
+    let t = &m.taken[&root];
+    assert_eq!(t.union.get_name(), u.get_name());
+    assert!(t.returns.contains(&new) && !t.returns.contains(&got) && t.records.contains(due.get_name()));
+}
+
+/// An allocator puts a tag in front of whatever its callers keep in the block:
+/// two callers that read two records say it returns neither.
+#[test]
+fn callers_that_read_two_records_of_one_result_disagree() {
+    let f = core_factory();
+    let tag = measured(&f, &[(0, Ty::Int), (4, Ty::Int)], false);
+    let point = record(&f, &[(0, Ty::Int), (8, Ty::Double)]);
+    let text = record(&f, &[(0, Ty::Int), (8, Ty::CharPtr)]);
+    let (new, p, t) = (returns(0x1000), value(0x2000, 1), value(0x3000, 1));
+    let mut classes = Classes::default();
+    assert!(classes.add_measured(new, None, Some(&tag)));
+    assert!(classes.add(p, Some(&point)) && classes.add(t, Some(&text)));
+    assert!(classes.agree(new, &[p]) && classes.agree(new, &[t]));
+    assert!(!classes.agree(new, &[p, t]));
+}
+
+/// What a function measured is a record on its own only when it says so: one
+/// that is not gives no union unless a parameter holds the object too.
+#[test]
+fn a_measured_return_that_is_no_record_alone_mints_nothing() {
+    let f = core_factory();
+    let mut classes = Classes::default();
+    let weak = measured(&f, &[(0, Ty::Long), (8, Ty::Long)], false);
+    assert!(classes.add_measured(returns(0x1000), None, Some(&weak)));
+    let strong = measured(&f, &[(0, Ty::CharPtr), (8, Ty::Int)], true);
+    assert!(classes.add_measured(returns(0x2000), None, Some(&strong)));
+    let mut m = minter(&f, &mut classes);
+    assert!(m.resolve(returns(0x1000)).is_none() && m.taken.is_empty());
+    assert!(m.resolve(returns(0x2000)).is_some());
+    assert!(m.taken[&returns(0x2000)].returns.contains(&returns(0x2000)));
+}
+
+/// The cap bounds what the arguments of one reader brought to its record. The
+/// claims only a returned object adds are not counted against it: a reader of
+/// two fields that took a union of eight still takes it when the constructor
+/// adds a ninth.
+#[test]
+fn what_a_returned_object_adds_does_not_cost_a_reader_the_union() {
+    let f = core_factory();
+    let thin = record(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
+    let spec: Vec<(int4, Ty)> = (0..8).map(|i| (i * 8, if i == 0 { Ty::CharPtr } else { Ty::Long })).collect();
+    let wide = record(&f, &spec);
+    let mut classes = Classes::default();
+    assert!(classes.add(node(0x1000, 0), Some(&thin)) && classes.add(node(0x2000, 0), Some(&wide)));
+    assert!(classes.union(node(0x1000, 0), node(0x2000, 0)));
+    classes.count_arguments();
+    let made = measured(&f, &[(0, Ty::CharPtr), (0x40, Ty::Int)], true);
+    assert!(classes.add_measured(returns(0x3000), None, Some(&made)));
+    assert!(classes.union(returns(0x3000), node(0x1000, 0)));
+    let root = classes.find(node(0x1000, 0));
+    assert_eq!(classes.class[&root].spare(thin.get_name()).claims, 1);
+    let mut m = minter(&f, &mut classes);
+    assert!(m.resolve(root).is_some());
+    assert!(m.taken[&root].records.contains(thin.get_name()));
+}
+
+/// A function hands on what the functions it calls return; it speaks for its
+/// result only when every one of them does.
+#[test]
+fn a_function_that_forwards_a_result_speaks_when_its_callees_do() {
+    let f = core_factory();
+    let made = measured(&f, &[(0, Ty::CharPtr), (8, Ty::Int)], true);
+    let forward = |to: &[u64]| Summary {
+        returned: Some(Returned { forwards: to.iter().map(|&k| (0, k)).collect(), ..Default::default() }),
+        ..Default::default()
+    };
+    let constructor = Summary {
+        returned: Some(Returned::default()),
+        measured: BTreeMap::from([(Source::Return, made)]),
+        ..Default::default()
+    };
+    let summaries = BTreeMap::from([
+        ((0, 0x1000), constructor),
+        ((0, 0x2000), forward(&[0x1000])),
+        ((0, 0x3000), forward(&[0x2000, 0x1000])),
+        ((0, 0x4000), forward(&[0x1000, 0x5000])),
+        ((0, 0x5000), Summary::default()),
+    ]);
+    let speaks: Vec<u64> = speaking(&summaries).into_iter().map(|k| k.1).collect();
+    assert_eq!(speaks, vec![0x1000, 0x2000, 0x3000]);
 }

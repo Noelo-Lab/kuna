@@ -259,12 +259,14 @@ dependencies = [
  "kuna-decomp",
  "kuna-num",
  "kuna-sleigh",
+ "lz4_flex",
  "memchr",
  "memmap2",
  "msvc-demangler",
  "object",
  "pdb",
  "rustc-demangle",
+ "sha2",
  "smallvec",
  "undname",
 ]
@@ -452,6 +454,12 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "lz4_flex"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a027efd2ad3c4dbb4123b5c018e3efbe7f6236da7c7612f122dad030f5d2de5"
 
 [[package]]
 name = "md-5"

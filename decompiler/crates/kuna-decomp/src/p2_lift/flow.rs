@@ -737,6 +737,12 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// Only flat PPC32 images carry the distinction between an inferred
+    /// entry and one the caller asserted for the shared-loop check.
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        None
+    }
+
     /// (kuna `funcboundflow`) How far past the fall-through `next` the
     /// function's literal pool starts, from the extents the analysis tier
     /// proved ([`kuna_pool_pad`](crate::kuna_funcboundflow::kuna_pool_pad));
@@ -921,6 +927,9 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// this flow follow, or a pushed address is the one target
     /// ([`Self::take_pushed_jump`]).
     applied_branch_overrides: std::collections::BTreeSet<Address>,
+    /// A shared loop admitted by fall-through must retain its back edge
+    /// even though its entry stays in the function inventory.
+    shared_loops: std::collections::BTreeSet<Address>,
     lr_branches: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>,
     /// [`FlowEnvironment::pushed_jumps`] of this function, asked at its first
     /// computed jump or return, and again after more jump tables are recovered.
@@ -956,6 +965,12 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// cannot be inlined again (the cycle break that prints "Could not inline
     /// here").
     inline_recursion: std::collections::BTreeSet<Address>,
+    /// (kuna) The callees of fast calls this flow is nested in, outermost first.
+    fast_callees: Vec<Address>,
+    /// An outlined block can be called twice. Its addresses are identical in
+    /// both copies, but each branch must stay within its own copy.
+    inline_targets: BTreeMap<OpId, OpId>,
+    inline_fallthroughs: BTreeMap<OpId, OpId>,
     /// (kuna `overlapbranch`) The `(fall-through address, branch target)` pair
     /// recorded when the instruction just processed was a conditional branch with
     /// a forward target.  Consumed by the very next
@@ -1041,6 +1056,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             flowoverride_present,
             loader_transfers_present,
             applied_branch_overrides: std::collections::BTreeSet::new(),
+            shared_loops: std::collections::BTreeSet::new(),
             lr_branches: None,
             pushed_jumps: None,
             pushed_budget: crate::kuna_pushedjump::FLOW_BUDGET,
@@ -1049,6 +1065,9 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             qlst_count: 0,
             inline_head: None,
             inline_recursion: std::collections::BTreeSet::new(),
+            fast_callees: Vec::new(),
+            inline_targets: BTreeMap::new(),
+            inline_fallthroughs: BTreeMap::new(),
             overlap_watch: None,
             overlap_cbranch_target: None,
             injecting_entry: None,
@@ -1062,7 +1081,35 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     fn forward_recursion(&mut self, op2: &FlowInfo<'a, E>) {
         self.inline_recursion = op2.inline_recursion.clone();
         self.inline_head = op2.inline_head.clone();
+        self.fast_callees = op2.fast_callees.clone();
     }
+
+    /// (kuna) Whether the callee of a fast call is a block to inline: see
+    /// [`crate::kuna_fastcall`]. Its flow is followed once to find out, because the
+    /// inliner has no way back from a callee it cannot finish.
+    fn inlines_fast_callee(&self, entry: &Address) -> bool {
+        if self.fast_callees.len() >= crate::kuna_fastcall::MAX_DEPTH
+            || self.fast_callees.contains(entry)
+            || entry == self.data.get_address()
+            || self.data.get_arch().query_callee_proto(entry).is_some()
+        {
+            return false;
+        }
+        let Ok(Some(callee)) = self.env.build_inline_funcdata(entry) else { return false };
+        let Some(space) = entry.get_space().cloned() else { return false };
+        let mut flow = FlowInfo::new(callee, self.env);
+        flow.set_range(Address::new(space.clone(), 0), Address::new(space, !0u64));
+        flow.set_flags(
+            flow_flags::error_outofbounds
+                | flow_flags::error_unimplemented
+                | flow_flags::error_reinterpreted
+                | flow_flags::flow_forinline,
+        );
+        flow.forward_recursion(self);
+        flow.fast_callees.push(entry.clone());
+        flow.generate_ops().is_ok() && !flow.has_bad_data() && crate::kuna_fastcall::returns_fast(&flow.data)
+    }
+
 
     // -----------------------------------------------------------------------
     // option setters (C++ inline)
@@ -1187,6 +1234,9 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     /// For efficiency this assumes `op` can actually fall-thru.  Returns `None`
     /// if there is no possible p-code op.
     fn fallthru_op(&self, op: OpId) -> Option<OpId> {
+        if let Some(&target) = self.inline_fallthroughs.get(&op) {
+            return Some(target);
+        }
         if let Some(retop) = self.dead_next(op) {
             // same instruction
             if !self.data.obank().get(retop).expect("fallthru_op: stale op").is_instruction_start() {
@@ -1300,6 +1350,9 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
     /// Return the p-code op a BRANCH/CBRANCH refers to (C++ `branchTarget`,
     /// `flow.cc:189`).
     pub fn branch_target(&self, op: OpId) -> KunaResult<OpId> {
+        if let Some(&target) = self.inline_targets.get(&op) {
+            return Ok(target);
+        }
         let in0 = self
             .data
             .obank()
@@ -2198,6 +2251,9 @@ following this call as a branch"
     fn tail_call_kind(&self, op: OpId, previous: Option<OpId>, dest: &Address) -> Option<&'static str> {
         let branch = self.data.obank().get(op).expect("tail_call_kind: stale op");
         let site = branch.get_addr();
+        if site == dest && self.shared_loops.contains(site) {
+            return None;
+        }
         if branch.code() == OpCode::CPUI_BRANCH
             && previous.and_then(|p| self.data.obank().get(p)).is_some_and(|p| {
                 p.get_addr() == site && matches!(p.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
@@ -2514,11 +2570,10 @@ truncating the fall-through here"
                 Some(t) if t > next => Some((next.clone(), t)),
                 _ => None,
             };
-            if self.is_funcbound_fallthru(&next) {
+            if self.is_funcbound_fallthru(&next) && !self.admit_shared_loop(curaddr, &next) {
                 // (kuna funcboundflow) Fall-through has reached the entry of the
-                // next function -- the callee just executed (an unnamed static
-                // `exit`/`abort`/`die()` wrapper kuna could not prove no-return)
-                // must be no-return.  Plant a no-return artificial RETURN and
+                // next function. The preceding call may be no-return, but
+                // the boundary alone cannot prove that. Plant an artificial RETURN and
                 // stop, instead of decoding the next function's body into this
                 // one (the cross-function merge bug).  Mirrors the noreturn-call
                 // halt in `check_for_flow_modification`; the halt is appended
@@ -2639,6 +2694,28 @@ truncating the fall-through here"
             pad,
             pad.is_some_and(|pad| pad == 0 || self.env.funcbound_padding_run(next, pad as int4)),
         )
+    }
+
+    fn admit_shared_loop(&mut self, site: &Address, next: &Address) -> bool {
+        let Some(raw) = self.env.raw_ppc32() else { return false };
+        if self.flowoverride_present || self.data.get_size() > 0 {
+            return false;
+        }
+        let Some(op) = self.dead_tail() else { return false };
+        let Some(call) = self.data.obank().get(op) else { return false };
+        if call.get_addr() != site || call.code() != OpCode::CPUI_CALL || self.data.num_calls() == 0 {
+            return false;
+        }
+        // setup_call_specs appends the current call. Never search the
+        // caller's earlier calls or infer a destination from a symbol name.
+        let spec = self.data.get_call_specs(self.data.num_calls() - 1);
+        if spec.get_op() != op
+            || !raw.returns_to_loop(&self.data, site, next, spec.get_entry_address())
+        {
+            return false;
+        }
+        self.shared_loops.insert(next.clone());
+        true
     }
 
     /// (kuna `funcboundflow`) Should a fall-through to `next` be truncated because
@@ -3235,6 +3312,7 @@ truncating the fall-through here"
         let mut load_bypasses = BTreeMap::new();
         let mut open_indexed = BTreeSet::new();
         let mut guarded_indexed = BTreeSet::new();
+        let mut word_guarded = None;
         let mut bypass_budget = KUNA_BYPASS_REPLAY_BUDGET;
         loop {
             loop {
@@ -3266,6 +3344,11 @@ truncating the fall-through here"
                     }
                     let num = self.data.get_jump_table(jt_idx as int4).num_entries();
                     let table = self.data.get_jump_table(jt_idx as int4);
+                    if self.data.get_arch().ppc64_switch {
+                        if let Some(blocks) = table.kuna_ppc64_guard_blocks() {
+                            word_guarded = Some((indop, blocks));
+                        }
+                    }
                     let loaded = (num > 0 && table.kuna_reads_table_entries() && !table.is_override())
                         .then(|| self.table_load_suffix(indop)).flatten();
                     for i in 0..num {
@@ -3299,9 +3382,19 @@ truncating the fall-through here"
                         }
                     }
                 }
-                if !provisional.is_empty() || !load_bypasses.is_empty() {
+                if !provisional.is_empty() || !load_bypasses.is_empty() || word_guarded.is_some() {
                     new_edges.extend(crate::kuna_indirectreturn::reentry_edges(
                         &self.data, mark, |to| self.target(to).ok(), |op| self.fallthru_op(op)));
+                }
+                // The PPC64 argument assumption applies only to the two
+                // entry blocks. A newly decoded edge into either can bring
+                // a different register value, even via the compare itself.
+                if let Some((jump, blocks)) = &word_guarded {
+                    if new_edges.iter().any(|&(_, to)| {
+                        self.data.obank().get(to).is_some_and(|op| blocks.in_range(op.get_addr(), 1))
+                    }) {
+                        open_indexed.insert(*jump);
+                    }
                 }
                 let dispatches: std::collections::BTreeSet<OpId> = provisional.iter().copied()
                     .filter(|&op| self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND)
@@ -3817,6 +3910,10 @@ truncating the fall-through here"
                 }
             }
         }
+        let fast = crate::kuna_fastcall::is_fast_call(&self.data, op);
+        if fast {
+            fc.set_fast_call();
+        }
         // queryCall: resolve the direct callee symbol's name (W4 proto copy
         // postponed to ActionDefaultParams).
         if !indirect && !entry.is_invalid() {
@@ -3844,7 +3941,7 @@ truncating the fall-through here"
             if inject_id >= 0 {
                 fc.proto_mut().set_inject_id(inject_id);
                 is_inline_call = true;
-            } else if self.env.query_call_inline(&entry) {
+            } else if self.env.query_call_inline(&entry) || (fast && self.inlines_fast_callee(&entry)) {
                 fc.proto_mut().set_inline(true);
                 is_inline_call = true;
             }
@@ -3901,6 +3998,10 @@ truncating the fall-through here"
                             fc.proto_mut().set_model(Some(evalfp));
                         }
                     }
+                    if fast && !fc.proto().is_model_locked() {
+                        let model = self.data.get_arch().fast_call_fp.clone();
+                        fc.proto_mut().set_model(model);
+                    }
                     if self.env.msvc_locked_entry(&entry) {
                         let evidence = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc);
                         crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
@@ -3911,6 +4012,10 @@ truncating the fall-through here"
                     }
                 }
             }
+        }
+        if fast && !fc.proto().is_inline() {
+            let site = self.data.obank().get(op).expect("fast call").get_addr().clone();
+            self.data.warning("Fast call: register changes by the callee are unknown", &site);
         }
         // The index is the call spec's identity (looked up by
         // op at use sites — see Funcdata::get_call_specs_index).
@@ -3954,7 +4059,10 @@ truncating the fall-through here"
         }
         // Insert current function
         self.inline_recursion.insert(self.data.get_address().clone());
-        if self.inline_recursion.contains(inlinefd.get_address()) {
+        let fast = self.data.get_call_specs_index(op).is_some_and(|i| self.data.get_call_specs(i).is_fast_call());
+        if self.inline_recursion.contains(inlinefd.get_address())
+            && (!fast || self.fast_callees.contains(entry) || entry == self.data.get_address())
+        {
             // This function has already been included with current inlining.
             let opaddr =
                 self.data.obank().get(op).expect("inlineSubFunction: stale call op").get_addr().clone();
@@ -4022,6 +4130,7 @@ truncating the fall-through here"
                 | flow_flags::flow_forinline,
         );
         inlineflow.forward_recursion(self);
+        inlineflow.fast_callees.push(inlineflow.data.get_address().clone());
         inlineflow.generate_ops()?;
         // Carry any warnings the nested flow buffered back to the top-level
         // function's comment store (the C++ `inline_head`/`data` reach the same
@@ -4086,7 +4195,8 @@ truncating the fall-through here"
             //   -- STUB(W4): inlinefd->jumpvec is the recovered-table list; an
             //      inline callee with a jumptable (none in the corpus) would clone
             //      them here.  No jumptable in the inline corpus, so this is empty.
-            self.inline_clone(&inlineflow, &retaddr)?;
+            let fast = self.data.get_call_specs_index(callop).is_some_and(|i| self.data.get_call_specs(i).is_fast_call());
+            self.inline_clone(&inlineflow, &retaddr, fast.then_some(callop))?;
 
             // Convert the CALL op to a jump.
             loop {
@@ -4191,10 +4301,11 @@ truncating the fall-through here"
     /// Individual PcodeOps from the in-lined Funcdata are cloned into \b this flow,
     /// preserving their original address.  Any RETURN op is replaced with a jump to
     /// the first address following the call site (`retaddr`).
-    fn inline_clone(&mut self, inlineflow: &FlowInfo<'a, E>, retaddr: &Address) -> KunaResult<()> {
+    fn inline_clone(&mut self, inlineflow: &FlowInfo<'a, E>, retaddr: &Address, fast_site: Option<OpId>) -> KunaResult<()> {
         let src = &inlineflow.data;
         let src_ops: Vec<OpId> = src.obank().iter_dead().collect();
-        for op in src_ops {
+        let mut copies = BTreeMap::new();
+        for &op in &src_ops {
             let opc = src.obank().get(op).expect("inlineClone: stale src op").code();
             let seq = src.obank().get(op).expect("inlineClone: stale src op").get_seq_num().clone();
             let cloneop = if opc == OpCode::CPUI_RETURN && !retaddr.is_invalid() {
@@ -4206,8 +4317,34 @@ truncating the fall-through here"
             } else {
                 self.data.clone_op_from(src, op, seq)?
             };
+            if fast_site.is_some() || !inlineflow.inline_targets.is_empty() {
+                copies.insert(op, cloneop);
+            }
             if self.data.obank().get(cloneop).expect("inlineClone: stale clone").is_call_or_branch() {
                 self.xref_inlined_branch(cloneop)?;
+            }
+        }
+        if let Some(site) = fast_site {
+            let entry = inlineflow.target(src.get_address())?;
+            self.inline_targets.insert(site, copies[&entry]);
+            for op in src_ops {
+                let code = src.obank().get(op).expect("inlineClone: stale src op").code();
+                if matches!(code, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH) {
+                    let target = inlineflow.branch_target(op)?;
+                    self.inline_targets.insert(copies[&op], copies[&target]);
+                }
+                if !matches!(code, OpCode::CPUI_BRANCH | OpCode::CPUI_RETURN) {
+                    if let Some(next) = inlineflow.fallthru_op(op) {
+                        self.inline_fallthroughs.insert(copies[&op], copies[&next]);
+                    }
+                }
+            }
+        } else {
+            for (op, target) in &inlineflow.inline_targets {
+                self.inline_targets.insert(copies[op], copies[target]);
+            }
+            for (op, target) in &inlineflow.inline_fallthroughs {
+                self.inline_fallthroughs.insert(copies[op], copies[target]);
             }
         }
         // Copy in the cross-referencing.
@@ -4306,6 +4443,8 @@ truncating the fall-through here"
                 self.data.warning_header(&format!("Inlined function: {name}"));
                 // Remove the now-inlined call from qlst.
                 self.data.delete_call_spec(idx);
+            } else if self.data.get_call_specs(idx).is_fast_call() {
+                self.data.get_call_specs_mut(idx).proto_mut().set_inline(false);
             }
         }
         self.injectlist.clear();

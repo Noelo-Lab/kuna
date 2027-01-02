@@ -5,6 +5,63 @@ The signal source changes — a real-binary benchmark instead of angr's testcase
 corpus — but the feature factory downstream is identical: one PR per feature,
 option-gated, default-on when clean, measured.
 
+## Standalone AArch64 NSO campaign
+
+Run from the repository root. The build needs Clang, LLD and `llvm-strip`
+(LLVM 21.1.8), Python with pyelftools 0.32 and lz4 4.4.5. Scoring needs
+Python 3.11+ with the DecBench and Rust Joern revisions in
+`.github/workflows/nightly.yml`, including the native `RUST_JOERN_LIBRARY`.
+Use the same Python environment as [nightly](nightly.md) for step two.
+
+```sh
+python3 -m scripts.decbench.nso_corpus
+KUNA_BIN=decompiler/target/release/kuna python -m scripts.decbench.nso
+```
+
+On Nix, with Clang on PATH, the build command is:
+
+```sh
+nix-shell -p llvmPackages_21.lld llvmPackages_21.llvm 'python3.withPackages (p: [ p.lz4 p.pyelftools ])' --run 'python3 -m scripts.decbench.nso_corpus'
+```
+
+The default directory is `decompiler/target/nso-decbench` (override with
+`--out DIR` at build time and `--corpus DIR` at score time). `results.json`
+contains paired scores per optimization and module, totals by format,
+and the Kuna binary digest. Each case retains the original DWARF ELF,
+stripped ELF, raw NSO, `entryscore` JSON inventories and Kuna output.
+C and C++ cases also retain Clang's preprocessed translation unit (`.i` or
+`.ii`) with source line markers. Both scorers use that snapshot, not the
+current checkout. Rebuild older corpora without snapshots before rescoring.
+`segments` also has an LZ4 twin, reported separately to avoid double counting.
+No files enter the shared results tree or upstream leaderboard.
+
+- Compile the homebrew fixtures and a branch/loop case at O0, O2 and
+  O2-noinline. Both formats use the same linked code at RVA `0x1000`
+  (ELF treats a zero entry as absent). NSO addresses add `0x7100000000`.
+- Measure unseeded `functions` precision and recall against defined ELF
+  function symbols plus the startup branch and named PLT veneers. Unknown
+  starts count against exact precision but are not necessarily spurious.
+- Independently decompile at the known addresses. Match results by RVA and
+  relabel only for DecBench. Score C/C++ bodies with Rust Joern GED and
+  DWARF type_match. DecBench's native Kuna adapter rebases variable and
+  line addresses to the DWARF ELF so register locals can match by instruction
+  overlap as well as by argument position or stack offset.
+  The C++ fixture uses C-compatible bodies with namespace
+  wrappers removed for source CFG extraction. Separately compare scalar
+  parameter order, arity and return types with DWARF. Report missing metric
+  values as null, with scored and perfect counts alongside total functions.
+  A failed body stays in the total even if the whole batch failed. Its
+  signatures, GED and type_match are null; the report retains Kuna's error.
+  The pinned DecBench type index visits only direct compilation-unit
+  children. It skips `nn::fixture::twice`; the separate signature checks
+  walk nested DWARF entries and include it.
+- Compare SDK exports and imports at their expected addresses, read the
+  relocated `current` pointer against `seed`, and score assembly SVC wrappers
+  for names, kernel inputs and the exact sequence of result stores between
+  the trap and status return. These checks measure
+  emitted C, not execution on a console. ELF has no NSO profile, so missing
+  Horizon names and register effects on that control are expected.
+
 ## The signal
 
 [decbench](https://github.com/mahaloz/decbench) scores decompilers per function on a

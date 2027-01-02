@@ -581,7 +581,10 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // sub_3320 33 -> 40 with `stackguard` held off in Ghidra mode: the canary load,
 // its declarations and the `__stack_chk_fail()` check print, and the early
 // returns now join the check's epilogue through two labels.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 40, 101];
+// sub_2620 305 -> 313 and sub_3320 40 -> 42: `__fprintf_chk(stderr, 1, dcgettext(..), ..)`
+// reads `stderr` after the call of `dcgettext`, which can change it, so that call is a
+// statement of its own. Six of them, each with a line and most with a declaration.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [313, 42, 101];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports
@@ -1671,7 +1674,7 @@ fn ghidra_sim_custom_large_return_has_no_auto_hidden_param() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(long q)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(long q)"), "{c}");
 }
 
 #[test]
@@ -1697,7 +1700,7 @@ fn ghidra_sim_custom_large_return_with_no_formals_clears_hidden_input() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(void)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(void)"), "{c}");
 }
 
 
