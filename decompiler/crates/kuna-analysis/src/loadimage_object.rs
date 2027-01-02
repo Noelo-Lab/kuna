@@ -969,6 +969,7 @@ pub struct ObjectLoadImage {
     ppc64_switch_page_mask: Option<u64>,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
+    svc_prototypes: Vec<(u64, &'static str)>,
     /// The address space the file bytes map to (C++ `spaceid`, null until
     /// `attachToSpace`).
     spaceid: Option<Rc<AddrSpace>>,
@@ -1517,6 +1518,10 @@ impl ObjectLoadImage {
     pub fn elf_function_provenance(&self) -> &ElfFunctionProvenance {
         &self.elf_functions
     }
+    pub fn take_svc_prototypes(&mut self) -> Vec<(u64, &'static str)> {
+        std::mem::take(&mut self.svc_prototypes)
+    }
+
     fn in_code_space(&self, entry: &Address) -> bool {
         self.spaceid.as_ref().zip(entry.get_space())
             .is_some_and(|(image, space)| image.get_index() == space.get_index())
@@ -2073,6 +2078,27 @@ impl ObjectLoadImage {
             }
         }
 
+        let mut svc_prototypes = Vec::new();
+        if crate::loader::nso::is_view(bytes) && file.architecture() == Architecture::Aarch64 {
+            if let Some(text) = file.section_by_name(".text") {
+                let interiors = Spans::new(funcsyms.iter().chain(&aliases)
+                    .filter(|s| s.size > 1).map(|s| (s.addr.saturating_add(1), s.size - 1)).collect());
+                for (off, name, decl) in crate::loader::nso::wrappers(text.data().unwrap_or_default()) {
+                    let Some(addr) = text.address().checked_add(off as u64) else { continue };
+                    if interiors.contains(addr) {
+                        continue;
+                    }
+                    if seen.insert(addr) {
+                        funcsyms.push(FuncSym {
+                            addr, name: name.as_bytes().to_vec(), size: 0, raw: None,
+                            source: NameSource::KnownBody, binding: None,
+                        });
+                    }
+                    svc_prototypes.push((addr, decl));
+                }
+            }
+        }
+
         // A spelling the ELFv1 dedup drops (one name, another spelling) is
         // still a record's.
         let mut folded = Vec::new();
@@ -2218,6 +2244,7 @@ impl ObjectLoadImage {
             mips_linkage,
             elfv1,
             elf_functions,
+            svc_prototypes,
             spaceid: None,
             buffer: RefCell::new(vec![0u8; BUFSIZE]),
             bufoffset: RefCell::new(!0u64), // ~((uintb)0)
@@ -2453,6 +2480,7 @@ impl ObjectLoadImage {
             mips_linkage: crate::loader::kuna_mipsstubs::class_linkage(&file),
             elfv1,
             elf_functions: ElfFunctionProvenance::default(),
+            svc_prototypes: Vec::new(),
             spaceid: None,
             buffer: RefCell::new(vec![0u8; BUFSIZE]),
             bufoffset: RefCell::new(!0u64),

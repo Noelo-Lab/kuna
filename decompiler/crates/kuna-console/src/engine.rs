@@ -6877,6 +6877,7 @@ pub(crate) fn bootstrap_object(
     let elfv1_tocs = loader.elfv1_descriptors().entry_tocs();
     let image_elfv1_toc = !loader.elfv1_descriptors().0.is_empty();
     let elf_functions = loader.elf_function_provenance().clone();
+    let svc_prototypes = loader.take_svc_prototypes();
     // A `-fno-plt` call through a code import's GOT slot resolves to the
     // import's FunctionSymbol at the slot, so the slot is an entry too.
     let call_imports: Vec<u64> = elf_functions.imports.iter().copied()
@@ -7160,6 +7161,11 @@ pub(crate) fn bootstrap_object(
     // The deferred analysis commit at `read symbols` REQUIRES this to have run
     // first (no-return/callfixup address+name resolution finds the funcsyms).
     prog.read_loader_symbols()?;
+    for (entry, decl) in svc_prototypes {
+        let addr = Address::new(Rc::clone(&code_space), entry);
+        crate::assertions::seed_svc(&mut prog, addr, decl)
+            .map_err(|e| KunaError::lowlevel(format!("NSO service {decl}: {e}")))?;
+    }
 
     // Apply the collected read-only ranges now that prog owns the architecture.
     apply_readonly_ranges(&mut prog, &readonly_ranges);

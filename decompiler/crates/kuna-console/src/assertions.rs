@@ -911,22 +911,7 @@ pub(crate) fn park_prototype(
 /// int handler(char *)` binds to `sub_1400`.  It may be a name or an entry
 /// address ([`resolve_proto_target`]).
 fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usize) -> Result<(), String> {
-    use std::cell::RefCell;
-    let org = data_org(prog);
-    if decl.contains("KUNA_ANY_ARGS") {
-        return Err("KUNA_ANY_ARGS stands for parameters kuna does not know: state them, or `void` for none".into());
-    }
-    let text = format!("extern {}", with_semicolon(decl));
-    let captured: RefCell<Option<(PrototypePieces, String)>> = RefCell::new(None);
-    let models = model_names(prog);
-    crate::grammar::parse_c(&text, prog.arch().types(), org, &models, |pieces, model| {
-        *captured.borrow_mut() = Some((pieces, model.to_string()));
-        Ok(())
-    })
-    .map_err(|e| e.explain().to_string())?;
-    let (mut pieces, model) = captured
-        .into_inner()
-        .ok_or_else(|| "not a function declaration".to_string())?;
+    let (mut pieces, model) = parse_prototype(prog, decl)?;
     let target = resolve_proto_target(prog, func)?;
     let model = declared_model(prog, &model);
     if !park_prototype(prog, &target, &mut pieces, model.as_ref()) {
@@ -941,6 +926,35 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usiz
     prog.arch_mut().kuna_locked_call_audit = true;
     prog.remember_prototype(&target, pieces);
     Ok(())
+}
+
+pub(crate) fn seed_svc(prog: &mut ConsoleProgram, addr: Address, decl: &str) -> Result<(), String> {
+    let Some(name) = prog.arch().symboltab.function_display_name_across_scopes(&addr) else {
+        return Ok(());
+    };
+    let (mut pieces, _) = parse_prototype(prog, decl)?;
+    let target = ProtoTarget::At(addr, name);
+    if park_prototype(prog, &target, &mut pieces, None) {
+        prog.remember_prototype(&target, pieces);
+    }
+    Ok(())
+}
+
+fn parse_prototype(prog: &ConsoleProgram, decl: &str) -> Result<(PrototypePieces, String), String> {
+    use std::cell::RefCell;
+    let org = data_org(prog);
+    if decl.contains("KUNA_ANY_ARGS") {
+        return Err("KUNA_ANY_ARGS stands for parameters kuna does not know: state them, or `void` for none".into());
+    }
+    let text = format!("extern {}", with_semicolon(decl));
+    let captured: RefCell<Option<(PrototypePieces, String)>> = RefCell::new(None);
+    let models = model_names(prog);
+    crate::grammar::parse_c(&text, prog.arch().types(), org, &models, |pieces, model| {
+        *captured.borrow_mut() = Some((pieces, model.to_string()));
+        Ok(())
+    })
+    .map_err(|e| e.explain().to_string())?;
+    captured.into_inner().ok_or_else(|| "not a function declaration".to_string())
 }
 
 /// The prototype-model names the loaded program's architecture has registered,

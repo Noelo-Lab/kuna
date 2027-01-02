@@ -17,6 +17,17 @@ struct Segment {
     mem: u64,
 }
 
+mod services;
+
+fn switch2() -> bool {
+    // NSO0 itself has no generation field; bit 6 means execute-only memory.
+    std::env::var_os("KUNA_HORIZON_PROFILE").is_some_and(|p| p == "switch2")
+}
+
+pub(crate) fn wrappers(text: &[u8]) -> Vec<(usize, &'static str, &'static str)> {
+    services::wrappers(text, switch2())
+}
+
 /// The initial B skips the MOD0 pointer. Its target can be CRT startup,
 /// not necessarily nnMain, so supply an address without guessing a name.
 pub(crate) fn startup_target(file: &object::File) -> Option<u64> {
