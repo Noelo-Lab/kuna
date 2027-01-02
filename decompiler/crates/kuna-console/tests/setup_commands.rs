@@ -114,6 +114,22 @@ fn parse_line_typedef_creates_real_type() {
 // ===========================================================================
 
 #[test]
+fn an_unnamed_console_mapping_invalidates_a_pc_read_bound() {
+    use kuna_console::engine::Bootstrap;
+    let root = repo_root();
+    let file = root.join("decompiler/crates/kuna-cli/tests/fixtures/ppc-symbol-read.elf");
+    let mut prog = Bootstrap::new(&[root.join("specs")])
+        .options(&kuna_decomp::kuna_loadoptions::LoadOptions::default())
+        .object(file.to_str().unwrap())
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    assert_eq!(prog.arch().kuna_ppc32_pc_bodies, [(0x1000, 0x1024)]);
+    let (mut status, out) = drive(prog, &["map function 0x100c"]);
+    assert!(!out.contains("error"), "{out}");
+    assert!(dcp_program(&mut status).arch().kuna_ppc32_pc_bodies.is_empty());
+}
+
+#[test]
 fn map_function_creates_resolvable_symbol() {
     let prog = boot_program();
     // 8051 CODE space, an entry near the corpus function: a fresh function entry.
