@@ -69,6 +69,10 @@ impl CopyRegion {
     fn end(&self) -> i128 {
         self.off + self.len as i128
     }
+
+    fn immutable_destination(&self, image: &dyn SymImage) -> bool {
+        (0..self.len).step_by(0x1000).chain([self.len - 1]).all(|i| !image.is_mutable((self.off as u64).wrapping_add(i)))
+    }
 }
 
 /// Bytes per page of a [`ByteStore`].
@@ -131,6 +135,9 @@ fn page_of(off: i128) -> (i128, usize) {
 pub struct ByteStore {
     pages: BTreeMap<i128, Rc<Page>>,
     n: usize,
+    /// Every remaining cell depends on this frame. Deletions preserve
+    /// that fact, while new cells and expression rewrites invalidate it.
+    frame_only: Option<VarId>,
 }
 
 /// A maximal run of consecutive bytes that slice one value, or a gap.
@@ -163,6 +170,7 @@ impl ByteStore {
         if p.cells[i] == v {
             return;
         }
+        self.frame_only = None;
         let page = Rc::make_mut(p);
         if page.cells[i].idx == HOLE {
             page.n += 1;
@@ -202,9 +210,16 @@ impl ByteStore {
 
     /// Keep the stored bytes whose offset satisfies `keep`.
     pub fn retain(&mut self, keep: impl Fn(i128) -> bool) {
+        self.retain_cells(|off, _| keep(off));
+    }
+
+    fn retain_cells(&mut self, mut keep: impl FnMut(i128, ByteVal) -> bool) {
         let mut n = 0usize;
         self.pages.retain(|b, p| {
-            let gone: Vec<usize> = (0..PAGE).filter(|&i| p.cells[i].idx != HOLE && !keep(b + i as i128)).collect();
+            let gone: Vec<usize> = (0..PAGE).filter(|&i| p.cells[i].idx != HOLE && !keep(b + i as i128, p.cells[i])).collect();
+            if gone.len() == p.n as usize {
+                return false;
+            }
             if !gone.is_empty() {
                 let page = Rc::make_mut(p);
                 for i in gone {
@@ -273,6 +288,7 @@ impl ByteStore {
                 }
             }
             if !changed.is_empty() {
+                self.frame_only = None;
                 let page = Rc::make_mut(p);
                 for (i, ne) in changed {
                     page.cells[i].expr = ne;
@@ -617,28 +633,41 @@ impl State {
     }
 
     pub fn overwrite_all_but(&mut self, image: &dyn SymImage, unchanged: &BTreeSet<Option<VarId>>, survives: impl Fn(ExprId) -> bool) {
-        let copied = self.copies.iter().map(|c| c.base);
-        let overwritten: BTreeSet<Option<VarId>> = self.mem.keys().copied().chain(copied).filter(|base| !unchanged.contains(base)).collect();
-        for base in overwritten {
-            let stored = self.mem.get(&base).into_iter().flat_map(|region| region.iter());
-            let surviving: Vec<(i128, ByteVal)> = stored.filter(|(_, byte)| survives(byte.expr)).collect();
+        self.overwrite_regions(image, unchanged, None, survives);
+    }
+
+    /// Only a filter testing dependence on a single frame can reuse a previous result.
+    pub(super) fn overwrite_regions(
+        &mut self,
+        image: &dyn SymImage,
+        unchanged: &BTreeSet<Option<VarId>>,
+        frame: Option<VarId>,
+        mut survives: impl FnMut(ExprId) -> bool,
+    ) {
+        self.mem.retain(|base, region| {
+            if unchanged.contains(base) {
+                return true;
+            }
             if base.is_none() {
-                self.forget_mutable(image);
-            } else {
-                self.forget_copies(base, i128::MIN, i128::MAX);
-                self.mem.remove(&base);
+                region.retain_cells(|o, byte| survives(byte.expr) || u64::try_from(o).is_ok_and(|a| !image.is_mutable(a)));
+                return true;
             }
-            for (offset, byte) in surviving {
-                self.mem.entry(base).or_default().insert(offset, byte);
+            if frame.is_none() || region.frame_only != frame {
+                region.retain_cells(|_, byte| survives(byte.expr));
+                region.frame_only = frame;
             }
-        }
+            !region.is_empty()
+        });
+        // A lazy copy can have no stored cells, or be added to a region
+        // whose previously filtered cells are all still valid.
+        self.copies.retain(|c| unchanged.contains(&c.base) || (c.base.is_none() && c.immutable_destination(image)));
     }
 
     fn forget_mutable(&mut self, image: &dyn SymImage) {
         if let Some(region) = self.mem.get_mut(&None) {
             region.retain(|o| u64::try_from(o).is_ok_and(|a| !image.is_mutable(a)));
         }
-        self.copies.retain(|c| c.base.is_some() || (0..c.len).step_by(0x1000).chain([c.len - 1]).all(|i| !image.is_mutable((c.off as u64).wrapping_add(i))));
+        self.copies.retain(|c| c.base.is_some() || c.immutable_destination(image));
     }
 
     /// An external call may have written any mutable memory: the stored
@@ -780,13 +809,13 @@ impl State {
             for (o, len) in runs {
                 let mut s = o.div_euclid(w) * w;
                 while s < o + len as i128 {
-                    if !slots.contains(&s) {
+                    // diff_bytes emits disjoint ascending runs. Only the last slot can repeat.
+                    if slots.last() != Some(&s) {
                         slots.push(s);
                     }
                     s += w;
                 }
             }
-            slots.sort_unstable();
             slots
         };
         let record = |arena: &ExprArena, loc: SymLoc, a: ExprId, b: ExprId| {

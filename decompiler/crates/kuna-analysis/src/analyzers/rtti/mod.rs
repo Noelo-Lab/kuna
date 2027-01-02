@@ -64,6 +64,7 @@ pub mod kuna_itaniumclasses;
 pub mod kuna_itaniumctors;
 pub mod kuna_itaniumrtti;
 pub mod kuna_vftableshape;
+pub mod kuna_vftabletypes;
 pub mod models;
 pub mod refkind;
 pub mod vftable;

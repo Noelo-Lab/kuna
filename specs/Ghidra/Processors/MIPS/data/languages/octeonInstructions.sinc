@@ -113,7 +113,7 @@ macro octWriteStatus(dest, src) {
     octWriteStatus(OctStatus, RTsrc);
 }
 
-OctSavedPC: RD0 is RD0 & (rd=14 | rd=30) & sel=0 { export RD0; }
+OctSavedPC: RD0 is RD0 & (rd=14 | rd=24 | rd=30) & sel=0 { export RD0; }
 
 :mfc0 oct_rt, OctSavedPC is $(AMODE) & prime=16 & copop=0 & oct_rt & OctSavedPC & zero6=0 {
     local value:8 = OctSavedPC;

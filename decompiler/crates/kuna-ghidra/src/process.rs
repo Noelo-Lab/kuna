@@ -61,6 +61,7 @@ use kuna_decomp::options::OptionDatabase;
 use crate::client::GhidraClient;
 use crate::provider::GhidraRemoteFetch;
 use crate::ids::ELEM_DOC;
+use crate::kuna_user_options::UserOptions;
 use crate::protocol::{
     pass_java_exception, read_string_stream, read_string_stream_optional, read_to_any_burst,
     write_burst, write_string_stream, WireError, WireResult, BURST_COMMAND_CLOSE,
@@ -101,6 +102,8 @@ struct Session {
     /// The current root action (C++ `allacts.setCurrent`; default
     /// "decompile").
     current_action: String,
+    /// (kuna) The user options refused, printed under the banner.
+    refused_options: Vec<String>,
 }
 
 impl Session {
@@ -116,6 +119,7 @@ impl Session {
             send_param_measures: false,
             record_jumploads: false,
             current_action: "decompile".to_string(),
+            refused_options: Vec::new(),
         }
     }
 
@@ -214,6 +218,7 @@ impl CommandState {
 pub struct GhidraProcess<R: Read + 'static, W: Write + 'static> {
     client: SharedClient<R, W>,
     archlist: Vec<Option<Session>>,
+    user_options: UserOptions,
 }
 
 impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
@@ -224,7 +229,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
         GhidraProcess {
             client: Rc::new(RefCell::new(GhidraClient::new(sin, sout))),
             archlist: Vec::new(),
+            user_options: UserOptions::default(),
         }
+    }
+
+    /// The kuna options every program registered from here on is given.
+    pub fn with_user_options(mut self, options: UserOptions) -> Self {
+        self.user_options = options;
+        self
     }
 
     /// Tear down into the underlying streams (test access to the written
@@ -236,7 +248,7 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
     /// real binary this is never called (the process runs to a terminating
     /// status); tests call it after deregistering / dropping all sessions.
     pub fn into_inner(self) -> (R, W) {
-        let GhidraProcess { client, archlist } = self;
+        let GhidraProcess { client, archlist, .. } = self;
         drop(archlist);
         match Rc::try_unwrap(client) {
             Ok(cell) => cell.into_inner().into_inner(),
@@ -538,11 +550,11 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
                 // `RegisterProgram::rawAction` assigns `ghidra` before `init` for
                 // exactly this reason, ghidra_process.cc:176-201).
                 match self.build_architecture(cmd.archid, &pspec, &cspec, &tspec, &corespec) {
-                    Ok(arch) => {
-                        self.archlist[slot]
-                            .as_mut()
-                            .expect("bound session")
-                            .architecture = Some(arch);
+                    Ok(mut arch) => {
+                        let refused = self.user_options.apply(&mut arch);
+                        let session = self.archlist[slot].as_mut().expect("bound session");
+                        session.refused_options = refused;
+                        session.architecture = Some(arch);
                     }
                     Err(e) => {
                         self.print_message(
@@ -684,6 +696,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
                             &addr,
                             &kuna_banner_text(),
                         );
+                        for refused in &session.refused_options {
+                            arch.commentdb.add_comment_no_duplicate(
+                                kuna_decomp::comment::comment_type::HEADER,
+                                &addr,
+                                &addr,
+                                &format!("WARNING: {refused}"),
+                            );
+                        }
                         if let Some(remote) = &remote {
                             let filter = arch.printer_comment_filter();
                             let sink = &mut arch.commentdb;
@@ -1035,13 +1055,14 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
                         // then let the deltas land on it.
                         arch.reset_wire_defaults();
                         apply_ghidra_mode_defaults(arch);
+                        warnings.extend(self.user_options.apply(arch).iter().map(|w| format!("Warning: {w}")));
                         let manager = arch.translate().manager_rc();
                         let mut decoder = PackedDecode::new(&manager);
                         let outcome = decoder
                             .ingest_stream(&bytes)
                             .and_then(|_| OptionDatabase::new().decode_lenient(&mut decoder, arch));
                         match outcome {
-                            Ok(w) => warnings = w,
+                            Ok(w) => warnings.extend(w),
                             Err(e) => warnings.push(format!(
                                 "Warning: decompiler options not applied: {}",
                                 e.explain()
@@ -1230,7 +1251,7 @@ pub fn kuna_version() -> &'static str {
 /// `__security_check_cookie` with its own call fixup, and a call to an unnamed
 /// checker would print as the function's return value. `stackstruct` is held off
 /// because Java finds a structure by its database id, which a synthesized one
-/// lacks: the local decodes with no type and the whole function fails.
+/// lacks: the program would receive the local as undefined bytes.
 fn apply_ghidra_mode_defaults(arch: &mut Architecture) {
     arch.name_style_ghidra = true;
     if let Some(overrides) = kuna_decomp::modes::mode_overrides("aggressive") {

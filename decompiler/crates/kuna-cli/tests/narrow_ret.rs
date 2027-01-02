@@ -204,3 +204,13 @@ fn a_test_behind_a_long_expression_is_cut_as_well() {
     let assigned = c.contains("int v1;") && c.contains("  v1 = load(a0);");
     assert!(c.contains("int)load(a0)") || assigned, "{c}");
 }
+
+/// `main` calls `audit_leaf` through an address it loads, so the call has no target yet when
+/// what its callee returns is looked up. The round that adds the cut names it.
+#[test]
+fn a_call_resolved_late_gets_the_cut_and_no_warning() {
+    let (c, stderr, status) = common::run_kuna(&["decompile-all", &common::fixture("xrefpairs_rv64")]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(c.contains("(int)audit_leaf(3)"), "{c}");
+    assert!(!c.contains("is wider than what the binary uses"), "{c}");
+}

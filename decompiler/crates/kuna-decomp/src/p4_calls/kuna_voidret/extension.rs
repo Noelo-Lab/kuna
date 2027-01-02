@@ -265,6 +265,13 @@ pub(super) fn always_cut(arch: &Architecture, k: Key) -> Option<int4> {
     arch.kuna_voidret.extension.untrusted.get(&k).copied()
 }
 
+/// The callees for which [`misread`] named the function keyed `own`. A call through a pointer
+/// in memory (a GOT slot) has no target yet when its caller is seeded.
+pub(super) fn named_for(arch: &Architecture, own: Key) -> impl Iterator<Item = Key> + '_ {
+    let all = (own, (int4::MIN, 0))..=(own, (int4::MAX, kuna_base::types::uintb::MAX));
+    arch.kuna_voidret.extension.tries.range(all).map(|((_, callee), _)| *callee)
+}
+
 /// The uses without a cut that need one, among those of the results of `callees`: the
 /// caller, the callee and the size of its result.
 fn wrong_uses<'a>(arch: &'a Architecture, callees: impl Iterator<Item = &'a Key>) -> Vec<(Key, Key, int4)> {

@@ -1382,6 +1382,44 @@ fn go_register_model(proto: &crate::fspec::FuncProto) -> bool {
     proto.has_model() && proto.get_model_name() == "abi-internal"
 }
 
+/// Claim the untouched general registers of shared argument slots
+/// ([`crate::p4_calls::kuna_sharedslot::untouched`]) at the calls no other call precedes.
+fn claim_shared_slots(data: &mut Funcdata, first: &[OpId], claims: &mut Vec<PassThroughClaim>) {
+    for idx in 0..data.num_calls() {
+        let op = data.get_call_specs(idx).get_op();
+        if !data.get_call_specs(idx).is_input_active() || !first.contains(&op) {
+            continue;
+        }
+        for (addr, size) in crate::p4_calls::kuna_sharedslot::untouched(data, idx) {
+            let claimed = claims.iter().position(|c| c.addr == addr && c.size == size);
+            if claimed.is_none() && touched(data, &addr, size) {
+                continue;
+            }
+            let nin = data.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+            let vn = data.new_varnode(size, &addr, None);
+            if data.op_insert_input(op, vn, nin).is_err() {
+                continue;
+            }
+            let ai = data.get_call_specs_mut(idx).get_active_input();
+            ai.register_trial(&addr, size);
+            let t = ai.get_num_trials() - 1;
+            ai.get_trial_mut(t).set_slot(nin);
+            match claimed {
+                Some(k) => claims[k].arg_owners.push(op),
+                None => claims.push(PassThroughClaim {
+                    addr,
+                    size,
+                    arg_owners: vec![op],
+                    ret_owners: Vec::new(),
+                    body_touches: false,
+                    beside_own: false,
+                    whole: false,
+                }),
+            }
+        }
+    }
+}
+
 fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
     if !data.get_arch().pass_through {
         return;
@@ -1550,6 +1588,9 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
                 }
             }
         }
+    }
+    if pass == ClaimPass::Initial {
+        claim_shared_slots(data, &first, &mut claims);
     }
     if let Some(ret) = returned_call_result {
         claim_tail_return(data, &mut claims, &first, ret);

@@ -29,6 +29,7 @@
 
 use std::io;
 
+use kuna_ghidra::kuna_user_options::UserOptions;
 use kuna_ghidra::process::{kuna_version, GhidraProcess};
 
 fn main() {
@@ -38,7 +39,7 @@ fn main() {
     }
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
-    let mut process = GhidraProcess::new(stdin, stdout);
+    let mut process = GhidraProcess::new(stdin, stdout).with_user_options(UserOptions::from_env());
     match process.run() {
         Ok(_status) => std::process::exit(0),
         Err(e) => {

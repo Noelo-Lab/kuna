@@ -852,7 +852,7 @@ impl Funcdata {
         }
         for op in self.bb_ops(bb) {
             let o = self.obank().get(op).expect("bb_has_only_markers: stale op");
-            if o.is_marker() {
+            if o.is_marker() && !crate::p3_dataflow::kuna_slotbarrier::is_spontaneous(self, op) {
                 continue;
             }
             if o.is_branch() {
@@ -1711,6 +1711,16 @@ impl Funcdata {
     pub fn switch_edge(&mut self, inblock: BlockId, outbefore: BlockId, outafter: BlockId) {
         self.bblocks_mut().switch_edge(inblock, outbefore, outafter);
         self.structure_reset();
+    }
+
+    /// (kuna) A block with two ways out and no operation that chooses one. The structure would
+    /// print an `if` without a condition, and what stands below it runs on some paths only.
+    pub fn undecided_block(&self) -> Option<BlockId> {
+        (0..self.bblocks_get_size()).map(|i| self.bblocks_get_block(i)).find(|&bb| {
+            self.bblocks_ref().block(bb).size_out() == 2
+                && !self.bb_op_tail(bb).and_then(|op| self.obank().get(op))
+                    .is_some_and(|op| matches!(op.code(), OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND))
+        })
     }
 
     /// Remove a basic block splitting its control-flow into two distinct paths
@@ -2693,6 +2703,13 @@ impl Funcdata {
         if partial.test_for_return_address(in0) {
             return RecoveryMode::FailReturn;
         }
+        if let Some(register) = crate::kuna_thumbreturn::saved_link(
+            self, op, partial, in0, visited, run_pipeline,
+            self.get_jump_table(jt_idx as int4),
+        ) {
+            self.kuna_thumb_links.push((op, register));
+            return RecoveryMode::FailReturn;
+        }
 
         // Recover addresses into the table (clone the table out, recover, store).
         let mut jt = std::mem::replace(
@@ -2998,6 +3015,10 @@ impl Funcdata {
             return Err(KunaError::lowlevel(
                 "Cannot (currently) nodesplit block with out flow",
             ));
+        }
+        // (kuna `stackalloc`) every path out of a scope joins here.
+        if self.bblocks_ref().block(b).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return Err(KunaError::lowlevel("Cannot nodesplit the end of a native stack lifetime"));
         }
         let size_in = self.bblocks_ref().block(b).size_in();
         if size_in <= 1 {
@@ -3804,6 +3825,11 @@ impl Funcdata {
             self.bblocks_mut().move_out_edge(old, 0, new);
         }
         self.bblocks_mut().add_edge(old, new);
+        // The switch, with its edges, is in the second half.
+        if self.bblocks_ref().block(old).is_switch_out() {
+            self.bblocks_mut().block_mut(old).clear_flag(block_flags::f_switch_out);
+            self.bblocks_mut().block_mut(new).set_flag(block_flags::f_switch_out);
+        }
         self.bblocks_mut().block_mut(new).set_flag(block_flags::f_stack_scope_boundary);
         new
     }
@@ -4645,7 +4671,7 @@ impl CloneBlockOps {
     /// original's call spec; returns the new spec's fspec handle.
     fn clone_call_spec(&self, data: &mut Funcdata, orig_op: OpId, clone_op: OpId) -> Option<uintb> {
         let idx = data.get_call_specs_index(orig_op)?;
-        let spec = data.get_call_specs(idx).clone_for_op(clone_op);
+        let spec = data.get_call_specs(idx).clone_for_split_call(clone_op);
         let new_idx = data.push_call_specs(spec);
         let handle = crate::flow::next_fspec_handle();
         let style = data.get_arch().kuna_name_style();

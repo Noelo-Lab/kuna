@@ -1,0 +1,72 @@
+<decompilertest>
+<!--
+    LoongArch instructions whose lift gave wrong values. clang -O2 for
+    loongarch64-linux-gnu, lp64d:
+      double fmaxnum(double a,double b){return __builtin_fmax(a,b);}
+      double muladd(double a,double b,double c){return __builtin_fma(a,b,c);}
+      int lessgreater(double a,double b){return __builtin_islessgreater(a,b);}
+      unsigned long pick(unsigned long a,unsigned long b){return (b<<8)|(a>>56);}
+      long nand(long*p,long v){return __atomic_fetch_nand(p,v,0);}
+      halves: revh.d a0,a0    bounded: ldle.d a0,a0,a1    trysc: sc.w a1,a0,0
+    fmax.d returns the number when one operand is a NaN, fmadd.d adds the register
+    fa2, fcmp.cne.d is false for unordered operands, movcf2gr clears the upper bits,
+    bytepick.d shifts the pair by whole bytes, sc.d and sc.w write whether they
+    stored, revh.d reverses the halfwords and ldle.d loads 8 bytes.
+-->
+<binaryimage arch="Loongarch:LE:64:lp64d:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+000409012000004c000040030000400300004003000040030000400300004003
+000421082000004c000040030000400300004003000040030000400300004003
+0004280c04dc14012000004c0000400300004003000040030000400300004003
+84940c002000004c000040030000400300004003000040030000400300004003
+86000022c7941400e700140087000023e0f0ff5bc40015002000004c00004003
+844400002000004c000040030000400300004003000040030000400300004003
+84947b382000004c000040030000400300004003000040030000400300004003
+85000021a40080022000004c
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fmaxnum"/>
+<symbol space="ram" offset="0x100020" name="muladd"/>
+<symbol space="ram" offset="0x100040" name="lessgreater"/>
+<symbol space="ram" offset="0x100060" name="pick"/>
+<symbol space="ram" offset="0x100080" name="nand"/>
+<symbol space="ram" offset="0x1000a0" name="halves"/>
+<symbol space="ram" offset="0x1000c0" name="bounded"/>
+<symbol space="ram" offset="0x1000e0" name="trysc"/>
+</binaryimage>
+<script>
+<com>lo fu fmaxnum</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu muladd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu lessgreater</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu pick</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nand</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu halves</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu bounded</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu trysc</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="fmax returns the number when its first operand is a NaN" min="1" max="1">if \(\(a0 &lt; a1\) \|\| \(NAN\(a0\)\)\)</stringmatch>
+<stringmatch name="fmadd adds the third register" min="1" max="1">return a0 \* a1 \+ a2;</stringmatch>
+<stringmatch name="fcmp.cne is false for unordered operands and movcf2gr writes the flag alone" min="1" max="1">return a0 &lt; a1 \|\| a1 &lt; a0;</stringmatch>
+<stringmatch name="bytepick.d shifts by whole bytes" min="1" max="1">return a1 &lt;&lt; 8 \| a0 &gt;&gt; 0x38;</stringmatch>
+<stringmatch name="A ll/sc retry loop is one store" min="0" max="0">while</stringmatch>
+<stringmatch name="revh.d moves the lowest halfword to the top" min="1" max="1">a0 &lt;&lt; 0x30</stringmatch>
+<stringmatch name="ldle.d loads 8 bytes" min="1" max="1">return \(unsigned long \*\)\*a0;</stringmatch>
+<stringmatch name="sc stores only while the link flag is set" min="1" max="1">if \(v1\)$</stringmatch>
+<stringmatch name="trysc returns the flag (the other is nand returning the old value)" min="2" max="2">return v1;$</stringmatch>
+</decompilertest>

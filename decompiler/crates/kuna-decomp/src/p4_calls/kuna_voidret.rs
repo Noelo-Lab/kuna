@@ -1529,6 +1529,7 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
     data.kuna_set_callee_extended(extended);
     let always_cut = (0..data.num_calls())
         .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
+        .chain(key(data.get_address()).into_iter().flat_map(|own| extension::named_for(arch, own)))
         .filter_map(|k| Some((k, extension::always_cut(arch, k)?)))
         .collect();
     data.kuna_set_callee_always_cut(always_cut);
