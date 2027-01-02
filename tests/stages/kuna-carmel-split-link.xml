@@ -1,0 +1,16 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Pop the caller's link into a1, save both words through r0 and return zero via a1. -->
+<bytechunk space="CODE" offset="0x0">823330 00ec2b 000089 8261c3 0080b1 10c92b</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>option carmelc tasking</com>
+  <com>parse line extern int save(unsigned int *buf);</com>
+  <com>load function save</com>
+  <com>override flow 0x5 return</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Carmel saved link: split pop reads both caller words" min="2" max="2">v[0-9]+ = \(\(unsigned int \*\)entryStack\)\[[12]\];</stringmatch>
+</decompilertest>

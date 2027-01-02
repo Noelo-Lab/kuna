@@ -139,6 +139,21 @@ fn value(form: Form, source: &str, low: &str) -> (String, Option<(&'static str, 
 }
 
 impl PrintC {
+    /// A split pop can leave the saved link as two stack inputs rather
+    /// than loads through PTRSUB. Only the ABI return slots qualify.
+    pub(super) fn link_inputs<'a>(
+        fd: &'a Funcdata, arch: &'a Architecture,
+    ) -> impl Iterator<Item = (HighVariableId, u64)> + 'a {
+        fd.vbank().iter_def_flag(varnode_flags::input).filter_map(move |vn| {
+            let v = fd.vbank().get(vn)?;
+            if v.get_size() != WORD || v.descend_iter().next().is_none() || v.is_implied() {
+                return None;
+            }
+            let offset = super::kuna_callerstack::saved_return(arch, fd, v.get_addr())?;
+            (offset != 0).then_some((v.get_high()?, offset))
+        })
+    }
+
     /// Give each local that holds the guard byte of an accumulator, or a register the
     /// function preserves ([`super::kuna_entrysaved`]), its value, as statements ahead
     /// of the body and of [`Self::emit_word_parameters`].
@@ -152,6 +167,17 @@ impl PrintC {
         let (saved, unknown) = self.entry_saved(fd, arch, &held);
         let low = |guard: &Guard| (guard.form == Form::WithLow).then(|| super::kuna_entrysaved::argument(guard.number));
         let taken = self.emit_entry_snapshots(fd, arch, guards.iter().filter_map(low).chain(saved.iter().flat_map(Saved::providers)));
+        if arch.tasking_c {
+            for (high, offset) in Self::link_inputs(fd, arch) {
+                if self.declared_local(high).is_none() {
+                    continue;
+                }
+                let Some(name) = self.emitted_high_name(fd, high) else { continue };
+                let Some(stack) = self.entry_stack.as_deref() else { break };
+                let value = format!("((unsigned int *){stack})[{offset}]");
+                self.emit_entry_value(fd, high, &name, (value, None));
+            }
+        }
         let missing = (0..missing.len()).filter(|&n| missing[n]).map(|n| format!("a{n}"));
         let unknown: BTreeSet<String> = unknown.into_iter().chain(missing).collect();
         if !unknown.is_empty() {

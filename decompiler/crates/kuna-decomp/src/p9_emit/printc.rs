@@ -1742,7 +1742,7 @@ pub struct PrintC {
     mmio_masks: std::collections::BTreeMap<OpId, (VarnodeId, String)>,
     /// (kuna) The local that keeps the entry stack pointer, in a function that uses it.
     /// See [`crate::kuna_callerstack`].
-    entry_stack: Option<String>,
+    pub(super) entry_stack: Option<String>,
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     pub(super) unit_calls: crate::kuna_unitcalls::Calls,
@@ -14265,11 +14265,12 @@ impl PrintC {
         self.out_lang() == crate::kuna_lang::OutLang::C
             && arch.remote_scope.is_none()
             && crate::kuna_wordc::applies(arch)
-            && fd.obank().iter_alive().any(|op| {
-                (arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op))
-                    || self.unnamed_address(fd, arch, op)
-                        .is_some_and(|(loc, _)| crate::kuna_callerstack::saved_return(arch, fd, &loc).is_some())
-            })
+            && ((arch.tasking_c && Self::link_inputs(fd, arch).next().is_some())
+                || fd.obank().iter_alive().any(|op| {
+                    (arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op))
+                        || self.unnamed_address(fd, arch, op)
+                            .is_some_and(|(loc, _)| crate::kuna_callerstack::saved_return(arch, fd, &loc).is_some())
+                }))
     }
 
     /// The storage and the pointer size of `op`, if it is a frame address that prints as

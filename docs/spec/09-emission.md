@@ -5770,6 +5770,9 @@ function or the program has another use for it. The environment must provide
 enters the calling function with, and the two words above that address hold the return
 address of the original call. The call comes once per entry and before any other, since a
 nested or recursive entry has a value of its own. The rebuilt C frame is no substitute.
+In TASKING C a pop split into incoming stack words initializes its locals from
+`((unsigned int *)entryStack)[1]` and `[2]` (`kuna_entryguard.rs (link_inputs)`).
+Only words of the saved link qualify, not the free word at SP or stack arguments.
 The header only declares the function, so the program does not link without it, and each
 function that calls it has the warning `Incomplete without entryStackPointer`, of the
 kind `entry-stack`. As with the other helpers, a name of

@@ -1829,6 +1829,7 @@
     "data:Carmel saved link: each function that uses it takes the entry stack pointer once",
     "data:Carmel saved link: no local takes its place",
     "data:Carmel saved link: nothing else asks for it",
+    "data:Carmel saved link: split pop reads both caller words",
     "data:Carmel saved link: the C says that it has no object",
     "data:Carmel saved link: the C says what the environment must supply",
     "data:Carmel saved link: the check of a return has both words",
