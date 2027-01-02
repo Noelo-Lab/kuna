@@ -1,0 +1,66 @@
+<!-- A `retype` beside an indexed array, on the x86-64 clang 14 code of
+     kuna-analysis/tests/fixtures/resizeindex_x86_64.c. In `folded` and `shifted` the compiler
+     folds the constant of `t[i - 2]` into the stack address, which then lies in the local before
+     the array; in `within` the address is the local's own and the index stays inside it. The
+     resize in `folded` leaves the index in the array and holds. In `shifted` and `within` it
+     would move the index to another local, so it is refused and the C is as it was. `low` narrows
+     a local whose low byte holds nothing: no variable is left to declare, so the edit is refused
+     too, and the rename given with it holds. -->
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+  <bytechunk space="ram" offset="0x401000" readonly="true">897c24fc6b4424fc0783c003c1f80283e001c3662e0f1f8400000000000f1f0048897c24f8897424f4c74424f0000000008b4424f03b4424f47c02eb268b7424</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">f0488b4c24f848635424f08a04110fbec001f08804118b4424f083c001894424f0ebcec3662e0f1f840000000000669048897c24f8488b4424f8488904250020</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">4000c3662e0f1f8400000000000f1f0055534883ec1889fd893c248974240489f383e30383c302488d7c2408be10000000e86affffff4889dfe8b2ffffff89ef</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">e83bffffff8b0c2485c07406014c2404eb0531d9890c244889dfe891ffffff8b4424048d0c40030c240fbf445c0401c84883c4185b5dc3660f1f840000000000</bytechunk>
+  <bytechunk space="ram" offset="0x401100" readonly="true">554156534883ec2089fd897c24088974240c89f383e3034c8d7302488d7c2410be10000000e8f6feffff66016c5c1066296c5c128b7c2408e8c3feffff85c074</bytechunk>
+  <bytechunk space="ram" offset="0x401140" readonly="true">088b4424080144240c8b4c240c034c2408420fbf44740c01c84883c4205b415e5dc3662e0f1f8400000000000f1f40004883ec18897c2404c704240000000083</bytechunk>
+  <bytechunk space="ram" offset="0x401180" readonly="true">3c24087c02eb1a8b44240403042448630c2488440c088b042483c001890424ebde488d7c24084883c708be04000000e86cfeffff0fbe44240f0fbe4c240831c8</bytechunk>
+  <bytechunk space="ram" offset="0x4011c0" readonly="true">0fbe4c240b31c8334424144883c418c350897c24048b442404c1e0088904248b7c2404e818feffff83f800740b8b042405000300008904248b042459c30f1f00</bytechunk>
+  <bytechunk space="ram" offset="0x401200" readonly="true">554157415641554154534883ec184c8d7c240849bd0300000004000000eb3990438d2c7601dd4401e5032c240fbf442408036c240401c5bf05000000e82fffff</bytechunk>
+  <bytechunk space="ram" offset="0x401240" readonly="true">ff89c3bf06000000e883ffffff01eb01c348891da80d000048b8010000000200000048890424488d7c2408be10000000e8abfdffffbf04000000e8f1fdffffbf</bytechunk>
+  <bytechunk space="ram" offset="0x401280" readonly="true">01000000e877fdffff8b0c2485c07410014c2404eb10662e0f1f84000000000083f104890c24bf04000000e8c0fdffff8b1c24448b742404440fbf64240c4c89</bytechunk>
+  <bytechunk space="ram" offset="0x4012c0" readonly="true">2c244c89ffbe10000000e851fdffff668344240803668344240afd8b3c24e81dfdffff85c00f8435ffffff8b042401442404e929ffffff</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401020" name="fill"/>
+  <symbol space="ram" offset="0x401070" name="use"/>
+  <symbol space="ram" offset="0x401090" name="folded"/>
+  <symbol space="ram" offset="0x401100" name="shifted"/>
+  <symbol space="ram" offset="0x401170" name="within"/>
+  <symbol space="ram" offset="0x4011d0" name="low"/>
+</binaryimage>
+<script>
+  <com>load function folded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v3 unsigned long long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shifted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v3 unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function within</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v1 unsigned long long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function low</com>
+  <com>decompile</com>
+  <com>retype v1 unsigned char</com>
+  <com>rename v1 val</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="The index from inside the widened local stays in the array" min="2" max="2">return \(int4\)\*\(int2 \*\)&amp;v2\[v1 \* 2 \+ -4\] \+ </stringmatch>
+<stringmatch name="The local is eight bytes" min="1" max="1">^  uint8 v3; // stack - 0x28$</stringmatch>
+<stringmatch name="The index that would leave the array is as it was" min="2" max="2">return \(int4\)v2\[v1\] \+ </stringmatch>
+<stringmatch name="So is the local before it" min="2" max="2">^  uint4 v3; // stack - 0x2c$</stringmatch>
+<stringmatch name="The index that would leave the widened array is as it was" min="2" max="2">^    v1\[v3\] = a0 \+ \(char\)v3;$</stringmatch>
+<stringmatch name="So is the array" min="2" max="2">^  (?:uint1|char) v1 \[8\]; // stack - 0x10$</stringmatch>
+<stringmatch name="No part of the refused local" min="1" max="1">^  int4 val; // stack - 0x8$</stringmatch>
+<stringmatch name="It is used as without the type" min="1" max="1">^    val \+= 0x300;$</stringmatch>
+</decompilertest>

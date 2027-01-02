@@ -857,7 +857,12 @@ region path is never *worse* than upstream.
 **The rest of the file.** The same module carries the structuring-adjacent
 actions from upstream: `blockaction.rs (ActionNodeJoin)` /
 `(ConditionalJoin)` rejoin a split conditional (two blocks computing the same
-branch condition merge into one decision point). Both merge discovery and
+branch condition merge into one decision point). Upstream puts each value the
+two blocks carry differently into a temporary. The current versions of a stack
+slot `option slotbarrier` guards (chapter 03) are joined in the slot instead
+when another variable also takes the value on (`kuna_slotbarrier.rs (joined_slot)`):
+slot and variable cannot both be the temporary, which would then be written back
+to the slot, a store the machine code does not have. Both merge discovery and
 exit-edge repair inspect every MULTIEQUAL in each exit block. Stack analysis
 can replace an earlier stack-pointer phi with an INT_ADD in place, leaving
 other live phis behind it. Rejoining two predecessor edges must still merge
@@ -3070,8 +3075,11 @@ splits such a block once per predecessor with
 `decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs
 (Funcdata::node_split_calls)`, the `node_split` clone with CALL and INDIRECT
 cloning enabled: each cloned call gets its own copy of the original call spec
-(`FuncCallSpecs::clone_for_op`, a fresh fspec handle), and a cloned INDIRECT's
-iop input names the cloned call. Each path then prints its own call:
+(`FuncCallSpecs::clone_for_split_call`, a fresh fspec handle), and a cloned
+INDIRECT's iop input names the cloned call. Both this split and `errtail`
+keep the recovered argument locations and any required zero extensions.
+For example, if the caller passes the low 16 bits of a product, each path
+must truncate the product before C promotes it. Each path prints its own call:
 `if (c) return f(b, 2); return f(a, 1);`.
 
 A block qualifies when it has no successors, two to four distinct
@@ -4657,6 +4665,87 @@ call, a pushed register where the twin pushes a constant, a call inside the regi
 one more test in the twin's loop, a tested value rewritten) and four copies that still report, two of them with the caller's own instructions
 inside the body or after its `ret`; `decompiler/crates/kuna-cli/tests/outline_report_cli.rs`
 checks them.
+
+### Calling the twin (`outline twin`)
+
+`--option outline twin` acts on the report: where a region can be proved to do what a
+call of its twin does, the function prints that call in its place.
+`twin@<entry>` restricts it to one twin, and the report's thresholds follow as
+`twin:<min_ops>:<min_agreement>`. `p8_structure/kuna_outlinecall.rs` holds the proof
+and the lift. x86-64 only.
+
+```text
+int site_a(int a0,unsigned int a1,unsigned int a2) // warn: outline twin: 0x1264-0x1283 is now the call to clamp_mix at 0x1230 (114 ops)
+{
+  return clamp_mix(a0,a1,a2) * 3;
+}
+```
+
+The excision above works on basic blocks and refuses a call, a store and a second
+exit. This form does not use it. The function is decompiled as it is first, then the
+proof decides on the raw p-code. Where it holds, the function is decompiled once more,
+and the flow follower is served other instructions for the region's first addresses
+(`kuna_sleigh::kuna_pcodeoverlay`): copies into the argument registers, `call twin`, and
+a jump to the region's exit. Every later pass sees an ordinary call, and the rest of the
+region is never reached. The overlay is up for that one flow only, and the plan for that
+one drive.
+
+* **The proof.** The matched pairs run together, the twin from its entry and the region
+  from its start, each register byte holding a named value: the caller's byte as the
+  region starts, the output of an op whose inputs were equal on both sides, a constant,
+  or nothing known. Where paths meet, bytes that were equal on both stay equal. On every
+  path a load, a store and a branch must have equal operands, a branch must lead both
+  sides to the same pair, and a call must reach the same callee with equal arguments.
+  Where nothing exact tells the callee's parameters, every argument register counts. One
+  the twin sets nothing in must be one the region sets nothing in either.
+  The report's agreement score plays no part.
+* **The arguments.** The register the region first reads where the twin reads a
+  parameter holds that argument; a parameter the region takes from a constant or from
+  two registers refuses it. The call is locked to the twin's declared prototype, or to
+  the one the twin recovers when it is decompiled alone. It is refused when that
+  prototype is not where the calling convention puts it, when the twin reads a register
+  it does not list, or when it lists one the twin does not read.
+* **What lives on.** The registers the caller reads after the region come from a
+  backward pass over its body, callees included. Each must hold the twin's result, a
+  value from before the region (copied around the call) or a constant. A second value
+  the region computes refuses it. So does a second exit.
+* **The caller's own instructions.** One the scheduler put inside the region goes before
+  the call when it can trade places with every matched instruction above it, else after
+  the call when it can with every one below it. A store or a load through a register may
+  alias any other; two fixed addresses are compared. One that lowers the stack pointer
+  stays before the call and one that raises it stays after, since the call may read the
+  locals. One that runs on some paths only, or that belongs between two matched
+  instructions, refuses the region.
+* **The stack.** A matched instruction that uses the stack refuses the region. The
+  matcher leaves the twin's own frame instructions unpaired, so `frame.rs` follows them
+  along each path: a push must save a register a call keeps, still unchanged, for the
+  pop that restores it. Any other push passes an argument on the stack, which the proof
+  compares with nothing, and refuses the region. So does a
+  leaf caller that keeps values below its stack pointer: the region left that red zone
+  alone, and a call would push over it.
+* **The function's own result.** A value a call merely leaves in its result register is
+  not seen returned, so the function's recovered result is locked to what its first
+  decompile found, unless a declaration gives it. The lock lasts for the pipeline only.
+  A function that does not return its value in one register keeps its regions.
+* **What the function shows.** `shown.rs` compares the two decompiles. The parameters
+  with their types, the return type, the arguments of every call outside the regions and
+  the returned values must be the same, save that a value the region computed may be the
+  twin's result. It may read no register that nothing sets, or that a call leaves behind,
+  unless the first decompile reads it too, and each store must write a float where the
+  first decompile does. Each call inside a region
+  must also print with as many arguments as its pair in the twin's own decompile.
+  Otherwise the first decompile stands and every region of the function stays.
+
+A refused region leaves the body as it is, and the header says why:
+
+```text
+warn: outline twin: 0x1527-0x155a repeats mix_of at 0x14e0 but stays: the copy uses the stack at 0x154c
+```
+
+A region that repeats the twin in the source without having been inlined from it is
+called too: the call does the same. `tests/stages/kuna-outline-twin.xml` and
+`decompiler/crates/kuna-cli/tests/outline_twin_round_trip.rs` check the calls, the
+refusals and, by running it, the printed C.
 
 A switch can itself be a loop header. In `RegionStructurer::try_switch_cases`, a
 case backedge to that same switch is an internal loop edge, not a terminal

@@ -35,10 +35,20 @@ runtime files the same way (`docs/web-integration.md` §3).
 ```sh
 kuna specs specs/Ghidra/Processors/Cortus/data/languages/aps3.slaspec   # one spec
 make specs                                                               # all of them
+make specs SPECS_FORCE=1                                                 # rebuild all
 ```
 
+In the main checkout, `make specs` checks the compiler, its flags, each source,
+the files it actually included and its compiled image by content. A match skips
+the compiler and its diagnostics. Use `SPECS_FORCE=1` to see every warning again.
+Manifests live in `decompiler/target/sleigh-cache`. Builds sharing this cache
+take turns, and a failed compile preserves the previous image. To use the same
+check elsewhere, run `slacomp -a --incremental CACHE_DIR SPEC_DIR`. Use the same
+cache directory for all concurrent builds writing to the same specs.
+
 `kuna specs` is `slacomp`, which has upstream `sleigh_opt`'s command line. It writes
-the `.sla` next to the `.slaspec`, and the write follows a symbolic link.
+the `.sla` next to the `.slaspec`. Ordinary single-file and `-a` writes follow
+symbolic links. The `--incremental` and `--rebuild` modes refuse linked outputs.
 
 In a worktree, do not run `make specs`; symlink the main tree's `.sla` files instead
 (`docs/agents.md`, Conventions). That sharing is only for specs the worktree does not

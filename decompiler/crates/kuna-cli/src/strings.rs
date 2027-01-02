@@ -256,30 +256,36 @@ fn attribute(prog: &ConsoleProgram, view: &dyn ImageView, found: Vec<FoundString
     found
         .into_iter()
         .map(|found| {
-            let mut xrefs_count = 0usize;
-            let mut functions: Vec<(u64, String)> = Vec::new();
             // A reference may land anywhere in the literal, not only on its first
             // byte — `lea rax,[fmt+4]` is still a use of `fmt`.
-            for vma in found.addr..found.addr.saturating_add(u64::from(found.byte_len)) {
-                for r in index.refs_to(vma) {
-                    xrefs_count += 1;
-                    let Some(entry) = owning_function(prog, &index, r.from) else {
-                        continue;
-                    };
-                    if functions.iter().any(|(e, _)| *e == entry) {
-                        continue;
-                    }
-                    let name = names
-                        .entry(entry)
-                        .or_insert_with(|| function_name(prog, &inventory, entry))
-                        .clone();
-                    functions.push((entry, name));
-                }
-            }
-            functions.sort();
+            let end = found.addr.saturating_add(u64::from(found.byte_len));
+            let owners = index
+                .refs_into(found.addr..end)
+                .map(|r| owning_function(prog, &index, r.from));
+            let (xrefs_count, functions) = summarize_references(owners, |entry| {
+                names
+                    .entry(entry)
+                    .or_insert_with(|| function_name(prog, &inventory, entry))
+                    .clone()
+            });
             Row { found, xrefs_count, functions }
         })
         .collect()
+}
+
+fn summarize_references(
+    owners: impl Iterator<Item = Option<u64>>,
+    mut name: impl FnMut(u64) -> String,
+) -> (usize, Vec<(u64, String)>) {
+    let mut count = 0;
+    let mut functions = BTreeMap::new();
+    for owner in owners {
+        count += 1;
+        if let Some(entry) = owner {
+            functions.entry(entry).or_insert_with(|| name(entry));
+        }
+    }
+    (count, functions.into_iter().collect())
 }
 
 // --- rendering ---------------------------------------------------------------
@@ -559,7 +565,20 @@ fn usage() {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_text;
+    use super::{escape_text, summarize_references};
+
+    #[test]
+    fn references_count_unowned_hits_and_list_each_owner_once_in_address_order() {
+        let hits = [Some(9), None, Some(2), Some(9), Some(3), None, Some(2)];
+        let mut named = Vec::new();
+        let (count, owners) = summarize_references(hits.into_iter(), |entry| {
+            named.push(entry);
+            "same".to_string()
+        });
+        assert_eq!(count, hits.len());
+        assert_eq!(named, [9, 2, 3]);
+        assert_eq!(owners.iter().map(|o| o.0).collect::<Vec<_>>(), [2, 3, 9]);
+    }
 
     #[test]
     fn text_is_escaped_onto_one_line() {

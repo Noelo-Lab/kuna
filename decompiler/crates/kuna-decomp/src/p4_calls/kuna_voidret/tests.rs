@@ -22,7 +22,7 @@ impl LoadImage for NoImage {
     fn adjust_vma(&mut self, _adjust: i64) {}
 }
 
-fn arch() -> Architecture {
+pub(super) fn arch() -> Architecture {
     Architecture::new("test:LE:32", Sleigh::new(Box::new(NoImage), Box::new(ContextInternal::new())))
 }
 

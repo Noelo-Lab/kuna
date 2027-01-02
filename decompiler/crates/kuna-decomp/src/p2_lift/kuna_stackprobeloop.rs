@@ -101,24 +101,13 @@ impl Rule for RuleStackProbeLoop {
         }
 
         // The MULTIEQUAL must produce the stack-pointer register.
-        let stackspc = match data.get_arch().manage().get_stack_space() {
-            Some(s) => s.clone(),
-            None => return 0,
-        };
-        let sp_in = match find_spacebase_input(data, &stackspc) {
-            Some(v) => v,
-            None => return 0,
-        };
         let phiout = match op_out(data, op) {
             Some(v) => v,
             None => return 0,
         };
-        if vn_addr(data, phiout) != vn_addr(data, sp_in) {
+        let Some(sp_in) = stack_input_for_output(data, phiout) else {
             return 0;
-        }
-        if vn_size(data, phiout) != vn_size(data, sp_in) {
-            return 0;
-        }
+        };
 
         // One input is the back-edge `PHI - page`, the other is the stack-relative
         // entry value.  Identify the probe step: an INT_ADD(phiout, page) feeding
@@ -231,16 +220,15 @@ pub fn specs() -> Vec<RuleSpec> {
 // inlined faithfully: the input Varnode for the space's base register.
 // ---------------------------------------------------------------------------
 
-/// C++ `Funcdata::findSpacebaseInput(id)`:
-/// `vbank.findInput(point.size, Address(point.space, point.offset))` over the
-/// base register `id->getSpacebase(0)`.
-fn find_spacebase_input(
-    data: &Funcdata,
-    id: &std::rc::Rc<kuna_base::space::AddrSpace>,
-) -> Option<VarnodeId> {
-    let point = id.get_spacebase(0).ok()?;
-    let space = point.space?;
-    let addr = Address::new(space, point.offset);
+/// Reject unrelated PHIs before the ordered input lookup. A successful
+/// find_input always has exactly the requested register address and size.
+fn stack_input_for_output(data: &Funcdata, phiout: VarnodeId) -> Option<VarnodeId> {
+    let point = data.get_arch().manage().get_stack_space()?.get_spacebase(0).ok()?;
+    let addr = Address::new(point.space?, point.offset);
+    let output = data.vbank().get(phiout)?;
+    if output.get_addr() != &addr || output.get_size() != point.size as int4 {
+        return None;
+    }
     data.vbank().find_input(point.size as int4, &addr)
 }
 
@@ -330,9 +318,6 @@ fn vn_offset(data: &Funcdata, vn: VarnodeId) -> uintb {
 }
 fn vn_size(data: &Funcdata, vn: VarnodeId) -> int4 {
     data.vbank().get(vn).map(|v| v.get_size()).unwrap_or(0)
-}
-fn vn_addr(data: &Funcdata, vn: VarnodeId) -> Address {
-    data.vbank().get(vn).expect("vn_addr: stale vn").get_addr().clone()
 }
 
 #[cfg(test)]

@@ -276,14 +276,18 @@
 #la-atomics-64.txt ll.d mask=0x22000000	[@orig_fmt=DJSk14ps2]
 #0x22000000	0xff000000	r0:5,r5:5,so10:14<<2	['reg0_5_s0', 'reg5_5_s0', 'soffs10_14_s0']
 :ll.d  RD, ldstptr_addr               is op24_31=0x22 & RD & ldstptr_addr {
+	LLbit = 1;
 	RD = *[ram]:8 ldstptr_addr;
 }
 
 
 #la-atomics-64.txt sc.d mask=0x23000000	[@orig_fmt=DJSk14ps2]
 #0x23000000	0xff000000	r0:5,r5:5,so10:14<<2	['reg0_5_s0', 'reg5_5_s0', 'soffs10_14_s0']
-:sc.d  RD, ldstptr_addr               is op24_31=0x23 & RD & ldstptr_addr {
-	*[ram]:8 ldstptr_addr = RD;
+:sc.d  RD, ldstptr_addr               is op24_31=0x23 & RD & RDsrc & ldstptr_addr {
+	local data:8 = RDsrc;
+	RD = zext(LLbit);
+	if (LLbit == 0) goto inst_next;
+	*[ram]:8 ldstptr_addr = data;
 }
 
 
@@ -598,22 +602,18 @@
 #la-bitops-64.txt revh.2w mask=0x00004000	
 #0x00004000	0xfffffc00	r0:5,r5:5	['reg0_5_s0', 'reg5_5_s0']
 :revh.2w RD, RJsrc                    is op10_31=0x10 & RD & RJsrc {
-	tmp0:8 = (zext(RJsrc[0,16]) << 16) + zext(RJsrc[16,16]);
-	tmp1:8 = (zext(RJsrc[32,16]) << 8) + zext(RJsrc[48,16]);
-
-	RD = (tmp1 << 32) + tmp0;
+	RD = ((RJsrc & 0x0000ffff0000ffff) << 16) |
+	     ((RJsrc & 0xffff0000ffff0000) >> 16);
 }
 
 
 #la-bitops-64.txt revh.d mask=0x00004400	
 #0x00004400	0xfffffc00	r0:5,r5:5	['reg0_5_s0', 'reg5_5_s0']
 :revh.d RD, RJsrc                     is op10_31=0x11 & RD & RJsrc {
-	tmp0:8 = zext(RJsrc[0,16]);
-	tmp1:8 = zext(RJsrc[16,16]);
-	tmp2:8 = zext(RJsrc[32,16]);
-	tmp3:8 = zext(RJsrc[48,16]);
-
-	RD = (tmp3 << 48) + (tmp2 << 32) + (tmp1 << 16) + tmp0;
+	RD = ((RJsrc & 0x000000000000ffff) << 48) |
+	     ((RJsrc & 0x00000000ffff0000) << 16) |
+	     ((RJsrc & 0x0000ffff00000000) >> 16) |
+	     ((RJsrc & 0xffff000000000000) >> 48);
 }
 
 
@@ -640,10 +640,7 @@ define pcodeop bytepick.d;
 #0x000c0000	0xfffc0000	r0:5,r5:5,r10:5,u15:3	['reg0_5_s0', 'reg5_5_s0', 'reg10_5_s0', 'imm15_3_s0']
 :bytepick.d RD, RJsrc, RKsrc, imm15_3 is op18_31=0x3 & RD & RJsrc & RKsrc & imm15_3 {
 	local bitstop:1 = 8 * (8 - imm15_3);
-	local mask:8 = (1 <<  bitstop) - 1;
-	local tmp_hi:8 = RKsrc & ~mask;
-	local tmp_lo:8 = (RJsrc & (mask << (64-bitstop)) >> (64-bitstop));
-	RD = tmp_hi + tmp_lo;
+	RD = (RKsrc << (64 - bitstop)) | (RJsrc >> bitstop);
 }
 
 define pcodeop crc.w.d.w;
@@ -713,7 +710,7 @@ define pcodeop crcc.w.d.w;
 	bound_check_exception(RJsrc, RKsrc);
 	goto inst_next;
 	<load>
-	RD = sext(*[ram]:1 vaddr);
+	RD = sext(*[ram]:8 vaddr);
 }
 
 

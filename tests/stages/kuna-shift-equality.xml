@@ -1,0 +1,31 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Equal arithmetic shifts of unsigned values are equal logical shifts.
+
+        struct frame { unsigned kind, width; };
+        int same(struct frame *a, struct frame *b) { return (int)a->width >> 2 == (int)b->width >> 2; }
+        int below(struct frame *a, struct frame *b) { return (int)a->width >> 2 < (int)b->width >> 2; }
+
+    gcc -O1. The first needs no cast. In the second the sign decides, so both casts stay.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">8b5704c1fa028b4604c1f80239c20f94c00fb6c0c3</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">8b5704c1fa028b4604c1f80239c20f9cc00fb6c0c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="same"/>
+<symbol space="ram" offset="0x1020" name="below"/>
+</binaryimage>
+<script>
+  <com>parse line struct frame { uint4 kind; uint4 width; };</com>
+  <com>parse line extern int4 same(frame *a,frame *b);</com>
+  <com>parse line extern int4 below(frame *a,frame *b);</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="shift equality #1: equality needs no cast" min="1" max="1">return a-&gt;width &gt;&gt; 2 == b-&gt;width &gt;&gt; 2;</stringmatch>
+<stringmatch name="shift equality #2: an order keeps the signed shifts" min="1" max="1">return \(int4\)a-&gt;width &gt;&gt; 2 &lt; \(int4\)b-&gt;width &gt;&gt; 2;</stringmatch>
+</decompilertest>

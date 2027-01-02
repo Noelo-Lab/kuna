@@ -28,7 +28,7 @@ fn a_return_value_is_no_argument_of_the_stack_protector_handler() {
 #[test]
 fn a_function_before_the_handler_keeps_its_return_value() {
     let out = decompile("twice");
-    assert!(out.starts_with("int twice(unsigned int a0)\n"), "{out}");
+    assert!(out.starts_with("int twice(unsigned int a0) "), "{out}");
     assert!(out.contains("    __stack_chk_fail_local(); //"), "{out}");
     assert!(out.contains("  return (unsigned int)v3 + (unsigned int)v4;\n"), "{out}");
 }

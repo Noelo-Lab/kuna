@@ -41,8 +41,9 @@ pub struct NarrowReturn {
     /// Its width in bytes.
     pub size: int4,
     /// The type the callee's listing declares it returns: an unsigned integer
-    /// of this width, or a `bool` that every RETURN computes as a comparison or
-    /// a constant 0 or 1, not all of them constants.
+    /// of this width, one that `signedness` made signed, or a `bool` that every
+    /// RETURN computes as a comparison or a constant 0 or 1, not all of them
+    /// constants.
     pub ct: Option<Rc<Datatype>>,
 }
 
@@ -172,6 +173,8 @@ fn narrow_return(data: &Funcdata) -> Option<NarrowReturn> {
     }
     let ct = out.get_type().filter(|t| t.get_size() == size).filter(|t| match t.get_metatype() {
         type_metatype::TYPE_UINT => !truth,
+        // The register is zero-extended whatever sign the constants gave the result.
+        type_metatype::TYPE_INT => !truth && data.kuna_signed_result(),
         type_metatype::TYPE_BOOL => truth,
         _ => false,
     })?;

@@ -8,6 +8,7 @@
 <symbol space="ram" offset="0x1010" name="twin"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>map entry-register worker R12 0x123456789abc</com>
   <com>lo fu worker</com>
   <com>decompile</com>

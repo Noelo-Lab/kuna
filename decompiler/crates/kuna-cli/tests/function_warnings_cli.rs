@@ -59,9 +59,9 @@ fn a_bad_instruction_is_a_warning_of_a_record_that_did_not_fail() {
     let image = path.to_str().unwrap();
     let bad = json!([
         {"kind": "bad-instruction", "message": "Control flow encountered bad instruction data",
-         "line": 1, "address": 0x10004},
+         "line": 1, "address": 0x10004, "address_hex": "0x10004"},
         {"kind": "bad-instruction", "message": "Bad instruction - Truncating control flow here",
-         "line": 3, "address": 0x10008},
+         "line": 3, "address": 0x10008, "address_hex": "0x10008"},
     ]);
 
     let one = document(&[&["decompile", image, "0x10004"], &RAW[..]].concat());
@@ -84,7 +84,7 @@ fn a_bad_instruction_is_a_warning_of_a_record_that_did_not_fail() {
     assert_eq!(functions[1]["warnings"], bad);
     assert_eq!(
         functions[2]["warnings"],
-        json!([{"kind": "jump-as-call", "message": "Treating indirect jump as call", "line": 3, "address": 0x1000c}])
+        json!([{"kind": "jump-as-call", "message": "Treating indirect jump as call", "line": 3, "address": 0x1000c, "address_hex": "0x1000c"}])
     );
 
     let serial = document(&[&all[..], &["--option", "protoorder", "off"]].concat());
@@ -191,12 +191,13 @@ fn an_empty_body_s_drained_warning_is_a_body_warning_in_every_language() {
 fn a_storage_or_asserted_comment_beside_a_bad_instruction_is_not_a_warning() {
     let image = common::fixture("followoverlap_x86_64");
     assert_eq!(instruction(&image, 0x401030), ("JZ".into(), "0x401033".into()));
-    let bad: Vec<(String, String, Value)> = [
+    let mut bad: Vec<(String, String, Value)> = [
         ("Control flow encountered bad instruction data", 0x401030),
         ("Bad instruction - Truncating control flow here", 0x401033),
     ]
     .map(|(message, address)| ("bad-instruction".into(), message.into(), json!(address)))
     .into();
+    bad.insert(1, ("unset-read".into(), "Read but never set: v1 (zf)".into(), json!(0x401030)));
     for style in ["inline", "banner"] {
         let doc = document(&[
             "decompile", &image, "audit_undecodable", "--json", "--option", "warnstyle", style,
@@ -257,7 +258,7 @@ fn both_warning_styles_report_the_same_warnings() {
     let message = "returndup: duplicated 4 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
     assert_eq!(
         placed(&doc["functions"][0])[0],
-        json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64})
+        json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64, "address_hex": "0x140001b30"})
     );
 }
 

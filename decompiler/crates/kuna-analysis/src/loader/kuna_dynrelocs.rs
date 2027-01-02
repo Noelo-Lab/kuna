@@ -250,7 +250,7 @@ pub fn resolve(file: &object::File, bytes: &[u8]) -> DynRelocs {
     if file.format() == object::BinaryFormat::MachO {
         return macho_chained(file, bytes);
     }
-    let Some(table) = ElfTable::new(file).filter(|table| table.triple.is_some()) else {
+    let Some(table) = ElfTable::new(file, bytes).filter(|table| table.triple.is_some()) else {
         return out;
     };
     let relro = relro_range(bytes);
@@ -293,6 +293,7 @@ struct ElfTable {
     /// generic `symbol_by_index` reads `.symtab`, which is a different table (and
     /// is absent from a stripped image), so the map is built here.
     dynsyms: std::collections::HashMap<usize, (u64, bool)>,
+    nso: bool,
 }
 
 /// What one dynamic relocation stores, as far as this image alone says.
@@ -317,7 +318,7 @@ impl ElfTable {
     /// `relocobjects` layout path's business; it applies its own relocations
     /// against a synthetic layout, and the tables here name a different address
     /// space).
-    fn new(file: &object::File) -> Option<ElfTable> {
+    fn new(file: &object::File, bytes: &[u8]) -> Option<ElfTable> {
         if file.format() != object::BinaryFormat::Elf || file.kind() == object::ObjectKind::Relocatable {
             return None;
         }
@@ -332,6 +333,7 @@ impl ElfTable {
         }
         Some(ElfTable {
             triple,
+            nso: super::nso::is_view(bytes),
             width,
             le: file.is_little_endian(),
             mask: if width == 8 { u64::MAX } else { u32::MAX as u64 },
@@ -366,7 +368,9 @@ impl ElfTable {
             let value = addend.map(|a| load_bias.wrapping_add(a) & self.mask);
             return ElfFixup { kind: FixupKind::Rebase, symbol: None, addend: None, value };
         }
-        if r_type != r_glob_dat && r_type != r_jump_slot {
+        if r_type != r_glob_dat && r_type != r_jump_slot
+            && !(self.nso && r_type == object::elf::R_AARCH64_ABS64)
+        {
             return other;
         }
         // A `REL`-style GLOB_DAT/JUMP_SLOT ignores the in-place word (the ABI is
@@ -476,7 +480,7 @@ pub fn fixup_sites(file: &object::File, bytes: &[u8]) -> FixupSites {
         } else {
             Coverage::Complete(Source::ChainedFixups)
         }
-    } else if let Some(table) = ElfTable::new(file) {
+    } else if let Some(table) = ElfTable::new(file, bytes) {
         let symbols = file.dynamic_symbol_table();
         let name = |idx: object::SymbolIndex| {
             let symbol = symbols.as_ref()?.symbol_by_index(idx).ok()?;
@@ -710,7 +714,7 @@ where
 /// bitmap whose bit `i` (from 1) marks the slot `i - 1` words past the last
 /// address, the window then advancing by the bitmap's `8 * width - 1` words.
 /// At most `limit` slots; `true` when the entries name more.
-fn relr_decode(entries: &[u64], width: u64, limit: usize) -> (Vec<u64>, bool) {
+pub(super) fn relr_decode(entries: &[u64], width: u64, limit: usize) -> (Vec<u64>, bool) {
     let mut slots = Vec::new();
     let mut next = 0u64;
     for &entry in entries {
