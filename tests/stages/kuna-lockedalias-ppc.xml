@@ -1,0 +1,34 @@
+<!-- A `retype` of a local that only a call reads, in a frame PowerPC gcc 12 -O0 realigns:
+       unsigned int realign(int a, unsigned int n) {
+         struct { unsigned int k, l; unsigned long long q; } s __attribute__((aligned(32)));
+         s.k = a; s.l = n; s.q = a; s.q ^= n; fill(&s, 16); return s.k; }
+     The address fill takes is a frame address only once the alignment folds. A retyped local is
+     there before that, and was marked as one no address reaches: its store was removed. -->
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default:default">
+  <bytechunk space="ram" offset="0x401000" readonly="true">9421ffe093e1001c7c3f0b78907f0008909f000c48000028813f000c815f00087d2a4a1489490000813f000c811f00087d284a14694a000199490000813f000c</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">3949ffff915f000c2c0900004082ffcc6000000060000000397f002083ebfffc7d615b784e8000209421ffa07c0802a69001006493c1005893e1005c7c3f0b78</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">907f0048909f004c38bf000838a5000838a5001f54a5d97e54be283480bf004890be000080bf004c90be000480bf00487ca72b787ca5fe707ca62b7890de0008</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">90fe000c80de000880fe000c80bf004c7cab2b78394000007cc852787ce95a78911e0008913e000c388000107fc3f3784bffff11813e00007d234b78397f0060</bytechunk>
+  <bytechunk space="ram" offset="0x401100" readonly="true">800b00047c0803a683cbfff883ebfffc7d615b784e800020</bytechunk>
+  <symbol space="ram" offset="0x401000" name="fill"/>
+  <symbol space="ram" offset="0x401068" name="realign"/>
+</binaryimage>
+<script>
+  <com>load function realign</com>
+  <com>decompile</com>
+  <com>retype v3 float</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v2 unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="The retyped local keeps its store" min="2" max="2">^  v3 = .*\(int4\)a0 >> 0x1f</stringmatch>
+<stringmatch name="It is a float" min="2" max="2">^  float4 v3; // stack - 0x38$</stringmatch>
+<stringmatch name="The word below it" min="1" max="1">^  v2 = a1;$</stringmatch>
+<stringmatch name="Its first half after a resize" min="1" max="1">^  v2 = a1 >> 0x10;$</stringmatch>
+<stringmatch name="Its second half" min="1" max="1">^  v7 = \(unsigned short\)a1;$</stringmatch>
+<stringmatch name="The call reads all of them" min="2" max="2">^  fill\(&amp;v1,0x10\);$</stringmatch>
+</decompilertest>

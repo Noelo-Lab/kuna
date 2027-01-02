@@ -78,26 +78,30 @@ pub(crate) fn record(fd: &mut Funcdata) {
 /// Make each noted spill an active trial of the function's own input recovery.
 pub(crate) fn mark(fd: &Funcdata, active: &mut ParamActive) {
     for (addr, size) in &fd.kuna_home_spills {
-        if !fd.get_func_proto().possible_input_param(addr, *size) {
-            continue;
-        }
-        let mut covered = false;
-        for i in 0..active.get_num_trials() {
-            let t = active.get_trial(i);
-            if overlaps(t.get_address(), t.get_size(), addr, *size) {
-                covered = true;
-                if !t.is_active() {
-                    active.get_trial_mut(i).mark_active();
-                }
+        activate(fd, active, addr, *size);
+    }
+}
+
+pub(crate) fn activate(fd: &Funcdata, active: &mut ParamActive, addr: &Address, size: int4) {
+    if !fd.get_func_proto().possible_input_param(addr, size) {
+        return;
+    }
+    let mut covered = false;
+    for i in 0..active.get_num_trials() {
+        let t = active.get_trial(i);
+        if overlaps(t.get_address(), t.get_size(), addr, size) {
+            covered = true;
+            if !t.is_active() {
+                active.get_trial_mut(i).mark_active();
             }
         }
-        if !covered {
-            let slot = active.get_num_trials();
-            active.register_trial(addr, *size);
-            let t = active.get_trial_mut(slot);
-            t.mark_unref();
-            t.mark_active();
-        }
+    }
+    if !covered {
+        let slot = active.get_num_trials();
+        active.register_trial(addr, size);
+        let t = active.get_trial_mut(slot);
+        t.mark_unref();
+        t.mark_active();
     }
 }
 

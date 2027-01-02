@@ -34,11 +34,19 @@ pub(crate) fn take_global_image(argv: &mut Vec<String>) -> Result<(), String> {
 
 /// Rewrite the global `--deobfuscate LIST` as the `--option deobfuscate LIST`
 /// it abbreviates, so every subcommand that takes options takes it.  LIST is
-/// `auto`, `off`, or deobfuscation techniques separated by commas.
+/// `auto`, `off`, or deobfuscation techniques separated by commas.  `--mba`
+/// becomes `--option mba on` here too, unless `--option mba off` is stated.
 pub(crate) fn lower_deobfuscate(argv: &mut Vec<String>) -> Result<(), String> {
     const FLAG: &str = "--deobfuscate";
+    let mba_is_off = argv.windows(3).any(|w| w == ["--option", "mba", "off"]);
     let mut i = 0;
     while i < argv.len() {
+        if argv[i] == "--mba" {
+            let option: &[&str] = if mba_is_off { &[] } else { &["--option", "mba", "on"] };
+            argv.splice(i..=i, option.iter().map(|s| s.to_string()));
+            i += option.len();
+            continue;
+        }
         let value = if argv[i] == FLAG {
             let value = argv.get(i + 1).cloned().ok_or("--deobfuscate requires a value")?;
             argv.remove(i + 1);
@@ -115,6 +123,10 @@ mod tests {
         assert_eq!(lower(&["bin", "f", "--deobfuscate=off"]).unwrap(), "bin f --option deobfuscate off");
         assert_eq!(lower(&["bin", "--deobfuscate", "auto", "--deobfuscate=devirtualize"]).unwrap(), "bin --option deobfuscate auto --option deobfuscate devirtualize");
         assert_eq!(lower(&["bin", "f"]).unwrap(), "bin f");
+        assert_eq!(lower(&["bin", "--mba", "f"]).unwrap(), "bin --option mba on f");
+        assert_eq!(lower(&["bin", "--mba", "--deobfuscate", "off", "f"]).unwrap(), "bin --option mba on --option deobfuscate off f");
+        assert_eq!(lower(&["bin", "f", "--option", "mba", "off", "--mba"]).unwrap(), "bin f --option mba off");
+        assert_eq!(lower(&["bin", "--mba", "f", "--option", "mba", "off"]).unwrap(), "bin f --option mba off");
         let err = lower(&["bin", "--deobfuscate", "devirtualize,unpack"]).unwrap_err();
         assert!(err.starts_with("--deobfuscate:") && err.contains("\"unpack\"") && err.contains("devirtualize"), "{err}");
         assert!(lower(&["bin", "--deobfuscate"]).unwrap_err().contains("requires a value"));

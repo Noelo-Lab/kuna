@@ -131,7 +131,11 @@ kuna_options! { self, p1;
     },
     "returnbranch" => on_off!(return_branch, "Computed jumps through the return register"),
     "globalarrayanchor" => on_off!(global_array_anchor, "Global array anchor preservation"),
-    "opaquepredicate" => on_off!(opaque_predicate, "Constant-comparison folding"),
+    "opaquepredicate" => {
+        let (mode, msg) = crate::kuna_opaquepredicate::OpaquePredicateMode::parse(p1)?;
+        self.opaque_predicate = mode;
+        Ok(msg.to_string())
+    },
     "signedness" => {
         let (val, msg) = crate::kuna_typeround::OptionSignedness.apply(p1)?;
         self.signedness = val;
@@ -242,6 +246,11 @@ kuna_options! { self, p1;
         let (mode, msg) = crate::kuna_bejoin::BeJoinMode::parse(p1)?;
         self.kuna_callwide.clear();
         self.be_join = mode;
+        Ok(msg)
+    },
+    "slotbarrier" => {
+        let (mode, msg) = crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::parse(p1)?;
+        self.slot_barrier = mode;
         Ok(msg)
     },
     "octeoneffects" => {
@@ -410,6 +419,10 @@ kuna_options! { self, p1;
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
         self.deobf_bodies.clear();
         Ok(self.deobfuscate.describe())
+    },
+    "mba" => {
+        self.mba = crate::kuna_mba::MbaMode::parse(p1)?;
+        Ok(self.mba.describe().to_string())
     },
     "loweredswitch" => {
         let (mode, msg) = crate::kuna_loweredswitch::OptionLowerSwitch.apply(p1)?;
@@ -614,6 +627,8 @@ kuna_options! { self, p1;
     "outline" => {
         let (val, msg) =
             crate::p8_structure::kuna_outline::OptionOutline.apply(p1)?;
+        // The calls a function was printed with are not in its next decompile.
+        self.commentdb.retain_comments(|c| !c.text.starts_with(crate::p8_structure::kuna_outlinecall::HEADER));
         self.outline_spec = val;
         Ok(msg)
     },

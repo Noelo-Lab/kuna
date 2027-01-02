@@ -283,6 +283,32 @@ fn perop_registration_is_insertion_order() {
     assert!(pool.perop_names(OpCode::CPUI_STORE).is_empty());
 }
 
+struct OffRule;
+
+impl Rule for OffRule {
+    fn apply_op(&mut self, _op: OpId, _data: &mut Funcdata) -> int4 {
+        unreachable!("a rule that is off is offered nothing")
+    }
+    fn get_op_list(&self) -> Vec<OpCode> {
+        vec![OpCode::CPUI_COPY]
+    }
+    fn clone_rule(&self, _g: &ActionGroupList) -> Option<Box<dyn Rule>> {
+        Some(Box::new(OffRule))
+    }
+    fn is_off_in(&self, _data: &Funcdata) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_pool_whose_rules_are_all_off_walks_no_op() {
+    let mut fd = build_fd();
+    make_op(&mut fd, 0x1000, OpCode::CPUI_COPY);
+    let mut pool = ActionPool::new(0, "pool");
+    pool.add_rule(RuleState::new("analysis", 0, "off"), Box::new(OffRule));
+    assert_eq!(pool.perform(&mut fd, &mut ActionContext::new()), 0);
+}
+
 #[test]
 fn pool_dispatches_each_op_through_every_rule_in_order() {
     let mut fd = build_fd();

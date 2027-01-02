@@ -125,7 +125,17 @@ impl AnalysisPass for NoReturnDiscoveredPass {
         if tracing() {
             eprintln!("noreturn-tables disc {}", resume.describe());
         }
-        let (facts, refusals) = discover_noreturn(listing, &excluded, &resume, &ReturnSites::of_image(ctx));
+        // The starts the file itself states: unwind records, the entry point and the like, and
+        // the landing pads, which no call runs into either.
+        let starts = std::cell::OnceCell::new();
+        let stated = |entry: u64| {
+            let starts: &BTreeSet<u64> = starts.get_or_init(|| {
+                let pads = crate::entry::scan_eh_frame_landing_pads(ctx.file);
+                crate::entry::collect_entries(ctx.file, ctx.bytes).into_iter().chain(pads).collect()
+            });
+            starts.contains(&entry)
+        };
+        let (facts, refusals) = discover_noreturn(listing, &excluded, &resume, &ReturnSites::of_image(ctx), &stated);
         out.noreturn.extend(facts);
         out.noreturn_refusals.extend(refusals);
         out
@@ -146,7 +156,7 @@ impl AnalysisPass for NoReturnDiscoveredPass {
 /// decode-failure detector and would vote a callee no-return on kuna's own spec
 /// gaps. Only the terminal arm and the two positive arms count — see
 /// [`kuna_discstrict`].
-fn call_site_has_no_fallthrough(listing: &Listing, call_vma: u64, callee: u64) -> bool {
+fn call_site_has_no_fallthrough(listing: &Listing, call_vma: u64, callee: u64, stated: &dyn Fn(u64) -> bool) -> bool {
     let Some(insn) = listing.instruction_at(call_vma) else {
         // The call site is not a decoded instruction; no evidence we can read.
         return false;
@@ -160,17 +170,17 @@ fn call_site_has_no_fallthrough(listing: &Listing, call_vma: u64, callee: u64) -
         // A call with no fall-through at all (a lowered tail jump) is evidence.
         return true;
     };
-    kuna_discstrict::successor_is_positive_evidence(listing, call_vma, fall, callee)
+    kuna_discstrict::successor_is_positive_evidence(listing, call_vma, fall, callee, stated)
 }
 
 /// Count the call sites of `callee` that show no valid fall-through (the evidence
 /// tally over `refs_to(callee)` Call edges — Ghidra's `getNoReturnIndices`).
-fn no_fallthrough_evidence(listing: &Listing, callee: u64) -> usize {
+fn no_fallthrough_evidence(listing: &Listing, callee: u64, stated: &dyn Fn(u64) -> bool) -> usize {
     listing
         .refs_to(callee)
         .iter()
         .filter(|r| r.kind == RefKind::Call)
-        .filter(|r| call_site_has_no_fallthrough(listing, r.from, callee))
+        .filter(|r| call_site_has_no_fallthrough(listing, r.from, callee, stated))
         .count()
 }
 
@@ -205,7 +215,12 @@ fn skip_callee(listing: &Listing, callee: u64, terminal: &BTreeSet<u64>) -> bool
 /// cheap, Listing-faithful form of Ghidra's worklist feedback (a newly no-return
 /// function re-flags its tail-calling callers). (kuna) It is a candidate test
 /// only: [`discover_noreturn`] concludes a candidate when the reach walk proves it.
-fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<u64>) -> bool {
+fn last_act_is_terminal_call(
+    listing: &Listing,
+    entry: u64,
+    terminal: &BTreeSet<u64>,
+    stated: &dyn Fn(u64) -> bool,
+) -> bool {
     let next = listing.next_function_after(entry).map(|f| f.entry);
     let mut has_terminal_call = false;
     for (&vma, insn) in listing.instructions_in_range(entry, next) {
@@ -220,7 +235,7 @@ fn last_act_is_terminal_call(listing: &Listing, entry: u64, terminal: &BTreeSet<
         // no valid fall-through (the call is a terminal flow of this function).
         for &callee in insn.calls() {
             if terminal.contains(&callee)
-                && call_site_has_no_fallthrough(listing, vma, callee)
+                && call_site_has_no_fallthrough(listing, vma, callee, stated)
             {
                 has_terminal_call = true;
             }
@@ -255,6 +270,7 @@ fn discover_noreturn(
     excluded: &BTreeSet<u64>,
     resume: &Resumption,
     returns: &ReturnSites,
+    stated: &dyn Fn(u64) -> bool,
 ) -> (Vec<NoReturnFact>, Vec<NoReturnRefusal>) {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
     let mut refused: BTreeMap<u64, &'static str> = BTreeMap::new();
@@ -292,7 +308,7 @@ fn discover_noreturn(
             }
             // Rule 1: direct call-site evidence, for a body no exception resumes.
             let next = listing.next_function_after(entry).map(|f| f.entry);
-            let (verdict, rule) = if no_fallthrough_evidence(listing, entry) >= EVIDENCE_THRESHOLD {
+            let (verdict, rule) = if no_fallthrough_evidence(listing, entry, stated) >= EVIDENCE_THRESHOLD {
                 match resume.any_in(listing, entry, next) {
                     None => (Verdict::NoReturn, "evidence"),
                     // The walk may still prove what the evidence alone cannot, and
@@ -303,7 +319,7 @@ fn discover_noreturn(
                         _ => (Verdict::NoReturn, "evidence"),
                     },
                 }
-            } else if last_act_is_terminal_call(listing, entry, &terminal) {
+            } else if last_act_is_terminal_call(listing, entry, &terminal, stated) {
                 // Rule 2, checked by the walk.
                 (proven_no_return(listing, entry, &terminal, resume, returns), "promotion")
             } else {
@@ -359,8 +375,8 @@ mod tests {
 
     /// Four pieces of code, each a call of 0x900 that runs into the next piece, whose entry
     /// the listing has: the evidence that 0x900 never returns, with the names and callers
-    /// of the pieces that `edit` gives.
-    fn evidence(edit: impl Fn(&mut Vec<DiscoveredFunction>, &mut Vec<Reference>)) -> usize {
+    /// of the pieces that `edit` gives and the starts the file states.
+    fn evidence(stated: &[u64], edit: impl Fn(&mut Vec<DiscoveredFunction>, &mut Vec<Reference>)) -> usize {
         let pieces = [0x100, 0x105, 0x10a, 0x10f];
         let call = |addr: u64| Insn {
             addr,
@@ -386,18 +402,20 @@ mod tests {
         refs.extend(pieces.iter().map(|&from| refer(from, from + 5, RefKind::Code)));
         edit(&mut funcs, &mut refs);
         let listing = Listing::from_model_for_test(pieces.map(call).to_vec(), funcs, Vec::new(), vec![(0, 0x1000)]);
-        no_fallthrough_evidence(&listing.with_refs_for_test(refs), 0x900)
+        no_fallthrough_evidence(&listing.with_refs_for_test(refs), 0x900, &|entry| stated.contains(&entry))
     }
 
     #[test]
     fn a_switch_case_that_runs_into_the_next_is_no_evidence() {
-        assert_eq!(evidence(|_, _| {}), 0);
+        assert_eq!(evidence(&[], |_, _| {}), 0);
+        let pieces = [0x100, 0x105, 0x10a, 0x10f];
+        assert_eq!(evidence(&pieces, |_, _| {}), 4, "functions with an unwind record each");
         let named = |funcs: &mut Vec<DiscoveredFunction>, _: &mut Vec<Reference>| {
             for f in funcs {
                 f.name = Some(format!("f{:x}", f.entry));
             }
         };
-        assert_eq!(evidence(named), 4, "functions with names");
+        assert_eq!(evidence(&[], named), 4, "functions with names");
         let called = |_: &mut Vec<DiscoveredFunction>, refs: &mut Vec<Reference>| {
             refs.extend([0x100, 0x105, 0x10a, 0x10f].map(|to| Reference {
                 from: 0x800,
@@ -406,7 +424,7 @@ mod tests {
                 op_index: None,
             }));
         };
-        assert_eq!(evidence(called), 4, "functions that are called, the last one before a guess");
+        assert_eq!(evidence(&[], called), 4, "functions that are called, the last one before a guess");
     }
 
     #[test]

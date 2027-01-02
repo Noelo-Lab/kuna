@@ -25,6 +25,8 @@ fn structuring_notes_are_left_out_and_engine_warnings_stay() {
         "WARNING: dedupitetail: merged 1 duplicated if/else tail(s) in f",
         "WARNING: iteregion: rewrote 1 if/else assignment diamond(s) to ?: ternary in f",
         "WARNING: ifelseflatten: dropped 2 else-arm(s) after a terminating if in f",
+        "WARNING: iteboolean: re-rolled 1 0/1 select diamond(s) to a boolean assignment in f",
+        "WARNING: paramcopyhoist: anchored 2 parameter copy-shadow(s) in the entry block of f",
     ] {
         assert!(is_restructure_note(text), "{text}");
     }

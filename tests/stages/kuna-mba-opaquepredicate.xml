@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">4889f8480fafc74883e0024801f0c34889f8480fafc74883e0044801f0c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="square"/>
+<symbol space="ram" offset="0x10000f" name="changes"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned long square(unsigned long x, unsigned long y);</com>
+<com>parse line extern unsigned long changes(unsigned long x, unsigned long y);</com>
+<com>option deobfuscate mba</com>
+<com>lo fu square</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu changes</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option opaquepredicate on</com>
+<com>lo fu square</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu changes</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option opaquepredicate off</com>
+<com>lo fu square</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu changes</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="a bit of a square that is never set goes under auto and on" min="2" max="2">^  return y;</stringmatch>
+<stringmatch name="off keeps a bit of a square that is never set" min="1" max="1">x \* x &amp; 2</stringmatch>
+<stringmatch name="a bit of a square that changes stays under every setting" min="3" max="3">x \* x &amp; 4</stringmatch>
+</decompilertest>

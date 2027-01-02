@@ -1,0 +1,19 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- P1. The console cannot query xrefs. Pin the load through the TOC
+     after a linker-relaxed global entry. The mapped low half and the
+     references in both directions are tested in xrefs_ppc64_toc.rs. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="stage_entry"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/toc_offset_ppc64le</com>
+  <com>read symbols</com>
+  <com>load function read_far</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PPC64-ENTRY-OFFSET #1: read_far reads value after setting up the TOC" min="1" max="1">^  return value;$</stringmatch>
+</decompilertest>

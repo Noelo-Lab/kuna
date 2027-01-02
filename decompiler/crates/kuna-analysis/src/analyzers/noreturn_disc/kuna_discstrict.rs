@@ -38,8 +38,9 @@
 //!   section);
 //! - the successor is **another function's entry** — the compiler placed the next
 //!   function immediately after the call, leaving the caller no tail at all. Not where
-//!   nothing names or calls either function: the cases of a switch whose table the walk
-//!   could not read are found that way, and one that ends in a call runs into the next.
+//!   nothing names, calls or states either function (an unwind record does): the cases of
+//!   a switch whose table the walk could not read are found that way, and one that ends in
+//!   a call runs into the next.
 //!
 //! The terminal arm (a call with no fall-through VMA at all — a tail jump lowered
 //! to a call) stays in the caller, ahead of this test: it is a property of the call
@@ -69,11 +70,21 @@ use crate::listing::{DiscoveredFunction, Listing};
 /// that is the GH-312 narrowing; see the module docs. Nor is an entry that was only
 /// guessed, behind a call in a function that was only guessed: these are the cases of
 /// a switch whose table the walk could not read, and one runs into the next.
-pub(super) fn successor_is_positive_evidence(listing: &Listing, call: u64, fall: u64, callee: u64) -> bool {
+/// `stated` answers for an entry the file itself states, such as the start of an unwind
+/// record: a `.cold` fragment has one, and no name and no call.
+pub(super) fn successor_is_positive_evidence(
+    listing: &Listing,
+    call: u64,
+    fall: u64,
+    callee: u64,
+    stated: &dyn Fn(u64) -> bool,
+) -> bool {
     if listing.is_data(fall) {
         return true;
     }
-    let guessed = |f: &DiscoveredFunction| !f.from_symbol && f.name.is_none() && !listing.is_called(f.entry);
+    let guessed = |f: &DiscoveredFunction| {
+        !f.from_symbol && f.name.is_none() && !listing.is_called(f.entry) && !stated(f.entry)
+    };
     fall != callee
         && listing
             .function_at(fall)

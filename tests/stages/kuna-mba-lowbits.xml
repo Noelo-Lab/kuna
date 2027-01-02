@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e548897df8488975f0488b45f0488d1400488b45f84801d04883e8014883c8014889c2488b45f84883e80183e0014801d05dc3554889e548897de889f08845e40fb655e4488b45e84801d04883e0fe488945f8488b45e83245e483e0018845f70fb655f7488b45f84801d05dc3554889e548897df8488975f0488b45f0488d1400488b45f84801d04883e8014883c8014889c2488b45f883e0014801d05dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="joined"/>
+<symbol space="ram" offset="0x100036" name="extended"/>
+<symbol space="ram" offset="0x100070" name="kept"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned long joined(unsigned long a, unsigned long b);</com>
+<com>parse line extern unsigned long extended(unsigned long a, unsigned char b);</com>
+<com>parse line extern unsigned long kept(unsigned long a, unsigned long b);</com>
+<com>lo fu joined</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu extended</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu kept</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu joined</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu extended</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu kept</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="mba joins a sum with the low bit of one of its terms" min="1" max="1">^  return a \+ b \* 2;</stringmatch>
+<stringmatch name="mba reads a masked byte through its extension" min="1" max="1">^  return a \+ b;</stringmatch>
+<stringmatch name="a low bit of another value is not joined" min="2" max="2">^  return \(\(unsigned int\)a &amp; 1\) \+ \(\(a \+ b \* 2\) - 1 \| 1\);</stringmatch>
+</decompilertest>
