@@ -20,6 +20,7 @@ pub mod prettyprint;
 pub mod printjava;
 pub mod cast;
 pub mod kuna_unknowncasts;
+pub(crate) mod kuna_shiftequal; // (kuna) equal arithmetic shifts of unsigned values need no casts
 pub mod kuna_signedread; // (kuna) a signed read of an expression that prints unsigned casts it back
 pub(crate) mod kuna_rustsigned;
 pub(crate) mod kuna_rustintegers;

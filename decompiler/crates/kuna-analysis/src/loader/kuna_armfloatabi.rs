@@ -22,10 +22,14 @@ pub fn thumb_only(file: &object::File<'_>) -> bool {
             let Ok(data) = section.data() else {
                 return false;
             };
-            let little = file.is_little_endian();
-            let tag = |wanted| file_attribute(data, little, wanted, |v| v, None).flatten();
-            tag(TAG_CPU_ARCH_PROFILE) == Some(u32::from(b'M')) || tag(TAG_ARM_ISA_USE) == Some(0)
+            thumb_only_attributes(data, file.is_little_endian())
         })
+}
+
+/// Check a raw ARM attributes section, including in images without section names.
+pub fn thumb_only_attributes(data: &[u8], little: bool) -> bool {
+    let tag = |wanted| file_attribute(data, little, wanted, |v| v, None).flatten();
+    tag(TAG_CPU_ARCH_PROFILE) == Some(u32::from(b'M')) || tag(TAG_ARM_ISA_USE) == Some(0)
 }
 
 pub fn vfp_args(file: &object::File<'_>) -> bool {

@@ -264,6 +264,44 @@ Other metadata is optional. Malformed JSON, trailing non-whitespace content, a
 missing or repeated `passing` field, and wrongly typed entries exit `2`; they are
 not treated as an empty baseline. An explicitly empty `passing` array remains valid.
 
+## Addresses in JSON output
+
+Every address argument is hexadecimal, with or without `0x`, and every numeric
+address in a JSON document is decimal, as JSON has no other form. Pass the `_hex`
+string back to a command, never the number:
+
+```bash
+kuna functions ./fauxware --json | jq '.functions[] | select(.name == "main") | .address, .address_hex'
+#   4196125
+#   "0x40071d"
+kuna xrefs ./fauxware --to 0x40071d
+```
+
+A number passed back is read as another address, and nothing can tell where the image
+maps that one too: `4400` for `0x1130` selects `0x4400`. Where the image maps only the
+decimal reading, the message about the unmapped address says so:
+
+```bash
+kuna read ./fauxware 4196125
+#   error: no bytes mapped at 0x4196125 in ./fauxware: no loaded segment covers it (a packed
+#   image maps none of its original addresses -- `kuna unpack` first); addresses are
+#   hexadecimal, and 4196125 read as decimal is 0x40071d, which is mapped
+```
+
+Beside each numeric address field `NAME` stands `NAME_hex`, a string with `0x`, which is
+`null` where the number is (`address`/`address_hex`, `start`/`start_hex`,
+`from_address`/`from_address_hex`). `decompile-graph` names its fields in camel case, so
+there it is `NAMEHex`. A field that is already a `0x` string (`addr` in `index.jsonl`,
+`site` in `java_calls`, the addresses of `kuna fid` and `kuna bsim`) has no second form.
+The strings also keep an address above 2^53 exact in JavaScript and `jq`, which round the
+number.
+
+The two `addresses` arrays, of a `line_mappings` row and of a variable, are the
+exception: they hold numbers only. They list an address for nearly every instruction, and
+a second array for each would make the `decompile-all --json` document of `bash` 36%
+larger. Convert one before passing it on (`hex(a)` in Python, `printf '0x%x\n' "$a"` in a
+shell).
+
 ## `kuna decompile` — one function
 
 ```bash
@@ -856,6 +894,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | directive | what it states |
 |---|---|
 | `prototype <func> <C declaration>` | the signature of `<func>` — a name or an entry address (parameter names and calling convention included) |
+| `keeps <func> <register>...` | `<func>` returns with these registers as they were at the call, for a callee whose code does not show it: one that calls through a pointer, or lies outside the image |
 | `param [<func>::]<i> <storage> <C typedecl>` | the storage and type of one input |
 | `return [<func>::]<storage> <C typedecl>` | the storage and type of the return value |
 | `name [<func>::]<symbol> <newname>` | rename a local |
@@ -866,7 +905,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `entry-register <func> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered |
+| `entry-register <func\|*> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered; `*` is every function |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -904,6 +943,20 @@ says so; a global that starts inside a `data` object keeps its name. A later `da
 `import` or `function` that gives something else the name is rejected, and so is a C
 declaration that gives it to a type or an enumeration's constant.
 
+A `keeps` directive is for a routine with a convention of its own: its callers go on with
+a value in a register that the calling convention lets any function change. kuna sees this
+where it can read the whole routine. Where it cannot, the caller prints a local that is
+read and never assigned, and the directive gives it the value from before the call:
+
+```text
+$ kuna decompile fw.bin caller --assert 'keeps helper rdx'
+```
+
+It says nothing about the arguments of the routine or its result; state those with
+`prototype`, which has no way to say what a call leaves alone. The comment that opens the C
+lists the directive. It is rejected for a function or register that does not exist, the stack
+pointer, a volatile register and one of more than 8 bytes.
+
 An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
 that function alone: its callers, its callees and every other function are decompiled as
 without it. It replaces a value the processor specification or the loader gives the same
@@ -920,6 +973,26 @@ declared (`prototype`), since the function would lose a parameter its callers pa
 of several functions the named one is decompiled a second time, without the value, for what
 the others learn of it. If the signature recovered under the value then takes or returns
 something else, the directive has a warning; declare the prototype.
+
+With `*` for `<func>` the value holds at the entry of every function, which suits a register
+that the whole program keeps at one value: a small-data base, or a mode register that only
+one routine changes and puts back. Only the value at the entry is stated: what the function
+writes to the register, or a call may leave in it, is as without the directive. A call
+leaves the register alone if kuna can read all the code it runs and none of it writes the
+register; an indirect call or an import may change it.
+
+```text
+$ kuna decompile-all fw.bin ... --assert 'entry-register * mode 0' --assert 'entry-register 0x1200 mode 4'
+/* Stated by --assert, not found in the program:
+   at the entry of every function: mode = 0
+   over the above, mode = 4 at the entry of 0x1200
+*/
+```
+
+A value stated for one function is the one used there, whichever directive comes first, and
+what others learn of that function then holds without either. The comment stands before the
+first function, and in `<name>.h` of a project; JSON has the directives in `assertions[]`.
+A register that can pass an argument is rejected for `*`.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The
@@ -947,14 +1020,31 @@ width maps a locked symbol over the variable's storage at its use point, and
 can split or merge the variable. A new name that is a C keyword or a type's
 name (`name v6 int`, `name v6 uint4`) is `rejected`. A `name` or `type` whose
 local the output does not then declare under that name, or with that type, is
-reported refused (`fatal`), with the reason, never `applied`: the C came back
-without it. A local the printer had to suffix, because the name already belongs
+reported refused (`fatal`), with the reason, never `applied`: the function is
+decompiled again without it, and the C is what the other directives give. So is a
+`type` that gives a stack local another width and would change another local with
+it, or move an index from one to another; the reason says which. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
-that gives a stack local a scalar of another width is `rejected` before it
-applies (`Storage is 32 bytes, the stated type is 8`); a structure, union or
-array may grow or narrow it, within the stack. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
+can change the width of a local kept on the stack. A wider scalar covers the
+locals after it, whose uses become uses of its bytes; a narrower one leaves the
+other bytes to the locals the code uses there:
+
+```bash
+kuna decompile ./app sum --assert 'type v5 unsigned char'
+#   unsigned char v5;  // stack - 0x14        (was: unsigned long v5;)
+#   unsigned char v7;  // stack - 0x13
+#   unsigned short v8; // stack - 0x12
+```
+
+It is `rejected`, with the reason, before it applies where the C could not show
+it: a local in a register; a narrower scalar for a local whose address is
+taken, or that indexes a stack buffer; a wider one that would cover a parameter, a saved register, the return
+address, part of a local or a local another directive names. A structure, union
+or array may grow or narrow a stack local whether or not its address is taken,
+within the stack. The locals a narrower type leaves are named by the next
+decompile, so the same command cannot also `name` one of them. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
 
 ```bash
 kuna decompile ./graphy sub_1005350 --json --assert 'type v6 unsigned long *'
@@ -1056,7 +1146,7 @@ type obj_reuse::initial struct SemanticPair
 `decompile --json` and `decompile-all --json` expose these selectors in a
 per-function `stack_objects` array when objects were recovered. Each row has
 `id`, `name`, `stack_offset`, `size`, `defined`, and `uses`; each use has its native
-`address`, input `slot`, and declared pointee `type`. `name` initially equals
+`address` and `address_hex`, input `slot`, and declared pointee `type`. `name` initially equals
 `id`, then reflects an applied object name. Pass `id` to a function-scoped
 `name`/`type` directive. Native addresses follow the CLI's address units; treat
 selectors as opaque identifiers. `--no-vars` suppresses these records.
@@ -1560,8 +1650,9 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 `flow` override leaves C that describes a different control-flow graph than the one
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
-type leaves C that may already be reshaped by it, under the names you meant to
-replace. Both are reported as the run's verdict.
+type, or whose new width would change the rest of the frame, is undone, and the C you get is the one without it. Both are reported as the
+run's verdict. Finding which of many new widths to undo decompiles the function several times: where a large
+function needs too many, the widths not yet checked are undone too, and the reason asks for fewer at once.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
 `type v2 char[16]` then `name v2 credbuf` retypes and then renames, where the
@@ -2043,7 +2134,7 @@ kuna xrefs "$file" --to mem:0x200 --target "$part"
 ```
 
 `targets --json` gives the same `start`, `segments` and `targets` as the
-[browser](web-integration.md). The file uses **byte addresses**. `start` is
+[browser](web-integration.md), each `start` with its `start_hex`. The file uses **byte addresses**. `start` is
 null when there is no start record. The loader starts at the declared entry
 and reset vector when present, otherwise at the first complete word. Gaps
 stay unmapped. The text records have no linear file offset: `read --json`
@@ -2444,18 +2535,24 @@ its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
 ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
-Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
-Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
-can print fewer arguments than `decompile-all` does until `usercall` is named.
-Only a named value is refused or warned about: each is refused alongside
-`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
-has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+Microsoft's linker wrote (it has a Rich header) `usercall` is the default of that
+run and of a selection (below); every other run and image defaults to `on`. Only a
+named value is refused or warned about: each is refused alongside `--jobs N`, and
+`decompile-project --stream` and `decompile-graph` warn that it has no effect. A
+selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call graph, so `kuna decompile` runs in process
-when either value is named (`--raw`, `--regions`, `--kassert` and
-`--decomp-dbg` are refused with it), and an address selection keeps the
-preset's function discovery. A whole-binary run outside the callee-first order
-(`--option protoorder off`) says on stderr that it decides nothing.
+direct callees from the image's call sites. Each selected function is decided by
+itself, with the result it has when it is selected alone, and may spend 1,000
+instructions on it, its second decompile and its callees' counted: a larger
+function or callee keeps the output of `on`, so `kuna decompile f` can print
+fewer arguments than `decompile-all` does. Only the functions something is
+decided for are decompiled again. `kuna decompile` decides by default in every `--mode`, in
+text and in `--json`, with `--assert` and `--types` too; `--kassert` alone keeps
+`on`. When either value is named it runs in process (`--raw`, `--regions`,
+`--kassert` and `--decomp-dbg` are refused with it), and an address selection
+keeps the preset's function discovery, which costs more. A whole-binary run
+outside the callee-first order (`--option protoorder off`) says on stderr that it
+decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order
@@ -2774,10 +2871,10 @@ numbers a caller orients by are the ones `kuna functions` reports.
 
 `--json` emits
 `{binary,count,functions:[{name,address,address_hex,aliases,object_location,size,code,error,
-unstructured_gotos,warnings:[{kind,message,line,address}],
+unstructured_gotos,warnings:[{kind,message,line,address,address_hex}],
 ranges:[{start,start_hex,end,end_hex}],line_mappings:[{line_number,addresses}],variables:[{name,type,kind,arg_index,
 stack_offset,size,line_numbers,addresses}],types:[{name,definition,size}]}]}`, and with `--tokens` each record
-also carries `tokens:[{text,kind,address,function,variable,global,decl,type}]` and `tokens_error`
+also carries `tokens:[{text,kind,address,address_hex,function,function_hex,variable,global,global_hex,decl,type}]` and `tokens_error`
 (see `--tokens` below) (`kuna functions --json` emits
 `name`/`address`/`address_hex`/`aliases`/`object_location`/`size` per function; with
 `--reachable-from`, which already walks the image, it also carries a top-level `limits`
@@ -2805,7 +2902,7 @@ translation; it is `0` on every C render, and a non-zero one is also spoken as a
 `null` `error` and a non-zero `unstructured_gotos` is usable output with named
 lossy sites, which is what makes it worth filtering or re-running on.
 `warnings` lists the analysis warnings the engine wrote into `code` as
-comments, one `{kind,message,line,address}` per warning in the order it wrote
+comments, one `{kind,message,line,address,address_hex}` per warning in the order it wrote
 them, so a consumer can tell a truncated body from a clean one without parsing
 the C. It is always present, `[]` for a function with none and for a failed
 one. The entries come from the engine's own warning records, not from the text:
@@ -2819,8 +2916,8 @@ which joins to `line_mappings`. `address` is where the engine recorded a body
 warning: the bad instruction, the unresolved indirect jump, or the address a
 flow cut at the budget, out of bounds or into unmapped memory went to (for
 `unmapped-flow` no instruction is there; its `message` names the one that
-flowed there). A header warning carries the function's `address`; `address`
-is `null` only for `structuring-declined`, the printer's own note on a body it
+flowed there). A header warning carries the function's `address`; `address` (and
+`address_hex`) is `null` only for `structuring-declined`, the printer's own note on a body it
 has no structure for. `kind` is a stable code: `bad-instruction` and
 `unimplemented-instruction` for decode failures; `instruction-limit` for a flow
 cut at the instruction budget; `jump-as-call`, `jump-as-return` and `jumptable`
@@ -2848,7 +2945,8 @@ declaration's own name, so it joins to its declaration line in `code`, and its t
 spelled as the other rows spell theirs (`char[16]` for `char v1 [16];`); its
 `stack_offset` and `arg_index` are `null`.
 `line_mappings` maps 1-based
-lines in `code` to sorted, unique machine-instruction VMAs. Variable `line_numbers`
+lines in `code` to sorted, unique machine-instruction VMAs, as numbers only (see
+*Addresses in JSON output*). Variable `line_numbers`
 come from the printer's `varref` tokens; variable `addresses` are the union of the
 mapped instruction addresses on those lines. Both are empty when no backed use is
 emitted. The references are captured from Kuna's markup emitter and resolved against
@@ -3025,10 +3123,11 @@ no tokens. Without the flag neither key appears and the document is unchanged.
 kuna decompile ./fauxware main --json --tokens
 #   "tokens": [{"text": "int", "kind": "type", "decl": "return", "type": "int"},
 #              {"text": " ", "kind": "whitespace"},
-#              {"text": "main", "kind": "function", "function": 4196125, "decl": "function"}, ...
-#              {"text": "authenticate", "kind": "function", "address": 4196270, "function": 4195940},
+#              {"text": "main", "kind": "function", "function": 4196125, "function_hex": "0x40071d", "decl": "function"}, ...
+#              {"text": "authenticate", "kind": "function", "address": 4196270, "address_hex": "0x4007ae",
+#               "function": 4195940, "function_hex": "0x400664"},
 #              {"text": "(", "kind": "punctuation"},
-#              {"text": "buf", "kind": "variable", "address": 4196260, "variable": 3}, ...],
+#              {"text": "buf", "kind": "variable", "address": 4196260, "address_hex": "0x4007a4", "variable": 3}, ...],
 #   "tokens_error": null
 kuna decompile ./fauxware main --json --tokens | jq -j '.functions[0].tokens[].text'
 #   int main(void)            <- the record's `code`, byte for byte
@@ -3045,8 +3144,8 @@ target and the label line it names), `operator` (`=`, `->`, `*`, `++`, and the
 `CONCAT44`-style p-code operators), `punctuation` (`(`, `{`, `;`, `,`),
 `whitespace` (a run of spaces) or `newline` (one `\n`). A type token spells a
 whole declarator part (`unsigned long *`, and `)(void *,int)` after a function
-pointer's name). The other members appear only when known, and addresses are
-numbers in the units of the record's `address`:
+pointer's name). The other members appear only when known. Addresses are
+numbers in the units of the record's `address`, each followed by its `_hex` string:
 
 - `address`: the instruction the token was printed for; for a comment or a
   label, the address it is attached to (a label's is its target block's).
@@ -3598,11 +3697,57 @@ apply to `kuna functions` — which never spawns a pool — exactly as they do t
   side and misses it on the other will move the document for reasons that have
   nothing to do with the lanes.
 
+## `kuna arm-unwind` — look up one ARM EHABI record
+
+```sh
+kuna arm-unwind program.elf 0x10004 --json
+kuna arm-unwind library.so 0x1a30
+```
+
+Use a hexadecimal link-time PC in an ARM ELF32 executable or shared
+object. This read-only query prints the covering record and its recipe, or
+with `--json` the document described here. The file is limited to 256 MiB
+and the index to 1 MiB. The query needs no compiler spec or function
+symbols. Usage errors exit 2, file and format errors exit 1. A lookup
+result exits 0, including an absent or malformed index.
+
+`table` names the source, virtual address, file offset and byte count.
+`record` includes the actual eight bytes, both field locations, the signed
+PREL31 reference and the half-open index range. The last row runs to the
+32-bit address limit. A range can cover more than one function. Check
+`relation` for an exact start or coverage by an earlier record.
+
+`mode` describes the queried PC. Function and mapping symbols may identify
+A32, Thumb or data. A mapping symbol describes the bytes at the PC
+more precisely than a function entry tag. Thumb, data, conflicting
+mappings and extended symbol section indices give an unsupported
+result. With `unknown`, a recipe describes the index alone.
+An even index address cannot confirm A32 execution.
+
+| Status | Interpretation |
+| --- | --- |
+| `compact` | Inline personality zero, with a complete supported recipe |
+| `partial` | Supported operations up to the first unknown instruction |
+| `cantunwind` | Explicit entry with descriptor 1 |
+| `missing`, `uncovered` | No index or PC before the first row |
+| `outside_code` | No executable backing for this PC, including an end marker outside code |
+| `unsupported` | Outside A32 or outside the supported personality or encoding |
+| `malformed` | Inconsistent bounds, invalid table or unreadable reference |
+
+`recipe` records positive virtual SP adjustments, core-register pops and
+Finish. Restore offsets are bytes relative to initial virtual SP. For
+example, 0x8001a8b0 places r4 at offset 8 and LR at 12, with final SP
+advance 16. External records expose a reference and header when readable.
+No personality is run. Compare the metadata with `kuna raw-pcode` separately.
+A recipe alone cannot establish which instructions have run, whether a
+saved word is intact, or where a function returns.
+
 ## `kuna xrefs` — cross-references
 
 ```bash
 kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
+kuna xrefs ./a.out --json --batch --to authenticate --to 0x1030 --to main
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
 kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
@@ -3614,6 +3759,13 @@ sites, branches, and data references — and `--from` returns what the target
 references: its callees, the functions it tail-jumps to, and the data it touches.
 The two directions and the per-row `kind` mirror the DecLib CLI's
 `xref_to`/`xref_from`, so an agent that knows one knows this.
+
+Use `--batch --json` with one or more `--to` requests on the same object
+image. The ISA, slice, target, mode, options and kind filter apply to
+every lookup. Use a fixed dyld cache selection (`--image` with all required
+images or `--follow-images 0`). This mode rejects `--from` and Intel HEX.
+A lookup that needs a scoped PPC32 PIC import proof reports an item error
+and must be run separately. See [batch results](#batch-results) below.
 
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
@@ -3952,7 +4104,7 @@ no such gap.
 | `unwalked` | The targets of decoded direct calls and branches that lie in executable memory not marked as code, that a symbol names, and that the walk did not decode. The references they make are in no answer; `--from` one decodes it. |
 | `unread_tables_count` | How many computed jumps through a jump table the walk could not read (see below) the answer may be missing code behind: for `--from` a function, the ones it dispatches from; for `--from` such a jump, that jump; for a `--to` that finds nothing, every one in the image. Code only they reach was not decoded. `0` otherwise. |
 | `unread_tables` | The first three of those jumps in address order, the ones the note names, with the function each is in (`null` when nothing owns it). |
-| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); a `--to` answer gets one while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
+| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); either gets one when it finds nothing at an unmapped address whose digits are a mapped address in decimal (see [Addresses in JSON output](#addresses-in-json-output)); a `--to` answer gets one while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
 
 An incoming JSON answer may include `target.call_destination_candidate`. It names
 the lowest-address decoded direct call site to the exact selected address. The
@@ -4169,6 +4321,46 @@ byte below it was lifted), `complete`, `instruction_count`, `notes`, `issues` an
 lift); `complete` means the bounded walk met none of them, not that every
 runtime path is proven. A decode error exits `1` with the graph already built.
 
+If a direct call will never return, add `--noreturn 0xSITE 0xTARGET` to
+`--follow`. For example, `--noreturn 0x10008 0x10010` stops the path through
+the call at 0x10008 to 0x10010. Other calls to 0x10010 still fall through.
+A skipped conditional call and a separate branch can still reach the next
+instruction. The callee need only be mapped in this image, even outside
+the window. Its behavior is your assumption.
+
+Use hex code addresses in the same units as the instruction addresses.
+Repeat once per distinct site. Duplicate sites, bad syntax or omitting
+`--follow` exit 2. Each site must be reached and lifted within the budget,
+with one direct `CALL` as its last op and no competing transfer except
+conditional branches. An indirect call, unmatched site or destination, or
+unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
+appear in the text header and in a JSON `assumptions` array sorted by site
+(`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
+is absent without contracts.
+
+For several walks, put the image, `--follow --json` and shared load options
+(including ISA, slice, language, mode, definitions and raw image mapping)
+before `--batch`. Start each request with `--walk` and a name, address or
+range. Only that walk gets its `--addr`, `--count`, `--bytes` and `--noreturn`
+flags. A Thumb pointer changes the context for one walk.
+
+```bash
+kuna raw-pcode ./a.out --follow --json --batch --walk main --count 8 --walk 0x401000 --bytes 32
+```
+
+### Batch results
+
+Both commands stream a JSON object with a `results` array in request order,
+including duplicates. Choose a member explicitly with `--member NAME` for
+multi-object archives. Each item has a zero-based `index`, the original
+`request` operand, numeric `status`, an `error` string or null, and `result`
+containing the single-query JSON. A failed lookup has a null result. A
+decode error keeps its partial graph. Diagnostics also go to stderr.
+Image-wide hints appear once per load. The process exits 0 if all requests
+succeed, or 1 after reporting all items if any fail. A shared input error
+can prevent the entire batch.
+Invalid command syntax exits 2 before any answers are written.
+
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 
 ```bash
@@ -4267,6 +4459,11 @@ rather than a `.byte 0xb8` at `0x10020` followed by rows at `0x10021`, `0x10025`
 and `0x10029` — addresses no ARM instruction can begin at. The grid is the
 alignment the rows already decoded all share, so an ARM listing of 4-byte rows
 resumes on 4 and a Thumb listing that has decoded a 2-byte row resumes on 2.
+Before the first decoded row it is what the instruction set needs: 4 on AArch64,
+A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V. A row ends early where the code
+switches between A32 and Thumb (or MIPS32 and MIPS16) or a known function starts,
+and bytes that would decode across a switch that a `$a` or `$t` mapping symbol marks
+are a `.byte` row up to it.
 In raw word-addressed images an undecoded row runs to the next CODE word.
 Staying on the grid is also what lets the literal pool below be recognized at
 all: a pool word is only folded when it starts a decoded row.
@@ -4516,7 +4713,7 @@ holds and a zero kuna filled in no longer look alike. The ranges tile
 |---|---|
 | `source` | `file` (the file's bytes from `file_offset` on, which are the listed bytes except at a slot `fixups` lists), `zero-fill` (memory the segment declares past the bytes the file holds for it), `repaired` (file-backed bytes kuna rewrote before parsing the image: an ELF section table it cannot read cleared, a PE's DOS magic set to `MZ`, its data-directory count clamped; the file holds other bytes at `file_offset`), or `unknown` (an image no segment of the file describes: a relocatable object, whose layout is kuna's own, or a TE or MZ image). |
 | `file_offset` | Where the range starts in the file, counted from the file's first byte, so a fat Mach-O's slice offset is included. `null` unless `source` is `file` or `repaired`. |
-| `segment` | The segment holding the range, as the image declares it: `index` (its 0-based entry in the table that declares it: the ELF program header table, as `readelf -l` numbers it; the Mach-O load commands, as `otool -l` does; the PE section table, as `objdump -h` does; `null` for the PE header page), `name` (the Mach-O segment or PE section; `null` for an ELF `PT_LOAD` and for the PE header page), `start`/`start_hex` and `size` (`vmaddr` and `vmsize`, `p_vaddr` and `p_memsz`, a section's address and `VirtualSize`), `file_offset` and `file_size` (the bytes kuna reads from the file for it: `filesize`, `p_filesz`, a section's raw data up to its `VirtualSize`), and `permissions`. `null` where `source` is `unknown`. |
+| `segment` | The segment holding the range, as the image declares it: `index` (its 0-based entry in the table that declares it: the ELF program header table, as `readelf -l` numbers it; the Mach-O load commands, as `otool -l` does; the PE section table, as `objdump -h` does; `null` for the PE header page), `name` (the Mach-O segment or PE section; `null` for an ELF `PT_LOAD` and for the PE header page), `start`/`start_hex` and `size` (`vmaddr` and `vmsize`, `p_vaddr` and `p_memsz`, a section's address and `VirtualSize`), `file_offset`/`file_offset_hex` and `file_size` (the bytes kuna reads from the file for it: `filesize`, `p_filesz`, a section's raw data up to its `VirtualSize`), and `permissions`. `null` where `source` is `unknown`. |
 | `overlaps` | Every other segment that declares the range's addresses, below; empty for nearly every image. |
 
 `permissions` is `r`, `w` and `x`, each or `-`, from Mach-O `initprot`, ELF
@@ -4545,7 +4742,8 @@ A read across the end of `__LINKEDIT`'s file content comes back in two ranges:
   {"start_hex": "0x1000102d8", "end_hex": "0x1000102e0", "source": "file",
    "file_offset": 33496, "file_offset_hex": "0x82d8",
    "segment": {"name": "__LINKEDIT", "start_hex": "0x100010000", "size": 16384,
-               "file_offset": 32768, "file_size": 736, "permissions": "r--"}},
+               "file_offset": 32768, "file_offset_hex": "0x8000",
+               "file_size": 736, "permissions": "r--"}},
   {"start_hex": "0x1000102e0", "end_hex": "0x1000102e8", "source": "zero-fill",
    "file_offset": null, "file_offset_hex": null, "segment": {"name": "__LINKEDIT", ...}}]
 ```
@@ -4591,11 +4789,13 @@ covers an address; `--json` lists the others in each range's `overlaps`
   {"start_hex": "0x401000", "end_hex": "0x401010", "source": "file",
    "file_offset": 4096, "file_offset_hex": "0x1000",
    "segment": {"index": 0, "name": null, "start_hex": "0x401000", "size": 16,
-               "file_offset": 4096, "file_size": 16, "permissions": "r-x"},
+               "file_offset": 4096, "file_offset_hex": "0x1000",
+               "file_size": 16, "permissions": "r-x"},
    "overlaps": [
      {"source": "file", "file_offset": 8192, "file_offset_hex": "0x2000",
       "segment": {"index": 1, "name": null, "start_hex": "0x401000", "size": 16,
-                  "file_offset": 8192, "file_size": 16, "permissions": "r-x"}}]}]
+                  "file_offset": 8192, "file_offset_hex": "0x2000",
+                  "file_size": 16, "permissions": "r-x"}}]}]
 ```
 
 A listing stops at the end of **mapped memory**, whatever length was asked for.
@@ -5034,7 +5234,7 @@ matches no known PKLITE copier`), and data that does not decode exits `1` with
 
 `--json` emits `{binary,output,packer,container,reported_version,detected_version,
 large,extra,v120,scrambled,compressed_offset,compressed_offset_hex,compressed_size,
-load_module_size,relocations,header,header_copy_offset,entry,stack,min_alloc,
+load_module_size,relocations,header,header_copy_offset,header_copy_offset_hex,entry,stack,min_alloc,
 max_alloc,overlay_size,packed_size,unpacked_size,warnings}`. `container` is `exe` or
 `com`. `extra` is `none`, `xor` (standard `-e`) or `complement`. `header` is
 `original`, `reconstructed` or `none` (COM). `entry` and `stack` are `SEG:OFF` hex
@@ -5067,7 +5267,7 @@ code-table validity test on its first block header, which is what keeps plaintex
 out of the decoder.
 
 `--json` emits `{binary,output,packer,entry,entry_hex,stub_entry,stub_entry_hex,
-import_directory,packed_size,compressed_size,unpacked_size,count,sections:[{name,va,
+import_directory,import_directory_hex,packed_size,compressed_size,unpacked_size,count,sections:[{name,va,
 va_hex,packed_size,unpacked_size,compressed}]}`, where `count` is the number of
 sections that held a stream. On the witness (`CryptoME.exe`, 139,776 bytes) that is
 3 sections and 447,488 bytes out, after which `kuna functions` goes from 0 to 387
@@ -5301,14 +5501,18 @@ binary and attempt recompilation:
   the decompiler did not recover and would break the header/definition identity.
 - `<name>.asm` — labeled linear disassembly of every CODE section: labels match the `.c`
   function names, per-function `; arg:`/`; stack:` comments map decompiled variables to
-  storage, undecodable bytes as `db` lines (on a DOS program, a `; end of <name>` line
+  storage, undecodable bytes as `db` lines up to the next address an instruction can
+  start at (4-byte steps on AArch64, A32, MIPS32 and PowerPC, 2 on Thumb and RISC-V,
+  one byte on x86, one word on a word-addressed raw image, and never past a switch
+  between A32 and Thumb; on a DOS program, a `; end of <name>` line
   where a function's flow ends short of the next label, as its `size` does; the bytes
   after it are still decoded), and a `; --- data ---` tail labeling named
   globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
   each part the image does not hold. Data-tail addresses
   use their source address space's units, and name the space when it is apart from the
-  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
-  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is such an address in the
+  default data space, and `dat_51_byte1` is the second byte of the word at 0x51; in
+  another memory the name carries it, `dat_EXTMEM_200`. A
   `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
@@ -5729,16 +5933,19 @@ emitted. Two runs of one command are byte-identical.
 ### The JSON document
 
 ```
-{schemaVersion: 4,
- binary: {name,label,sourcePath,analysisImageBase,functionCount,edgeCount},
- functions: [{address,name,size,kind,parameters:[{ordinal,name,type}],signature,
-              assembly,codeC,error,hasIndirectCalls,forwardsTo,isEntryPoint}],
- edges: [{callerAddress,calleeAddress,kind,calleeOrder}]}
+{schemaVersion: 5,
+ binary: {name,label,sourcePath,analysisImageBase,analysisImageBaseHex,
+          functionCount,edgeCount},
+ functions: [{address,addressHex,name,size,kind,parameters:[{ordinal,name,type}],signature,
+              assembly,codeC,error,hasIndirectCalls,forwardsTo,forwardsToHex,
+              isEntryPoint}],
+ edges: [{callerAddress,callerAddressHex,calleeAddress,calleeAddressHex,kind,
+          calleeOrder}]}
 ```
 
 | Field | Meaning |
 |---|---|
-| `schemaVersion` | `4`. Bumped whenever a field is added, removed or changes meaning. |
+| `schemaVersion` | `5`. Bumped whenever a field is added, removed or changes meaning. |
 | `binary.label` | The `--label` string, `""` when not given. Never interpreted. |
 | `binary.analysisImageBase` | The PE optional-header ImageBase, else the lowest non-empty loadable segment VMA — the same static VMA space as every address below. `null` for a relocatable object, which has no static base. |
 | `address` / `size` | The node address and its byte extent. Loader-inventory nodes carry the same two numbers `kuna functions` reports; a forwarding pointer slot recovered only by the graph has size `0`. `address` is the document's only unique key — see above. |
@@ -5762,6 +5969,7 @@ module-qualified callee — the loader retains no library-module mapping.
 ```json
 {
   "address": 4195940,
+  "addressHex": "0x400664",
   "name": "authenticate",
   "size": 137,
   "kind": "normal",
@@ -5775,6 +5983,7 @@ module-qualified callee — the loader retains no library-module mapping.
   "error": null,
   "hasIndirectCalls": false,
   "forwardsTo": null,
+  "forwardsToHex": null,
   "isEntryPoint": false
 }
 ```

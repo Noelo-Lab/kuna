@@ -1,8 +1,8 @@
 //! `entry-register <func> <register> <value>`: the value a register holds each
-//! time one function is entered.
+//! time one function is entered, or with `*` for `<func>` each time any is.
 //!
 //! `set track` states a value for the whole program or an address range, in the
-//! database every analysis reads. This directive is for one function's own
+//! database every analysis reads. This directive is for a function's own
 //! decompile ([`kuna_decomp::kuna_entryregister`]).
 
 use kuna_base::address::Address;
@@ -12,15 +12,21 @@ use kuna_decomp::architecture::Architecture;
 use kuna_decomp::dtype::type_metatype;
 use kuna_decomp::fspec::Containment;
 use kuna_decomp::funcdata::Funcdata;
-use kuna_decomp::kuna_entryregister::{fits, overlaps};
+use kuna_decomp::kuna_entryregister::{fits, leave_out, overlaps};
 use kuna_decomp::varnode::varnode_flags;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::globalcontext::TrackedContext;
 
-use crate::assertions::{resolve_proto_target, Body, ProtoTarget};
+use crate::assertions::{resolve_proto_target, Body, Directive, Outcome, ProtoTarget};
 use crate::engine::ConsoleProgram;
 
+/// What a directive names to mean every function.
+const EVERY: &str = "*";
+
 pub(crate) fn apply(prog: &mut ConsoleProgram, func: &str, register: &str, value: u64) -> Result<(), String> {
+    if func == EVERY {
+        return apply_to_every(prog, register, value);
+    }
     let ProtoTarget::At(entry, name) = resolve_proto_target(prog, func)? else {
         return Err(format!("no function is named {func:?}"));
     };
@@ -29,30 +35,116 @@ pub(crate) fn apply(prog: &mut ConsoleProgram, func: &str, register: &str, value
         return Err(format!("{name} starts at the last address there is, which no tracked range can end after"));
     }
     let arch = prog.arch();
-    let loc = storage(arch, register)?;
-    if !fits(&loc, value) {
-        return Err(format!("{value:#x} does not fit in {register}, which has {} bytes", loc.size));
-    }
+    let loc = storage_for(arch, register, value)?;
     if !states_parameters(prog, func) && may_pass_argument(arch, &loc) {
         return Err(format!(
             "{register} can hold an argument of {name}, so its signature would lose a parameter that its \
              callers pass; state the prototype of {name} as well"
         ));
     }
-    let stated = arch.stated_entry_registers.get(&entry).into_iter().flatten();
-    if let Some(old) = stated.clone().find(|old| overlaps(&old.loc, &loc)) {
-        if old.loc == loc && old.val == value {
-            return Ok(());
-        }
-        return Err(format!("an earlier directive already states a value for the storage of {register} in {name}"));
+    let stated = TrackedContext { loc, val: value };
+    if is_new(arch.stated_entry_registers.get(&entry).map_or(&[], Vec::as_slice), &stated, register, &name)? {
+        prog.arch_mut().stated_entry_registers.entry(entry).or_default().push(stated);
+        prog.callwide_unavailable("stated entry register values require a new complete image proof");
     }
-    prog.arch_mut().stated_entry_registers.entry(entry).or_default().push(TrackedContext { loc, val: value });
-    prog.callwide_unavailable("stated entry register values require a new complete image proof");
     Ok(())
 }
 
+fn apply_to_every(prog: &mut ConsoleProgram, register: &str, value: u64) -> Result<(), String> {
+    let arch = prog.arch();
+    let loc = storage_for(arch, register, value)?;
+    if may_pass_argument(arch, &loc) {
+        return Err(format!(
+            "{register} can hold an argument, so functions would lose a parameter that their callers pass; \
+             name the functions it holds for"
+        ));
+    }
+    let stated = TrackedContext { loc, val: value };
+    if is_new(&arch.assumed_entry_registers, &stated, register, "every function")? {
+        prog.arch_mut().assumed_entry_registers.push(stated);
+        prog.callwide_unavailable("stated entry register values require a new complete image proof");
+    }
+    Ok(())
+}
+
+/// Whether `earlier` lacks the value `new`; an error if it has another for the storage.
+fn is_new(earlier: &[TrackedContext], new: &TrackedContext, register: &str, name: &str) -> Result<bool, String> {
+    match earlier.iter().find(|old| overlaps(&old.loc, &new.loc)) {
+        None => Ok(true),
+        Some(old) if old.loc == new.loc && old.val == new.val => Ok(false),
+        Some(_) => {
+            Err(format!("an earlier directive already states a value for the storage of {register} in {name}"))
+        }
+    }
+}
+
+/// What `run` answers without the values stated for `entry` alone, or `None`
+/// if there are none. What is stated of their storage for every function does
+/// not hold for this one either.
+pub(crate) fn without_own<T>(
+    prog: &mut ConsoleProgram,
+    entry: &Address,
+    run: impl FnOnce(&mut ConsoleProgram) -> T,
+) -> Option<T> {
+    let own = prog.arch_mut().stated_entry_registers.remove(entry)?;
+    let assumed = prog.arch().assumed_entry_registers.clone();
+    leave_out(&mut prog.arch_mut().assumed_entry_registers, &own);
+    let answer = run(prog);
+    prog.arch_mut().assumed_entry_registers = assumed;
+    prog.arch_mut().stated_entry_registers.insert(entry.clone(), own);
+    Some(answer)
+}
+
+/// The comment that a file of C opens with when it was decompiled under values
+/// stated for every function: those, and the ones stated for single functions. It
+/// also lists the registers that `keeps` directives name. Empty if there are none. `outcomes` are those of `directives`, in order.
+pub fn file_comment(directives: &[Directive], outcomes: &[Outcome]) -> String {
+    let mut stated: Vec<(&str, String)> = Vec::new();
+    for (directive, _) in directives.iter().zip(outcomes).filter(|(_, outcome)| outcome.status == "applied") {
+        let Body::EntryRegister { func, register, value } = &directive.body else { continue };
+        let fact = if *value < 10 { format!("{register} = {value}") } else { format!("{register} = {value:#x}") };
+        match stated.iter_mut().find(|(name, _)| name == func) {
+            Some((_, facts)) if facts.split(", ").any(|old| old == fact) => {}
+            Some((_, facts)) => *facts += &format!(", {fact}"),
+            None => stated.push((func, fact)),
+        }
+    }
+    let kept = crate::kuna_keeps::listing(directives, outcomes);
+    let mut text = String::from("/* Stated by --assert, not found in the program:\n");
+    let Some(every) = stated.iter().position(|(name, _)| *name == EVERY) else {
+        return if kept.is_empty() { kept } else { text + &kept + "*/\n\n" };
+    };
+    let (_, facts) = stated.remove(every);
+    text += &format!("   at the entry of every function: {facts}\n");
+    let mut single: Vec<(String, String)> = Vec::new();
+    for (name, facts) in stated {
+        match single.iter_mut().find(|(_, same)| *same == facts) {
+            Some((names, _)) => *names += &format!(", {name}"),
+            None => single.push((name.to_owned(), facts)),
+        }
+    }
+    for (names, facts) in single {
+        text += &format!("   over the above, {facts} at the entry of {names}\n");
+    }
+    text + &kept + "*/\n\n"
+}
+
+/// [`file_comment`] for what `prog` was told.
+pub fn program_comment(prog: &ConsoleProgram) -> String {
+    file_comment(prog.assertions(), &prog.assertion_outcomes())
+}
+
+/// The storage of `register`, if `value` can be stated for it.
+fn storage_for(arch: &Architecture, register: &str, value: u64) -> Result<VarnodeData, String> {
+    let loc = storage(arch, register)?;
+    if !fits(&loc, value) {
+        return Err(format!("{value:#x} does not fit in {register}, which has {} bytes", loc.size));
+    }
+    Ok(loc)
+}
+
 /// The register `name`, as written or in either case, if a value can be stated for it.
-fn storage(arch: &Architecture, name: &str) -> Result<VarnodeData, String> {
+pub(crate) fn storage(arch: &Architecture, name: &str) -> Result<VarnodeData, String> {
     let loc = [name.to_owned(), name.to_uppercase(), name.to_lowercase()]
         .iter()
         .find_map(|name| arch.get_register_varnode(name.as_bytes()).ok())
