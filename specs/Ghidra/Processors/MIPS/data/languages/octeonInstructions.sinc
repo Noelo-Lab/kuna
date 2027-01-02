@@ -97,7 +97,8 @@ OctStatus: RD0 is RD0 & rd=12 & sel=0 { export RD0; }
 # CP0 Status is a word. Config1 reports optional coprocessors on II/III.
 macro octWriteStatus(dest, src) {
 @ifdef OCTEON2
-    local statusMask:8 = 0x10f8ffff | ((Config1 & 0x40) << 24) | ((Config1 & 1) * 0x24000000);
+    local configSample:8 = Config1;
+    local statusMask:8 = 0x10f8ffff | ((configSample & 0x40) << 24) | ((configSample & 1) * 0x24000000);
 @ifndef OCTEON3
     statusMask = statusMask | 0x02000000;
 @endif

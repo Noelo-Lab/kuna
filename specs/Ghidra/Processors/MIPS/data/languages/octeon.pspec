@@ -15,11 +15,26 @@
       <set name="RELP" val="1" description="1 if mips16e, 0 if micromips"/>
     </context_set>
   </context_data>
+  <!-- Root CP0 registers. Preserve each sample and write across calls. -->
   <volatile inputop="read_volatile" outputop="write_volatile">
-    <!-- TLB, interrupt, timer, exception and debug state. -->
-    <range space="register" first="0x2000" last="0x2077"/>
-    <range space="register" first="0x20b8" last="0x20c7"/>
-    <range space="register" first="0x20f0" last="0x20f7"/>
+    <range space="register" first="0x2000" last="0x2087"/>
+    <range space="register" first="0x2090" last="0x20a7"/>
+    <range space="register" first="0x20b0" last="0x20cf"/>
+    <range space="register" first="0x20d8" last="0x20e7"/>
+    <range space="register" first="0x20f0" last="0x20ff"/>
+    <range space="register" first="0x2128" last="0x212f"/>
+    <range space="register" first="0x2160" last="0x2167"/>
+    <range space="register" first="0x2178" last="0x2187"/>
+    <range space="register" first="0x2190" last="0x219f"/>
+    <range space="register" first="0x21c8" last="0x21cf"/>
+    <range space="register" first="0x21d8" last="0x21ef"/>
+    <range space="register" first="0x2260" last="0x2267"/>
+    <range space="register" first="0x2280" last="0x2287"/>
+    <range space="register" first="0x22c8" last="0x22cf"/>
+    <range space="register" first="0x22e0" last="0x22ef"/>
+    <range space="register" first="0x2380" last="0x2387"/>
+    <range space="register" first="0x23c8" last="0x23cf"/>
+    <range space="register" first="0x23e0" last="0x23ef"/>
     <range space="register" first="0x2648" last="0x264f"/>
     <range space="register" first="0x2658" last="0x265f"/>
     <range space="register" first="0x2748" last="0x274f"/>

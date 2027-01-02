@@ -5783,7 +5783,7 @@ Octeon III also accepts `eretnc` with the same return-address selection.
 The four profiles share
 `specs/Ghidra/Processors/MIPS/data/languages/octeonSystem.sinc`.
 DEPC (24,0) follows the same width rules as EPC. `deret` samples DEPC,
-clears Debug.DM and returns without a delay slot. The execution hazard
+clears Debug.DM and Debug.IEXI and returns without a delay slot. The execution hazard
 barrier `octeon_ehb()` remains visible after CP0 writes. Only the
 zero-argument, output-free operation without a compiler fixup preserves
 known registers in the bounded return-prefix evaluation. An unknown user
@@ -5793,16 +5793,31 @@ System transfers use the following successful-access contracts. The
 processor specification marks the affected registers volatile so repeated
 observations and writes remain distinct.
 
-* Select zero of registers 0 through 13 and 23 uses a full register sample
-  before a word read narrows and sign-extends. Except for Status and EntryHi,
-  writes use `octeon_cp0_write(rd, sel, value)`. The result is the value
-  accepted by the implementation. A hardware model owns register masks,
-  read-only fields, counter progression and timer acknowledgement.
+* Each selected root register occupies one 64-bit slot. MFC0 samples the
+  slot once and sign-extends the low word. DMFC0 samples the whole slot.
+  Reads into zero still sample the register. A slot describes storage in
+  the lifter. It does not guarantee that a doubleword transfer to a word
+  register is valid on hardware.
+* MTC0 and DMTC0 save the full GPR in DESAVE (31,0) and, on II and III,
+  UserLocal (4,2). RDHWR 29 reads UserLocal on those profiles. This assumes
+  the register is present and access is enabled. A write to EBase (15,1)
+  updates bits 29 through 12, keeps the low ten CPU-number bits and fixes
+  the segment to the sign-extended kernel base. This models the standard
+  layout with Status.BEV set for a base change.
+* Writes to Random, BadVAddr, PRId, Config1, Config3 and the III BadInstr
+  registers emit `octeon_cp0_readonly_write(rd, sel, value)` without reading
+  or assigning the destination. This records the attempt without deciding
+  whether the implementation takes an exception.
+* For other controls, `octeon_cp0_write(rd, sel, value)` returns the value
+  the implementation accepts. The hardware model owns field masks, watch
+  acknowledgements, counter progression, interrupts and cache state.
+  Status, saved PCs, kernel scratch, EntryHi and CVMMemCtl keep their
+  dedicated write rules.
 * Selects 6 and 7 of register 9 are CVMCount and CVMCtl. Hardware register
   31 samples the same CVMCount as CP0. Selects 6 and 7 of register 11 are
   PowThrottle and CVMMemCtl. Register availability depends on the part.
   The dedicated EntryHi and CVMMemCtl writes expose changes to memory
-  visibility. Other selectors retain their existing handling.
+  visibility.
 * TLBP probes EntryHi and writes Index. TLBR samples Index once for
   EntryHi, both EntryLo values and PageMask. TLBWI passes those four
   values with Index and TLBWR passes them with Random. The TLB is external
@@ -5821,6 +5836,22 @@ observations and writes remain distinct.
   its ten-bit code. Guest state, privilege checks, exception delivery,
   CP2 computations and device completion require an external model.
   The instruction contracts describe successful execution only.
+
+The table lists root CP0 selectors as `register.select`. Each column
+adds to the preceding profiles. Unlisted pairs keep the generic MIPS
+transfer, even where MIPS already supplies a name. Availability of each
+optional register depends on the processor. In particular, keeping the
+existing PowThrottle port on earlier profiles does not assert its presence.
+
+| Register group | Octeon and Plus | II adds | III adds |
+| --- | --- | --- | --- |
+| Address translation and hardware access | 0–7 select 0, 5.1, 10.0, 20.0 | 4.2 | |
+| Exceptions, identity and interrupts | 8.0, 12.0–2, 13.0, 14.0, 15.0–1, 30.0 | | 8.1–2 |
+| Count, compare and implementation controls | 9.0, 9.6–7, 11.0, 11.6–7 | | 22.2 |
+| Configuration and root VM controls | 16.0–3 | 16.4 | 10.5, 12.6–7, 16.5–7 |
+| Watchpoints, debug and scratch | 18.0–1, 19.0–1, 22.0, 23.0, 24.0, 31.0 | 23.6, 31.2–4 | 31.5 |
+| Performance controls and counters | 25.0–3 | | 25.4–7 |
+| Cache error, tag and data ports | 27.0–1, 28.0–3, 29.1–3 | | 26.0, 27.2, 28.4 |
 
 With `returnbranch` on, the bounded straight-line entry prefix may supply
 one or both saved PCs. The flow follower compares the single architectural

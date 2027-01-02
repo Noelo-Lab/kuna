@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:octeon2:default">
+<!-- tests/fixtures/mips-cp0/registers.S, GNU as -EB -64 -march=octeon2.
+     Preserve volatile CP0 samples, including reads with discarded results. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4084f800 000000c0 4008f800 fca80000 4022f800 03e00008 00000000 40847801
+000000c0 40027801 03e00008 00000000 40007800 40847800 000000c0 40027800
+03e00008 00000000 40842002 000000c0 7c02e83b 03e00008 00000000 40a49001
+000000c0 40229001 03e00008 00000000 4020c801 4020c801 40a4c801 000000c0
+4022c801 03e00008 00000000 00000000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="save_debug"/>
+<symbol space="ram" offset="0x101c" name="vector_base"/>
+<symbol space="ram" offset="0x1030" name="identity"/>
+<symbol space="ram" offset="0x1048" name="thread_slot"/>
+<symbol space="ram" offset="0x105c" name="watch_data"/>
+<symbol space="ram" offset="0x1070" name="sample_counter"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern long save_debug(long x,long *out);</com>
+<com>lo fu save_debug</com><com>decompile</com><com>print C</com>
+<com>parse line extern long vector_base(long x);</com>
+<com>lo fu vector_base</com><com>decompile</com><com>print C</com>
+<com>parse line extern long identity(long x);</com>
+<com>lo fu identity</com><com>decompile</com><com>print C</com>
+<com>parse line extern long thread_slot(long x);</com>
+<com>lo fu thread_slot</com><com>decompile</com><com>print C</com>
+<com>parse line extern long watch_data(long x);</com>
+<com>lo fu watch_data</com><com>decompile</com><com>print C</com>
+<com>parse line extern long sample_counter(long x);</com>
+<com>lo fu sample_counter</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Octeon CP0 DESAVE retains both halves" min="1" max="1">DESAVE = x;
+octeon_ehb\(\);
+\*out = \(int\)DESAVE;
+return DESAVE;</stringmatch>
+<stringmatch name="Octeon CP0 vector base preserves the processor number" min="1" max="1">EBase = x &amp; 0x3ffff000U \| 0xffffffff80000000 \| EBase &amp; 0x3ff;
+octeon_ehb\(\);
+return \(int\)EBase;</stringmatch>
+<stringmatch name="Octeon CP0 identity write leaves the next sample intact" min="1" max="1">v1 = PRId;
+octeon_cp0_readonly_write\(0xf,0,x\);
+octeon_ehb\(\);
+return \(int\)PRId;</stringmatch>
+<stringmatch name="Octeon CP0 hardware register 29 samples UserLocal" min="1" max="1">UserLocal = x;
+octeon_ehb\(\);
+return UserLocal;</stringmatch>
+<stringmatch name="Octeon CP0 second watchpoint reads the accepted value" min="1" max="1">WatchLo1 = octeon_cp0_write\(0x12,1,x\);
+octeon_ehb\(\);
+return WatchLo1;</stringmatch>
+<stringmatch name="Octeon CP0 performance counter keeps discarded samples" min="1" max="1">v1 = PerfCount0;
+v2 = PerfCount0;
+PerfCount0 = octeon_cp0_write\(0x19,1,x\);
+octeon_ehb\(\);
+return PerfCount0;</stringmatch>
+</decompilertest>
