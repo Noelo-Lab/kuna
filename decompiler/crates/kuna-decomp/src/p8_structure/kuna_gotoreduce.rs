@@ -223,6 +223,10 @@ pub(crate) fn return_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Vec<Blo
         if chain.len() >= MAX_TAIL_BLOCKS {
             return None;
         }
+        // (kuna `stackalloc`) every path out of a scope joins at its end.
+        if data.bblocks_ref().block(cur).get_flags() & block_flags::f_stack_scope_boundary != 0 {
+            return None;
+        }
         // Scan the block's ops: reject anything unsafe to duplicate, count them.
         let mut op = data.bb_op_head(cur);
         while let Some(o) = op {

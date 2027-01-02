@@ -81,6 +81,74 @@ fn sums_with_a_value_at_the_top_bits_keep_their_values_on_all_inputs() {
 }
 
 #[test]
+fn a_product_with_a_constant_folds_when_the_mask_sits_inside_the_other_factor() {
+    for value in ["b", "(b ^ c)", "((b | c) - (b & c))"] {
+        for (by, rest) in [("#fffffffb", "#4"), ("#5", "#fffffffa")] {
+            let not = format!("(a | ~{value})");
+            let hidden = format!(
+                "((({by} & ~a) & {value}) * ({by} | (~a & {value}))) + ({by} & {not}) * ((~a & {value}) & {rest})"
+            );
+            let plain = simplify(&format!("(~a & {value}) * {by} + (d - d)"));
+            assert!(plain.is_some());
+            assert_eq!(simplify(&hidden), plain, "{hidden}");
+        }
+    }
+}
+
+#[test]
+fn products_with_a_mask_inside_a_chain_keep_their_values_on_all_inputs() {
+    assert_proofs_hold(2_000, |arena, rng, leaves| {
+        let op = [BinOp::And, BinOp::Or, BinOp::Xor][rng.below(3) as usize];
+        let other = arena.not(leaves[1]);
+        let not = {
+            let (a, b) = (arena.not(leaves[0]), arena.not(other));
+            let flipped = [BinOp::Or, BinOp::And][usize::from(op == BinOp::Or)];
+            arena.bin(flipped, a, b)
+        };
+        let factors: Vec<ExprId> = (0..4)
+            .map(|_| {
+                let bits = arena.constant(rng.next());
+                if rng.below(3) == 0 {
+                    return arena.bin(BinOp::And, not, bits);
+                }
+                let masked = arena.bin(op, leaves[0], bits);
+                arena.bin(op, masked, other)
+            })
+            .collect();
+        let left = arena.bin(BinOp::Mul, factors[0], factors[1]);
+        let right = arena.bin(BinOp::Mul, factors[2], factors[3]);
+        arena.bin(BinOp::Add, left, right)
+    });
+}
+
+#[test]
+fn a_factor_whose_read_bits_are_all_set_is_a_constant() {
+    assert_eq!(
+        simplify("(a * #7 ^ #2) + (a * (a | #7) & #2) * #2").as_deref(),
+        Some("((a * #7) + #2)")
+    );
+    assert_eq!(simplify("a & (b | #ffffffdf)"), None);
+}
+
+#[test]
+fn low_bits_of_products_with_set_bits_keep_their_values_on_all_inputs() {
+    assert_proofs_hold(2_000, |arena, rng, leaves| {
+        let factors = [0, 1].map(|i| {
+            let ones = arena.constant(rng.next());
+            let set = arena.bin(BinOp::Or, leaves[i], ones);
+            let beside = random_linear(arena, rng, leaves);
+            let op = [BinOp::Add, BinOp::Mul][rng.below(2) as usize];
+            arena.bin(op, set, beside)
+        });
+        let product = arena.bin(BinOp::Mul, factors[0], factors[1]);
+        let low = arena.constant((2 << rng.below(3)) - 1);
+        let read = arena.bin(BinOp::And, product, low);
+        let beside = random_linear(arena, rng, leaves);
+        arena.bin(BinOp::Add, read, beside)
+    });
+}
+
+#[test]
 fn a_product_past_the_top_bit_drops_out() {
     for (obfuscated, plain) in [
         (

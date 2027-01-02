@@ -116,9 +116,97 @@
 		<register name="a13"/>
 		<register name="a14"/>
 		<register name="a15"/>
+		<!-- A value written to both halves at once is looked up as the pair. Each pair follows its
+		     halves: the last entry at an address answers for it. -->
+		<register name="e8"/>
+		<register name="e10"/>
+		<register name="e12"/>
+		<register name="e14"/>
       </unaffected>
     </prototype>
   </default_proto>
+
+  <!-- FCALL, FCALLA and FCALLI: the callee runs on the caller's registers. FCALL pushes a11 and
+       FRET pops it. Each pair also answers for its halves. -->
+  <prototype name="__fcall" extrapop="4" stackshift="4">
+      <input>
+          <pentry minsize="4" maxsize="4" storage="hiddenret">
+              <register name="a4"/>
+          </pentry>
+          <pentry minsize="4" maxsize="4" metatype="ptr">   <!-- This is the first pointer -->
+              <register name="a4"/>
+          </pentry>
+          <pentry minsize="4" maxsize="4" metatype="ptr">
+              <register name="a5"/>
+          </pentry>
+          <pentry minsize="4" maxsize="4" metatype="ptr">
+              <register name="a6"/>
+          </pentry>
+          <pentry minsize="4" maxsize="4" metatype="ptr">
+              <register name="a7"/>
+          </pentry>
+          <pentry minsize="1" maxsize="4" extension="inttype">   <!-- This is the first non pointer -->
+              <register name="d4"/>
+          </pentry>
+          <pentry minsize="1" maxsize="4" extension="inttype">
+              <register name="d5"/>
+          </pentry>
+          <pentry minsize="5" maxsize="8">    <!-- This is the first >4 byte non pointer -->
+              <register name="e4"/>
+          </pentry>
+          <pentry minsize="1" maxsize="4" extension="inttype">
+              <register name="d6"/>
+          </pentry>
+          <pentry minsize="1" maxsize="4" extension="inttype">
+              <register name="d7"/>
+          </pentry>
+          <pentry minsize="5" maxsize="8">
+              <register name="e6"/>
+          </pentry>
+          <pentry minsize="1" maxsize="500" align="4">
+              <addr offset="0" space="stack"/>
+          </pentry>
+          <rule>
+             <datatype name="struct" minsize="17"/>
+             <convert_to_ptr/>
+          </rule>
+      </input>
+
+      <output>
+        <pentry minsize="4" maxsize="4" metatype="ptr">
+          <register name="a2"/>
+        </pentry>
+        <pentry minsize="1" maxsize="4" extension="inttype">
+          <register name="d2"/>
+        </pentry>
+        <pentry minsize="5" maxsize="8">
+          <register name="e2"/>
+        </pentry>
+      </output>
+      <unaffected>
+		<register name="a0"/>
+		<register name="a1"/>
+		<register name="a8"/>
+		<register name="a9"/>
+		<register name="a10"/>
+      </unaffected>
+      <killedbycall>
+		<register name="e0"/>
+		<register name="e2"/>
+		<register name="e4"/>
+		<register name="e6"/>
+		<register name="e8"/>
+		<register name="e10"/>
+		<register name="e12"/>
+		<register name="e14"/>
+		<register name="p2"/>
+		<register name="p4"/>
+		<register name="p6"/>
+		<register name="a11"/>
+		<register name="p12"/>
+		<register name="p14"/>
+      </killedbycall>
+  </prototype>
 
     <!-- __stdcall_data calling convention removed, no longer necessary as decompiler will return
          the correct return storage location when there are multiple return location types

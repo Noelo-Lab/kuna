@@ -158,6 +158,9 @@ pub struct DirectiveSymbol {
     /// The type a `type` directive gave the whole printed variable, when it keeps
     /// the variable's width and kind (`kuna_stablenames::retypes_as_unit`).
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
+    /// The width the stack local was declared at before a `type` directive gave it a scalar
+    /// of another one (`p3_dataflow/kuna_resizedlocal.rs`).
+    pub resized: Option<int4>,
 }
 
 /// (kuna `structheadless`) Per-function state of the headless-record rule.
@@ -600,6 +603,12 @@ pub struct Funcdata {
     pub(crate) stack_object_bound_uses: std::collections::BTreeSet<(crate::kuna_stackobjects::SourcePoint, i32)>,
     pub(crate) stack_alias_holds: Option<std::collections::BTreeSet<VarnodeId>>,
     pub(crate) stack_frame_published: Option<i64>,
+    /// (kuna `slotbarrier`) Does the function hold an INDIRECT that names itself
+    /// as its cause (`kuna_slotbarrier::is_spontaneous`)?
+    pub(crate) spontaneous_indirects: bool,
+    /// (kuna `slotbarrier`) The instructions that read memory atomically
+    /// (`kuna_slotbarrier::seed`).
+    pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
     pub(crate) callee_memory: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -689,6 +698,9 @@ pub struct Funcdata {
     kuna_default_name_end: int4,
     /// Whether the naming pass records [`Self::kuna_name_snapshot`].
     kuna_record_names: bool,
+    /// (kuna `--assert`) The width each stack local is declared at; see
+    /// [`crate::kuna_resizedlocal::declared_width`].
+    pub(crate) kuna_declared_widths: std::cell::OnceCell<std::collections::BTreeMap<crate::database::SymbolId, int4>>,
     /// (kuna deobf) The recovered body the function is lifted from, when a
     /// deobfuscator recovered one; see [`Self::kuna_body`].
     kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
@@ -844,6 +856,9 @@ pub struct Funcdata {
     kuna_float_return_withdrawn: bool,
     /// (kuna `voidret`) Whether a caller computes with what this function returns.
     kuna_return_computed_with: bool,
+    /// (kuna `signedness`) The returned values made the result signed
+    /// ([`crate::kuna_resultsign`]); inference had left the sign open or unsigned.
+    kuna_signed_result: bool,
     /// (kuna `floatbits`) An inference pass typed this function's return a
     /// float because its float-register input reaches it only through bit ops.
     kuna_float_bits_return: bool,
@@ -947,6 +962,8 @@ pub struct Funcdata {
     /// (kuna `structmerge flow`) The record unions this function's parameters
     /// take, copied off the `Architecture` after the flow build.
     kuna_structflow_unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>,
+    /// (kuna `structmerge flow`) The records `structsynth` measured and did not type.
+    kuna_structflow_measured: Vec<crate::kuna_structflow::Measured>,
     /// (kuna `narrowargs callers`) The parameters every caller passes narrow.
     kuna_callerargs: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>,
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
@@ -1227,6 +1244,8 @@ impl Funcdata {
             stack_object_bound_uses: std::collections::BTreeSet::new(),
             stack_alias_holds: None,
             stack_frame_published: None,
+            spontaneous_indirects: false,
+            atomic_reads: Default::default(),
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_tailmerge_dropped: Vec::new(),
@@ -1245,6 +1264,7 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
+            kuna_declared_widths: Default::default(),
             kuna_body: None,
             kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
@@ -1282,6 +1302,7 @@ impl Funcdata {
             kuna_forced_return_planted: Vec::new(),
             kuna_float_return_withdrawn: false,
             kuna_return_computed_with: false,
+            kuna_signed_result: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
@@ -1314,6 +1335,7 @@ impl Funcdata {
             kuna_goes_on_at_push: false,
             kuna_calleevote_inputs: None,
             kuna_structflow_unions: None,
+            kuna_structflow_measured: Vec::new(),
             kuna_callerargs: None,
             kuna_elfmain: None,
             kuna_main_handed: None,
@@ -1563,6 +1585,14 @@ impl Funcdata {
         if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
             entry.retyped = true;
             entry.unit_type = unit_type;
+        }
+    }
+
+    /// (kuna `--assert`) Record that a `type` directive changed the width of
+    /// the stack local `symbol`, which was `width` before.
+    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId, width: int4) {
+        if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
+            entry.resized.get_or_insert(width);
         }
     }
 
@@ -2321,6 +2351,16 @@ impl Funcdata {
         self.kuna_structflow_unions.as_deref()
     }
 
+    /// (kuna `structmerge flow`) Record a layout measured and not typed.
+    pub fn kuna_note_structflow_measured(&mut self, m: crate::kuna_structflow::Measured) {
+        self.kuna_structflow_measured.push(m);
+    }
+
+    /// (kuna `structmerge flow`) The layouts measured and not typed.
+    pub fn kuna_structflow_measured(&self) -> &[crate::kuna_structflow::Measured] {
+        &self.kuna_structflow_measured
+    }
+
     /// (kuna `narrowargs callers`) Record the parameters every caller passes narrow.
     pub fn kuna_set_callerargs(&mut self, stated: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>) {
         self.kuna_callerargs = stated;
@@ -2936,6 +2976,16 @@ impl Funcdata {
     /// [`Self::take_active_output`].
     pub fn restore_active_output(&mut self, active: ParamActive) {
         self.activeoutput = Some(active);
+    }
+
+    /// (kuna `signedness`) Did the returned values make the result signed?
+    pub fn kuna_signed_result(&self) -> bool {
+        self.kuna_signed_result
+    }
+
+    /// (kuna `signedness`) Record what [`Self::kuna_signed_result`] answers.
+    pub fn kuna_set_signed_result(&mut self, signed: bool) {
+        self.kuna_signed_result = signed;
     }
 
     /// Number of sub-function call specifications (C++ `Funcdata::numCalls`,
@@ -5747,6 +5797,7 @@ impl Funcdata {
         self.stack_object_bound_uses.clear();
         self.stack_alias_holds = None;
         self.stack_frame_published = None;
+        self.spontaneous_indirects = false;
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();
@@ -7021,6 +7072,78 @@ impl Funcdata {
             .get_mut(vn)
             .expect("update_varnode_cover: stale vn")
             .clear_cover_dirty();
+    }
+}
+
+/// Single-reader chains checked during one descendants-first MarkImplied walk.
+/// The walk classifies each output once and never edits uses or operation order.
+/// Keep no proof across passes: an edit can dirty a distant reader without
+/// dirtying every implied ancestor that used to reach it.
+#[derive(Default)]
+pub(crate) struct ImpliedTails {
+    checked: crate::kuna_fasthash::FxHashSet<VarnodeId>,
+}
+
+impl ImpliedTails {
+    pub(crate) fn update(&mut self, fd: &mut Funcdata, vn: VarnodeId) {
+        // Avoid allocating an index for short expressions in small functions.
+        if fd.num_varnodes() < 64 {
+            fd.update_varnode_cover(vn);
+            return;
+        }
+        let Some((bl, start, stop)) = self.interval(fd, vn) else {
+            fd.update_varnode_cover(vn);
+            return;
+        };
+        let v = fd.vbank.get_mut(vn).unwrap();
+        if v.is_cover_dirty_flag() {
+            v.set_cover(Cover::local_interval(bl, start, stop));
+            v.clear_cover_dirty();
+        } else if v.cover().and_then(|c| c.local_stop(bl, start)) != Some(stop) {
+            // Preserve update_varnode_cover's clean early-out without certifying
+            // a previously cached interval that disagrees with the live graph.
+            return;
+        }
+        self.checked.insert(vn);
+    }
+
+    fn interval(&self, fd: &Funcdata, vn: VarnodeId) -> Option<(int4, CoverPoint, CoverPoint)> {
+        let v = fd.vbank.get(vn)?;
+        if !v.has_cover() || v.cover().is_none() {
+            return None;
+        }
+        let def = v.get_def()?;
+        let read = fd.lone_descend(vn)?;
+        let definition = fd.obank.get(def)?;
+        let reader = fd.obank.get(read)?;
+        let block = definition.get_parent()?;
+        if reader.get_parent()? != block || definition.get_out()? != vn
+            || matches!(definition.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
+            || matches!(reader.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
+        {
+            return None;
+        }
+        let bl = fd.block_index(block);
+        let start = fd.op_cover_point(def);
+        let point = fd.op_cover_point(read);
+        if start.get_uindex() >= point.get_uindex() {
+            return None;
+        }
+        // A chain ends at an operation with no output or an explicit output.
+        // Every other link must have already proved its own increasing suffix.
+        let mut stop = point;
+        if let Some(out) = reader.get_out() {
+            let child = fd.vbank.get(out)?;
+            if child.is_implied() {
+                if child.is_cover_dirty_flag() || child.get_def()? != read || !self.checked.contains(&out) {
+                    return None;
+                }
+                stop = child.cover()?.local_stop(bl, point)?;
+            } else if !child.is_explicit() {
+                return None;
+            }
+        }
+        Some((bl, start, stop))
     }
 }
 
@@ -8469,6 +8592,122 @@ mod tests {
         assert!(!fd.vbank.get(v).unwrap().is_cover_dirty_flag());
         let cover = fd.vbank.get(v).unwrap().cover().expect("cover built");
         assert!(!cover.get_cover_block(0).empty());
+    }
+
+    fn implied_chain(n: usize) -> (Funcdata, Vec<VarnodeId>, OpId) {
+        let mut fd = build_fd();
+        let root = fd.bblocks_root();
+        let block = fd.bblocks.new_block_basic(root);
+        fd.bblocks.block_mut(block).set_index(0);
+        let mut values = Vec::new();
+        let mut input = fd.new_constant(4, 1);
+        for i in 0..n {
+            let op = fd.new_op(2, Address::new(ram_space(&fd), 0x1000 + 4 * i as u64));
+            fd.op_set_opcode_code(op, OpCode::CPUI_INT_ADD);
+            let right = fd.new_constant(4, i as u64);
+            fd.op_set_input(op, input, 0).unwrap();
+            fd.op_set_input(op, right, 1).unwrap();
+            input = fd.new_unique_out(4, op).unwrap();
+            values.push(input);
+            fd.op_insert_end(op, block);
+        }
+        let end = fd.new_op(2, Address::new(ram_space(&fd), 0x1000 + 4 * n as u64));
+        fd.op_set_opcode_code(end, OpCode::CPUI_RETURN);
+        let dest = fd.new_constant(8, 0);
+        fd.op_set_input(end, dest, 0).unwrap();
+        fd.op_set_input(end, input, 1).unwrap();
+        fd.op_insert_end(end, block);
+        fd.set_high_level();
+        (fd, values, end)
+    }
+
+    #[test]
+    fn implied_tails_match_the_full_walk_and_expire_between_passes() {
+        let (mut fd, values, end) = implied_chain(128);
+        for &vn in &values {
+            fd.update_varnode_cover(vn);
+        }
+        let mut tails = ImpliedTails::default();
+        for &vn in values.iter().rev() {
+            let expected = fd.full_varnode_cover(vn);
+            tails.update(&mut fd, vn);
+            let v = fd.vbank.get(vn).unwrap();
+            assert!(!v.is_cover_dirty_flag());
+            assert_eq!(v.cover(), Some(&expected));
+            assert!(tails.checked.contains(&vn));
+            crate::merge::Merge::mark_implied(&mut fd, vn);
+        }
+        // Removing the final read does not dirty the whole implied chain.
+        // Its first child still holds a clean but stale cover.
+        let other = fd.new_constant(4, 42);
+        fd.op_set_input(end, other, 1).unwrap();
+        assert!(!fd.vbank.get(values[1]).unwrap().is_cover_dirty_flag());
+        let first = values[0];
+        let expected = fd.full_varnode_cover(first);
+        assert_ne!(fd.vbank.get(first).unwrap().cover(), Some(&expected));
+        fd.vbank.get_mut(first).unwrap().mark_cover_dirty();
+        ImpliedTails::default().update(&mut fd, first);
+        assert_eq!(fd.vbank.get(first).unwrap().cover(), Some(&expected));
+    }
+
+    #[test]
+    fn implied_tails_reject_dirty_children_and_repeated_reads() {
+        let (mut fd, values, end) = implied_chain(64);
+        let mut tails = ImpliedTails::default();
+        let (parent, child) = (values[62], values[63]);
+        tails.update(&mut fd, child);
+        crate::merge::Merge::mark_implied(&mut fd, child);
+        assert!(tails.interval(&fd, parent).is_some());
+        fd.vbank.get_mut(child).unwrap().mark_cover_dirty();
+        assert!(tails.interval(&fd, parent).is_none());
+        tails.update(&mut fd, parent);
+        assert_eq!(fd.vbank.get(parent).unwrap().cover(), Some(&fd.full_varnode_cover(parent)));
+
+        let mut next = ImpliedTails::default();
+        fd.op_set_input(end, parent, 1).unwrap();
+        assert_eq!(fd.vbank.get(parent).unwrap().num_descend(), 2);
+        assert!(next.interval(&fd, parent).is_none());
+        next.update(&mut fd, parent);
+        assert_eq!(fd.vbank.get(parent).unwrap().cover(), Some(&fd.full_varnode_cover(parent)));
+    }
+
+    #[test]
+    fn implied_tails_reject_markers_and_back_edges() {
+        let (mut fd, values, end) = implied_chain(64);
+        let tails = ImpliedTails::default();
+        let last = values[63];
+        for marker in [OpCode::CPUI_MULTIEQUAL, OpCode::CPUI_INDIRECT] {
+            fd.op_set_opcode_code(end, marker);
+            assert!(tails.interval(&fd, last).is_none());
+        }
+        // A use before the definition must retain the wrapped range.
+        let first = fd.vbank.get(values[0]).unwrap().get_def().unwrap();
+        let constant = fd.new_constant(4, 1);
+        fd.op_set_input(end, constant, 1).unwrap();
+        fd.op_set_input(first, last, 0).unwrap();
+        fd.vbank.get_mut(values[0]).unwrap().set_explicit();
+        assert!(tails.interval(&fd, last).is_none());
+    }
+
+    #[test]
+    fn implied_tails_use_the_full_walk_across_blocks() {
+        let (mut fd, values, end) = implied_chain(64);
+        let block = fd.obank.get(end).unwrap().get_parent().unwrap();
+        let root = fd.bblocks_root();
+        let next = fd.bblocks.new_block_basic(root);
+        fd.bblocks.block_mut(next).set_index(1);
+        fd.bblocks.add_edge(block, next);
+        fd.op_uninsert(end);
+        fd.op_insert_end(end, next);
+        let mut tails = ImpliedTails::default();
+        for &vn in values.iter().rev().take(2) {
+            tails.update(&mut fd, vn);
+            assert!(!tails.checked.contains(&vn));
+            let expected = fd.full_varnode_cover(vn);
+            assert_eq!(expected.iter().count(), 2);
+            assert_eq!(fd.vbank.get(vn).unwrap().cover(), Some(&expected));
+            crate::merge::Merge::mark_implied(&mut fd, vn);
+        }
     }
 
     #[test]
