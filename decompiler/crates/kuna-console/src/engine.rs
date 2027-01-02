@@ -6666,6 +6666,8 @@ pub(crate) fn bootstrap_object(
             // `KUNA_MACHO_SLICE`) or the `--target` stem, else x86-64 → arm64 → first.
             // Non-fat input is untouched (the peel returns the bytes verbatim).
             let bytes = select_macho_slice(bytes, options.macho_slice.as_deref(), target);
+            let bytes = kuna_analysis::loader::nso::normalize(bytes)
+                .map_err(|e| KunaError::lowlevel(format!("{path}: {e}")))?;
             // (kuna) ELF section-table tolerance: the second normalization at this same
             // canonical point. An ELF's section table is link-time metadata, but `object`
             // validates it eagerly, so one corrupt half-word rejected an image whose
@@ -8950,7 +8952,7 @@ pub(crate) fn classify_file(path: &str) -> KunaResult<FileInput> {
     if is_te_image(&bytes) {
         return Ok(FileInput::Te(bytes));
     }
-    if is_object_binary(&bytes) || is_apple_container(&bytes) {
+    if bytes.starts_with(b"NSO0") || is_object_binary(&bytes) || is_apple_container(&bytes) {
         return Ok(FileInput::Object);
     }
     if !bytes

@@ -213,6 +213,19 @@ overlay requested after publication fails closed.
 
 ## 1.2 Load image
 
+`decompiler/crates/kuna-analysis/src/loader/nso.rs (decode)` maps standalone
+NSO0 modules as little-endian AArch64 at `0x7100000000`. It expands each
+flagged LZ4 block to its exact declared size and checks enabled SHA-256
+digests over decoded bytes. The in-memory ELF view gives code, constants and
+data separate RX, R and RW segments, extends data with zero-filled BSS and
+uses the start of text as entry. Segment gaps do not allocate storage.
+The decoded payload is limited to 512 MiB, and a block that claims more
+than 255 bytes per stored byte is refused before any allocation.
+When the second word points to a mapped MOD0 header and the first
+instruction is a direct `B` over that word into text, discovery also
+seeds the branch destination. The target may be runtime startup rather
+than `nnMain`, so this evidence supplies no name.
+
 The Intel HEX reader (`decompiler/crates/kuna-analysis/src/loader/ihex.rs (read)`)
 validates record lengths, checksums, and EOF. A segment or linear extension
 replaces the base for later data addresses. Start records carry either CS:IP

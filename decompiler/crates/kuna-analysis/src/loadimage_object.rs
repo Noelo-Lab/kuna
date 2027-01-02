@@ -1598,7 +1598,11 @@ impl ObjectLoadImage {
         target: Option<&str>,
         shared_image: Option<crate::image_bytes::ImageBytes>,
     ) -> KunaResult<ObjectLoadImage> {
-        // Parse the object file.
+        if bytes.starts_with(b"NSO0") {
+            let image = crate::loader::nso::decode(bytes)
+                .map_err(|e| KunaError::lowlevel(format!("{filename}: {e}")))?;
+            return Self::from_bytes_with_diagnostics(filename, &image, emit_diagnostics, target, None);
+        }
         let file = parse_object(bytes).map_err(|e| {
             KunaError::lowlevel(format!(
                 "File: {filename} : not in recognized object file format: {e}"

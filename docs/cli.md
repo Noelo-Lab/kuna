@@ -2019,6 +2019,14 @@ With no mode evidence, decoding uses the selected language's default context; us
 `strings --no-xrefs` decodes nothing, so the pair is a usage error rather than a
 silently dropped flag.
 
+### Nintendo Switch NSO modules
+
+Open a standalone AArch64 `NSO0` module directly, even if its name is `main`
+without an extension. Use `kuna functions main` to list discovered addresses.
+The analysis base is `0x7100000000`; add the module-relative offset to that
+base. Raw and LZ4 segments can coexist. Object views use a synthetic ELF
+layout, not offsets into the original NSO.
+
 ### UEFI TE images
 
 UEFI TE images are recognized directly on `decompile`,

@@ -620,6 +620,9 @@ fn collect_entries_with_pe_mode(file: &object::File, bytes: &[u8], pe_arm: bool)
                     cand.push(seed);
                 }
             }
+            if crate::loader::nso::is_view(bytes) {
+                cand.extend(crate::loader::nso::startup_target(file));
+            }
             // Oracle 2: DT_INIT/DT_FINI + INIT_ARRAY/FINI_ARRAY pointer tables.
             cand.extend(dynamic_entry_points(file));
             // Oracle 3: .eh_frame FDE pcBegin addresses.
