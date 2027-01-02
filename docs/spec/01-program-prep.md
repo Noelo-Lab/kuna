@@ -13043,6 +13043,14 @@ A local-entry call is allowed. A jump back to either entry or a
 fall-through from preceding code invalidates the assumption. Use
 `--option switchextent off` for code that may pass a wider value.
 
+Within the sixteen-instruction window the walk tracks register writes
+across independent frame setup, loads and stores, including gaps in the
+final dispatch. A comparison of a copy immediately before the guard
+can check the original register if the scale retains the same low bits.
+A full-width copy and comparison also suffice. An entry that skips the
+copy, a second load replacing the selector or an unknown effect ends
+the proof. After `mtctr`, the source register can be reused.
+
 The signed word loaded by `lwax` is added to the same table base and
 passed through `mtctr` to `bctr`. Each target read up to `jumptablemax` must be aligned
 code in the dispatch's section, outside the table. The usual call-table

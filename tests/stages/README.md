@@ -9,6 +9,10 @@ loaded from memory. It uses the ELFv1 dispatch from `selector_cases`
 in `xrefs_ppc64_toc.rs`, which checks the jump targets with and without
 `switchextent` and refuses a second load.
 
+`kuna-ppc64-byte-switch.xml` checks all six cases of a switch that compares
+a cleared copy of a byte and scales the original. The stage sets r2
+and the table pointer. The CLI test checks the linked ELFv1 targets.
+
 `kuna-ppc64-entry-offset.xml` checks the load after a PowerPC64 global
 entry rewritten by the linker. On the same executable, the CLI test
 in `xrefs_ppc64_toc.rs` checks which instructions reference a mapped
