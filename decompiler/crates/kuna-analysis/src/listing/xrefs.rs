@@ -1920,7 +1920,7 @@ fn descend_once(
             if toc.is_some() && !insn_queue.is_empty()
                 && cap.ops().last().is_some_and(|op| op.opcode == OpCode::CPUI_BRANCHIND)
                 && toc.as_ref().zip(pool.as_ref()).is_some_and(|(toc, p)| {
-                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries).is_some()
+                    kuna_ppc64switch::Dispatch::at(vma, p, toc.value, &extent_entries).is_some()
                 })
             {
                 toc_jumps.push_back((vma, mode));
@@ -2230,14 +2230,14 @@ fn descend_once(
                             toc.as_ref().and_then(|toc| {
                                 // A user focus can seed a walk, but it is
                                 // not evidence of an incoming ABI argument.
-                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
+                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc.value, &extent_entries)?;
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;
-                                // A declared ELFv2 local entry must not bypass the load.
-                                if !site.inferred && site.first < site.guard {
-                                    let locals = toc_locals.get_or_init(|| kuna_ppc64switch::local_entries(file));
-                                    if locals.range(site.first + 4..=site.jump).next().is_some() { return None; }
-                                }
+                                // A declared local entry may bypass a load, copy or part
+                                // of the dispatch. A guarded ABI argument may start at cmp.
+                                let locals = toc_locals.get_or_init(|| kuna_ppc64switch::local_entries(file));
+                                if locals.range(site.first + 4..=site.jump)
+                                    .any(|&at| !(site.inferred && at == site.guard)) { return None; }
                                 let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
                                 let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
                                 Some((site, cases))

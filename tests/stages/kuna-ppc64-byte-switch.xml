@@ -1,0 +1,34 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:64:default">
+<!-- ELFv1 byte dispatch from toc_switch_ppc64_byte.so. Set r2 to
+     0x8000 and place the pointer to the six signed offsets at 8. -->
+<bytechunk space="ram" offset="0x8" readonly="true">00000000 00000368</bytechunk>
+<bytechunk space="ram" offset="0x338" readonly="true">
+3c400001 38428000
+89230000 552a063e 280a0005 41810094
+e9428008 792915a8 7d2a4aaa 7d295214
+7d2903a6 4e800420 00000038 00000048
+00000058 00000068 00000018 00000028
+e9228030 80690000 7c6307b4 4e800020
+e9228038 80690000 7c6307b4 4e800020
+e9228010 80690000 7c6307b4 4e800020
+e9228018 80690000 7c6307b4 4e800020
+e9228020 80690000 7c6307b4 4e800020
+e9228028 80690000 7c6307b4 4e800020
+3860ffff 4bffffa4
+</bytechunk>
+<symbol space="ram" offset="0x338" name="byte_selector"/>
+</binaryimage>
+<script>
+  <com>lo fu byte_selector</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option switchextent off</com>
+  <com>lo fu byte_selector</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PPC64-BYTE-SWITCH #1: dispatch on the byte" min="2" max="2">^  switch\(\*a0\) \{$</stringmatch>
+<stringmatch name="KUNA-PPC64-BYTE-SWITCH #2: six cases in both passes" min="12" max="12">^    case [0-5]:$</stringmatch>
+</decompilertest>

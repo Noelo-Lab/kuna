@@ -196,6 +196,181 @@ fn toc_switch_needs_the_same_loaded_value_on_every_path() {
     }
 }
 
+/// Replace choose's dispatch, keeping the first three case bodies and moving
+/// their signed offsets just beyond bctr. Both linked fixtures have room.
+fn scheduled(image: &str, words: &[u32], accept: bool) {
+    scheduled_with(image, words, accept, &["--option", "switchextent", "off"], |_, _, _| {});
+}
+
+fn scheduled_with(image: &str, words: &[u32], accept: bool, options: &[&str], patch: impl FnOnce(&mut [u8], usize, usize)) {
+    let (start, default, cases, rela) = if image == ELF_V1 {
+        (0x340usize, 0x3e0, 0x3a0u32, 0x2ac)
+    } else {
+        (0x338, 0x3d0, 0x390, 0x298)
+    };
+    let table = start + 4 * words.len();
+    assert!(table + 12 <= cases as usize);
+    let targets = [cases, cases + 16, cases + 32];
+    let jump = format!("{:#x}", table - 4);
+    let mut args = vec!["--from", &jump, "--kind", "jump"];
+    args.extend_from_slice(options);
+    let doc = patched_switch(image, |b| {
+        for (i, &w) in words.iter().enumerate() {
+            let at = start + 4 * i;
+            word(b, at, if w == BGT { w | (default - at) as u32 } else { w });
+        }
+        patch(b, start, default);
+        word(b, rela, table as u32);
+        word(b, if image == ELF_V1 { 0xf0c } else { 0xf08 }, table as u32);
+        for (i, target) in targets.iter().enumerate() {
+            word(b, table + 4 * i, target - table as u32);
+        }
+    }, &args);
+    let got: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap() as u32).collect();
+    let want = if accept { targets.to_vec() } else { vec![] };
+    assert_eq!(got, want, "{image} {words:x?}");
+}
+
+const CMP: u32 = 0x2803_0002; // cmplwi r3,2
+const BGT: u32 = 0x4181_0000;
+const BASE: u32 = 0xe942_8008; // ld r10,-32760(r2)
+const SCALE: u32 = 0x7863_1788; // rldic r3,r3,2,30
+const DELTA: u32 = 0x7d2a_1aaa; // lwax r9,r10,r3
+const ADD: u32 = 0x7d29_5214; // add r9,r9,r10
+const MTCTR: u32 = 0x7d29_03a6;
+const BCTR: u32 = 0x4e80_0420;
+
+#[test]
+fn toc_switch_setup_can_save_the_link_register_and_allocate_a_frame() {
+    for image in [ELF_V1, ELF_V2] {
+        // A prior zero-extending load still bounds a wide shift across mflr.
+        let after = [0x7c08_02a6];
+        assert_eq!(selector_cases(image, &[LOAD_BYTE], &after, None).len(), 6);
+        assert!(selector_cases(image, &[LOAD_BYTE], &after, Some(Bypass::Branch(0x4800_0000))).is_empty());
+        let mut words = [CMP, 0x7c08_02a6, 0xf801_0010, BGT, BASE, 0xf821_ffc1, SCALE, DELTA, ADD, MTCTR, BCTR];
+        scheduled(image, &words, true);
+        words[5] = 0x38a1_0010; // addi r5,r1,16
+        scheduled(image, &words, true);
+        words[6] = 0x7863_1764; // sldi r3,r3,2 needs the incoming argument inference
+        scheduled_with(image, &words, true, &[], |_, _, _| {});
+        scheduled(image, &words, false);
+        words[6] = SCALE;
+        for bad in [
+            0x8061_0010, // lwz r3,16(r1): replace the selector
+            0x8141_0010, // lwz r10,16(r1): replace the base
+            0x8041_0010, // lwz r2,16(r1): replace the TOC
+            0x4800_0004, // branch
+        ] {
+            words[5] = bad;
+            scheduled(image, &words, false);
+        }
+        words[5] = 0x6000_0000;
+        words[2] = 0x2c04_0000; // cmpwi r4,0: replace cr0 before bgt
+        scheduled(image, &words, false);
+    }
+}
+
+#[test]
+fn toc_switch_can_check_a_low_byte_copy_and_scale_the_original() {
+    for image in [ELF_V1, ELF_V2] {
+        // clrlwi r10,r9,24; cmplwi r10,2; ...; rldic r3,r9,2,54
+        let mut words = [0x552a_063e, 0x280a_0002, BGT, BASE, 0x6000_0000, 0x7923_15a8, DELTA, ADD, MTCTR, BCTR];
+        scheduled(image, &words, true);
+        scheduled_with(image, &words, false, &[], |b, start, default| {
+            // A second predecessor of the compare skips the leading copy.
+            let offset = (start as u32 + 4).wrapping_sub(default as u32);
+            word(b, default, 0x4800_0000 | (offset & 0x03ff_fffc));
+        });
+        for (i, w) in [
+            (0, 0x552a_05fe), // compare nine bits
+            (0, 0x552a_067e), // compare seven bits
+            (4, 0x8121_0010), // replace r9
+            (5, 0x7923_1764), // retain unchecked high bits
+        ] {
+            let mut changed = words;
+            changed[i] = w;
+            scheduled(image, &changed, false);
+        }
+        words[0] = 0x7d2a_4b78; // mr r10,r9
+        words[5] = 0x7923_1788; // index by the same low word
+        scheduled(image, &words, true);
+        words[1] = 0x282a_0002; // cmpldi r10,2
+        words[5] = 0x7923_1764; // sldi r3,r9,2
+        scheduled(image, &words, true);
+    }
+}
+
+#[test]
+fn toc_switch_tracks_the_delta_target_and_count_register_across_gaps() {
+    for image in [ELF_V1, ELF_V2] {
+        let words = [CMP, BGT, BASE, SCALE, DELTA, 0xf801_0010, ADD, 0x38a0_0000, MTCTR, 0x8121_0010, BCTR];
+        scheduled(image, &words, true);
+        for (i, w) in [
+            (5, 0x8121_0010), // replace delta
+            (5, 0x8141_0010), // replace base
+            (7, 0x8121_0010), // replace target before mtctr
+            (9, 0x7c09_03a6), // mtctr r0
+            (9, 0x4182_0004), // beq
+        ] {
+            let mut changed = words;
+            changed[i] = w;
+            scheduled(image, &changed, false);
+        }
+    }
+}
+
+#[test]
+fn toc_switch_reaches_each_case_of_a_byte_loaded_once() {
+    let image = "toc_switch_ppc64_byte.so";
+    for args in [&[][..], &["--option", "switchextent", "off"]] {
+        let mut query = vec!["--from", "0x364", "--kind", "jump"];
+        query.extend_from_slice(args);
+        let jumps = rows(image, &query);
+        let targets: Vec<_> = jumps.iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+        assert_eq!(targets, [0x380, 0x390, 0x3a0, 0x3b0, 0x3c0, 0x3d0]);
+    }
+}
+
+#[test]
+fn toc_switch_requires_the_copy_on_every_declared_entry_path() {
+    let words = [0x6000_0000, 0x552a_063e, 0x280a_0002, BGT, BASE, 0x7923_15a8, DELTA, ADD, MTCTR, BCTR];
+    scheduled(ELF_V2, &words, true);
+    scheduled_with(ELF_V2, &words, false, &[], |b, _, _| {
+        // Move choose's local entry from +8 to +16 (the compare) in
+        // both symbol tables. No branch in the image names that entry.
+        for at in [0x245, 0x111d] {
+            assert_eq!(b[at], 0x60);
+            b[at] = 0x80;
+        }
+    });
+    // A dead sldi of the checked register must not grant the actual
+    // index the entry exception reserved for an extended argument.
+    let words = [0x7d2a_4b78, 0x280a_0002, BGT, 0x7945_1764, BASE, 0x7923_1788, DELTA, ADD, MTCTR, BCTR];
+    scheduled_with(ELF_V2, &words, false, &[], |b, start, _| {
+        // Another function starts at the compare.
+        word(b, 0x1134, 0x0005_0012);
+        word(b, 0x1138, start as u32 + 4);
+    });
+}
+
+#[test]
+fn toc_switch_can_record_a_stack_check_after_setting_ctr() {
+    // Only CTR remains live. The check overwrites both inputs of the
+    // add and records a new condition in cr0 before the indirect jump.
+    for image in [ELF_V1, ELF_V2] {
+        let mut words = [
+            CMP, BGT, BASE, SCALE, DELTA, ADD, MTCTR,
+            0xe941_0158, 0xe92d_8ff0, 0x7d4a_4a79, 0x3920_0000, BCTR,
+        ];
+        scheduled(image, &words, true);
+        words[9] = 0x7d42_4a79; // xor. r2,r10,r9 clobbers the TOC
+        scheduled(image, &words, false);
+        // Before bgt the same instruction overwrites the guard.
+        let words = [CMP, 0x7d4a_4a79, BGT, BASE, SCALE, DELTA, ADD, MTCTR, BCTR];
+        scheduled(image, &words, false);
+    }
+}
+
 #[test]
 fn toc_switch_uses_the_relocation_addend_and_signed_deltas() {
     let doc = patched_switch(ELF_V1, |b| {
