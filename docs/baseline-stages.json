@@ -7562,6 +7562,8 @@
     "data:opcode-seam #1: the function emits a real body (was: no output, seam panic)",
     "data:opcode-seam #2: RuleBitUndistribute pulls the common INT_SRIGHT out of the AND",
     "data:opcode-seam #3: no residual per-operand shift is left behind",
+    "data:open array place #1: a constant element",
+    "data:open array place #2: the address of one",
     "data:option off aggregate still addresses the smaller parameter",
     "data:option off equal-width reuse addresses the incoming float",
     "data:option off keeps inference for the length wrapper",

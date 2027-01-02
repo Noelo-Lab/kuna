@@ -475,6 +475,13 @@ impl<'a> AddTreeState<'a> {
         true
     }
 
+    /// The byte offset of the array without a length that ends the base record.
+    fn open_array(&self) -> Option<int8> {
+        let last = self.base_type.is_variable_length().then(|| self.base_type.num_depend())?.checked_sub(1)?;
+        let field = self.base_type.get_field(last)?;
+        (field.field_type.get_metatype() == type_metatype::TYPE_ARRAY).then_some(field.offset as int8)
+    }
+
     /// C++ `AddTreeState::calcSubtype()`.
     fn calc_subtype(&mut self) {
         let tmpoff = self.multsum.wrapping_add(self.nonmultsum) & self.ptrmask;
@@ -539,7 +546,13 @@ impl<'a> AddTreeState<'a> {
                 self.valid = false;
                 return;
             }
-            let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            let (mut matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
+            // (kuna) Past the end of a record, only its open array (`T tail[]`) goes on.
+            if !matched {
+                if let Some(start) = self.open_array().filter(|&start| offsetbytes >= start) {
+                    (matched, extra) = (true, offsetbytes - start);
+                }
+            }
             // A word address in padding has no member to name.
             if word_size > 1 && !matched {
                 self.valid = false;

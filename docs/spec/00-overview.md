@@ -3696,7 +3696,8 @@ decorations): its offset is
 aligned after the fixed members, its alignment contributes to the struct's
 alignment, it contributes zero bytes to `sizeof`, and the completed struct is
 marked `variable_length` with a one-element trailing array field so offset
-lookups resolve the member name. A flexible array that is not the last member,
+lookups resolve the member name, also for a constant offset past the end of the
+record (`&b->data[19]`). A flexible array that is not the last member,
 sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
 `void` element type, or stands alone outside a struct is refused. GNU's
 zero-length array (`T data[0]`) is read as a flexible array member, which is
