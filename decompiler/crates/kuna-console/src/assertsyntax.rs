@@ -259,7 +259,7 @@ pub(crate) fn normalize_storage(tok: &str) -> String {
 }
 
 /// A bare or `0x`-prefixed hexadecimal VMA (the `--define-function` convention).
-fn parse_vma(tok: &str) -> Option<u64> {
+pub(crate) fn parse_vma(tok: &str) -> Option<u64> {
     let tok = tok.trim();
     let body = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
     if body.is_empty() || !body.chars().all(|c| c.is_ascii_hexdigit()) {

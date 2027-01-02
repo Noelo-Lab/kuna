@@ -7,6 +7,8 @@
 <bytechunk space="ram" offset="0x1010" readonly="true">488b042500200000ffd0c3</bytechunk>
 <bytechunk space="ram" offset="0x1020" readonly="true">4889fae808000000488d4201c3</bytechunk>
 <bytechunk space="ram" offset="0x1030" readonly="true">488b042500200000ffd0c3</bytechunk>
+<bytechunk space="ram" offset="0x1040" readonly="true">4889faffd6488d4202c3</bytechunk>
+<symbol space="ram" offset="0x1040" name="hook_user"/>
 <symbol space="ram" offset="0x1000" name="caller"/>
 <symbol space="ram" offset="0x1010" name="helper"/>
 <symbol space="ram" offset="0x1020" name="twin"/>
@@ -21,8 +23,13 @@
   <com>lo fu twin</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>map keeps @0x1043 RDX</com>
+  <com>lo fu hook_user</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="keeps #1: the caller's value lives across the helper" min="1" max="1">return a0 \+ 1;</stringmatch>
 <stringmatch name="keeps #2: without the directive the register is unknown behind the call" min="1" max="1">rdx</stringmatch>
+<stringmatch name="keeps #3: the pointer call preserves the caller's value" min="1" max="1">return a0 \+ 2;</stringmatch>
 </decompilertest>

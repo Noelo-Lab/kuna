@@ -12,8 +12,16 @@ use crate::assertions::{resolve_proto_target, Body, Directive, Outcome, ProtoTar
 use crate::engine::ConsoleProgram;
 
 pub(crate) fn apply(prog: &mut ConsoleProgram, func: &str, registers: &[String]) -> Result<(), String> {
-    let ProtoTarget::At(entry, _) = resolve_proto_target(prog, func)? else {
-        return Err(format!("no function is named {func:?}"));
+    let (entry, by_site) = if let Some(token) = func.strip_prefix("@0x") {
+        let vma = crate::assertsyntax::parse_vma(token).ok_or("keeps needs a hexadecimal call address after @0x")?;
+        let site = crate::assertions::code_addr(prog, vma)?;
+        crate::kuna_calleeoverride::require_pointer_call(prog, &site)?;
+        (site, true)
+    } else {
+        let ProtoTarget::At(entry, _) = resolve_proto_target(prog, func)? else {
+            return Err(format!("no function is named {func:?}"));
+        };
+        (entry, false)
     };
     let mut kept = Vec::with_capacity(registers.len());
     for name in registers {
@@ -21,7 +29,9 @@ pub(crate) fn apply(prog: &mut ConsoleProgram, func: &str, registers: &[String])
         let Some(space) = loc.space else { continue };
         kept.push((Address::new(space, loc.offset), loc.size as int4)); // cast: the size of a register
     }
-    let stated = std::rc::Rc::make_mut(&mut prog.arch_mut().stated_kept_registers).entry(entry).or_default();
+    let arch = prog.arch_mut();
+    let map = if by_site { &mut arch.kept_at_calls } else { &mut arch.stated_kept_registers };
+    let stated = std::rc::Rc::make_mut(map).entry(entry).or_default();
     kept.retain(|register| !stated.contains(register));
     stated.extend(kept);
     prog.callwide_unavailable("stated kept registers require a new complete image proof");
@@ -42,5 +52,11 @@ pub(crate) fn listing(directives: &[Directive], outcomes: &[Outcome]) -> String 
             if !stated[slot].1.iter().any(|old| old.eq_ignore_ascii_case(register)) { stated[slot].1.push(register); }
         }
     }
-    stated.iter().map(|(func, registers)| format!("   {func} returns with {} as at the call\n", registers.join(", "))).collect()
+    stated.iter().map(|(func, registers)| {
+        if let Some(site) = func.strip_prefix("@0x") {
+            format!("   the call at 0x{site} preserves {}\n", registers.join(", "))
+        } else {
+            format!("   {func} returns with {} as at the call\n", registers.join(", "))
+        }
+    }).collect()
 }
