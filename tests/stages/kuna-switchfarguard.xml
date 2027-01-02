@@ -1,0 +1,210 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: a jump table keeps its bound when more than two other
+    branches stand between the check and the jump.
+
+    Issue:      found in a Hexagon library - the guard walk stopped after the two
+                nearest branches. An index in one byte then got all 256 rows,
+                and the rows past the table led into other functions.
+    Stage:      P2 jump tables - `jumptable.rs (find_distant_guard)`.
+    P0 assert:  none (always on).
+
+    Hand-written. Each function jumps through six rows; the rows behind them lead
+    into the function that follows it (`*_next`, which writes 0x5a....). `far`
+    checks its index, then two other values. `reread` loads the index once more
+    with no write in between. `squared` jumps by the square of the index, so its
+    rows are 0, 1, 4, 9, 16 and 25.
+
+    `global` loads a variable at a fixed address twice.
+
+    The controls have no usable check. `device` loads the index twice from a
+    volatile address. `unknown` never checks the index and
+    `changed` loads another value after the check. `stored` and `called` load
+    the index again behind a store and a call. A second way into `around` goes
+    past the check, one of two ways in `joined` gives the index another value,
+    and `repeated` checks the index on each of two ways. `wrapped` checks the
+    index plus 2, `scaled` three times the index, and `narrow` its low byte.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0fb607ffc883f805773e3b770473393b570873344c8d05d5070000496304804c
+01c0ffe0b801100000c3b802100000c3b803100000c3b804100000c3b8051000
+00c3b806100000c3b800100000c366908b0eb800005a008906b801005a008946
+04b802005a00894608b803005a0089460cc366666666662e0f1f840000000000
+8b0783f80577403b7704733b3b570873368b074c8d058e070000496304804c01
+c0ffe0b801200000c3b802200000c3b803200000c3b804200000c3b805200000
+c3b806200000c3b800200000c30f1f008b0eb810005a008906b811005a008946
+04b812005a00894608b813005a0089460cc366666666662e0f1f840000000000
+8b0783f80577413b7704733c3b570873370fafc04c8d0545070000496304804c
+01c0ffe0b801300000c3b802300000c3b803300000c3b804300000c3b8053000
+00c3b806300000c3b800300000c366908b0eb820005a008906b821005a008946
+04b822005a00894608b823005a0089460cc366666666662e0f1f840000000000
+8b04251000200083f80577453b770473403b5708733b8b0425100020004c8d05
+2c070000496304804c01c0ffe0b801400000c3b802400000c3b803400000c3b8
+04400000c3b805400000c3b806400000c3b800400000c3660f1f840000000000
+8b0eb830005a008906b831005a00894604b832005a00894608b833005a008946
+0cc366666666662e0f1f8400000000008b04250000200083f80577453b770473
+403b5708733b8b0425000020004c8d05d4060000496304804c01c0ffe0b80150
+0000c3b802500000c3b803500000c3b804500000c3b805500000c3b806500000
+c3b800500000c3660f1f8400000000008b0eb840005a008906b841005a008946
+04b842005a00894608b843005a0089460cc366666666662e0f1f840000000000
+8b073b4f0c773e3b770473393b570873344c8d0588060000496304804c01c0ff
+e0b801600000c3b802600000c3b803600000c3b804600000c3b805600000c3b8
+06600000c3b800600000c30f1f4400008b0eb850005a008906b851005a008946
+04b852005a00894608b853005a0089460cc366666666662e0f1f840000000000
+8b0783f80577413b7704733c3b570873378b470c4c8d053d060000496304804c
+01c0ffe0b801700000c3b802700000c3b803700000c3b804700000c3b8057000
+00c3b806700000c3b800700000c366908b0eb860005a008906b861005a008946
+04b862005a00894608b863005a0089460cc366666666662e0f1f840000000000
+8b0785c9740583f805773e3b770473393b570873344c8d05f405000049630480
+4c01c0ffe0b801800000c3b802800000c3b803800000c3b804800000c3b80580
+0000c3b806800000c3b800800000c3908b0eb870005a008906b871005a008946
+04b872005a00894608b873005a0089460cc366666666662e0f1f840000000000
+8b0783f80577423b7704733d3b5708733889118b074c8d05ac05000049630480
+4c01c0ffe0b801900000c3b802900000c3b803900000c3b804900000c3b80590
+0000c3b806900000c3b800900000c3908b0eb880005a008906b881005a008946
+04b882005a00894608b883005a0089460cc366666666662e0f1f840000000000
+534889fb8b0383f805774b3b730473463b53087341e896fbffff8b034c8d055d
+050000496304804c01c0ffe0b801a000005bc3b802a000005bc3b803a000005b
+c3b804a000005bc3b805a000005bc3b806a000005bc3b800a000005bc30f1f00
+8b0eb890005a008906b891005a00894604b892005a00894608b893005a008946
+0cc366666666662e0f1f8400000000008b0783f805774585c974038b470c3b77
+0473393b570873344c8d0509050000496304804c01c0ffe0b801b00000c3b802
+b00000c3b803b00000c3b804b00000c3b805b00000c3b806b00000c3b800b000
+00c366666666662e0f1f8400000000008b0eb8a0005a008906b8a1005a008946
+04b8a2005a00894608b8a3005a0089460cc366666666662e0f1f840000000000
+8b0785c9740783f805774ceb0c83f8057745c74710010000003b770473393b57
+0873344c8d05a6040000496304804c01c0ffe0b801c00000c3b802c00000c3b8
+03c00000c3b804c00000c3b805c00000c3b806c00000c3b800c00000c30f1f00
+8b0eb8b0005a008906b8b1005a00894604b8b2005a00894608b8b3005a008946
+0cc366666666662e0f1f8400000000008b07448d48024183f90577403b770473
+3b3b570873368b074c8d0559040000496304804c01c0ffe0b801d00000c3b802
+d00000c3b803d00000c3b804d00000c3b805d00000c3b806d00000c3b800d000
+00c366666666662e0f1f8400000000008b0eb8c0005a008906b8c1005a008946
+04b8c2005a00894608b8c3005a0089460cc366666666662e0f1f840000000000
+8b07448d0c404183f90577403b7704733b3b570873368b074c8d050104000049
+6304804c01c0ffe0b801e00000c3b802e00000c3b803e00000c3b804e00000c3
+b805e00000c3b806e00000c3b800e00000c366666666662e0f1f840000000000
+8b0eb8d0005a008906b8d1005a00894604b8d2005a00894608b8d3005a008946
+0cc366666666662e0f1f8400000000008b073c05773e3b770473393b57087334
+4c8d05b1030000496304804c01c0ffe0b801f00000c3b802f00000c3b803f000
+00c3b804f00000c3b805f00000c3b806f00000c3b800f00000c3660f1f440000
+8b0eb8e0005a008906b8e1005a00894604b8e2005a00894608b8e3005a008946
+0cc366666666662e0f1f84000000000034f8ffff3af8ffff40f8ffff46f8ffff
+4cf8ffff52f8ffff71f8ffff79f8ffff62f8ffff69f8ffff71f8ffff79f8ffff
+62f8ffff69f8ffff7bf8ffff81f8ffff87f8ffff8df8ffff93f8ffff99f8ffff
+b9f8ffffc1f8ffffaaf8ffffb1f8ffffb9f8ffffc1f8ffffaaf8ffffb1f8ffff
+c4f8ffffcaf8ffff01f9ffff09f9ffffd0f8fffff9f8ffff01f9ffff09f9ffff
+f2f8ffffd6f8ffff01f9ffff09f9fffff2f8fffff9f8ffff01f9ffff09f9ffff
+dcf8fffff9f8ffff01f9ffff09f9fffff2f8fffff9f8ffff01f9ffff09f9ffff
+f2f8ffffe2f8ffff01f9ffff09f9ffffddf8ffffe3f8ffffe9f8ffffeff8ffff
+f5f8fffffbf8ffff21f9ffff29f9ffff12f9ffff19f9ffff21f9ffff29f9ffff
+12f9ffff19f9ffff35f9ffff3bf9ffff41f9ffff47f9ffff4df9ffff53f9ffff
+79f9ffff81f9ffff6af9ffff71f9ffff79f9ffff81f9ffff6af9ffff71f9ffff
+81f9ffff87f9ffff8df9ffff93f9ffff99f9ffff9ff9ffffc1f9ffffc9f9ffff
+b2f9ffffb9f9ffffc1f9ffffc9f9ffffb2f9ffffb9f9ffffccf9ffffd2f9ffff
+d8f9ffffdef9ffffe4f9ffffeaf9ffff09faffff11fafffffaf9ffff01faffff
+09faffff11fafffffaf9ffff01faffff15faffff1bfaffff21faffff27faffff
+2dfaffff33faffff51faffff59faffff42faffff49faffff51faffff59faffff
+42faffff49faffff5dfaffff63faffff69faffff6ffaffff75faffff7bfaffff
+99faffffa1faffff8afaffff91faffff99faffffa1faffff8afaffff91faffff
+acfaffffb3faffffbafaffffc1faffffc8faffffcffafffff1fafffff9faffff
+e2faffffe9fafffff1fafffff9faffffe2faffffe9faffff00fbffff06fbffff
+0cfbffff12fbffff18fbffff1efbffff49fbffff51fbffff3afbffff41fbffff
+49fbffff51fbffff3afbffff41fbffff63fbffff69fbffff6ffbffff75fbffff
+7bfbffff81fbffffa1fbffffa9fbffff92fbffff99fbffffa1fbffffa9fbffff
+92fbffff99fbffffb0fbffffb6fbffffbcfbffffc2fbffffc8fbffffcefbffff
+f9fbffff01fcffffeafbfffff1fbfffff9fbffff01fcffffeafbfffff1fbffff
+08fcffff0efcffff14fcffff1afcffff20fcffff26fcffff51fcffff59fcffff
+42fcffff49fcffff51fcffff59fcffff42fcffff49fcffff58fcffff5efcffff
+64fcffff6afcffff70fcffff76fcffff99fcffffa1fcffff8afcffff91fcffff
+99fcffffa1fcffff8afcffff91fcffff
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="far"/>
+<symbol space="ram" offset="0x100050" name="far_next"/>
+<symbol space="ram" offset="0x100080" name="reread"/>
+<symbol space="ram" offset="0x1000d0" name="reread_next"/>
+<symbol space="ram" offset="0x100100" name="squared"/>
+<symbol space="ram" offset="0x100150" name="squared_next"/>
+<symbol space="ram" offset="0x100180" name="global"/>
+<symbol space="ram" offset="0x1001e0" name="global_next"/>
+<symbol space="ram" offset="0x100210" name="device"/>
+<symbol space="ram" offset="0x100270" name="device_next"/>
+<symbol space="ram" offset="0x1002a0" name="unknown"/>
+<symbol space="ram" offset="0x1002f0" name="unknown_next"/>
+<symbol space="ram" offset="0x100320" name="changed"/>
+<symbol space="ram" offset="0x100370" name="changed_next"/>
+<symbol space="ram" offset="0x1003a0" name="around"/>
+<symbol space="ram" offset="0x1003f0" name="around_next"/>
+<symbol space="ram" offset="0x100420" name="stored"/>
+<symbol space="ram" offset="0x100470" name="stored_next"/>
+<symbol space="ram" offset="0x1004a0" name="called"/>
+<symbol space="ram" offset="0x100500" name="called_next"/>
+<symbol space="ram" offset="0x100530" name="joined"/>
+<symbol space="ram" offset="0x100590" name="joined_next"/>
+<symbol space="ram" offset="0x1005c0" name="repeated"/>
+<symbol space="ram" offset="0x100620" name="repeated_next"/>
+<symbol space="ram" offset="0x100650" name="wrapped"/>
+<symbol space="ram" offset="0x1006b0" name="wrapped_next"/>
+<symbol space="ram" offset="0x1006e0" name="scaled"/>
+<symbol space="ram" offset="0x100740" name="scaled_next"/>
+<symbol space="ram" offset="0x100770" name="narrow"/>
+<symbol space="ram" offset="0x1007c0" name="narrow_next"/>
+</binaryimage>
+<script>
+  <com>volatile 0x200000 4</com>
+  <com>lo fu far</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reread</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu squared</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu global</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu device</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu changed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu around</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu joined</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu repeated</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wrapped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-SWITCHFARGUARD #1: every row the check admits is a case" min="6" max="6">return 0x100[1-6];</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #2: a second load with no write in between keeps the check" min="6" max="6">return 0x200[1-6];</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #3: the rows follow from the arithmetic on a checked index" min="6" max="6">return 0x300[1-6];</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #4: a variable that nothing writes keeps the check" min="6" max="6">return 0x400[1-6];</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #5: no row leads into another function" min="0" max="0">0x5a00[0-9a-f][0-3]</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #6: only the checked tables are read" min="4" max="4">switch\(</stringmatch>
+<stringmatch name="KUNA-SWITCHFARGUARD #7: the tables without a usable check stay jumps" min="11" max="11">jump-as-call</stringmatch>
+</decompilertest>

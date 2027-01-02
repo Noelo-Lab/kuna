@@ -3254,9 +3254,19 @@ the case targets.
    (`jumptable.rs (circlerange_pull_back)`, the op-coupled `CircleRange`
    pull-back, non-zero-mask-refined) into a `jumptable.rs (GuardRecord)`: a
    circular value range the guarded Varnode must lie in for control to reach
-   the switch. A guard applies to a candidate if they are literally the same
-   Varnode, quasi-copies of one base value, duplicate calculations, or loads of
-   the same location (`jumptable.rs (GuardRecord::value_match)`). Two LOADs
+   the switch. Where the 2 do not end the range, `jumptable.rs
+   (JumpBasicModel::find_distant_guard)` looks at up to 16. The walk stops
+   where two ways meet, so every branch lies on the only way to the switch, and
+   a distant check bounds the table as a near one does. The table gets the
+   values that `jumptable.rs (JumpBasicModel::guarded_range)` proves: the
+   checks have to cut off the top of what the width and the known bits of the
+   index allow. A check that excludes one value is not enough, and no value is
+   taken to be positive. A check of a value in memory holds for a later load
+   only if nothing may have written in between and neither load may be
+   volatile. Otherwise the first result stays. A guard applies to a candidate
+   if they are literally the same Varnode, quasi-copies of one base value,
+   duplicate calculations, or loads of the same location
+   (`jumptable.rs (GuardRecord::value_match)`). Two LOADs
    read the same location when their addresses are one Varnode or one base plus
    equal constants, or when the addresses are computed by the same pure ops
    from the same Varnodes and no STORE, CALL, CALLIND or CALLOTHER lies between
