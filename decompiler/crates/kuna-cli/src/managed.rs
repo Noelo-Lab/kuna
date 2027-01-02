@@ -193,7 +193,7 @@ pub(crate) fn input_operand<'a>(sub: &str, rest: &'a [String]) -> Option<&'a str
     let mut i = 0;
     while i < rest.len() {
         let a = rest[i].as_str();
-        if a == "--option" {
+        if a == "--option" || (sub == "raw-pcode" && a == "--noreturn") {
             i += 3;
         } else if VALUE_FLAGS.contains(&a) {
             i += 2;

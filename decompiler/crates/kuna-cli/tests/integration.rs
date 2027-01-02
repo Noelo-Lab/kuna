@@ -339,6 +339,8 @@ mod avr_hex;
 
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
+#[path = "raw_noreturn.rs"]
+mod raw_noreturn;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;
