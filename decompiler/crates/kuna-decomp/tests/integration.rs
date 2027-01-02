@@ -38,6 +38,9 @@ mod proto_b4;
 #[path = "register_symbol_identity.rs"]
 mod register_symbol_identity;
 
+#[path = "syntax_records_e2e.rs"]
+mod syntax_records_e2e;
+
 #[path = "testcirclerange.rs"]
 mod testcirclerange;
 

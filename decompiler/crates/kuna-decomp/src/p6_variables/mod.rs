@@ -29,6 +29,7 @@ pub mod kuna_stackobjectinfo;
 pub mod kuna_stackranges;
 pub(crate) mod kuna_libcslot;
 pub mod kuna_undefname;
+pub mod kuna_variablekeys; // (kuna) the key that names a variable without its printed name
 pub mod kuna_stablenames;
 pub mod kuna_typemerge;
 pub mod kuna_isolated;
