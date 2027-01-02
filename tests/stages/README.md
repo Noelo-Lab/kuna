@@ -33,6 +33,8 @@ check both byte orders, the six case bodies and the reference rows.
 `kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
 or store steps by two addresses. An offset of one address or an index
 scaled by four addresses is not a whole-element walk.
+`kuna-ppc64-slot-switch.xml` checks a packed relocation on the ELFv1
+TOC word used for both switch additions, with `switchextent` on and off.
 `structsynth-handle.xml` loads a record pointer through a parameter and
 uses one of its fields as a pointer. Scalar-only reads and a variable
 index do not qualify for this recovery.

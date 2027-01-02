@@ -791,3 +791,269 @@ fn an_address_taken_through_the_toc_pointer_does_not_order_the_decompilation() {
     let graph: Value = serde_json::from_str(&graph).unwrap();
     assert!(graph["edges"].as_array().unwrap().iter().all(|edge| edge["kind"] == "call"), "{}", graph["edges"]);
 }
+
+const RELR_BE: &str = "toc_switch_ppc64_relr.so";
+const RELR_LE: &str = "toc_switch_ppc64le_relr.so";
+
+#[test]
+fn a_packed_rebase_can_supply_a_protected_toc_switch_pointer() {
+    for (image, jump) in [(RELR_BE, "0x32c"), (RELR_LE, "0x344")] {
+        let refs = rows(image, &["--from", jump, "--kind", "jump"]);
+        assert_eq!(refs.len(), 6, "{image}");
+        assert_eq!(rows(image, &["--to", "first"]).len(), 1, "{image}");
+    }
+}
+
+fn decompile_slot(image: &str, changes: &[(usize, u32)], options: &[&str]) -> String {
+    let mut bytes = std::fs::read(common::fixture(image)).unwrap();
+    for &(at, w) in changes { word(&mut bytes, at, w); }
+    let path = common::scratch_file("toc-switch-pointer", "so");
+    std::fs::write(&path, bytes).unwrap();
+    let mut args = vec!["decompile", path.to_str().unwrap(), "choose"];
+    args.extend_from_slice(options);
+    let (code, err, status) = common::run_kuna(&args);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(status, 0, "{image}: {err}");
+    code.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn toc_switch_loads_one_base_for_both_additions() {
+    let off = ["--option", "switchextent", "off"];
+    for (image, cmp) in [(ELF_V1, 0x340), (ELF_V2, 0x338), (RELR_BE, 0x310), (RELR_LE, 0x328)] {
+        for code in [
+            decompile_slot(image, &[(cmp, 0x2823_0005)], &off), // cmpldi
+            decompile_slot(image, &[], &[]),
+        ] {
+            assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+            for i in 0..6 {
+                let body = format!("case {i}: return *dat_{:x};", 0x1f10 + 8 * i);
+                assert!(code.contains(&body), "{image}: {body} missing in {code}");
+            }
+            assert!(code.contains("default: return -1;"), "{image}: {code}");
+        }
+        assert!(!decompile_slot(image, &[], &off).contains("switch("));
+    }
+    // RELA supplies the addend even with the file word cleared.
+    assert_eq!(decompile_slot(ELF_V1, &[(0xf0c, 0)], &[]).matches("case ").count(), 6);
+}
+
+#[test]
+fn toc_switch_needs_one_complete_protected_rebase() {
+    for &(image, jump, at, value) in &[
+        (ELF_V1, "0x35c", 0x2a4, 20), // GLOB_DAT
+        (ELF_V1, "0x35c", 0xe8, 0), // no RELRO
+        (RELR_BE, "0x32c", 0xe8, 0),
+        (RELR_BE, "0x32c", 0x304, 3), // bitmap skips the slot
+        (RELR_BE, "0x32c", 0x26c, 0x1f08), // competing RELA
+        (RELR_BE, "0x32c", 0x26c, 0x1f04), // partial overlap
+        (RELR_BE, "0x32c", 0xe74, 8), // short DT_RELRSZ
+        (RELR_BE, "0x32c", 0xe84, 4), // wrong DT_RELRENT
+        (RELR_BE, "0x32c", 0xe64, 0x300), // wrong DT_RELR
+        (RELR_BE, "0x32c", 0x2fc, 0x1f08), // duplicate slot with a direct entry below
+    ] {
+        let mut changes = vec![(at, value)];
+        if at == 0x2fc { changes.push((0x304, 0x1f08)); }
+        let doc = patched_switch(image, |b| {
+            for &(at, w) in &changes { word(b, at, w); }
+        }, &["--from", jump, "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "{changes:x?}: {doc}");
+        let code = decompile_slot(image, &changes, &[]);
+        assert!(!code.contains("switch("), "{changes:x?}: {code}");
+    }
+}
+
+#[test]
+fn a_toc_switch_pointer_is_local_to_jump_recovery() {
+    for image in [ELF_V1, RELR_BE] {
+        for assertion in ["bytes 0x1f0f 00", "prototype choose int choose(unsigned long key)"] {
+            let code = decompile_slot(image, &[], &["--assert-strict", "--assert", assertion]);
+            assert!(!code.contains("switch("), "{image} {assertion}: {code}");
+        }
+        // Use the very same protected slot as an ordinary return value.
+        let entry = if image == ELF_V1 { 0x340 } else { 0x310 };
+        let code = decompile_slot(image, &[(entry, 0xe862_8008), (entry + 4, 0x4e80_0020)], &[]);
+        assert!(code.contains("return dat_1f08;"), "{image}: {code}");
+    }
+}
+
+#[test]
+fn toc_switch_accepts_the_delta_on_either_side_of_the_add() {
+    // add r9,r10,r9 instead of add r9,r9,r10
+    for (image, at) in [(ELF_V1, 0x354), (ELF_V2, 0x34c), (RELR_BE, 0x324), (RELR_LE, 0x33c)] {
+        let code = decompile_slot(image, &[(at, 0x7d2a_4a14)], &[]);
+        assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+    }
+}
+
+#[test]
+fn toc_switch_reentry_can_invalidate_the_base_with_a_full_width_guard() {
+    // Advance r2 in one case and branch back to cmpldi. The next
+    // iteration can read an entirely different table.
+    let changes = [(0x340, 0x2823_0005), (0x3a0, 0x3842_0008), (0x3a4, 0x4bff_ff9c)];
+    let code = decompile_slot(ELF_V1, &changes, &["--option", "switchextent", "off"]);
+    assert!(code.contains("jump-as-call") && code.contains("0x3b0") && !code.contains("case "), "{code}");
+}
+
+#[test]
+fn toc_switch_needs_the_runtime_relocation_and_an_unambiguous_page() {
+    let split = [
+        (0x7c, 4), (0x9c, 0x138), (0xa4, 0x138), // read-only through the slot
+        (0xe8, 1), (0xec, 6), (0xf4, 0xf10), (0xfc, 0x1f10), (0x104, 0x1f10),
+        (0x10c, 0x30), (0x114, 0x30), (0x11c, 0x1000), // RW on the same page
+    ];
+    // The runtime table ends after the descriptor's two relocations.
+    let short = [(0xe74, 48), (0xe94, 2), (0xf0c, 0)];
+    // Leave the tags in a file copy, but terminate the mapped table early.
+    let mut unmapped = vec![(0xbc, 0x800), (0xe5c, 0)];
+    let original = std::fs::read(common::fixture(RELR_BE)).unwrap();
+    for offset in (0..0x110).step_by(4) {
+        let pos = 0xdd8 + offset;
+        unmapped.push((0x800 + offset, u32::from_be_bytes(original[pos..pos + 4].try_into().unwrap())));
+    }
+    for (image, jump, changes) in [
+        (ELF_V1, "0x35c", &short[..]),
+        (RELR_BE, "0x32c", &split[..]),
+        (RELR_BE, "0x32c", &unmapped[..]),
+    ] {
+        let code = decompile_slot(image, changes, &[]);
+        assert!(!code.contains("case "), "{image}: {code}");
+        let doc = patched_switch(image, |b| {
+            for &(at, w) in changes { word(b, at, w); }
+        }, &["--from", jump, "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "{doc}");
+    }
+}
+
+#[test]
+fn toc_switch_arithmetic_tolerates_an_unrelated_packed_write() {
+    // Reuse .comment for one Android RELR word in data. It cannot
+    // establish a pointer, but it writes neither the code nor the table.
+    let doc = patched_switch("toc_switch_ppc64_medium.so", |b| {
+        for (at, w) in [(0x148c, 0x6fff_ff00), (0x14ac, 8), (0x14c4, 8), (0xf38, 0), (0xf3c, 0x1f08)] {
+            word(b, at, w);
+        }
+    }, &["--from", "0x350", "--kind", "jump"]);
+    assert_eq!(doc["count"], 6, "{doc}");
+}
+
+#[test]
+fn toc_switch_rela_records_can_span_adjacent_sections() {
+    // Split off the six import relocations. The entire array remains
+    // mapped at DT_RELA, with one DT_RELASZ covering both sections.
+    let original = std::fs::read(common::fixture(ELF_V1)).unwrap();
+    let mut changes = Vec::new();
+    for pos in (0x1314..0x1350).step_by(4) {
+        changes.push((pos + 0x180, u32::from_be_bytes(original[pos..pos + 4].try_into().unwrap())));
+    }
+    changes.extend([(0x1334, 72), (0x14a4, 0x2b0), (0x14ac, 0x2b0), (0x14b4, 144)]);
+    assert_eq!(decompile_slot(ELF_V1, &changes, &[]).matches("case ").count(), 6);
+}
+
+#[test]
+fn toc_switch_needs_the_descriptors_own_toc_rebase() {
+    // Keep the descriptor's entry and the table slot, omitting just
+    // the TOC rebase. The unrelocated file word still looks correct.
+    let changes = [(0x304, 0x11)];
+    let code = decompile_slot(RELR_BE, &changes, &[]);
+    assert!(!code.contains("case "), "{code}");
+    let doc = patched_switch(RELR_BE, |b| word(b, 0x304, 0x11), &["--from", "0x32c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0, "{doc}");
+}
+
+#[test]
+fn toc_switch_cannot_hide_a_competing_runtime_rela_behind_a_section() {
+    let mut changes = vec![(0x1354, 0x800), (0x26c, 0x1f08)];
+    let original = std::fs::read(common::fixture(RELR_BE)).unwrap();
+    for pos in (0x268..0x2f8).step_by(4) {
+        changes.push((pos + 0x598, u32::from_be_bytes(original[pos..pos + 4].try_into().unwrap())));
+    }
+    let code = decompile_slot(RELR_BE, &changes, &[]);
+    assert!(!code.contains("case "), "{code}");
+}
+
+#[test]
+fn toc_switch_cannot_apply_an_inactive_executable_relocation() {
+    let changes = [(0x10, 0x0002_0015), (0xe0c, 0), (0xf0c, 0)];
+    let code = decompile_slot(ELF_V1, &changes, &[]);
+    assert!(!code.contains("case "), "{code}");
+}
+
+#[test]
+fn toc_switch_needs_unambiguous_mappings_of_the_relocation_tables() {
+    // Use the RELRO header for a competing mapping on the code page.
+    // The data LOAD is now read-only even without RELRO.
+    let doc = patched_switch(RELR_BE, |b| {
+        for (at, w) in [
+            (0x7c, 4), (0xe8, 1), (0xec, 6), (0xf4, 0x400), (0xfc, 0x400), (0x104, 0x400),
+            (0x10c, 0x30), (0x114, 0x30), (0x11c, 0x1000),
+        ] { word(b, at, w); }
+    }, &["--from", "0x32c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0, "{doc}");
+}
+
+#[test]
+fn toc_switch_respects_a_descriptor_overlay() {
+    for image in [ELF_V1, RELR_BE] {
+        // A different descriptor TOC makes the same displacement point
+        // to the first import, not the table.
+        let code = decompile_slot(image, &[], &["--assert-strict", "--assert", "bytes 0x1ef7 08"]);
+        assert!(!code.contains("case "), "{image}: {code}");
+    }
+}
+
+#[test]
+fn toc_switch_checks_the_mapped_executable_descriptor() {
+    // Keep the slot's relocation active, but leave the descriptor
+    // outside DT_RELA. Its file word points eight bytes too far.
+    let changes = [
+        (0x10, 0x0002_0015), (0xe64, 0x298), (0xe74, 168),
+        (0xe94, 1), (0xef4, 0x9f08),
+    ];
+    let code = decompile_slot(ELF_V1, &changes, &[]);
+    assert!(!code.contains("case "), "{code}");
+}
+
+#[test]
+fn toc_switch_ignores_nonallocated_link_time_relocations() {
+    // A retained non-allocated relocation section has no runtime
+    // address. Its byte length happens to exceed the address of DT_RELA.
+    let doc = patched_switch(ELF_V1, |b| {
+        for (at, value) in [
+            (0x1494, 4), (0x149c, 0), (0x14ac, 0x600), (0x14b4, 0x300),
+            (0x14b8, 11), (0x14bc, 5), (0x14cc, 24),
+        ] { word(b, at, value); }
+    }, &["--from", "0x35c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 6, "{doc}");
+}
+
+#[test]
+fn toc_switch_load_uses_the_effective_dispatch_bytes() {
+    // Repair a missing bctr. The overlay changes no part of the slot.
+    let code = decompile_slot(RELR_BE, &[(0x32c, 0x6000_0000)],
+        &["--assert-strict", "--assert", "bytes 0x32c 4e800420"]);
+    assert_eq!(code.matches("case ").count(), 6, "{code}");
+}
+
+#[test]
+fn toc_switch_cannot_use_a_rewritten_relocation_table() {
+    // Move DT_RELA into the data LOAD. An import relocation can now
+    // overwrite another record before the loader consumes it.
+    let original = std::fs::read(common::fixture(RELR_BE)).unwrap();
+    let mut changes = vec![
+        (0x84, 0xc00), (0x8c, 0x1c00), (0x94, 0x1c00), (0x9c, 0x340), (0xa4, 0x340),
+        (0xe34, 0x1c00), (0x134c, 0x1c00), (0x1354, 0xc00),
+    ];
+    for pos in (0x268..0x2f8).step_by(4) {
+        changes.push((pos + 0x998, u32::from_be_bytes(original[pos..pos + 4].try_into().unwrap())));
+    }
+    let refs = |updates: &[(usize, u32)]| patched_switch(RELR_BE, |b| {
+        for &(at, w) in updates { word(b, at, w); }
+    }, &["--from", "0x32c", "--kind", "jump"])["count"].as_u64().unwrap();
+    assert_eq!(refs(&changes), 6);
+    changes.push((0xc04, 0x1c28));
+    assert_eq!(refs(&changes), 0);
+    // Move the direct RELR entry to DT_RELA itself, preserving
+    // the same three rebases through the bitmap.
+    assert_eq!(refs(&[(0x2fc, 0x1e30), (0x304, 0x0980_0001)]), 0);
+}

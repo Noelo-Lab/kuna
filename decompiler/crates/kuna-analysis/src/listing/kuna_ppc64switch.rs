@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
+use object::{Object, ObjectSymbol};
+
+pub(super) use crate::loader::kuna_ppc64switch::Image;
 
 use super::kuna_poolref::PoolImage;
 use super::kuna_ppc64toc::Toc;
@@ -198,57 +200,6 @@ pub(super) fn local_entries(file: &object::File) -> BTreeSet<u64> {
         let object::SymbolFlags::Elf { st_other, .. } = sym.flags() else { return None };
         sym.address().checked_add(super::kuna_ppclocalentry::local_entry_offset(st_other)?)
     }).collect()
-}
-
-/// Index possible writes once, on the first dispatch or mapped entry offset.
-pub(super) struct Image {
-    relocs: elfv1::WordRelocations,
-    relro: Option<(u64, u64)>,
-}
-
-impl Image {
-    pub(super) fn new(file: &object::File) -> Option<Self> {
-        let object::File::Elf64(elf) = file else { return None };
-        if !kuna_dynrelocs::unread_tables(file).is_empty() { return None; }
-        let mut relocs = elfv1::word_relocations(file, 0, u64::MAX);
-        if relocs.has_copy { return None; }
-        let (packed, unread) = kuna_dynrelocs::elf_relr_slots(file, 8);
-        if unread.is_some() { return None; }
-        for slot in packed {
-            // A packed rebase cannot supply a signed delta. Decline a
-            // pointer with such a write too, including overlapping writes.
-            relocs.slots.entry(slot).and_modify(|r| *r = (r.0.max(8), None)).or_insert((8, None));
-        }
-        // The TOC proof can begin far outside the dispatch. Both passes
-        // read file instructions, so neither can vouch for relocated code.
-        for segment in file.segments() {
-            let object::SegmentFlags::Elf { p_flags } = segment.flags() else { return None };
-            let start = segment.address();
-            if p_flags & object::elf::PF_X != 0 && elfv1::writes_into(&relocs, start, start.checked_add(segment.size())?) {
-                return None;
-            }
-        }
-        // On PPC64 a 64 KiB page is possible when all LOAD addresses
-        // agree with their file offsets modulo 64 KiB. Count only whole
-        // RELRO pages even if a 4 KiB loader would protect more.
-        let large = file.segments().all(|s| (s.address() ^ s.file_range().0) & 0xffff == 0);
-        let mask = if large { 0xffff } else { 0xfff };
-        let relro = kuna_dynrelocs::relro_range(elf.data()).map(|(lo, hi)| (lo, hi & !mask));
-        Some(Self { relocs, relro })
-    }
-
-    fn word(&self, file: &object::File, at: u64) -> Option<u64> {
-        if at % 8 != 0 || !kuna_dynrelocs::protected_slot(file, at, self.relro) { return None; }
-        // A file value alone in a shared object will not move with
-        // the image. Require a relocation at this exact word.
-        if file.kind() == object::ObjectKind::Dynamic && !self.relocs.slots.contains_key(&at) { return None; }
-        let section = [".got", ".toc"].iter().filter_map(|s| file.section_by_name(s))
-            .find(|s| at >= s.address() && at - s.address() < s.size())?;
-        let bytes = section.data_range(at, 8).ok()??;
-        let stored = if file.is_little_endian() { u64::from_le_bytes(bytes.try_into().ok()?) }
-            else { u64::from_be_bytes(bytes.try_into().ok()?) };
-        elfv1::relocated_word(&self.relocs, at, stored)
-    }
 }
 
 #[cfg(test)]

@@ -1971,6 +1971,18 @@ impl JumpBasic {
         op: OpId,
         slot: int4,
     ) -> KunaResult<()> {
+        Self::find_paths(fd, path_meld, op, slot, None)
+    }
+
+    /// A proven table base is a constant for this jump only. Keep its
+    /// ordinary load and all other users of that load unchanged.
+    fn find_paths(
+        fd: &mut Funcdata,
+        path_meld: &mut PathMeld,
+        op: OpId,
+        slot: int4,
+        base: Option<VarnodeId>,
+    ) -> KunaResult<()> {
         let stale = || KunaError::lowlevel("findDeterminingVarnodes: stale switch op");
         let mut path: Vec<PcodeOpNode> = Vec::new();
         let mut firstpoint = false; // Have not seen likely switch variable yet
@@ -1996,7 +2008,7 @@ impl JumpBasic {
                     return Err(KunaError::lowlevel("findDeterminingVarnodes: too many paths to the switch op"));
                 }
                 // Here is a node of the tree
-                if JumpBasic::ispoint(fd, curvn) {
+                if Some(curvn) != base && JumpBasic::ispoint(fd, curvn) {
                     // Is it a possible switch variable
                     if !firstpoint {
                         // If it is the first possible
@@ -2287,7 +2299,7 @@ pub struct JumpBasicModel {
     singleton_selector: std::cell::Cell<Option<uintb>>,
     /// The assumed extension holds at function entry only. Flow must
     /// keep an indirect fallback if a case can bypass the check.
-    ppc64_word_guard: Option<Rc<kuna_base::address::RangeList>>,
+    ppc64_guard_blocks: Option<Rc<kuna_base::address::RangeList>>,
     /// The flow-time rows a late re-recovery must account for before its
     /// labels are trusted (set only by [`JumpTable::match_model`]).
     label_rows: Option<Rc<LabelRows>>,
@@ -2322,12 +2334,9 @@ pub struct JumpBasicModel {
     orig_path_meld: PathMeld,
     /// `true` if the owning JumpTable is marked partial (drives `usenzmask`).
     is_partial: bool,
-    /// (kuna, `option switchsharedcase`) Loop-invariant Varnodes (the
-    /// `lea .rodata` table base reaching the rebuilt meld through a loop-header
-    /// `MULTIEQUAL`) and their resolved constant values, pre-seeded into the
-    /// emulation before each `build_addresses` path walk.  Empty for every model
-    /// the basic recovery handles directly.
-    loop_carried_seeds: Vec<(VarnodeId, uintb)>,
+    /// Resolved table bases used only during emulation of this jump:
+    /// a loop-invariant MULTIEQUAL or a protected PowerPC64 TOC slot.
+    base_seeds: Vec<(VarnodeId, uintb)>,
 }
 
 impl JumpBasicModel {
@@ -2335,7 +2344,7 @@ impl JumpBasicModel {
     pub fn new() -> JumpBasicModel {
         JumpBasicModel {
             singleton_selector: Default::default(),
-            ppc64_word_guard: None,
+            ppc64_guard_blocks: None,
             label_rows: None,
             rows_rejected: false,
             run_on: false,
@@ -2350,7 +2359,7 @@ impl JumpBasicModel {
             extravn: None,
             orig_path_meld: PathMeld::new(),
             is_partial: false,
-            loop_carried_seeds: Vec::new(),
+            base_seeds: Vec::new(),
         }
     }
 
@@ -2616,9 +2625,11 @@ impl JumpBasicModel {
         self.analyze_guards(fd, rootbl, pathout, indirect);
         if fd.get_arch().switch_extent && fd.get_arch().ppc64_switch {
             if let Some((guard, blocks)) =
-                super::kuna_ppc64guard::argument_guard(fd, indirect, &self.selectguards, MAX_SELECTOR_INPUTS)
+                super::kuna_ppc64guard::argument_guard(
+                    fd, indirect, &self.selectguards, MAX_SELECTOR_INPUTS, self.base_seeds.first().copied(),
+                )
             {
-                self.ppc64_word_guard = Some(blocks);
+                self.ppc64_guard_blocks = Some(blocks);
                 self.selectguards.push(guard);
             }
         }
@@ -2698,7 +2709,7 @@ impl JumpBasicModel {
             while more {
                 remaining_budget -= 1;
                 let mut emul = EmulateFunction::new(fd);
-                for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+                for &(seed_vn, seed_val) in self.base_seeds.iter() {
                     emul.seed_varnode_value(seed_vn, seed_val);
                 }
                 emul.set_load_collect(true);
@@ -2768,7 +2779,7 @@ impl JumpBasicModel {
             };
             let address = |index: uintb| {
                 let mut emul = EmulateFunction::new(fd);
-                for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+                for &(seed_vn, seed_val) in self.base_seeds.iter() {
                     emul.seed_varnode_value(seed_vn, seed_val);
                 }
                 emul.emulate_path(index, &self.path_meld, start_op, start_vn).ok()?;
@@ -2812,7 +2823,7 @@ impl JumpBasicModel {
         let mut more = values.initialize_for_reading();
         while more {
             let mut emul = EmulateFunction::new(fd);
-            for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+            for &(seed_vn, seed_val) in self.base_seeds.iter() {
                 emul.seed_varnode_value(seed_vn, seed_val);
             }
             emul.set_load_collect(true);
@@ -3324,7 +3335,16 @@ impl JumpBasicModel {
         maxtablesize: uint4,
     ) -> KunaResult<bool> {
         self.jrange = Some(Box::new(JumpValuesRange::new()));
-        JumpBasic::find_determining_varnodes(fd, &mut self.path_meld, indop, 0)?;
+        let slot = if fd.get_arch().ppc64_switch {
+            super::kuna_ppc64guard::slot_base(fd, indop)
+        } else {
+            None
+        };
+        let (base, covered) = slot.unzip();
+        self.ppc64_guard_blocks = covered;
+        self.base_seeds.clear();
+        self.base_seeds.extend(base);
+        JumpBasic::find_paths(fd, &mut self.path_meld, indop, 0, base.map(|(vn, _)| vn))?;
         let parent = fd
             .obank()
             .get(indop)
@@ -4161,14 +4181,14 @@ impl JumpBasicModel {
         // Save the model state so a failed re-bound restores cleanly.
         let saved_meld = self.path_meld.clone();
         let saved_index = self.varnode_index;
-        let saved_seeds = std::mem::take(&mut self.loop_carried_seeds);
+        let saved_seeds = std::mem::take(&mut self.base_seeds);
 
         // Phase 2 (mutate): install the rebuilt meld + base seeds, re-run the
         // normalization, and verify the table is now bounded.
         let mut new_meld = PathMeld::new();
         new_meld.set_path(fd, &walk.path);
         self.path_meld = new_meld;
-        self.loop_carried_seeds = walk.seeds;
+        self.base_seeds = walk.seeds;
 
         let parent = fd.obank().get(indop).unwrap().get_parent().unwrap();
         // analyze_guards was already run in the original find_normalized; re-run it
@@ -4176,7 +4196,7 @@ impl JumpBasicModel {
         if let Err(e) = self.find_normalized(fd, parent, -1, matchsize, maxtablesize, indop) {
             self.path_meld = saved_meld;
             self.varnode_index = saved_index;
-            self.loop_carried_seeds = saved_seeds;
+            self.base_seeds = saved_seeds;
             return Err(e);
         }
         if self.jrange().get_size() <= maxtablesize as uintb && self.jrange().get_size() >= 2 {
@@ -4188,7 +4208,7 @@ impl JumpBasicModel {
                 .get(indop)
                 .map(|o| o.get_addr().clone())
                 .unwrap_or_default();
-            let base = self.loop_carried_seeds.first().map(|s| s.1).unwrap_or(0);
+            let base = self.base_seeds.first().map(|s| s.1).unwrap_or(0);
             eprintln!(
                 "[kuna switchsharedcase] recovered loop-carried-base PIC jump table \
                  at 0x{:x}: base=0x{:x} entries={}",
@@ -4202,7 +4222,7 @@ impl JumpBasicModel {
         // Re-bound did not size the table: restore and decline.
         self.path_meld = saved_meld;
         self.varnode_index = saved_index;
-        self.loop_carried_seeds = saved_seeds;
+        self.base_seeds = saved_seeds;
         Ok(false)
     }
 
@@ -4506,7 +4526,7 @@ impl JumpBasicModel {
             return RowMatch::Rejected;
         };
         let mut emul = EmulateFunction::new(fd);
-        for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+        for &(seed_vn, seed_val) in self.base_seeds.iter() {
             emul.seed_varnode_value(seed_vn, seed_val);
         }
         let (spc, mask) = Self::destination_space(fd, indop);
@@ -4601,7 +4621,7 @@ impl JumpBasicModel {
     ) -> Option<(KunaResult<uintb>, EmulateFunction<'a>)> {
         let (startop, startvn) = (jr.get_start_op()?, jr.get_start_varnode()?);
         let mut emul = EmulateFunction::new(fd);
-        for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+        for &(seed_vn, seed_val) in self.base_seeds.iter() {
             emul.seed_varnode_value(seed_vn, seed_val);
         }
         let raw = emul.emulate_path(jr.get_value(), &self.path_meld, startop, startvn);
@@ -4867,7 +4887,7 @@ impl JumpBasicModel {
             } else {
                 let mut proof = EmulateFunction::new(fd);
                 proof.set_readonly_image_required(true);
-                for &(seed, value) in &self.loop_carried_seeds {
+                for &(seed, value) in &self.base_seeds {
                     proof.seed_varnode_value(seed, value);
                 }
                 proof.seed_varnode_value(vn, index);
@@ -5016,7 +5036,7 @@ impl JumpBasicModel {
         // (kuna, `option switchsharedcase`) Pre-seed any loop-invariant base
         // varnode the rebuilt meld reads through a loop-header MULTIEQUAL; it
         // cannot be read from the load image (it lives in a register space).
-        for &(seed_vn, seed_val) in self.loop_carried_seeds.iter() {
+        for &(seed_vn, seed_val) in self.base_seeds.iter() {
             emul.seed_varnode_value(seed_vn, seed_val);
         }
 
@@ -5447,7 +5467,7 @@ impl JumpModel for JumpBasicModel {
         let mut res = JumpBasicModel::new();
         res.is_model2 = self.is_model2;
         res.singleton_selector.set(self.singleton_selector.get());
-        res.ppc64_word_guard = self.ppc64_word_guard.clone();
+        res.ppc64_guard_blocks = self.ppc64_guard_blocks.clone();
         if let Some(jr) = &self.jrange {
             res.jrange = Some(jr.clone_box());
         }
@@ -5456,7 +5476,7 @@ impl JumpModel for JumpBasicModel {
 
     fn clear(&mut self) {
         self.singleton_selector.set(None);
-        self.ppc64_word_guard = None;
+        self.ppc64_guard_blocks = None;
         self.label_rows = None;
         self.rows_rejected = false;
         self.run_on = false;
@@ -5468,7 +5488,7 @@ impl JumpModel for JumpBasicModel {
         self.switchvn = None;
         self.extravn = None;
         self.orig_path_meld.clear();
-        self.loop_carried_seeds.clear();
+        self.base_seeds.clear();
     }
 
     fn take_rebuild(&mut self) -> bool {
@@ -6329,7 +6349,7 @@ impl JumpTable {
     pub(crate) fn kuna_ppc64_guard_blocks(&self) -> Option<Rc<kuna_base::address::RangeList>> {
         self.jmodel.as_ref()
             .and_then(|m| m.as_any().downcast_ref::<JumpBasicModel>())
-            .and_then(|m| m.ppc64_word_guard.clone())
+            .and_then(|m| m.ppc64_guard_blocks.clone())
     }
 
     /// Whether the recovered destinations came from entries in memory.

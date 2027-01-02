@@ -1,0 +1,50 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- P2 switch-model. An ELFv1 RELR bitmap rebases the TOC word. GCC
+     checks a word and scales the entire register. The six signed deltas follow bctr.
+     Use the source prototype so trials respect the ABI width of r3.
+     Reload the ELF between passes to discard the recovered edges. -->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/toc_switch_ppc64_relr.so</com>
+  <com>read symbols</com>
+  <com>map prototype choose int choose(unsigned int key);</com>
+  <com>load function choose</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/toc_switch_ppc64_relr.so</com>
+  <com>read symbols</com>
+  <com>map prototype choose int choose(unsigned int key);</com>
+  <com>option switchextent off</com>
+  <com>load function choose</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #1: both passes take a word" min="2" max="2">^int4 choose\(uint4 key\)</stringmatch>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #2: default recovers one switch" min="1" max="1">^  if \(\(uint8\)key &lt;= 5\) \{$
+^    switch\(\*\(int4 \*\)\(dat_1f08 \+ key \* 4UL\) \+ dat_1f08\) \{$</stringmatch>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #3: six case labels" min="1" max="1">^      case 0x350:$
+^        return \*dat_1f30;$
+^      case 0x360:$
+^        return \*dat_1f38;$
+^      case 0x370:$
+^        return \*dat_1f10;$
+^      case 0x380:$
+^        return \*dat_1f18;$
+^      case 0x390:$
+^        return \*dat_1f20;$
+^      case 0x3a0:$
+^        return \*dat_1f28;$</stringmatch>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #4: off retains the computed call" min="1" max="1">^  if \(\(uint8\)key &lt;= 5\) \{$
+^    v1 = \(code \*\)\(\*\(int4 \*\)\(dat_1f08 \+ key \* 4UL\) \+ dat_1f08\);$
+^    return \(\*v1\)\(\); // jump-as-call$</stringmatch>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #5: six import reads" min="6" max="6">^ +return \*dat_1f[123][08];$</stringmatch>
+<stringmatch name="KUNA-PPC64-SLOT-SWITCH #6: default returns minus one" min="2" max="2">^ +return -1;$</stringmatch>
+</decompilertest>
