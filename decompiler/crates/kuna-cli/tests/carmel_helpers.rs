@@ -167,6 +167,17 @@ fn carmel_dialect_selects_the_project_header_not_per_operation_macros() {
 }
 
 #[test]
+fn stated_entry_state_keeps_the_word_helpers_in_the_header() {
+    for layout in [&[][..], &["--layout", "per-function"]] {
+        let options = ["--addr", "0x4", "--option", "carmelc", "tasking",
+            "--assert-strict", "--assert", "entry-register * pacfg 2"];
+        let (header, code) = export(&[&options[..], layout].concat());
+        assert!(header.contains("pacfg = 2"), "{header}");
+        assert!(code.contains("ALIGN2(") && defined(&header).contains(&"ALIGN2"), "{code}\n{header}");
+    }
+}
+
+#[test]
 fn every_layout_defines_the_helpers_its_code_calls() {
     let entries = ["--entry", "0", "--entry", "4", "--entry", "0x10", "--entry", "0x22"];
     for options in [

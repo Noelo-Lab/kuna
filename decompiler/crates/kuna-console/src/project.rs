@@ -2144,7 +2144,8 @@ pub fn build_header_with_names(
         .map(|(width, _)| width)
         .collect();
     let missing = crate::kuna_undefinedwidths::missing(&used, &declared, &crate::kuna_undefinedwidths::enumerators(types));
-    let widths = crate::kuna_undefinedwidths::typedefs(&missing, kuna_decomp::kuna_wordc::is_ccarm_prelude(prelude));
+    let ccarm = kuna_decomp::kuna_wordc::is_ccarm_prelude(prelude);
+    let widths = crate::kuna_undefinedwidths::typedefs(&missing, ccarm);
     let mut shadowed = type_names;
     shadowed.extend(missing.iter().map(|&width| crate::kuna_undefinedwidths::name(width)));
     let mut out = String::new();
@@ -2192,10 +2193,10 @@ pub fn build_header_with_names(
     let helpers = kuna_decomp::kuna_unitcalls::header_block(
         results.iter().flat_map(|r| &r.call_declarations).map(String::as_str),
         taken,
-        kuna_decomp::kuna_wordc::is_ccarm_prelude(prelude),
+        ccarm,
     );
     let registers = results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers);
-    if kuna_decomp::kuna_wordc::is_ccarm_prelude(prelude) {
+    if ccarm {
         let conflicts: BTreeSet<_> = registers.clone().map(|r| r.name.as_str())
             .filter(|name| kuna_decomp::kuna_wordc::entry_input(name) && taken(name)).collect();
         for name in conflicts {

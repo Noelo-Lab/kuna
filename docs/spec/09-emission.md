@@ -5228,7 +5228,9 @@ off` and an image the tables refuse print exactly as before, and a DWARF
 `struct stat` the tables adopt prints with its keyword too.
 
 **(kuna) The header declares, on request, the helpers and user-defined
-operations the code calls.** The printer spells an op C has no
+operations the code calls.** A leading comment listing `entry-register` or
+`keeps` assertions does not change the target's helper definitions or the
+storage widths in the header. The printer spells an op C has no
 operator for as a call to a helper named after the op and its operand sizes
 (`SCARRY4(a,b)`, `SUB168(x,8)`, `CONCAT44(hi,lo)`), a SLEIGH user-defined
 operation as a call to its name (`invalidInstructionException()`), and a RETURN

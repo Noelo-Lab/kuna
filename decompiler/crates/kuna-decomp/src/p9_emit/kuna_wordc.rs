@@ -177,7 +177,8 @@ pub fn entry_input(name: &str) -> bool {
 
 /// Additional storage types in a project header need the same two layouts.
 pub fn is_ccarm_prelude(prelude: &str) -> bool {
-    prelude.starts_with(GUARD)
+    // Project headers can start with the assertions that supplied entry state.
+    prelude.contains(GUARD)
 }
 
 const CCARM: &str = "\
