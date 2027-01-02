@@ -132,6 +132,20 @@ issues; even a small error matters if it changes the checker's comparison.
 3. Change one relevant option for the affected function, keeping other settings fixed.
    Compare against the original result and evidence; stop once the uncertainty is resolved.
 
+### Missing PowerPC64 switch references
+
+If `kuna xrefs --from` at a PowerPC64 `bctr` reports an unread table,
+inspect the guard and index in the disassembly. Run `kuna catalog --option switchextent`.
+The default `on` assumes an extended word argument when `cmplwi` checks
+only its low word before `sldi`. Compare with `off` for wider arguments.
+
+If two `lbz` instructions read the same byte across the guard, first establish
+that **every matching byte in the image** stays stable between reads. Only
+then retry with `--option switchextent stable-byte`. Skip this for device
+registers, concurrent writes or unknown memory. Compare the reported jumps
+with the signed word offsets after `bctr`. This changes how `xrefs` finds cases. It
+does not teach the per-function decompiler to merge the two loads.
+
 For a custom processor with fixed instruction slots, keep the executable section
 headers when comparing function inventories. AIF counts slots from each section
 start when the processor spec declares `kuna.aif.sectionInstructionStride`.

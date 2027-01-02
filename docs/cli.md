@@ -4248,6 +4248,24 @@ case labels, so those values do not say where it ends. A loaded value, an
 argument or a loop counter bounds nothing either, so `for (i = 0; i < 9; i++)
 switch (i)` is not read.
 
+On **PowerPC64**, a TOC switch may check a byte with `lbz`, `cmplwi` and
+`bgt`, then load it again with `lbz` before scaling the index. By default
+the guard bounds only the first read. If you know every such pair in the
+image reads a stable byte, compare the two answers at the address of
+`bctr` (here `0x3e4`).
+
+```sh
+kuna xrefs libsample.so --from 0x3e4 --kind jump --json
+kuna xrefs libsample.so --from 0x3e4 --kind jump --json --option switchextent stable-byte
+```
+
+Check `coverage.unread_tables_count` and the jump destinations against
+the inline table. Each signed word is relative to the table start.
+`stable-byte` keeps the normal `on` behavior and adds this assumption for
+PowerPC64 reference queries. The same address can return different values
+for device registers or shared memory. Leave the default in place when
+stability is uncertain. Both `on` and `off` clear the assumption.
+
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a
 narrower entry added back to a base), but whose base or range check the walk

@@ -13080,18 +13080,41 @@ if it writes neither the selector nor r2. The straight run must then
 start at the load. A call or jump to the comparison invalidates the
 proof. So does an ELFv2 local entry anywhere after the load through
 the dispatch, even without a visible call. A move can carry the
-checked value to the shift. A reload, even from the same address,
+checked value to the shift. By default a reload, even from the same address,
 cannot.
 
-With `switchextent` on (the
-default), the walk also accepts GCC's inline table immediately after
-`bctr` when the word comparison checks an incoming argument at function
-entry, optionally after the ELFv2 TOC setup. This assumes the ABI's
-extension of an unsigned int argument. The function entry must be in
-the original inventory. A query address alone cannot establish it.
-A local-entry call is allowed. A jump back to either entry or a
-fall-through from preceding code invalidates the assumption. Use
-`--option switchextent off` for code that may pass a wider value.
+For reference queries, `switchextent stable-byte` explicitly assumes
+the two reads of a byte return the same value throughout the image.
+It recognizes `lbz`, `cmplwi`, `bgt`, then another `lbz` with the same
+base and displacement. The first load must preserve the base. One
+`nop` or TOC `addis` preserving the pointer may follow the branch.
+The two loads may write different registers. Both the default `on`
+and `off` continue to refuse this pattern.
+
+The table must follow `bctr` immediately. All entries must fit within
+`jumptablemax` and target code after the table. Up to three alignment
+nops may separate the table from its earliest case. The default must
+reach that case or later code in the same executable section. Other
+cases can follow the default. These checks corroborate the layout.
+They cannot establish the stability of shared or device memory.
+
+With `switchextent` on (the default), the walk also accepts GCC's inline
+table immediately after `bctr` when the word comparison checks an incoming
+argument at function entry, optionally after the ELFv2 TOC setup. This
+assumes the ABI's extension of an unsigned int argument. The original
+inventory supplies the entry. On stripped ELFv1 code a direct call to the
+comparison also qualifies when an independent `.opd` descriptor names
+that exact code address with the module TOC. The allocated file sections
+and ordinary RELA arrays must agree with their loaded mappings. Only
+active `DT_RELA` records can supply relocated words. A fixed executable
+may also use stored words. In a shared object the call must be relative
+and both words of every descriptor for that entry must move with the image.
+An unresolved descriptor write or a descriptor pointing into the run
+after the guard invalidates this proof. Neither a query address nor a call
+alone establishes the entry. An ELFv2 local-entry call is allowed. A jump
+back to either entry or a fall-through from preceding code invalidates the
+assumption. Use `--option switchextent off` for code that may pass a wider
+value.
 
 The signed word loaded by `lwax` is added to the same table base and
 passed through `mtctr` to `bctr`. Each target read up to `jumptablemax` must be aligned
@@ -13103,7 +13126,11 @@ A later edge may bypass the guard or invalidate the TOC reference. Before
 publishing any rows, the walk checks the whole run for joins and the exact
 base reference against the final TOC results. If either fails it repeats
 the walk without the rejected sites. A second failure disables this
-recovery for the image, bounding the number of walks.
+recovery for the image. If a direct call was found after the walk
+passed its callee's dispatch, one additional walk per set of exclusions
+can use that evidence. Discarding cases also discards their calls.
+The call must still be present in the final walk. A case cannot supply
+the first evidence for following its own table.
 
 (kuna) **PPC32 GOT pointers** (PPC32 only, always on,
 `decompiler/crates/kuna-analysis/src/listing/kuna_ppcgotbase.rs`).

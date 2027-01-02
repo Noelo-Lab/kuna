@@ -1093,12 +1093,24 @@ fn descend(
     // Discard that walk, including all its speculative descendants. Retry
     // without the rejected sites, then without TOC switches if necessary.
     let mut excluded = Some(HashSet::new());
+    let mut late = HashMap::new();
     loop {
-        match descend_once(view, arch, translate, seeds, focus, (unflagged, declared), measure, interior_walks, excluded.as_ref()) {
+        match descend_once(view, arch, translate, seeds, focus, (unflagged, declared), measure, interior_walks, excluded.as_ref(), &late) {
             Ok(index) => return index,
-            Err(bad) => excluded = excluded.filter(|set| set.is_empty()).map(|_| bad),
+            Err(TocRetry::Called(entries)) => late = entries,
+            Err(TocRetry::Rejected(bad)) => {
+                // A discarded case may have supplied a late call. Learn
+                // these again without the rejected dispatches.
+                late.clear();
+                excluded = excluded.filter(|set| set.is_empty()).map(|_| bad);
+            }
         }
     }
+}
+
+enum TocRetry {
+    Called(HashMap<u64, u64>),
+    Rejected(HashSet<u64>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1112,7 +1124,8 @@ fn descend_once(
     measure: bool,
     interior_walks: bool,
     excluded: Option<&HashSet<u64>>,
-) -> Result<XrefIndex, HashSet<u64>> {
+    late: &HashMap<u64, u64>,
+) -> Result<XrefIndex, TocRetry> {
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else {
         return Ok(empty());
     };
@@ -1284,6 +1297,16 @@ fn descend_once(
     let mut toc_dispatches = Vec::new();
     let mut toc_fallthroughs = HashSet::new();
     let mut toc_decode_gap = false;
+    // Additional ELFv1 entries justify an ABI argument only for this
+    // switch reader. Do not seed walks or change other tables' bounds.
+    let mut toc_entries = std::borrow::Cow::Borrowed(&extent_entries);
+    if let Some(toc) = &toc {
+        for entry in toc.descriptors.keys().filter(|at| !extent_entries.contains(at)) {
+            toc_entries.to_mut().insert(*entry);
+        }
+    }
+    let mut toc_called = HashMap::new();
+    let mut toc_waiting = HashSet::new();
     let toc_image = std::cell::OnceCell::new();
     let toc_locals = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
@@ -1575,6 +1598,8 @@ fn descend_once(
                         toc_dispatches.clear();
                         toc_fallthroughs.clear();
                         toc_decode_gap = false;
+                        toc_called.clear();
+                        toc_waiting.clear();
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1920,7 +1945,7 @@ fn descend_once(
             if toc.is_some() && !insn_queue.is_empty()
                 && cap.ops().last().is_some_and(|op| op.opcode == OpCode::CPUI_BRANCHIND)
                 && toc.as_ref().zip(pool.as_ref()).is_some_and(|(toc, p)| {
-                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries).is_some()
+                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries, arch.switch_stable_byte).is_some()
                 })
             {
                 toc_jumps.push_back((vma, mode));
@@ -2103,6 +2128,21 @@ fn descend_once(
                     stopped.insert(target);
                 }
                 if is_call {
+                    // A direct call and an independent descriptor must name
+                    // the same code. Exclude PC capture and resolved callind.
+                    if arch.switch_extent && toc.as_ref().is_some_and(|t| t.descriptors.contains_key(&target))
+                        && target != vma.wrapping_add(u64::from(len)) && !extent_entries.contains(&target)
+                        && raw.iter().any(|op| op.opcode == OpCode::CPUI_CALL && absolute_branch_target(op) == Some(target))
+                        // An absolute branch cannot follow a shared object's load bias.
+                        && (view.object().is_some_and(|f| f.kind() == object::ObjectKind::Executable)
+                            || pool.as_ref().and_then(|p| p.word32_at(vma)).is_some_and(|w| w & 2 == 0))
+                    {
+                        // A newly opened case may itself call the guard.
+                        // On replay require the original, independent caller.
+                        if late.get(&target).is_none_or(|&from| from == vma) {
+                            toc_called.entry(target).or_insert(vma);
+                        }
+                    }
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
                     if let Some(context) = &mut walk_context {
@@ -2230,7 +2270,8 @@ fn descend_once(
                             toc.as_ref().and_then(|toc| {
                                 // A user focus can seed a walk, but it is
                                 // not evidence of an incoming ABI argument.
-                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
+                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries, arch.switch_stable_byte)?;
+                                if toc.descriptors.range(site.first + 4..=site.jump).next().is_some() { return None; }
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;
                                 // A declared ELFv2 local entry must not bypass the load.
@@ -2240,6 +2281,13 @@ fn descend_once(
                                 }
                                 let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
                                 let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
+                                if site.inferred && !extent_entries.contains(&site.first) {
+                                    if site.first != site.guard || !image.descriptor(file, toc, site.guard) { return None; }
+                                    if !toc_called.contains_key(&site.guard) && !late.contains_key(&site.guard) {
+                                        toc_waiting.insert(site.guard);
+                                        return None;
+                                    }
+                                }
                                 Some((site, cases))
                             })
                         } else { None };
@@ -2352,7 +2400,8 @@ fn descend_once(
                     falls: c.fall_through.is_some() || c.branches().contains(&end),
                     branches: !c.branches().is_empty(),
                 };
-                if flow.falls && extent_entries.contains(&end) {
+                // A fall-through may be decoded before the call.
+                if flow.falls && toc_entries.contains(&end) {
                     toc_fallthroughs.insert(end);
                 }
                 toc_body.push(kuna_ppc64toc::summarize(toc, vma, flow, &c.flows, cap.ops()));
@@ -2465,10 +2514,18 @@ fn descend_once(
         let rows = toc_rows.finish(toc, &st.funcs, file);
         let rejected: HashSet<u64> = toc_dispatches.iter()
             .filter(|site| !st.straight(site) || rows.binary_search(&site.source).is_err()
-                || (site.inferred && toc_fallthroughs.contains(&site.first)))
+                || (site.inferred && toc_fallthroughs.contains(&site.first))
+                || (site.inferred && !extent_entries.contains(&site.first) && !toc_called.contains_key(&site.first)))
             .map(|site| site.jump)
             .collect();
-        if !rejected.is_empty() { return Err(rejected); }
+        if !rejected.is_empty() { return Err(TocRetry::Rejected(rejected)); }
+        // A helper reached from the default arm may call a guard we
+        // already walked. Replay once with calls seen independently of
+        // those cases. As above, the final walk must still see each call.
+        if late.is_empty() && !toc_waiting.is_empty() {
+            toc_called.retain(|entry, _| toc_waiting.contains(entry));
+            if !toc_called.is_empty() { return Err(TocRetry::Called(toc_called)); }
+        }
         // The same proof as a TOC switch needs stable code and a single
         // path into the second instruction. PIC already omits these offsets.
         if let Some(pool) = pool.as_ref().filter(|_| !displacements && !toc_decode_gap) {

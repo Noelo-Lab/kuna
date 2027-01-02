@@ -4,10 +4,21 @@
 selected interrupt masks survive lifting, and flow reaches SETEND and
 the return in the same function.
 
+`kuna-ppc64-called-switch.xml` checks the direct call and six-way
+word guard in a big-endian callee. The paired `xrefs_ppc64_toc.rs`
+test checks the unnamed ELFv1 descriptor and exact jump destinations
+with `switchextent` on and off.
+
+`kuna-ppc64-stable-byte.xml` checks the live `switchextent` setting
+on PowerPC64 and the same six decompiled cases in all three modes.
+The console cannot query the reference index.
+`xrefs_ppc64_toc.rs` checks the corresponding jump targets and refusals
+for both byte orders.
+
 `kuna-ppc64-loaded-selector.xml` checks a six-way switch on a word
 loaded from memory. It uses the ELFv1 dispatch from `selector_cases`
 in `xrefs_ppc64_toc.rs`, which checks the jump targets with and without
-`switchextent` and refuses a second load.
+`switchextent` and refuses a second load by default.
 
 `kuna-ppc64-entry-offset.xml` checks the load after a PowerPC64 global
 entry rewritten by the linker. On the same executable, the CLI test

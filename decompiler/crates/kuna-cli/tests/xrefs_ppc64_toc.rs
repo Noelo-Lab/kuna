@@ -80,7 +80,7 @@ fn a_toc_switch_reaches_the_import_read_in_each_case() {
 const ELF_V1: &str = "toc_switch_ppc64_small.so";
 const ELF_V2: &str = "toc_switch_ppc64le_small.so";
 
-/// In both linked images the instruction addresses are also file offsets.
+/// In the linked images the instruction addresses are also file offsets.
 fn patched_switch(image: &str, change: impl FnOnce(&mut Vec<u8>), args: &[&str]) -> Value {
     let mut bytes = std::fs::read(common::fixture(image)).unwrap();
     change(&mut bytes);
@@ -96,14 +96,26 @@ fn word(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&word);
 }
 
+#[derive(Clone, Copy)]
 enum Bypass {
     Branch(u32),
     LocalEntry(u8, Option<u64>),
+    Replace(usize, u32),
+    SplitAddress,
+    ByteDomain,
+    Interior,
 }
 
 /// Move the table and cases together into the padding at the end of
 /// .text. Make room for three words around the compare and branch.
 fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>) -> Vec<u64> {
+    let query = |args: &[&str]| selector_query(image, before, after, bypass, args);
+    let doc = query(&[]);
+    assert_eq!(doc["xrefs"], query(&["--option", "switchextent", "off"])["xrefs"]);
+    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+}
+
+fn selector_query(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>, options: &[&str]) -> Value {
     let (start, cases, addend) = if image == ELF_V1 { (0x340, 0x380, 0x2ac) } else { (0x338, 0x370, 0x298) };
     let jump = start + 0x28;
     let address = format!("{jump:#x}");
@@ -124,6 +136,32 @@ fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Byp
         word(b, start + 24, 0x7929_1764); // sldi r9,r9,2
         word(b, start + 28, 0x7d2a_4aaa); // lwax r9,r10,r9
         match bypass {
+            Some(Bypass::Replace(offset, insn)) => word(b, start + offset, insn),
+            Some(Bypass::ByteDomain) => {
+                assert_eq!(image, ELF_V1);
+                // Extend .text and its segment for 256 entries and four arms.
+                word(b, 0x40 + 36, 0x77c);
+                word(b, 0x40 + 44, 0x77c);
+                word(b, 0x1210 + 5 * 64 + 36, 0x77c - 0x340);
+                word(b, cmp, 0x2809_00ff); // cmplwi r9,255
+                word(b, cmp + 4, 0x4181_0424); // bgt 0x76c
+                for i in 0..256 {
+                    word(b, jump + 4 + i * 4, 0x400 + (i % 4) as u32 * 4);
+                }
+                for at in (0x76c..0x77c).step_by(4) {
+                    word(b, at, 0x4e80_0020); // blr
+                }
+            }
+            Some(Bypass::SplitAddress) => {
+                // Both images have r2 = 0x9f00. Finish the address started
+                // by addis r10,r2,-1 before the second lbz.
+                word(b, start + 20, 0x394a_0000 | (jump + 4 + 0x6100) as u32); // addi r10,r10,lo
+                word(b, start + 24, 0x7969_1764); // sldi r9,r11,2
+            }
+            Some(Bypass::Interior) => {
+                assert_eq!(image, ELF_V1);
+                word(b, 0xefc, (cmp + 8) as u32); // unnamed .opd word at the reload
+            }
             Some(Bypass::Branch(opcode)) => {
                 // A case reaches the compare without executing the load.
                 let at = cases + 12 + 0x2c;
@@ -144,14 +182,77 @@ fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Byp
         }
     };
     let args = ["--from", &address, "--kind", "jump"];
-    let doc = patched_switch(image, change, &args);
-    let off = patched_switch(image, change, &[&args[..], &["--option", "switchextent", "off"]].concat());
-    assert_eq!(doc["xrefs"], off["xrefs"]);
-    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+    patched_switch(image, change, &[&args[..], options].concat())
 }
 
 const LOAD_WORD: u32 = 0x8123_0000; // lwz r9,0(r3)
 const LOAD_BYTE: u32 = 0x8923_0000; // lbz r9,0(r3)
+
+const STABLE: &[&str] = &["--option", "switchextent", "stable-byte"];
+
+#[test]
+fn toc_switch_reloading_a_byte_requires_explicit_stability() {
+    for (image, first) in [(ELF_V1, 0x38c), (ELF_V2, 0x37c)] {
+        let reload = |options: &[&str]| selector_query(image, &[LOAD_BYTE], &[LOAD_BYTE], None, options);
+        for value in ["on", "off"] {
+            assert_eq!(reload(&[STABLE, &["--option", "switchextent", value]].concat())["count"], 0);
+        }
+        let doc = reload(STABLE);
+        let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+        assert_eq!(targets, (0..6).map(|i| first + i * 16).collect::<Vec<_>>());
+        assert_eq!(doc["coverage"]["unread_tables_count"], 0);
+        // The first case cannot corroborate the extent of a truncated read.
+        assert_eq!(reload(&[STABLE, &["--option", "jumptablemax", "5"]].concat())["count"], 0);
+    }
+}
+
+#[test]
+fn stable_byte_includes_the_last_byte_value() {
+    let cases = |limit| selector_query(ELF_V1, &[LOAD_BYTE], &[LOAD_BYTE], Some(Bypass::ByteDomain),
+        &[STABLE, &["--option", "jumptablemax", limit]].concat());
+    assert_eq!(cases("255")["count"], 0);
+    let doc = cases("256");
+    let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+    assert_eq!(targets, [0x76c, 0x770, 0x774, 0x778]);
+}
+
+#[test]
+fn stable_byte_needs_the_same_address_and_a_complete_inline_table() {
+    for image in [ELF_V1, ELF_V2] {
+        let query = |load, after: &[u32], change| selector_query(image, &[load], after, change, STABLE)["count"].clone();
+        // The reload can use another register and overlap TOC address setup.
+        let other = 0x8963_0000; // lbz r11,0(r3)
+        let split = Some(Bypass::SplitAddress);
+        let doc = selector_query(image, &[LOAD_BYTE], &[0x3d42_ffff, other], split, STABLE);
+        let first = if image == ELF_V1 { 0x38c } else { 0x37c };
+        let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+        assert_eq!(targets, (0..6).map(|i| first + i * 16).collect::<Vec<_>>());
+        assert_eq!(query(LOAD_BYTE, &[0x3d42_0000, other], split), 0); // wrong high half
+        let shift = Some(Bypass::Replace(24, 0x7969_1764)); // sldi r9,r11,2
+        assert_eq!(query(LOAD_BYTE, &[0x3c62_0001, other], shift), 0); // addis overwrites r3
+        assert_eq!(query(LOAD_WORD, &[LOAD_WORD], None), 0);
+        assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE + 1], None), 0);
+        assert_eq!(query(LOAD_BYTE, &[0x8924_0000], None), 0); // another pointer
+        assert_eq!(query(0x8929_0000, &[0x8929_0000], None), 0); // lbz r9,0(r9)
+        assert_eq!(query(LOAD_BYTE, &[0x9883_0000, LOAD_BYTE], None), 0); // intervening stb
+        // The default may share the first case, with other arms following it.
+        let branch = if image == ELF_V1 { 0x4181_0044 } else { 0x4181_003c };
+        assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE], Some(Bypass::Replace(8, branch))), 6);
+        for change in [
+            Bypass::Branch(0x4800_0000), // case jumps past the first load
+            Bypass::Replace(4, 0x2809_0004), // five claimed entries, six present
+            Bypass::Replace(8, 0x4181_0030), // default inside the table
+            Bypass::Replace(8, 0x4181_7ffc), // default outside the code section
+            Bypass::Replace(44, 0), // first delta targets the table
+            Bypass::Replace(64, 3), // bad last delta
+        ] {
+            assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE], Some(change)), 0, "{image}");
+        }
+    }
+    assert_eq!(selector_query(ELF_V1, &[LOAD_BYTE], &[LOAD_BYTE], Some(Bypass::Interior), STABLE)["count"], 0);
+    assert_eq!(selector_query(ELF_V2, &[LOAD_BYTE], &[LOAD_BYTE],
+        Some(Bypass::LocalEntry(4, None)), STABLE)["count"], 0);
+}
 
 #[test]
 fn toc_switch_uses_a_single_load_to_bound_a_wide_scale() {
@@ -231,6 +332,231 @@ fn toc_switch_needs_a_stable_base_and_a_bounded_selector() {
         word(b, 0x34c, 0x796b_1764); // sldi r11,r11,2
         word(b, 0x350, 0x7d2a_5aaa); // lwax r9,r10,r11
     });
+}
+
+const CALLED: &str = "toc_switch_ppc64_called.so";
+
+#[test]
+fn toc_switch_recognizes_a_called_unnamed_descriptor() {
+    let args = ["--from", "0x38c", "--kind", "jump"];
+    let targets: Vec<_> = rows(CALLED, &args).iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+    assert_eq!(targets, [0x3b0, 0x3c0, 0x3d0, 0x3e0, 0x3f0, 0x400]);
+    let off = [&args[..], &["--option", "switchextent", "off"]].concat();
+    assert!(rows(CALLED, &off).is_empty());
+    assert_eq!(rows(CALLED, &["--to", "first"]).len(), 1);
+    assert!(rows(CALLED, &["--to", "first", "--option", "switchextent", "off"]).is_empty());
+}
+
+#[test]
+fn toc_switch_needs_both_the_call_and_the_descriptor_at_the_guard() {
+    let focus = patched_switch(CALLED, |b| {
+        word(b, 0x43c, 0x6000_0000); // no call from run
+        word(b, 0x3dc, 0x4bff_ff95); // a case cannot justify its own recovery
+    }, &["--from", "0x370", "--kind", "read"]);
+    assert_eq!(focus["count"], 1); // table pointer only
+    let reject = |at, insn| {
+        let doc = patched_switch(CALLED, |b| word(b, at, insn), &["--from", "0x38c", "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "{at:#x}");
+    };
+    reject(0x43c, 0x4bff_ff34); // b instead of bl
+    reject(0x43c, 0x4800_0373); // bla 0x370 does not move with the image
+    reject(0x27c, 0x430); // relocated entry disagrees with the file word
+    reject(0x274, 0); // entry lacks a rebase
+    reject(0x28c, 0); // TOC lacks a rebase
+    reject(0x37c, 0x7883_1764); // sldi r3,r4,2 changes selector
+    // Only the cases reveal these other ways into the run.
+    reject(0x3dc, 0x4bff_ff94); // b 0x370
+    reject(0x3dc, 0x4bff_ffa1); // bl 0x37c, past the guard
+}
+
+#[test]
+fn toc_switch_needs_descriptor_rebases_in_the_loaded_table() {
+    let doc = patched_switch(CALLED, |b| {
+        // Leave .rela.dyn intact but tell the loader to start after
+        // the entry and TOC relocations of the unnamed function.
+        word(b, 0xe4c, 0x298); // DT_RELA
+        word(b, 0xe5c, 9 * 24); // DT_RELASZ
+        word(b, 0xe7c, 3); // DT_RELACOUNT
+    }, &["--from", "0x38c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_uses_only_live_descriptor_writes_in_an_executable() {
+    let cases = |change: fn(&mut [u8])| patched_switch(CALLED, |b| {
+        b[17] = object::elf::ET_EXEC as u8;
+        change(b);
+    }, &["--from", "0x38c", "--kind", "jump"])["count"].as_u64().unwrap();
+    assert_eq!(cases(|b| word(b, 0xed4, 0)), 6); // active rebase supplies the entry
+    assert_eq!(cases(|b| {
+        // The stored words suffice at a fixed address.
+        word(b, 0x274, 0);
+        word(b, 0x28c, 0);
+        word(b, 0xe7c, 0); // no RELACOUNT prefix
+    }), 6);
+    assert_eq!(cases(|b| {
+        // A section record names the guard, but the loader skips
+        // both words and leaves a null entry.
+        word(b, 0xed4, 0);
+        word(b, 0xe4c, 0x298);
+        word(b, 0xe5c, 9 * 24);
+        word(b, 0xe7c, 3);
+    }), 0);
+}
+
+#[test]
+fn toc_switch_checks_the_loaded_relocation_bytes() {
+    let doc = patched_switch(CALLED, |b| {
+        // Give the section reader the original records in padding.
+        // The mapped array writes the entry a second time.
+        b.copy_within(0x268..0x370, 0x500);
+        word(b, 0xfc8 + 4 * 64 + 28, 0x500);
+        word(b, 0x2e4, 0x1ed0);
+    }, &["--from", "0x38c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+/// Split the loader's RELA array at a record boundary, as with
+/// -z nocombreloc. Reuse the empty .eh_frame section header.
+fn split_called_rela(b: &mut [u8], records: u32) {
+    let first = 0xfc8 + 4 * 64;
+    let next = 0xfc8 + 6 * 64;
+    b.copy_within(first..first + 64, next);
+    let bytes = 24 * records;
+    word(b, first + 36, bytes);
+    word(b, next + 20, 0x268 + bytes);
+    word(b, next + 28, 0x268 + bytes);
+    word(b, next + 36, 11 * 24 - bytes);
+}
+
+#[test]
+fn toc_switch_checks_both_sections_of_a_split_relocation_array() {
+    let cases = |loaded: u32| patched_switch(CALLED, |b| {
+        split_called_rela(b, 4);
+        word(b, 0xf0c, 0); // only the fifth relocation supplies the table
+        word(b, 0xe5c, loaded * 24);
+        word(b, 0xe7c, loaded.min(5));
+    }, &["--from", "0x38c", "--kind", "jump"])["count"].as_u64().unwrap();
+    assert_eq!(cases(11), 6);
+    assert_eq!(cases(4), 0);
+}
+
+#[test]
+fn toc_switch_cannot_hide_a_bypass_with_an_inactive_record() {
+    let doc = patched_switch(CALLED, |b| {
+        b[17] = object::elf::ET_EXEC as u8;
+        split_called_rela(b, 2);
+        word(b, 0xe5c, 2 * 24);
+        word(b, 0xe7c, 2);
+        // Name run directly. The unused third relocation would
+        // hide the second descriptor pointing past the guard.
+        let sym = 0x148 + 9 * 24;
+        b[sym + 7] = 5;
+        word(b, sym + 12, 0x430);
+        word(b, 0xeec, 0x378);
+    }, &["--from", "0x38c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_cannot_exclude_a_symbolic_descriptor_bypass() {
+    let doc = patched_switch(CALLED, |b| {
+        // Name run in .text and use its old descriptor for a symbolic
+        // code word. run - 0xb8 enters the switch after the comparison.
+        let sym = 0x148 + 9 * 24;
+        b[sym + 7] = 5;
+        word(b, sym + 12, 0x430);
+        word(b, 0xe7c, 2);
+        word(b, 0x2a0, 9);
+        word(b, 0x2a4, object::elf::R_PPC64_ADDR64);
+        word(b, 0x2a8, u32::MAX);
+        word(b, 0x2ac, 0u32.wrapping_sub(0xb8));
+    }, &["--from", "0x38c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_requires_the_loaded_inline_table() {
+    let doc = patched_switch(CALLED, |b| {
+        // The section has the original cases, but the first signed
+        // offset in the segment loaded at runtime is not aligned.
+        b.copy_within(0x370..0x464, 0x500);
+        word(b, 0xfc8 + 5 * 64 + 28, 0x500);
+        word(b, 0x390, 3);
+    }, &["--from", "0x38c", "--kind", "jump"]);
+    assert_eq!(doc["count"], 0);
+}
+
+#[test]
+fn toc_switch_rejects_a_fall_through_into_a_called_guard() {
+    for first in [0x7863_07c6, 0x4800_0005, 0x6000_0000] { // sldi r3,r3,32; bl .+4; nop
+        let doc = patched_switch(CALLED, |b| {
+            b.copy_within(0x370..0x418, 0x374);
+            word(b, 0x2dc, 0x394); // table relocation
+            word(b, 0x370, first);
+            if first != 0x7863_07c6 {
+                word(b, 0x27c, 0x374); // descriptor names the guard
+            }
+            if first == 0x6000_0000 {
+                word(b, 0x43c, 0x4bff_ff39); // run calls the guard
+                word(b, 0x3e0, 0x4bff_ff90); // a case branches to the nop
+            }
+        }, &["--from", "0x390", "--kind", "jump"]);
+        assert_eq!(doc["count"], 0, "{first:#x}");
+    }
+}
+
+#[test]
+fn toc_switch_checks_all_unnamed_descriptors() {
+    let cases = |entry, missing| patched_switch(CALLED, |b| {
+        // Name run directly in .text. Its descriptor is now unnamed.
+        let sym = 0x148 + 9 * 24;
+        b[sym + 7] = 5;
+        word(b, sym + 12, 0x430);
+        word(b, 0xeec, entry);
+        word(b, 0x2ac, entry);
+        if let Some(at) = missing { word(b, at, 0); }
+    }, &["--from", "0x38c", "--kind", "jump"])["count"].as_u64().unwrap();
+    assert_eq!(cases(0x378, None), 0); // uncalled entry after the guard
+    assert_eq!(cases(0x370, None), 6); // agreeing aliases
+    assert_eq!(cases(0x370, Some(0x274)), 0); // first alias lacks a rebase
+    assert_eq!(cases(0x370, Some(0x2a4)), 0); // second alias lacks a rebase
+}
+
+#[test]
+fn toc_switch_can_learn_of_a_call_after_walking_the_callee() {
+    let doc = patched_switch(CALLED, |b| {
+        word(b, 0x43c, 0x6000_0000); // only the focus reaches the guard at first
+        word(b, 0x410, 0x4800_0011); // default calls a helper at 0x420
+        word(b, 0x420, 0x4bff_ff51); // helper calls the callee
+        word(b, 0x424, 0x4e80_0020);
+    }, &["--from", "0x370", "--kind", "read"]);
+    assert_eq!(doc["count"], 7); // table pointer and all six imports
+}
+
+#[test]
+fn toc_switch_forgets_a_call_when_its_case_is_rejected() {
+    let reads = |cross| patched_switch(CALLED, |b| {
+        // Extend the executable segment and .text for a second switch.
+        b.copy_within(0x370..0x418, 0x470);
+        word(b, 0x40 + 36, 0x518);
+        word(b, 0x40 + 44, 0x518);
+        word(b, 0xfc8 + 5 * 64 + 36, 0x1a8);
+        word(b, 0x470, 0x2823_0005); // cmpldi needs no argument inference
+        word(b, 0x478, 0xe942_8010); // use first's slot for the second table
+        word(b, 0x2e8, 0);
+        word(b, 0x2ec, object::elf::R_PPC64_RELATIVE);
+        word(b, 0x2f4, 0x490);
+        word(b, 0x43c, 0x6000_0000); // no call from run
+        word(b, 0x410, 0x4800_0061); // default calls second switch
+        word(b, 0x4dc, 0x4bff_fe95); // second switch calls first
+        word(b, 0x3dc, 0x4bff_ff95); // first switch calls itself
+        if cross {
+            word(b, 0x3cc, 0x4800_00b0); // bypass second guard, invalidating its cases
+        }
+    }, &["--from", "0x370", "--kind", "read"])["count"].as_u64().unwrap();
+    assert_eq!(reads(false), 7);
+    assert_eq!(reads(true), 1); // the recursive call cannot justify recovery
 }
 
 #[test]

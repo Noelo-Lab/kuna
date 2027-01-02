@@ -373,7 +373,18 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "switchmodbound" => on_off!(switch_modulo_bound, "Switch modulo/and-mask index bound"),
-    "switchextent" => on_off!(switch_extent, "Unchecked jump table ends at the function's next table"),
+    "switchextent" => {
+        let stable = p1 == "stable-byte";
+        let enabled = stable || on_or_off(p1)
+            .map_err(|_| KunaError::parse("Expected switchextent on, off or stable-byte"))?;
+        self.switch_extent = enabled;
+        self.switch_stable_byte = stable;
+        if stable {
+            Ok("Switch extent on, assuming stable PowerPC64 byte selectors".into())
+        } else {
+            Ok(format!("Unchecked jump table ends at the function's next table turned {}", if enabled { "on" } else { "off" }))
+        }
+    },
     "constselectjump" => {
         let (mode, msg) = crate::kuna_constselectjump::OptionConstSelectJump.apply(p1)?;
         self.const_select_jump = mode;

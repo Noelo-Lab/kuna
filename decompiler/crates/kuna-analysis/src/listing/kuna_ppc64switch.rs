@@ -26,6 +26,7 @@ pub(super) struct Dispatch {
     pub(super) source: Reference,
     pub(super) guard: u64,
     pub(super) inferred: bool,
+    reload_default: Option<u64>,
 }
 
 fn rt(w: u32) -> usize { (w >> 21 & 31) as usize }
@@ -51,6 +52,33 @@ fn selector_load(guard: u64, selector: usize, count: usize, pool: &PoolImage) ->
     }
 }
 
+/// With the user's stability guarantee, match lbz, cmplwi, bgt,
+/// [addis or nop], lbz. GCC may change the destination register or
+/// schedule the high half of the table address before the second load.
+/// Return the guard target so we can exclude a branch into the table.
+fn byte_reload(pool: &PoolImage, guard: u64, cmp: u32, at: u64, load: u32) -> Option<u64> {
+    let original = pool.word32_at(guard.checked_sub(4)?)? as u32;
+    let base = ra(load);
+    if original >> 26 != 34 || rt(original) != ra(cmp) || rt(original) == 2
+        || base == 0 || base == rt(original) || original & 0x1f_ffff != load & 0x1f_ffff
+        || cmp & 0x60_0000 != 0 || cmp & 0xffff > 255
+    {
+        return None;
+    }
+    let branch = pool.word32_at(guard + 4)? as u32;
+    // The caller has already checked the branch and its condition field.
+    if branch >> 26 != 16 { return None; }
+    match at - guard {
+        8 => {}
+        12 => {
+            let mid = pool.word32_at(guard + 8)? as u32;
+            if mid != 0x6000_0000 && (mid >> 26 != 15 || ra(mid) != 2 || rt(mid) == base) { return None; }
+        }
+        _ => return None,
+    }
+    (guard + 4).checked_add_signed(branch as i16 as i64)
+}
+
 #[derive(Clone, Copy)]
 enum Value {
     Other,
@@ -63,7 +91,7 @@ enum Value {
 impl Dispatch {
     /// Match the register flow of lwax, add, mtctr, bctr. Either input of
     /// the indexed load can be the base, but the add must use it again.
-    pub(super) fn at(jump: u64, pool: &PoolImage, toc: &Toc, seeds: &BTreeSet<u64>) -> Option<Self> {
+    pub(super) fn at(jump: u64, pool: &PoolImage, toc: &Toc, seeds: &BTreeSet<u64>, stable_byte: bool) -> Option<Self> {
         let word = |back| pool.word32_at(jump.checked_sub(back)?).map(|w| w as u32);
         if word(0)? != 0x4e80_0420 { return None; }
         let (mtctr, add, lwax) = (word(4)?, word(8)?, word(12)?);
@@ -89,6 +117,7 @@ impl Dispatch {
             regs[ra(cmp)] = Value::Selector;
             let mut checked = false;
             let mut inferred = false;
+            let mut reload_default = None;
             for at in (first + 4..jump - 12).step_by(4) {
                 let w = word(jump - at)?;
                 let (s, a) = (rt(w), ra(w));
@@ -96,6 +125,11 @@ impl Dispatch {
                 match w >> 26 {
                     // bgt crN,default. Its GT bit must belong to this compare.
                     16 if !checked && w & 0xff83_0003 == 0x4181_0000 && (cmp >> 23 & 7) == (w >> 18 & 7) => checked = true,
+                    34 if stable_byte && checked && s != 2 && !seeds.contains(&guard) => {
+                        reload_default = Some(byte_reload(pool, guard, cmp, at, w)?);
+                        first = guard - 4;
+                        regs[s] = Value::Selector;
+                    }
                     15 if s != 2 && a == 2 => regs[s] = Value::High(toc.value.wrapping_add_signed(imm << 16)),
                     14 if s != 2 && a != 0 => {
                         let high = match regs[a] {
@@ -143,7 +177,7 @@ impl Dispatch {
             }
             let Value::Base(source) = regs[base] else { return None };
             return (checked && matches!(regs[index], Value::Offset))
-                .then_some(Self { jump, count, first, source, guard, inferred });
+                .then_some(Self { jump, count, first, source, guard, inferred, reload_default });
         }
         None
     }
@@ -157,13 +191,15 @@ impl Dispatch {
         max_entries: usize,
         extent: bool,
     ) -> Option<Vec<u64>> {
+        // Only a complete table can corroborate the reload's extent.
+        if self.reload_default.is_some() && self.count > max_entries { return None; }
         let (_, addr, kind) = self.source;
         let table = if kind == XrefKind::Read { image.word(file, addr)? } else { addr };
         let end = table.checked_add(self.count as u64 * 4)?;
         if table % 4 != 0 || self.count < MIN_ENTRIES { return None; }
-        // Only an assumed argument width needs an inline table and
-        // the extent option.
-        if self.inferred && (!extent || self.jump.checked_add(4) != Some(table)) { return None; }
+        if (self.inferred || self.reload_default.is_some()) && (!extent || self.jump.checked_add(4) != Some(table)) {
+            return None;
+        }
         if !kuna_dynrelocs::protected(file, table, end, None)
             || elfv1::writes_into(&image.relocs, table, end)
         {
@@ -175,6 +211,17 @@ impl Dispatch {
             to % 4 != 0 || (table..end).contains(to) || (self.first + 4..=self.jump).contains(to)
                 || (self.inferred && *to == self.first)
         }) { return None; }
+        if let Some(default) = self.reload_default {
+            // Check the entire inline extent against the first case, allowing
+            // up to three alignment nops. Never read past the user's ceiling.
+            let start = *cases.iter().min()?;
+            if start.checked_sub(end)? > 12 || default < start
+                || !exec.iter().any(|&(lo, hi)| lo <= self.jump && self.jump < hi && default < hi)
+                || (end..start).step_by(4).any(|at| pool.word32_at(at) != Some(0x6000_0000))
+            {
+                return None;
+            }
+        }
         // A one-word ceiling still needs a valid first target. Keep the
         // stated count, but do not walk a run below the reader's minimum.
         if cases.len() < MIN_ENTRIES { cases.clear(); }
@@ -200,10 +247,104 @@ pub(super) fn local_entries(file: &object::File) -> BTreeSet<u64> {
     }).collect()
 }
 
+/// All section-based proofs used for an unnamed entry must describe
+/// the loaded image. A stale record can also hide a bypass in .opd or
+/// supply a table pointer that the loader never writes.
+fn descriptor_layout(file: &object::File, relocs: &elfv1::WordRelocations) -> Option<()> {
+    use object::elf;
+    use object::read::elf::{ProgramHeader, SectionHeader};
+    let object::File::Elf64(image) = file else { return None };
+    let e = image.endian();
+    let mapped = |start: u64, offset, size| {
+        let end = start.checked_add(size)?;
+        if kuna_dynrelocs::mapped_flags(file, start, end)? & elf::PF_R == 0 { return None; }
+        let load = file.segments().find(|s| s.data_range(start, size).ok().flatten().is_some())?;
+        (load.file_range().0.checked_add(start - load.address())? == offset).then_some(())
+    };
+    let opd = file.section_by_name(".opd")?;
+    // An unresolved word is absent from the descriptor inventory.
+    // It could name a second entry past the comparison.
+    let end = opd.address().checked_add(opd.size())?;
+    for (&at, &(width, value)) in relocs.slots.range(opd.address().saturating_sub(23)..end) {
+        if at.checked_add(width)? > opd.address() && (at % 8 != 0 || width != 8 || value.is_none()) {
+            return None;
+        }
+    }
+    if !matches!(opd.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & u64::from(elf::SHF_ALLOC) != 0) {
+        return None;
+    }
+    let mut segments = image.elf_program_headers().iter().filter(|p| p.p_type(e) == elf::PT_DYNAMIC);
+    let dynamic = segments.next();
+    let entries = kuna_dynrelocs::dynamic_entries(file);
+    let tags = if let Some(segment) = dynamic {
+        let size = segment.p_filesz(e);
+        if segments.next().is_some() || size > segment.p_memsz(e) || size % 16 != 0 { return None; }
+        mapped(segment.p_vaddr(e), segment.p_offset(e), size)?;
+        &entries[..entries.iter().position(|&(t, _)| t == elf::DT_NULL)?]
+    } else { &[] };
+    let has = |tag| tags.iter().any(|&(t, _)| t == tag);
+    let get = |tag| {
+        let mut values = tags.iter().filter_map(|&(t, v)| (t == tag).then_some(v));
+        let value = values.next()?;
+        values.next().is_none().then_some(value)
+    };
+    if has(elf::DT_REL) || has(elf::DT_RELR) || has(elf::DT_ANDROID_RELR) { return None; }
+
+    // Match the same sections as dynamic_relocations(), in address
+    // order. With -z nocombreloc one array spans several sections.
+    let mut sections = Vec::new();
+    for s in image.elf_section_table().iter() {
+        if s.sh_size(e) == 0 { continue; }
+        // The walk also reads the call, instructions and case offsets
+        // through sections. They must describe the same file bytes.
+        if s.sh_flags(e) & u64::from(elf::SHF_ALLOC) != 0 && s.sh_type(e) != elf::SHT_NOBITS {
+            mapped(s.sh_addr(e), s.sh_offset(e), s.sh_size(e))?;
+        }
+        if s.link(e) != image.elf_dynamic_symbol_table().section() { continue; }
+        match s.sh_type(e) {
+            elf::SHT_REL | elf::SHT_CREL => return None,
+            elf::SHT_RELA => sections.push(s),
+            _ => {}
+        }
+    }
+    sections.sort_unstable_by_key(|s| s.sh_addr(e));
+    let mut sections = sections.into_iter();
+    let mut arrays = Vec::new();
+    for (addr, len) in [(elf::DT_RELA, elf::DT_RELASZ), (elf::DT_JMPREL, elf::DT_PLTRELSZ)] {
+        if !has(addr) && !has(len) { continue; }
+        let (start, size) = (get(addr)?, get(len)?);
+        if size == 0 { continue; }
+        if addr == elf::DT_RELA {
+            if get(elf::DT_RELAENT)? != 24 { return None; }
+        } else if get(elf::DT_PLTREL)? != elf::DT_RELA as u64 { return None; }
+        arrays.push((start, start.checked_add(size)?, addr));
+    }
+    arrays.sort_unstable();
+    let mut previous = 0;
+    for (mut at, end, tag) in arrays {
+        if at < previous || at % 8 != 0 || elfv1::writes_into(relocs, at, end) { return None; }
+        while at < end {
+            let s = sections.next()?;
+            if s.sh_addr(e) != at || s.sh_entsize(e) != 24 || s.sh_flags(e) & u64::from(elf::SHF_ALLOC) == 0 {
+                return None;
+            }
+            let (rows, _) = s.rela(e, image.data()).ok()??;
+            if tag == elf::DT_JMPREL && rows.iter().any(|r| r.r_type(e, false) == elf::R_PPC64_RELATIVE) {
+                return None;
+            }
+            at = at.checked_add(s.sh_size(e))?;
+        }
+        if at != end { return None; }
+        previous = end;
+    }
+    sections.next().is_none().then_some(())
+}
+
 /// Index possible writes once, on the first dispatch or mapped entry offset.
 pub(super) struct Image {
     relocs: elfv1::WordRelocations,
     relro: Option<(u64, u64)>,
+    descriptor_layout: std::cell::OnceCell<bool>,
 }
 
 impl Image {
@@ -234,7 +375,19 @@ impl Image {
         let large = file.segments().all(|s| (s.address() ^ s.file_range().0) & 0xffff == 0);
         let mask = if large { 0xffff } else { 0xfff };
         let relro = kuna_dynrelocs::relro_range(elf.data()).map(|(lo, hi)| (lo, hi & !mask));
-        Some(Self { relocs, relro })
+        Some(Self { relocs, relro, descriptor_layout: Default::default() })
+    }
+
+    /// A shared object's descriptor must follow the code and the TOC
+    /// when the image moves. Raw file words alone cannot establish this.
+    pub(super) fn descriptor(&self, file: &object::File, toc: &Toc, entry: u64) -> bool {
+        let Some(aliases) = toc.descriptors.get(&entry) else { return false };
+        if !*self.descriptor_layout.get_or_init(|| descriptor_layout(file, &self.relocs).is_some()) { return false; }
+        let valid = |slot, value| {
+            (file.kind() == object::ObjectKind::Executable || self.relocs.slots.contains_key(&slot))
+                && elfv1::relocated_word(&self.relocs, slot, value) == Some(value)
+        };
+        aliases.iter().all(|address| address.is_some_and(|at| valid(at, entry) && valid(at + 8, toc.value)))
     }
 
     fn word(&self, file: &object::File, at: u64) -> Option<u64> {
