@@ -939,14 +939,15 @@ fn trim_newlines(s: &str) -> String {
 pub fn run(args: &DecompileArgs) -> i32 {
     match decompile(args) {
         Ok(out) => {
+            let stated = kuna_console::kuna_entryregister::file_comment(&args.assertions, &out.assertions);
             let text = if args.regions {
                 format!(
-                    "{}\n\n// ==== kuna regions (S7) ====\n{}\n",
+                    "{stated}{}\n\n// ==== kuna regions (S7) ====\n{}\n",
                     out.c,
                     out.regions.unwrap_or_default()
                 )
             } else {
-                format!("{}\n", out.c)
+                format!("{stated}{}\n", out.c)
             };
             // The pipeline verdict is reported and returned whether or not stdout
             // survived (DIV-45): a closed reader is not evidence the decompile
@@ -1401,7 +1402,8 @@ fn usage() {
          merged with another.\n\
          `data-name <addr> <name>` names the data at <addr> and states no type for it.\n\
          `entry-register <func> <register> <value>` says what the register holds each\n\
-         time <func> is entered; no other function is told.\n\
+         time <func> is entered; no other function is told. With * for <func> it\n\
+         holds for every function that has no such value of its own.\n\
          `import <slot> <name>` says the pointer word at <slot> holds the address of\n\
          the external function <name>, so a call through it is a call to <name>.\n\
          `bytes <addr> <hex|@FILE>` overlays recovered plaintext -- what a packer\n\
@@ -1601,7 +1603,8 @@ fn decompile_one(
         &declared,
         args.omit,
     ) } else {
-        funcs.iter().filter_map(|function| function.code.as_deref()).map(|code| {
+        let stated = kuna_console::kuna_entryregister::program_comment(&prog);
+        stated + &funcs.iter().filter_map(|function| function.code.as_deref()).map(|code| {
             if code.ends_with('\n') { code.to_string() } else { format!("{code}\n") }
         }).collect::<String>()
     };

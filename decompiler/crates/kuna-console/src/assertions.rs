@@ -27,7 +27,7 @@
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
 //!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
-//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
+//!   entry-register <func|*> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -132,7 +132,7 @@ pub enum Body {
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
-    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// `entry-register <func|*> <register> <value>` — what the register holds each
     /// time the function is entered.
     EntryRegister { func: String, register: String, value: u64 },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.

@@ -402,7 +402,7 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             let (register, rest) = take_token(rest);
             let (value, tail) = take_token(rest);
             if value.is_empty() || !tail.is_empty() {
-                return Err(bad("entry-register takes exactly <func> <register> <value>"));
+                return Err(bad("entry-register takes exactly <func> <register> <value>, with * for every function"));
             }
             let value = parse_size(value)
                 .ok_or_else(|| bad("entry-register needs a value of at most 64 bits, decimal or hex with 0x"))?;

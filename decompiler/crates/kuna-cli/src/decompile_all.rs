@@ -678,7 +678,7 @@ pub fn run(argv: &[String]) -> i32 {
                 .flatten();
             let run_error = discovery_error
                 .or_else(|| BatchOutcome::of(&run.funcs).all_failed_error(&args.binary));
-            let text = (!args.json).then(|| render_c(&run.funcs));
+            let text = (!args.json).then(|| run.stated + &render_c(&run.funcs));
             report_unstructured_gotos(&run.funcs);
             // A rejected assertion is reported and the run continues (an agent
             // batching forty renames against a re-decompiled binary must not lose
@@ -1409,6 +1409,8 @@ struct AllRun {
     discovered: usize,
     /// One row per `--assert` directive: what became of it.
     assertions: Vec<kuna_console::assertions::Outcome>,
+    /// The comment on register values stated for every function.
+    stated: String,
     /// The `--addr` targets that land inside another function.
     interior: crate::interior::Interiors,
     /// The caller's declarations, as the document reports them.
@@ -1427,6 +1429,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
     let load_started = std::time::Instant::now();
     let mut prog = load_program(args, DriverDefaults::Decompile)?;
     let load_seconds = load_started.elapsed().as_secs_f64();
+    let stated = kuna_console::kuna_entryregister::program_comment(&prog);
     let targets = resolve_targets(&prog, args)?;
     let discovered = targets.len();
     let targets = if filters.narrows() {
@@ -1478,7 +1481,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
             discovery,
             None,
         )?;
-        return Ok(AllRun { funcs: pooled.results, discovered, assertions, interior, declared, code });
+        return Ok(AllRun { funcs: pooled.results, discovered, assertions, stated, interior, declared, code });
     }
     if explicit && prog.arch().protoorder.is_on() && !whole {
         eprintln!(
@@ -1492,7 +1495,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
     } else {
         decompile_selected(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
-    Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), interior, declared, code })
+    Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), stated, interior, declared, code })
 }
 
 /// Arm the per-function budgets `args` asks for: the wall-clock watchdog on the

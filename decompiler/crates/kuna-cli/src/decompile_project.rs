@@ -581,7 +581,7 @@ pub(crate) fn decompile_project(
 
     // `print_c_types` AFTER the decompile loop: user-defined types are interned
     // into the factory as functions decompile.
-    let prelude = print_c_recompile_prelude(prog.arch());
+    let prelude = kuna_console::kuna_entryregister::program_comment(&prog) + &print_c_recompile_prelude(prog.arch());
     let types = pooled_types.unwrap_or_else(|| print_c_types(prog.arch_mut()));
 
     let header = build_header(&file_name, &prelude, &types, &results)?;

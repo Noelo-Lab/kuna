@@ -1,17 +1,20 @@
-//! Register values a caller states for the entry of one function
-//! (`--assert 'entry-register <func> <register> <value>'`).
+//! Register values a caller states for the entry of one function, or with `*`
+//! of every function (`--assert 'entry-register <func> <register> <value>'`).
 //!
 //! They join the tracked values of that entry in the handle its own decompile
 //! reads, and nowhere else: the context database, which the analyses of other
-//! functions read too, never holds them, and a nested drive that recovers a
-//! callee's contract for its caller is built without them.
+//! functions read too, never holds them. A nested drive that recovers a callee's
+//! contract for its caller is built with those stated for every function, which
+//! hold for the caller's calls as well, and without those stated for the callee
+//! alone.
 
-use kuna_base::address::calc_mask;
+use kuna_base::address::{calc_mask, Address};
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::globalcontext::{tracked_value, TrackedContext, TrackedSet};
 
+use crate::architecture::Architecture;
 use crate::context::OpId;
 use crate::funcdata::Funcdata;
 
@@ -54,6 +57,24 @@ pub fn merge(track: &mut TrackedSet, stated: &[TrackedContext]) {
         }
     }
     track.splice(0..0, stated.iter().cloned());
+}
+
+/// The values stated for `entry`, those for every function included. A value
+/// stated for this function alone replaces what is stated of its bytes for
+/// every function; without `own`, those bytes have no stated value.
+pub fn at_entry(arch: &Architecture, entry: &Address, own: bool) -> TrackedSet {
+    let mut values = arch.assumed_entry_registers.clone();
+    match arch.stated_entry_registers.get(entry) {
+        Some(stated) if own => merge(&mut values, stated),
+        Some(stated) => leave_out(&mut values, stated),
+        None => {}
+    }
+    values
+}
+
+/// Drop the values that share a byte with one of `stated`.
+pub fn leave_out(values: &mut TrackedSet, stated: &[TrackedContext]) {
+    values.retain(|value| !stated.iter().any(|own| overlaps(&own.loc, &value.loc)));
 }
 
 /// Is `loc` the register `data` returns through, its value stated, while `data`
