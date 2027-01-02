@@ -1529,27 +1529,33 @@ impl Funcdata {
     /// Replace all read references of `vn` with `newvn`
     /// (C++ `Funcdata::totalReplace`, `funcdata_varnode.cc:1495`).
     ///
-    /// `opSetInput` is replicated inline ([`Funcdata::op_set_input`]); each of its
-    /// steps (`eraseDescend` ; `clearInput` ; `addDescend` ; `setInput`) is a
-    /// distinct single-arena borrow, so the whole rewiring sequences cleanly
-    /// without the `(vbank,obank)` split.
+    /// Detach the old reader list once and restore stale and unprocessed
+    /// entries in their original order, including on a partial failure.
     pub fn total_replace(&mut self, vn: VarnodeId, newvn: VarnodeId) -> KunaResult<()> {
         self.kuna_inherit_storage(newvn, vn);
-        // Snapshot the descend list (we mutate it as we go, mirroring `*iter++`).
-        let readers = self.descend_snapshot(vn);
-        for op in readers {
-            // The first slot still reading vn — a prior
-            // entry for the same op may have already been consumed, leaving -1,
-            // in which case there is nothing to repoint; this matches the C++
-            // where each descend entry corresponds to exactly one read.
-            let i = self.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(-1);
-            if i < 0 {
-                continue;
+        if vn == newvn {
+            return Ok(());
+        }
+        // Consume the old list in order. Removing its front after every read
+        // would shift the remaining readers once per slot.
+        let Some(mut readers) = self.vbank_mut().take_readers(vn) else { return Ok(()) };
+        let mut result = Ok(());
+        readers.retain(|&mut op| {
+            if result.is_err() {
+                return true;
+            }
+            let Some(reader) = self.obank().get(op) else { return true };
+            let i = reader.get_slot(vn);
+            if i == reader.num_input() {
+                return true;
             }
             crate::kuna_varhomes::note_read(self, op, vn, newvn);
-            self.op_set_input_local(op, newvn, i)?;
-        }
-        Ok(())
+            // Even if adding the new read fails, this slot was already cleared.
+            result = self.op_set_input_local(op, newvn, i);
+            false
+        });
+        self.vbank_mut().restore_readers(vn, readers);
+        result
     }
 
     /// Combine two contiguous input Varnodes into one logical input (C++
@@ -1757,18 +1763,8 @@ impl Funcdata {
     /// Set input `slot` of `op` to read `vn` (C++ `Funcdata::opSetInput`,
     /// `funcdata_op.cc:104`), replicated for the `totalReplace` rewiring.
     ///
-    /// This is a faithful local copy of the op-side `opSetInput`.  When this wave
-    /// was authored the canonical public `opSetInput` did not yet exist, so this
-    /// was a same-named private helper "kept private so there is no clash"; once
-    /// the `funcdata_op` wave landed its public `op_set_input` (an inherent method
-    /// on the same `Funcdata`), two inherent methods of identical name collided
-    /// (Rust forbids this regardless of visibility).  The W3-serial-chain
-    /// integration (`w3-ir-flow`) renamed this copy to `op_set_input_local` — a
-    /// minimal reconciliation that preserves this wave's constant-clone behavior
-    /// (which `funcdata_op`'s public copy boundary-defers, so `total_replace` here
-    /// must retain the cloning the `total_replace_constant_clones_per_read` test
-    /// pins).  Recorded as a loss; the eventual single canonical `opSetInput`
-    /// should fold the constant-clone in and this local copy should disappear.
+    /// Only for `total_replace`, which has already detached the old reader list.
+    /// Preserve the per-read constant clone and dirty tracking of `opSetInput`.
     fn op_set_input_local(&mut self, op: OpId, mut vn: VarnodeId, slot: int4) -> KunaResult<()> {
         if self.obank().get(op).and_then(|o| o.get_in(slot)) == Some(vn) {
             return Ok(());
@@ -1792,7 +1788,7 @@ impl Funcdata {
         }
         let old = self.obank().get(op).and_then(|o| o.get_in(slot));
         if let Some(oldvn) = old {
-            self.vbank_mut().erase_descend(oldvn, op);
+            self.vbank_mut().note_detached_read(oldvn);
             self.obank_mut().get_mut(op).expect("op_set_input: stale op").clear_input(slot);
         }
         // Descend add BEFORE setInput (ordering is load-bearing).
@@ -2417,6 +2413,12 @@ impl Funcdata {
                             continue;
                         }
                         res = false;
+                    }
+                    // (kuna) `syscallregs` — `svc_result(status, n)` names the trap
+                    // it belongs to. Its value is the kernel's, so the status
+                    // stays free to be the return value.
+                    OpCode::CPUI_CALLOTHER if crate::kuna_syscallregs::is_error_flag(self, op) => {
+                        continue;
                     }
                     OpCode::CPUI_COPY => {
                         let out = o.get_out();
@@ -3381,6 +3383,12 @@ impl AncestorRealistic {
                 }
                 AncestorCmd::PopSolid
             }
+            // (kuna syscallregs) so is the zero a Horizon kernel leaves.
+            OpCode::CPUI_COPY
+                if self.trial_killed_by_call && crate::kuna_syscallregs::is_cleared_register(fd, op) =>
+            {
+                AncestorCmd::PopFail
+            }
             OpCode::CPUI_COPY => {
                 let out_internal = fd
                     .obank()
@@ -4206,6 +4214,55 @@ mod tests {
         let vn = fd.vbank_mut().set_def(vn, info, &mut no_replace()).unwrap();
         fd.obank_mut().get_mut(defop).unwrap().set_output(Some(vn));
         (vn, defop)
+    }
+
+    #[test]
+    fn total_replace_preserves_duplicate_slots_order_and_dirty_generations() {
+        let mut fd = build_fd();
+        let (old, _) = make_written(&mut fd, 0x10, 4);
+        let (new, _) = make_written(&mut fd, 0x20, 4);
+        let r = ram(&fd);
+        let mut expected = Vec::new();
+        for i in 0..64 {
+            let op = fd.obank_mut().create_at(2, Address::new(r.clone(), 0x1000 + i * 4));
+            fd.obank_mut().change_opcode(op, TypeOp::new(OpCode::CPUI_INT_ADD, 0, "INT_ADD"));
+            for slot in 0..2 {
+                fd.vbank_mut().add_descend(old, op).unwrap();
+                fd.obank_mut().get_mut(op).unwrap().set_input(Some(old), slot);
+                expected.push(op);
+            }
+        }
+        let before = fd.vbank().dirty_gen(old);
+        fd.total_replace(old, old).unwrap();
+        assert_eq!(fd.descend_snapshot(old), expected);
+        fd.total_replace(old, new).unwrap();
+        assert_eq!(fd.vbank().dirty_gen(old), before + expected.len() as u64);
+        assert!(fd.descend_snapshot(old).is_empty());
+        assert_eq!(fd.descend_snapshot(new), expected);
+        for op in expected {
+            let reader = fd.obank().get(op).unwrap();
+            assert_eq!((reader.get_in(0), reader.get_in(1)), (Some(new), Some(new)));
+        }
+    }
+
+    #[test]
+    fn total_replace_restores_unvisited_readers_after_an_error() {
+        let mut fd = build_fd();
+        let (old, _) = make_written(&mut fd, 0x10, 4);
+        let free = fd.new_unique(4, None);
+        let r = ram(&fd);
+        let mut ops = Vec::new();
+        for i in 0..4 {
+            let op = fd.obank_mut().create_at(1, Address::new(r.clone(), 0x1000 + i * 4));
+            fd.obank_mut().change_opcode(op, TypeOp::new(OpCode::CPUI_COPY, 0, "COPY"));
+            fd.vbank_mut().add_descend(old, op).unwrap();
+            fd.obank_mut().get_mut(op).unwrap().set_input(Some(old), 0);
+            ops.push(op);
+        }
+        assert!(fd.total_replace(old, free).is_err());
+        assert_eq!(fd.descend_snapshot(free), ops[..1]);
+        assert_eq!(fd.obank().get(ops[1]).unwrap().get_in(0), None);
+        assert_eq!(fd.descend_snapshot(old), ops[2..]);
     }
 
     #[test]

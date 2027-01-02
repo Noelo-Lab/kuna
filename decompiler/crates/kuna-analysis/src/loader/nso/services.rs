@@ -271,7 +271,34 @@ pub(super) fn wrappers(text: &[u8], switch2: bool) -> Vec<(usize, &'static str, 
             }
         }
     }
+    drop_branch_arms(text, &mut found);
     found
+}
+
+/// Only calls and tail calls reach a wrapper. A conditional branch to the
+/// sequence makes it one arm of a function that contains an inline SVC.
+fn drop_branch_arms(text: &[u8], found: &mut Vec<(usize, &'static str, &'static str)>) {
+    if found.is_empty() {
+        return;
+    }
+    let mut arms = std::collections::HashSet::new();
+    for (i, bytes) in text.chunks_exact(4).enumerate() {
+        let insn = u32::from_le_bytes(bytes.try_into().unwrap());
+        // Signed word offset of B.cond, CBZ/CBNZ and TBZ/TBNZ.
+        let delta = if insn >> 24 == 0x54 || insn & 0x7e00_0000 == 0x3400_0000 {
+            (insn << 8) as i32 >> 13
+        } else if insn & 0x7e00_0000 == 0x3600_0000 {
+            (insn << 13) as i32 >> 18
+        } else {
+            continue;
+        };
+        if let Some(target) = i.checked_add_signed(delta as isize) {
+            if found.binary_search_by_key(&(target * 4), |f| f.0).is_ok() {
+                arms.insert(target * 4);
+            }
+        }
+    }
+    found.retain(|f| !arms.contains(&f.0));
 }
 
 #[cfg(test)]
@@ -318,6 +345,20 @@ mod tests {
         assert!(wrappers(&text(&words), false).is_empty());
         words[0] = RET;
         assert_eq!(wrappers(&text(&words), false)[0].0, 8);
+    }
+
+    #[test]
+    fn a_conditional_branch_arm_is_not_a_wrapper() {
+        // cbz w0, arm; ret; arm: svc CloseHandle; ret, then tbnz w0, #0, arm.
+        for branch in [0x34000040, 0x54000040, 0x37000040] {
+            let arm = text(&[RET, branch, RET, 0xd40002c1, RET]);
+            assert!(wrappers(&arm, false).is_empty(), "{branch:x}");
+        }
+        // Behind the wrapper, a backward branch; a call keeps it.
+        let back = text(&[RET, 0xd40002c1, RET, 0x35ffffc0, RET]);
+        assert!(wrappers(&back, false).is_empty());
+        let call = text(&[RET, 0xd40002c1, RET, 0x97fffffe, RET]);
+        assert_eq!(wrappers(&call, false)[0].0, 4);
     }
 
     #[test]

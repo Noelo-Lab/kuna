@@ -219,7 +219,8 @@ flagged LZ4 block to its exact declared size and checks enabled SHA-256
 digests over decoded bytes. The in-memory ELF view gives code, constants and
 data separate RX, R and RW segments, extends data with zero-filled BSS and
 uses the start of text as entry. Segment gaps do not allocate storage.
-The decoded payload is limited to 512 MiB.
+The decoded payload is limited to 512 MiB, and a block that claims more
+than 255 bytes per stored byte is refused before any allocation.
 When the second word points to a mapped MOD0 header and the first
 instruction is a direct `B` over that word into text, discovery also
 seeds the branch destination. The target may be runtime startup rather
@@ -230,6 +231,8 @@ extents against decoded segments and reconciles the NSO header's rodata
 descriptors with dynamic tags. It exposes rebased copies of dynamic symbols
 and AArch64 RELA records to the ELF analyzers without rewriting the original
 tables. Packed RELR entries use the original slot contents as addends.
+At most 4 Mi relocations are exposed for a module. A table that would
+exceed that is left out.
 RELATIVE, ABS64, GLOB_DAT and JUMP_SLOT writes require a locally
 known value. An external SDK call receives a name when its AArch64
 ADRP/LDR/ADD/BR veneer references a named relocation slot and both low
@@ -242,7 +245,8 @@ Only the validated record span is exposed to the ELF function-start scanner.
 Missing or invalid optional tables do not prevent segment loading.
 
 Only NSO text is eligible for Horizon SVC wrapper recognition. Existing
-symbol names win. Recognized wrappers with known declarations supply
+symbol names win. A sequence that a conditional branch in the text targets
+is one arm of a function with an inline SVC, not a wrapper. Recognized wrappers with known declarations supply
 address-bound prototypes before user assertions. The default ABI is shared;
 `KUNA_HORIZON_PROFILE=switch2` additionally enables Switch 2 mappings.
 [NSO flag bit 6](https://switchbrew.org/wiki/NSO0#Flags) indicates execute-only
@@ -326,6 +330,10 @@ program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) t
 the header does not name, so they need `--target`.
 A little-endian `EM_HEXAGON` (164) ELF takes
 `Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
+A linked ELF32 (`ET_EXEC` or `ET_DYN`) with `EM_XTENSA` (94) takes `Xtensa:LE:32:default` or
+`Xtensa:BE:32:default` by its byte order
+(`decompiler/crates/kuna-analysis/src/loader/kuna_xtensatarget.rs`). Any other
+ELF type still needs `--target`; kuna applies no relocations to a relocatable object.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
@@ -6760,9 +6768,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   one name. A table whose constructors were all inlined into their callers, with
   no out-of-line destructor storing it, has no installer and stays unnamed, and
   a table followed by one no instruction materializes absorbs it (and is refused
-  when an absorbed slot fails the first-word test). Typing `this` through a
-  recovered table, slot names at virtual call sites and constructor and
-  destructor names for these nameless classes are not done. A C ops struct
+  when an absorbed slot fails the first-word test). Constructor and destructor
+  names for these nameless classes are not done. A C ops struct
   stored in an object's first field, whose functions take that object, is a
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
@@ -6772,6 +6779,17 @@ every other binary's pass list is byte-identical to before the pass existed):
   second parameter). The pass reads the Listing, which `fast` mode (what `auto`
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
+
+  The same option types the objects. The pass declares one record, `vftable_t`,
+  with a code pointer `slot_0x<off>` for each slot of the longest kept table
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`),
+  and hands it to type inference with the tables' addresses. Inference decides per
+  object from what the function does with it (05-types, "An object's first word is
+  its vftable"). The tables themselves keep the symbols above and get no type.
+
+  With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
+  and destructors of a table by name, given `--option listing on` (the query's
+  default load does not build the Listing).
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
@@ -8674,6 +8692,13 @@ every other binary's pass list is byte-identical to before the pass existed):
   rules bind it too.
 
 ## 1.5 Entry discovery
+
+When many dynamic callbacks need names, the collector searches the sorted
+list of retained entries by address. It also accepts unsorted input. When
+publishing merged results, the first name at an address wins. Only the
+first source for that same address and spelling supplies its origin. The
+relocatable object loader likewise preserves the first symbol record at
+each address when indexing aliases.
 
 Function discovery decides what exists at all, so it is deliberately layered from
 free-and-exact to speculative:
@@ -12948,7 +12973,17 @@ base. One is the ELFv2 global entry, `addis r2,r12,ha; addi r2,r2,lo` when the
 pair's address plus the two constants is the TOC base, or the `lis r2,hi; addi
 r2,r2,lo` the linker makes of it in a position-dependent executable when the two
 constants are; a pair is believed wherever the body has it, since a walk runs
-past a call that does not return into the next function. The other is the reload
+past a call that does not return into the next function. In ELFv2 the low
+half of a verified entry pair is an offset even in a fixed executable.
+The walk withdraws the scalar data reference from that `addi` when
+both words are in a code section in read-only executable memory, form
+the TOC base and nothing else enters the second instruction. For the
+form using `r12`, a function symbol must declare a local entry just
+past the pair. Its global entry must be a walk seed with no incoming
+branch or fall-through. The same relocation check as for a TOC switch
+must rule out writes to executable segments. A failed decode in code
+can hide a branch into a pair, so the walk then keeps the scalar rows.
+A standalone `addi` still follows `regoffset`. The other is the reload
 after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
 and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
 word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,
@@ -13037,7 +13072,18 @@ relocation prevents recovery.
 The walk follows an unsigned immediate comparison and `bgt` on the same
 condition field. The selector scales by four, retaining all in-range
 values. A doubleword comparison, or a word comparison with a scale
-that discards the high half, suffices. With `switchextent` on (the
+that discards the high half, suffices. A word comparison also suffices
+before a wider shift when `lbz` or `lwz` zero-extends the compared
+register immediately before the check. A byte selector can reach at
+most 256 entries, even with a larger bound. A single `li` may intervene
+if it writes neither the selector nor r2. The straight run must then
+start at the load. A call or jump to the comparison invalidates the
+proof. So does an ELFv2 local entry anywhere after the load through
+the dispatch, even without a visible call. A move can carry the
+checked value to the shift. A reload, even from the same address,
+cannot.
+
+With `switchextent` on (the
 default), the walk also accepts GCC's inline table immediately after
 `bctr` when the word comparison checks an incoming argument at function
 entry, optionally after the ELFv2 TOC setup. This assumes the ABI's
@@ -14471,7 +14517,7 @@ pool word is only foldable if it **starts a decoded row**, so anything that puts
 the listing off the instruction grid vetoes every word after it. A byte the
 translator refuses is listed as a `.byte` row rather than ending the listing, and
 where the walk resumes from one is architecture-dependent
-(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, recovery_span)`).
+(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, resume_span)`).
 Advancing one byte is right where any address can start an instruction and wrong
 where they must be aligned: on ARM a refused pool word cost one byte, and the
 four rows after it started at `main+0xd5`, `+0xd9`, `+0xdd` and `+0xe1` —
@@ -14482,9 +14528,16 @@ refused byte therefore took the whole pool with it. The recovery row instead run
 which is what puts the following row back on the grid. The grid is the alignment
 every row decoded so far shares — the OR of their addresses and sizes — so an ARM
 listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a 2-byte
-row resumes on 2; an architecture that declares no instruction alignment
-(SLEIGH `define alignment=1`), or a listing with nothing decoded yet to infer a
-grid from, keeps the byte-at-a-time recovery unchanged.
+row resumes on 2. A listing with nothing decoded yet takes the grid from the
+instruction set (`instruction_grid`: the SLEIGH `define alignment`, raised to 4
+where the context selects A32, MIPS32 or PowerPC outside VLE), and an architecture
+that declares no alignment (`define alignment=1`) keeps the byte-at-a-time
+recovery. The row ends early where an instruction can start inside it: where the
+context switches the instruction set, as at Thumb code at 2 mod 4 that a `$t`
+symbol marks behind A32 data, or at a known function. An instruction that
+decodes across a switch is listed as data up to it only where an ARM `$a` or `$t`
+symbol marks the switch (`crosses_marked_switch`): the mode inferred for a stripped
+image can change inside a real A32 instruction.
 
 (kuna) The walk also has to carry its own **end of mapped memory**, because the
 load image will not stop it. `LoadImage::load_fill` answers a read that STARTS on
@@ -14646,7 +14699,11 @@ a tail jump lowered to a call — is evidence: that is a property of the call
 instruction. For its *successor* only **positive** evidence counts: the successor
 is data (outside every executable range, so the compiler emitted nothing there to
 fall into), or the successor is another function's entry (the compiler left the
-caller no tail at all). The legacy tally had a third arm ahead of those two — the
+caller no tail at all). Such an entry does not count where both it and the function
+of the call are guesses, which nothing names or calls and the file does not state
+(an unwind record, the entry point or a landing pad would): the cases of a switch
+whose table the walk could not read look like that, and one that ends in a call runs
+into the next. The legacy tally had a third arm ahead of those two — the
 successor is not a decoded instruction start.
 
 That third arm is a statement about kuna, not about the program. The Listing walk
@@ -14690,6 +14747,14 @@ threshold; `call abort` followed by padding, invisible to the evidence predicate
 which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
+
+The first two sweeps need no reverse index. If a third is needed, it records
+the addresses each unresolved judgment consulted but did not yet know to be
+terminal. A new fact wakes those judgments in the original address order.
+Higher addresses can use the fact in the same sweep. Lower addresses wait
+until the next sweep. This includes dependencies through jumps, fall-through
+and exception landing pads. The final withdrawal of catchable loops still
+runs after propagation.
 
 In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that

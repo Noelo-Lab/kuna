@@ -44,12 +44,14 @@
 //!
 //! ## Scope
 //!
-//! ELF-only, and inert on any image without `.eh_frame` FDEs — which includes
+//! Only ELF images with `.eh_frame` FDEs suppress interiors. This leaves out
 //! essentially the whole bare-metal ARM Cortex-M population (3 of 98 decbench
 //! images carry any FDE at all; the rest unwind through `.ARM.exidx`), so the
 //! ARM entry-recall work this composes with (`cortexmvectors`, `ptrentry`,
 //! `tailcallentry`) is structurally untouched. An entry AT an FDE `pcBegin` is
 //! never suppressed, so the `.eh_frame` oracle's own product is preserved.
+//! Separately, a sized ELF function on PPC32 can bound a PC read when
+//! no frame covers it. This evidence never alters the entry inventory.
 
 use object::read::{Object, ObjectSection};
 
@@ -80,10 +82,13 @@ impl AnalysisPass for FdeInteriorPass {
     }
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
-        AnalysisOutput {
-            fde_bodies: eligible_fde_bodies(ctx.file, ctx.bytes),
-            ..AnalysisOutput::default()
-        }
+        use object::{Architecture, BinaryFormat, ObjectKind};
+        let file = ctx.file;
+        let ppc32 = file.format() == BinaryFormat::Elf
+            && file.architecture() == Architecture::PowerPc
+            && !file.is_64()
+            && matches!(file.kind(), ObjectKind::Executable | ObjectKind::Dynamic);
+        bodies(file, ctx.bytes, ppc32)
     }
 }
 
@@ -123,15 +128,36 @@ pub fn is_interior(bodies: &[(u64, u64)], vma: u64) -> bool {
 /// The `.eh_frame` FDE bodies that describe exactly one function — the ranges
 /// whose interior may be used to reject a discovered entry.
 pub fn eligible_fde_bodies(file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)> {
-    let all = scan_fde_bodies(file);
-    if all.is_empty() {
-        return all;
+    bodies(file, bytes, false).fde_bodies
+}
+
+fn bodies(file: &object::File, bytes: &[u8], ppc32: bool) -> AnalysisOutput {
+    let mut out = AnalysisOutput::default();
+    let frames = frame_ranges(file);
+    let mut symbols = if ppc32 {
+        pc_read_bodies(file, &frames)
+    } else {
+        Vec::new()
+    };
+    if frames.is_empty() && symbols.is_empty() {
+        return out;
     }
     let named = existing_function_addrs(file, bytes);
-    let starts: Vec<u64> = all.iter().map(|&(start, _)| start).collect();
     let stubs = stub_ranges(file);
+    symbols.retain(|&(lo, hi)| {
+        !contains_strictly(&named, lo, hi) && !stubs.iter().any(|&(start, end)| lo < end && start < hi)
+    });
     let stub_starts = crate::loader::kuna_ppc32_imports::stub_starts(file);
-    all.iter()
+    symbols.retain(|&(lo, hi)| stub_starts.binary_search(&lo).is_err() && !contains_strictly(&stub_starts, lo, hi));
+    if !symbols.is_empty() {
+        // Fast named queries can skip the discovery walk entirely.
+        out.ppc32_pc_calls = check_callers(file, &mut symbols);
+        out.ppc32_pc_bodies = symbols;
+    }
+    let all = disjoint(frames);
+    let starts: Vec<u64> = all.iter().map(|&(start, _)| start).collect();
+    out.fde_bodies = all
+        .iter()
         .copied()
         .filter(|&(start, end)| {
             let contains_named = contains_strictly(&named, start, end);
@@ -140,7 +166,179 @@ pub fn eligible_fde_bodies(file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)>
             let shared_stubs = stub_starts.binary_search(&start).is_ok();
             !contains_named && !contains_start && !overlaps_stub && !shared_stubs
         })
-        .collect()
+        .collect();
+    out
+}
+
+/// ELF function sizes can bound a local PPC32 PC read where unwind
+/// information is absent. They never suppress a discovered entry.
+/// Reject overlapping ranges on both sides, including frames that
+/// failed the single-function check and symbols of inconsistent size.
+fn pc_read_bodies(file: &object::File, frames: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    use object::{ObjectSymbol, SectionKind, SymbolKind};
+    let executable = u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR);
+    let mut ranges = Vec::new();
+    for sym in file.symbols().chain(file.dynamic_symbols()) {
+        if sym.kind() != SymbolKind::Text || sym.is_undefined() {
+            continue;
+        }
+        let start = sym.address();
+        let end = start.saturating_add(sym.size());
+        let valid = start < end
+            && start & 3 == 0
+            && end & 3 == 0
+            && sym
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .is_some_and(|section| {
+                    section.kind() == SectionKind::Text
+                        && matches!(section.flags(), object::SectionFlags::Elf { sh_flags }
+                        if sh_flags & executable == executable)
+                        && start >= section.address()
+                        && end - section.address() <= section.size()
+                        && section
+                            .data()
+                            .is_ok_and(|data| end - section.address() <= data.len() as u64)
+                });
+        ranges.push((start, end, valid));
+    }
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    ranges.extend(frames.iter().map(|&(lo, hi)| (lo, hi, false)));
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut bodies = Vec::new();
+    let mut prev_end = 0;
+    for (i, &(start, end, valid)) in ranges.iter().enumerate() {
+        if valid
+            && start >= prev_end
+            && (i == 0 || ranges[i - 1].0 != start)
+            && ranges.get(i + 1).is_none_or(|r| r.0 >= end)
+            && !(start < file.entry() && file.entry() < end)
+        {
+            bodies.push((start, end));
+        }
+        prev_end = prev_end.max(end);
+    }
+    bodies
+}
+
+/// The loader executes PT_LOAD bytes, including code outside .text.
+/// Only a local canonical branch with no other direct callers may
+/// account for an anonymous target. A conflict rejects the extent.
+fn check_callers(file: &object::File, symbols: &mut Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    use object::{ObjectSegment, SegmentFlags};
+    let data = known_data(file);
+    let mut calls = Vec::new();
+    let mut code = Vec::new();
+    for segment in file.segments() {
+        if !matches!(segment.flags(), SegmentFlags::Elf { p_flags } if p_flags & object::elf::PF_X != 0) {
+            continue;
+        }
+        let Ok(bytes) = segment.data() else {
+            symbols.clear();
+            return Vec::new();
+        };
+        let start = segment.address();
+        code.push((start, start + bytes.len() as u64));
+        let pad = (start.wrapping_neg() & 3) as usize;
+        let Some(aligned) = bytes.get(pad..) else { continue };
+        for (i, chunk) in aligned.chunks_exact(4).enumerate() {
+            let raw = chunk.try_into().unwrap();
+            let word = if file.is_little_endian() {
+                u32::from_le_bytes(raw)
+            } else {
+                u32::from_be_bytes(raw)
+            };
+            let at = start + (pad + i * 4) as u64;
+            let Some(dest) = linked_target(at, word) else { continue };
+            if !is_interior(symbols, dest) {
+                continue;
+            }
+            let n = data.partition_point(|&(lo, _)| lo <= at);
+            if n != 0 && at + 4 <= data[n - 1].1 {
+                continue;
+            }
+            calls.push((dest, at, word & 0xffff_0003 == 0x429f_0001));
+        }
+    }
+
+    let mut sole = Vec::new();
+    let mut conflicts = Vec::new();
+    calls.sort_unstable();
+    calls.dedup();
+    for group in calls.chunk_by(|a, b| a.0 == b.0) {
+        if let &[(dest, at, true)] = group {
+            let owner = symbols.partition_point(|&(lo, _)| lo < dest) - 1;
+            if at >= symbols[owner].0 && matches!(dest.wrapping_sub(at), 4 | 8 | 12 | 16) {
+                sole.push((dest, at));
+                continue;
+            }
+        }
+        conflicts.push(group[0].0);
+    }
+    symbols.retain(|&(lo, hi)| !contains_strictly(&conflicts, lo, hi) && code.iter().any(|&(a, b)| a <= lo && hi <= b));
+    sole
+}
+
+/// An executable segment can also contain read-only tables and strings.
+/// Only exempt backed data, leaving gaps in the segment subject to the scan.
+fn known_data(file: &object::File) -> Vec<(u64, u64)> {
+    use object::{elf, ObjectSegment, ObjectSymbol, SectionKind, SymbolKind};
+    let mut ranges: Vec<_> = file
+        .symbols()
+        .chain(file.dynamic_symbols())
+        .filter_map(|sym| {
+            if sym.kind() != SymbolKind::Data || !sym.is_definition() || sym.size() < 4 {
+                return None;
+            }
+            let section = file.section_by_index(sym.section_index()?).ok()?;
+            let end = sym.address().checked_add(sym.size())?;
+            (section.kind() == object::SectionKind::Text
+                && sym.address() >= section.address()
+                && end - section.address() <= section.size())
+            .then_some((sym.address(), end))
+        })
+        .collect();
+    for section in file.sections() {
+        if !matches!(section.kind(), SectionKind::ReadOnlyData | SectionKind::ReadOnlyString | SectionKind::Metadata)
+            || !matches!(section.flags(), object::SectionFlags::Elf { sh_flags }
+                if sh_flags & u64::from(elf::SHF_ALLOC | elf::SHF_WRITE | elf::SHF_EXECINSTR) == u64::from(elf::SHF_ALLOC))
+        {
+            continue;
+        }
+        let Some((offset, size)) = section.file_range() else { continue };
+        let start = section.address();
+        if size >= 4 && file.segments().any(|segment| {
+            let (base, len) = segment.file_range();
+            offset >= base && offset + size <= base + len && start == segment.address() + (offset - base)
+        }) {
+            ranges.push((start, start + size));
+        }
+    }
+    ranges.sort_unstable();
+    // A nested object's end must not hide a longer enclosing object.
+    let mut high = 0;
+    for (_, end) in &mut ranges {
+        high = high.max(*end);
+        *end = high;
+    }
+    ranges
+}
+
+/// Static target of a PPC32 I-form or B-form branch with LK set.
+fn linked_target(at: u64, word: u32) -> Option<u64> {
+    if word & 1 == 0 {
+        return None;
+    }
+    let delta = match word >> 26 {
+        18 => ((word & 0x03ff_fffc) << 6) as i32 >> 6,
+        16 => (word & 0xfffc) as i16 as i32,
+        _ => return None,
+    };
+    let base = if word & 2 == 0 { at as u32 } else { 0 };
+    Some(base.wrapping_add_signed(delta).into())
 }
 
 /// Does the sorted `addrs` hold any value strictly between `start` and `end`?
@@ -164,10 +362,11 @@ fn stub_ranges(file: &object::File) -> Vec<(u64, u64)> {
 /// `R` encoding, but is a LENGTH — so it is decoded with the encoding's format
 /// bits only, never its pc-relative application.
 pub fn scan_fde_bodies(file: &object::File) -> Vec<(u64, u64)> {
-    scan_fde_bodies_sized(file, if file.is_64() { 8 } else { 4 })
+    disjoint(frame_ranges(file))
 }
 
-fn scan_fde_bodies_sized(file: &object::File, ptr_size: usize) -> Vec<(u64, u64)> {
+fn frame_ranges(file: &object::File) -> Vec<(u64, u64)> {
+    let ptr_size = if file.is_64() { 8 } else { 4 };
     let mut out: Vec<(u64, u64)> = Vec::new();
     if !matches!(file.format(), object::BinaryFormat::Elf) {
         return out;
@@ -255,6 +454,10 @@ fn scan_fde_bodies_sized(file: &object::File, ptr_size: usize) -> Vec<(u64, u64)
         o = next;
     }
 
+    out
+}
+
+fn disjoint(mut out: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     // A `pcRange` read is only trusted when the record walk stayed self-consistent;
     // an out-of-order or overlapping set is dropped wholesale rather than guessed at.
     out.sort_unstable();
@@ -268,6 +471,17 @@ fn scan_fde_bodies_sized(file: &object::File, ptr_size: usize) -> Vec<(u64, u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_branch_targets_use_signed_aligned_offsets() {
+        assert_eq!(linked_target(0x1004, 0x429f_0009), Some(0x100c));
+        assert_eq!(linked_target(0x1024, 0x4bff_ffe9), Some(0x100c));
+        assert_eq!(linked_target(0x1024, 0x4182_ffe9), Some(0x100c));
+        assert_eq!(linked_target(0x1024, 0x4800_100f), Some(0x100c));
+        assert_eq!(linked_target(0x1024, 0x4182_100f), Some(0x100c));
+        assert_eq!(linked_target(0x1024, 0x4e80_0021), None);
+        assert_eq!(linked_target(0x1004, 0x429f_0008), None);
+    }
 
     #[test]
     fn fixed_width_eh_pointers_follow_byte_order() {

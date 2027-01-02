@@ -249,6 +249,15 @@ fn address_def(fd: &Funcdata, vn: VarnodeId, budget: &mut u32) -> Option<OpId> {
     root
 }
 
+/// A fixed stack pointer can itself have indexed uses. Check the address
+/// that defines it independently of the indices on its descendants.
+pub(super) fn fixed_stack_address(fd: &Funcdata, vn: VarnodeId, addr: &Address) -> bool {
+    let Some(space) = addr.get_space() else { return false };
+    fd.find_spacebase_input(space)
+        .and_then(|sp| stack_offset(fd, vn, sp, WALK_DEPTH))
+        .is_some_and(|off| space.wrap_offset(off as u64) == addr.get_offset())
+}
+
 /// The stack offset `vn` holds when it is the stack pointer plus constants.
 fn stack_offset(fd: &Funcdata, vn: VarnodeId, sp: VarnodeId, depth: u32) -> Option<i64> {
     if strip(fd, vn) == sp {

@@ -32,6 +32,85 @@ fn a_sum_of_shared_sums_is_walked_once_per_value() {
 }
 
 #[test]
+fn a_shared_sum_keeps_its_atom_order_and_logical_fuel() {
+    // The reference expands each path, including the last partial one.
+    fn expanded(
+        algebra: &mut Algebra,
+        e: ExprId,
+        cut: u32,
+        atoms: &mut Vec<ExprId>,
+    ) -> Option<normal::Poly> {
+        if let Node::Bin(BinOp::Add, a, b) = algebra.arena.node(e) {
+            if cut != 0 && !atoms.contains(&e) {
+                algebra.fuel = algebra.fuel.checked_sub(1)?;
+                let left = expanded(algebra, a, cut - 1, atoms)?;
+                let right = expanded(algebra, b, cut - 1, atoms)?;
+                return Some(left.plus(right, algebra.arena.mask()));
+            }
+        }
+        algebra.poly(e, cut, atoms)
+    }
+
+    for cut in [4, 10, UNCUT] {
+        for fuel in [0, 7, 42, 100, 286, 287, FUEL] {
+            for keep in [false, true] {
+                let run = |memoized: bool| {
+                    let mut algebra = Algebra::new(u64::MAX);
+                    let arena = &mut algebra.arena;
+                    let (mut a, mut b) = (arena.leaf(), arena.leaf());
+                    let mut atoms = Vec::new();
+                    for depth in 1..=10 {
+                        (a, b) = (b, arena.bin(BinOp::Add, a, b));
+                        if keep && depth == 3 {
+                            atoms.push(b);
+                        }
+                    }
+                    algebra.fuel = fuel;
+                    let result = if memoized {
+                        algebra.poly(b, cut, &mut atoms)
+                    } else {
+                        expanded(&mut algebra, b, cut, &mut atoms)
+                    };
+                    (result, atoms, algebra.fuel, algebra.proofs)
+                };
+                assert_eq!(run(true), run(false), "cut={cut} fuel={fuel} keep={keep}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_masked_complement_of_a_shared_sum_respects_the_last_unit_of_fuel() {
+    for depth in [8, 15, 16] {
+        let needed = 1 << (depth + 2);
+        for fuel in [needed - 1, needed, FUEL] {
+            let mut algebra = Algebra::new(u64::MAX);
+            algebra.splits_masked_values = true;
+            algebra.fuel = fuel;
+            let mut sum = algebra.arena.leaf();
+            for _ in 0..depth {
+                sum = algebra.arena.bin(BinOp::Add, sum, sum);
+            }
+            let opposite = algebra.arena.not(sum);
+            let mut atoms = vec![sum];
+            let mut inputs = Vec::new();
+            let columns = algebra.columns(opposite, 1, &mut atoms, &mut inputs);
+            assert_eq!(algebra.fuel, fuel.saturating_sub(needed));
+            assert_eq!(atoms, [sum]);
+            assert_eq!(columns.is_some(), fuel >= needed);
+            assert_eq!(
+                algebra.proofs[&(sum, opposite, Relation::Complement)],
+                fuel >= needed
+            );
+            if let Some(columns) = columns {
+                assert_eq!(inputs, [0]);
+                assert_eq!(columns, [!normal::INPUT_COLUMNS[0]; 64]);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_product_stops_growing_at_the_most_factors() {
     let mut algebra = Algebra::new(u64::MAX);
     let leaf = algebra.arena.leaf();

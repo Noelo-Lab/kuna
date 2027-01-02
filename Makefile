@@ -12,6 +12,8 @@ ENGINE := $(ROOT)/decompiler
 PROFILE ?= release
 BINDIR  := $(ENGINE)/target/$(PROFILE)
 SLACOMP := $(BINDIR)/slacomp
+SPECS_FORCE ?= 0
+SLACOMP_FLAGS ?=
 PYTHON  ?= python3
 # Where `test-ghidra` tees its output for the two false-green canaries below
 # (inside target/, which is gitignored, so a failed run leaves no repo litter).
@@ -20,6 +22,7 @@ GHIDRA_SIM_LOG := $(ENGINE)/target/ghidra-sim.log
 # test-jvm, the JVM crates and jvm_cli in rust-test, the JVM crates in lint and the JVM
 # cases in test-cli. JVM=1 runs them and JVM=0 skips them.
 JVM ?= auto
+CLI_JOBS ?=
 JVM_ON = $(PYTHON) $(ROOT)/scripts/jvm_scope.py --jvm "$(JVM)"
 JVM_CRATES := kuna-jvm kuna-dex kuna-managed
 
@@ -36,11 +39,16 @@ binaries:
 
 rust: binaries
 
-# Compile every vendored .slaspec -> .sla (next to the spec, gitignored) with the
-# SLEIGH compiler. End-to-end correctness is `make test` (the built specs decode
-# the corpus to 675/675).
+# When building both targets, wait for the same Cargo invocation even under -j.
+# Standalone `make specs` asks Cargo to check compiler freshness as well.
+ifneq (,$(filter all binaries rust,$(or $(MAKECMDGOALS),all)))
+specs: binaries
+else
 specs: $(SLACOMP)
-	$(SLACOMP) -a $(SPECS)
+.PHONY: $(SLACOMP)
+endif
+specs:
+	$(SLACOMP) -a $(SLACOMP_FLAGS) $(if $(filter 1,$(SPECS_FORCE)),--rebuild,--incremental) $(ENGINE)/target/sleigh-cache $(SPECS)
 
 $(SLACOMP):
 	cd $(ENGINE) && cargo build --$(PROFILE) -p kuna-slacomp
@@ -99,7 +107,7 @@ check-spec:
 # inert -- a regression would be found a round later by a tester instead of a minute later
 # here. Every case is `in-repo` targeted, so this needs no dataset. An empty corpus passes.
 test-cli:
-	PYTHONPATH=$(ROOT) python3 -m scripts.repipe.clitests $$([ "$$($(JVM_ON))" = 1 ] || echo --skip-jvm)
+	PYTHONPATH=$(ROOT) $(PYTHON) -m scripts.repipe.clitests $(if $(CLI_JOBS),--jobs $(CLI_JOBS)) $$([ "$$($(JVM_ON))" = 1 ] || echo --skip-jvm)
 
 test-tools:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py

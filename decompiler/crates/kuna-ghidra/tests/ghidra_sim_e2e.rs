@@ -50,6 +50,7 @@ use kuna_base::address::Address;
 use kuna_base::marshal::{Encoder, PackedEncode};
 
 use kuna_ghidra::ids::{ELEM_COMMAND_GETMAPPEDSYMBOLS, ELEM_COMMAND_GETPCODE};
+use kuna_ghidra::kuna_user_options::UserOptions;
 use kuna_ghidra::process::GhidraProcess;
 
 use ghidra_sim::oracle::{
@@ -160,10 +161,11 @@ fn run_session_config(
     cmd_deregister_program(&mut commands, "0");
     let n_commands = 1 + actions.len() + n_options + addrs.len() + 2 + 1;
 
+    let user_options = UserOptions::parse(&oracle.user_options);
     let shared = Rc::new(RefCell::new(MockState::new(commands, oracle)));
     let reader = MockReader { shared: Rc::clone(&shared) };
     let writer = MockWriter { shared: Rc::clone(&shared) };
-    let mut process = GhidraProcess::new(reader, writer);
+    let mut process = GhidraProcess::new(reader, writer).with_user_options(user_options);
     for i in 0..n_commands {
         let status = process
             .read_command()
@@ -291,7 +293,7 @@ fn assert_structure(run: &SessionRun) {
         );
         assert!(
             !parsed.markup_varrefs.is_empty(),
-            "target #{i}: markup carries no varrefs — variable tokens lost their ast links"
+            "target #{i}: markup carries no varrefs — variable tokens lost their ast links\n{}", parsed.c_text
         );
         assert!(
             !parsed.c_text.trim().is_empty(),
@@ -1527,18 +1529,7 @@ fn ghidra_sim_pe_call_fixups_replace_the_helper_calls() {
         oracle
             .call_fixup_overrides
             .insert(0x1400010a0, "guard_dispatch_icall".to_string());
-        // DecompileOptions always sends `<readonly>on</readonly>` (Respect
-        // read-only flags), which is what folds the guard's dispatch pointer.
-        let mut options = Vec::new();
-        {
-            let mut e = PackedEncode::new(&mut options);
-            e.open_element(&kuna_decomp::options::ELEM_OPTIONSLIST);
-            e.open_element(&kuna_decomp::options::ELEM_READONLY);
-            e.write_string(&kuna_base::marshal::ATTRIB_CONTENT, b"on");
-            e.close_element(&kuna_decomp::options::ELEM_READONLY);
-            e.close_element(&kuna_decomp::options::ELEM_OPTIONSLIST);
-        }
-        oracle.wire_options = Some(options);
+        oracle.wire_options = Some(readonly_optionslist());
     });
     assert_structure(&run);
     let c = &run.docs[0].c_text;
@@ -1680,7 +1671,7 @@ fn ghidra_sim_custom_large_return_has_no_auto_hidden_param() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(long q)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(long q)"), "{c}");
 }
 
 #[test]
@@ -1706,7 +1697,7 @@ fn ghidra_sim_custom_large_return_with_no_formals_clears_hidden_input() {
         .lines()
         .find(|line| line.contains("ret_big("))
         .expect("signature line");
-    assert_eq!(signature, "Big24 ret_big(void)", "{c}");
+    assert_eq!(signature.split(" //").next(), Some("Big24 ret_big(void)"), "{c}");
 }
 
 
@@ -2008,4 +1999,116 @@ fn ghidra_sim_target_passes_run_on_the_resolved_language() {
     assert!(narrow.contains("return (float)*a0;"), "{narrow}");
     assert!(fromint.contains("float fromint(int a0)"), "{fromint}");
     assert!(!narrow.contains("SUB168") && !fromint.contains("SUB168"), "{narrow}\n{fromint}");
+}
+
+/// What DecompileOptions always sends: `<readonly>on</readonly>` (Respect
+/// read-only flags), which folds a dispatch pointer among others.
+fn readonly_optionslist() -> Vec<u8> {
+    let mut options = Vec::new();
+    let mut e = PackedEncode::new(&mut options);
+    e.open_element(&kuna_decomp::options::ELEM_OPTIONSLIST);
+    e.open_element(&kuna_decomp::options::ELEM_READONLY);
+    e.write_string(&kuna_base::marshal::ATTRIB_CONTENT, b"on");
+    e.close_element(&kuna_decomp::options::ELEM_READONLY);
+    e.close_element(&kuna_decomp::options::ELEM_OPTIONSLIST);
+    options
+}
+
+/// The C of `targets` in the `compactc` fixture under one `KUNA_GHIDRA_OPTIONS`,
+/// after Ghidra's own setOptions, and that command's warnings.
+fn compactc_session(options: &str, targets: &[&str]) -> (Vec<String>, String) {
+    let binary = repo_root()
+        .join("decompiler/crates/kuna-analysis/tests/fixtures/compactc_gcc_O2_x86_64");
+    let run = run_session_with(&binary, targets, |oracle| {
+        oracle.user_options = options.to_string();
+        oracle.wire_options = Some(readonly_optionslist());
+    });
+    assert_structure(&run);
+    let warnings = run.trace.responses[run.first_decompile - 1].warnings.trim().to_string();
+    (run.docs.into_iter().map(|doc| doc.c_text).collect(), warnings)
+}
+
+/// `KUNA_GHIDRA_OPTIONS` reaches the C, and survives the reset each setOptions
+/// makes. Without it nothing changes.
+#[test]
+fn ghidra_sim_user_options_set_compactc() {
+    let targets = ["fbits", "pick"];
+    let (default, warnings) = compactc_session("", &targets);
+    assert_eq!(warnings, "");
+    assert!(default[0].contains("((union { "), "{}", default[0]);
+    assert!(default[1].contains("; // "), "{}", default[1]);
+
+    let (compact, warnings) = compactc_session("compactc=on", &targets);
+    assert_eq!(warnings, "");
+    assert!(compact[0].contains("KUNA_BITCAST(float, "), "{}", compact[0]);
+    assert!(!compact[1].contains("; // "), "{}", compact[1]);
+    assert!(compact.iter().all(|c| c.contains("Kuna v") && !c.contains("KUNA_GHIDRA_OPTIONS")));
+}
+
+/// A refused setting is named in the C of every function and in the setOptions
+/// answer, and the settings beside it still apply.
+#[test]
+fn ghidra_sim_refused_user_options_are_reported() {
+    let options = "compctc=on; compactc; compactc off; compactc=maybe; maxlinewidth=80; dwarf=off; cstringconst=off; \
+                   calleevote=off; outlang=rust; bad=*/ evil() /*; compactc=*/ evil() /*; compactc=on";
+    let (docs, warnings) = compactc_session(options, &["fbits"]);
+    assert!(docs[0].contains("KUNA_BITCAST(float, "), "{}", docs[0]);
+    let refused = [
+        "\"compctc=on\" ignored: no such kuna option",
+        "\"compactc=\" ignored: no value given",
+        "\"compactc off=\" ignored: write each setting as NAME=VALUE",
+        "\"compactc=maybe\" ignored: Unknown compactc value: maybe (expected off|comments|on)",
+        "\"maxlinewidth=80\" ignored: one of the options Ghidra sends",
+        "\"dwarf=off\" ignored: it has no effect in Ghidra, which loads the program itself",
+        "\"cstringconst=off\" ignored: it has no effect in Ghidra, which loads the program itself",
+        "\"calleevote=off\" ignored: it has no effect in Ghidra, which asks for one function at a time",
+        "\"outlang=rust\" ignored: it has no effect in Ghidra, whose Decompiler window reads only C",
+        "\"bad=* / evil() / *\" ignored: no such kuna option",
+        "\"compactc=* / evil() / *\" ignored: Unknown compactc value: * / evil() / * (expected",
+    ];
+    let c = docs[0].split_whitespace().collect::<Vec<_>>().join(" ");
+    for text in refused {
+        assert!(c.contains(&format!("WARNING: KUNA_GHIDRA_OPTIONS: {text}")), "{text}: {}", docs[0]);
+        assert!(warnings.contains(&format!("Warning: KUNA_GHIDRA_OPTIONS: {text}")), "{text}: {warnings}");
+    }
+    assert_eq!(warnings.lines().count(), refused.len(), "{warnings}");
+}
+
+/// `;;` puts a `;` in a value, so `outline` takes several regions.
+#[test]
+fn ghidra_sim_user_option_value_can_hold_a_semicolon() {
+    let options = "outline=0x1000:0x1010-0x1020;;0x2000:0x2010-0x2020;compactc=on";
+    let (docs, warnings) = compactc_session(options, &["fbits"]);
+    assert_eq!(warnings, "");
+    assert!(docs[0].contains("KUNA_BITCAST(float, "), "{}", docs[0]);
+}
+
+/// An option may print definitions above the function or give a local a type
+/// kuna made up. The client still reads the answer: definitions stay inside the
+/// function's element, where `parse_decompile_doc` requires them, and a symbol
+/// refers only to a type the program has (`assert_phase4_traps`).
+#[test]
+fn ghidra_sim_options_that_name_new_types_keep_the_answer_readable() {
+    let binary = repo_root().join("tests/bug-repro/faillog");
+    for (options, targets, printed) in [
+        ("structdefs=on", &["sub_3630", "sub_3ad0"][..], "typedef struct "),
+        ("stackviews=on", &["sub_3900"], "stack_views_"),
+        ("stackstruct=on", &["sub_3630"], "struct_"),
+        ("bytearrayc=on", &["sub_31a0", "sub_3630", "main"], "static inline"),
+    ] {
+        let session = |options: &str| {
+            let run = run_session_with(&binary, targets, |oracle| {
+                oracle.user_options = options.to_string();
+                oracle.wire_options = Some(readonly_optionslist());
+                oracle.string_symbols.insert(0x6278, ("BYTES".to_string(), 1, 24));
+            });
+            assert_structure(&run);
+            for doc in &run.docs {
+                assert_eq!(doc.mangled_tokens, 0, "{options}: getC() rewrites a token: {}", doc.c_text);
+            }
+            run.docs.iter().map(|doc| doc.c_text.as_str()).collect::<String>()
+        };
+        let c = session(options);
+        assert!(c != session("") && c.contains(printed) && !c.contains("KUNA_GHIDRA_OPTIONS"), "{options}: {c}");
+    }
 }

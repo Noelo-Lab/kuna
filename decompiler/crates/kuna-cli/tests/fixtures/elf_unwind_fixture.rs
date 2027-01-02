@@ -30,6 +30,17 @@ pub fn stage_image() -> Vec<u8> {
     image_with_code(false, &scheduled_code(0x3940_fff8, 0x7d3f_546e))
 }
 
+/// Two reads of LR. Only the second feeds the load. The intervening
+/// ori reads r9, but writes r8. A five-byte lswi would overwrite r9.
+pub fn split_read_image() -> Vec<u8> {
+    image_with_code(false, &[
+        0x7d88_02a6, 0x429f_0009, 7, // mflr r12; bcl over 7
+        0x7d08_02a6, 0x7d28_02a6,   // mflr r8; mflr r9
+        0x6128_0001, 0x7d03_24aa,   // ori r8,r9,1; lswi r8,r3,4
+        0x8069_0000, 0x7d88_03a6, 0x4e80_0020, // lwz r3,0(r9); mtlr r12; blr
+    ])
+}
+
 fn put(bytes: &mut [u8], off: usize, width: usize, value: u64, little: bool) {
     let word = if little {
         value.to_le_bytes()
@@ -54,6 +65,20 @@ pub fn lsda_image(little: bool, wide: bool, pcrel: bool) -> Vec<u8> {
 /// `bump` replaced by `code`, with its FDE covering exactly that code.
 pub fn image_with_code(little: bool, code: &[u32]) -> Vec<u8> {
     build(little, false, true, false, false, code)
+}
+
+/// Omit the unwind section while keeping the code and function symbols.
+pub fn symbol_image(little: bool, inner: bool, size: u32, code: &[u32]) -> Vec<u8> {
+    let mut bytes = build(little, false, true, inner, false, code);
+    let read = |off: usize| {
+        let word = bytes[off..off + 4].try_into().unwrap();
+        (if little { u32::from_le_bytes(word) } else { u32::from_be_bytes(word) }) as usize
+    };
+    let sections = read(32);
+    let symtab = read(sections + 3 * 40 + 16);
+    bytes[sections + 80..sections + 120].fill(0);
+    put(&mut bytes, symtab + 16 + 8, 4, size.into(), little);
+    bytes
 }
 
 fn build(little: bool, wide: bool, pcrel: bool, inner: bool, lsda: bool, code: &[u32]) -> Vec<u8> {
@@ -279,4 +304,10 @@ fn build(little: bool, wide: bool, pcrel: bool, inner: bool, lsda: bool, code: &
 fn main() {
     let output = std::env::args_os().nth(1).expect("output path");
     std::fs::write(output, stage_image()).unwrap();
+    if let Some(split) = std::env::args_os().nth(2) {
+        std::fs::write(split, split_read_image()).unwrap();
+    }
+    if let Some(symbol) = std::env::args_os().nth(3) {
+        std::fs::write(symbol, symbol_image(false, false, 36, CODE)).unwrap();
+    }
 }
