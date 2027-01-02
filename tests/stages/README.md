@@ -2597,6 +2597,9 @@ bytes is stepped by 8 bytes in C too, not by one record.
 the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
 `kuna-choicestore.xml` checks that a value is read behind a store that may change it,
 where two choices in a row move the store's pointer.
+`kuna-truncated-write.xml` checks that a parameter declared `int` gets an integer when half
+of a wider value that also serves as an address is written to it, and one declared `char *`
+a pointer.
 `kuna-zero-shift.xml` checks on x86-64 that functions with a declared prototype
 return 0 for zero shifted left, right or arithmetically right by an unknown count,
 and that one shifted by the same count keeps its shift.
