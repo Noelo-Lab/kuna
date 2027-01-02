@@ -1047,7 +1047,9 @@ those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
 and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
 a P8 structuring rewrite (`kuna_compactc.rs (RESTRUCTURE_SLUGS)`:
 `branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`,
-`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`)
+`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`;
+the `iteboolean` and `paramcopyhoist` notes have no slug and are known by the
+pass name that opens them)
 under either `warnstyle`, marking it emitted, and the brace-elision probe
 does not count it. Engine warnings (`no-return`, `jump-as-call`,
 `tail-call`, `int3-pad`, `outlined`, `warn:` texts) still print. A skipped
@@ -1119,6 +1121,11 @@ mutually cast-free unless the operator *cares* about signedness (the
 peeled in parallel first — different word sizes or different address spaces
 force a cast, `void *` never does, and once inside a pointer the signedness
 care is always on.
+
+When C truncates a value directly into a declared integer, the cast uses
+that integer type even if a pointer temporary shares its storage. This
+applies to a whole scalar write, not a field or a pointer expression used
+inside another expression.
 
 An unknown scalar destination prints as integer storage, so assignments from
 pointers still require a conversion when `care_ptr_uint` is set. The unknown
@@ -3155,6 +3162,12 @@ every call as its own statement, but kuna can print a call inside an `if`,
 an op reference and has neither a statement nor the prototype around it into a
 statement of its own with the call's op reference. Plain text, the token
 source map and line provenance do not change (kuna).
+
+The client's `getC()` cleans every `<type>` token as an identifier, turning
+each character an identifier cannot hold into `_`. `prettyprint.rs
+(EmitMarkup::tag_type)` therefore splits a declarator: its words stay `<type>`
+tokens, and the punctuation and numbers between them (`(*)[16]`, `(long){0}`)
+are `<syntax>` tokens, which the client leaves alone (kuna).
 
 **Token source map** (kuna). A front-end that links the C to the machine code
 needs every token of the *plain* text with its place in it, and the plain

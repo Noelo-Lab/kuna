@@ -349,7 +349,7 @@ impl Funcdata {
                     enc.write_signed_integer(&kuna_base::marshal::ATTRIB_OFFSET, symbol_offset);
                 }
             }
-            dtype.encode_ref(enc)?;
+            dtype.encode_symbol_ref(enc)?;
             for ivn in insts {
                 let create = self
                     .vbank()

@@ -142,6 +142,15 @@ impl<'a, F: Fn(u64) -> bool> Prefix<'a, F> {
         match op.code() {
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => return false,
             OpCode::CPUI_CALLOTHER => {
+                // EHB resolves execution hazards after a CP0 write. It changes
+                // no register and stays in the emitted program. A specialized
+                // callother fixup has no entry in octeon_ehb.
+                if op.num_input() == 1 && op.get_out().is_none() {
+                    let index = op.get_in(0).and_then(|v| self.data.vbank().get(v));
+                    return self.data.get_arch().octeon_ehb.is_some_and(|ehb| {
+                        index.is_some_and(|v| v.is_constant() && v.get_offset() == u64::from(ehb))
+                    });
+                }
                 return op.get_out().is_none()
                     && op.get_in(0).and_then(|v| self.value(v)).is_some_and(&self.mode_switch)
                     && op.get_in(1).and_then(|v| self.value(v)) == Some(0);
@@ -636,6 +645,7 @@ mod tests {
             arch.opbehaviors[code as usize] = Some(behavior);
         }
         arch.return_branch = !off;
+        arch.octeon_ehb = Some(42);
         if tracked {
             let loc = kuna_num::pcoderaw::VarnodeData {
                 space: Some(ram.clone()),
@@ -966,6 +976,24 @@ mod tests {
                 &[(false, 0x10, 8)],
             );
             assert!(!proves(&fd, ret, |_| false), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_execution_barrier_preserves_a_known_target() {
+        use OpCode::*;
+        for (index, extra, output, known) in [
+            (42, false, None, true),
+            (43, false, None, false),
+            (42, true, None, false),
+            (42, false, Some((0x20, 8)), false),
+        ] {
+            let mut fd = function();
+            emit(&mut fd, 0x1000, CPUI_COPY, Some((0x10, 8)), &[(true, 0x1020, 8)]);
+            let inputs = [(true, index, 4), (true, 0, 1)];
+            emit(&mut fd, 0x1004, CPUI_CALLOTHER, output, &inputs[..1 + usize::from(extra)]);
+            let ret = emit(&mut fd, 0x1008, CPUI_RETURN, None, &[(false, 0x10, 8)]);
+            assert_eq!(proves(&fd, ret, |_| false), known);
         }
     }
 

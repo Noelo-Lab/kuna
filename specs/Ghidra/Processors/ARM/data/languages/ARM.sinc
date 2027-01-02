@@ -311,3 +311,13 @@ CheckInIT_ZN:  "s"   is TMode=1 & itmode=0 & cond_mask=0			{ ZR = tmpZR; NG = tm
 @ifdef T_VARIANT
 @include "ARMTHUMBinstructions.sinc"
 @endif
+
+@ifdef VERSION_7
+@ifndef VERSION_8M
+# Extend the A32 SetMode table here to keep existing user-op numbers stable.
+# CPS can name Hyp, but cannot enter it from another mode. CPSIE/CPSID
+# also require at least one of A, I or F.
+define pcodeop requestHypMode;
+SetMode: "#"^26 is c0004=0x1a & (c1819=0 | c0808=1 | c0707=1 | c0606=1) { requestHypMode(); }
+@endif
+@endif
