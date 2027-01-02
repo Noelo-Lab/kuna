@@ -2634,3 +2634,9 @@ that one subtracted from the returned value stays too.
 array and that no value of the pushed register is printed.
 `kuna-cutconstant.xml` checks that a part of a zeroed vector register is zero where gcc -O2
 takes the signs of eight shorts from a comparison with it.
+
+
+`kuna-movedstart.xml` checks a walk over an array that starts where an earlier loop stopped: the store of
+the first element, which only the walk may read, stays.
+
+`kuna-movedstart-a64.xml` checks the same function on AArch64, where the array also keeps its length.

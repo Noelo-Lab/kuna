@@ -1,0 +1,32 @@
+<decompilertest>
+<!--
+    A walk over an array that starts where an earlier loop stopped (P5; rangeutil.rs, x86-64, clang -O0).
+
+    int tail(unsigned a, int b, int c) {
+        int v[4], i = 4, s = 0;
+        v[0] = b; v[1] = c; v[2] = b + 1; v[3] = c + 2;
+        do i -= 1; while (a >>= 1);
+        for (int *q = v + i; q < v + 4; q++) s = s * 5 + *q;
+        return s;
+    }
+
+    The quick value analysis gives the first loop up after three values. The second loop took the third for its
+    lowest start, so the store of v[0] counted as one that nothing reads, and vanished.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x101000" readonly="true">
+554889e5897dfc8975f88955f4c745dc04000000c745d8000000008b45f88945e08b45f48945e48b45f883c0018945e88b45f483c0028945ec8b45dc83e80189
+45dc8b45fcd1e88945fc83f80075ea488d45e048634ddc48c1e1024801c8488945d0488b45d0488d4de04883c1104839c8731b6b45d805488b4dd003018945d8
+488b45d04883c004488945d0ebd48b45d85dc3
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="tail"/>
+</binaryimage>
+<script>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="MOVEDSTART #1: the first element is written" min="1" max="1">^  v\d+\[0\] = a1;</stringmatch>
+<stringmatch name="MOVEDSTART #2: and so are the other three" min="3" max="3">^  v\d+\[[123]\] = a[12]( \+ [12])?;</stringmatch>
+</decompilertest>
