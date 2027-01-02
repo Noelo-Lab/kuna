@@ -75,6 +75,8 @@ pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its ow
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
 mod kuna_leftover;
 pub mod kuna_passthrough; // (kuna) a register forwarded untouched to a callee that reads it is a parameter
+pub mod kuna_mayread;
+pub mod kuna_pushedentry; // (kuna) an entry register pushed as an argument a call takes, not a reserved slot
 pub mod kuna_pltlocal; // (kuna) a call through a PLT stub bound to the image's own definition calls that definition
 pub mod kuna_mixedtailret; // (kuna) a value returned beside a claimed tail-call result is returned too
 pub mod kuna_cachereturn; // (kuna) a return register holding one memory cell's value on every path is the return value

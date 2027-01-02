@@ -304,6 +304,9 @@ impl FlowEnvironment for ArchFlowEnv {
         // entry (via `query_call`) so the next function is not decoded into this one.
         self.arch().funcbound_flow
     }
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        self.arch().raw_ppc32.as_ref()
+    }
     fn funcbound_entry_is_unconditional_return(&self, entry: &Address) -> bool {
         // Decode exactly the candidate entry instruction out of band.  The
         // probe builds no Funcdata IR and a failure is conservative (the caller
@@ -562,8 +565,34 @@ impl FlowEnvironment for ArchFlowEnv {
         if !arch.archid.starts_with("PowerPC:") {
             return false;
         }
-        crate::p2_lift::kuna_ppcpcread::is_pc_capture(fd, op, &arch.kuna_function_bodies,
-            |dest| self.query_call(dest).is_some())
+        use crate::p2_lift::kuna_ppcpcread::is_pc_capture;
+        let entry = fd.get_address().get_offset();
+        let bodies = &arch.kuna_ppc32_pc_bodies;
+        let symbol = bodies.binary_search_by_key(&entry, |b| b.0).ok()
+            .filter(|_| arch.archid.split(':').nth(2) == Some("32"));
+        let Some(index) = symbol else {
+            return is_pc_capture(fd, op, &arch.archid, &arch.kuna_function_bodies, |dest| {
+                self.query_call(dest).is_some()
+            });
+        };
+        let (_, end) = bodies[index];
+        if fd.get_size() > 0 && (fd.get_size() as u64) < end - entry {
+            return false;
+        }
+        if arch.kuna_callee_overrides.values().any(|sites| {
+            sites.values().any(|target| (entry + 1..end).contains(&target.get_offset()))
+        }) {
+            return false;
+        }
+        is_pc_capture(fd, op, &arch.archid, &bodies[index..=index], |dest| {
+            // The walk may encounter another PC read in this body.
+            // Each anonymous target needs its own sole-caller evidence.
+            let addr = dest.get_offset();
+            self.query_call(dest).is_some_and(|name| {
+                name != arch.name_function(dest)
+                    || arch.kuna_ppc32_pc_calls.binary_search_by_key(&addr, |call| call.0).is_err()
+            })
+        })
     }
 
     fn pc_read(&self, site: &Address, dest: &Address) -> crate::kuna_pcread::PcRead {

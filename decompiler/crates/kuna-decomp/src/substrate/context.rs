@@ -1723,6 +1723,8 @@ pub struct ArchContext {
     /// its function dispatches through (`option switchextent`,
     /// `p2_lift/kuna_switchextent.rs`), shared from the real architecture.
     pub switch_extent: bool,
+    /// PPC64 SysV input registers can carry extended word arguments.
+    pub ppc64_switch: bool,
     /// (kuna `lazyfuncs`) The entry starts the commit installed as names only,
     /// sorted, so the run-on cut (`kuna_switchrunon`) sees the same functions
     /// with the option on.
@@ -1904,6 +1906,9 @@ pub struct ArchContext {
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -1958,6 +1963,7 @@ impl ArchContext {
             bound_proto_models: Rc::default(),
             stated_entries: Rc::default(),
             swift_abi: None,
+            vftables: None,
             swift_enum_cases: Rc::default(),
             delphi_register: false,
             virtual_this: None,
@@ -2257,6 +2263,7 @@ impl ArchContext {
             funcptr_align: 0,
             switch_modulo_bound: false, // (kuna) GH-9191 default off (upstream byte-identical)
             switch_extent: false, // (kuna) option switchextent; the real architecture carries the shipped default
+            ppc64_switch: false,
             lazy_entry_starts: Rc::default(),
             const_select_jump: crate::kuna_constselectjump::ConstSelectMode::Off, // (kuna) constant-select indirect branch; reset_defaults sets the shipped default
             highslice_guard: false,

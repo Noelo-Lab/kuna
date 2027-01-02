@@ -247,6 +247,10 @@ macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
+The ARMv8 little-endian digest also covers the A32 CPS Hyp mode operand.
+The pinned C++ compiler reproduced the previous digest and supplied the
+new one. Rust `slacomp` matched both streams.
+
 The Hexagon entry includes the `vhist` constructors and the bit 27 that the
 set-and-jump compounds require to be clear. It also includes the register shift
 counts, rotates and bitfields, the ends and starts of hardware loops, corrected
