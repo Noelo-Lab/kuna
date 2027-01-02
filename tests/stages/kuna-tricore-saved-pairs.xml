@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="tricore:LE:32:default:default">
+<!-- CALL saves D8-D15 and RET restores them. Values written through a pair (mov e8,1;
+     mul.u e10,d4,d5; mov e12,-3) stay known across the calls that follow. `pair_half`
+     rewrites D13 between the pair write and the call. `pair_lost` holds its product in E6,
+     which the callee overwrites (mov d7,0x66): its D7 is not the product after the call. -->
+<bytechunk space="ram" offset="0x0" readonly="true">024fd21802846d002100c2184229df48fbff02f46d001a0042920090735468a06d0014000ba240208b0ba0300090d2dc025d6d000b0042c2c6d20090735468606d000400427200903b5005603b6006708b3400200090</bytechunk>
+<symbol space="ram" offset="0x0" name="pair_init"/>
+<symbol space="ram" offset="0x1c" name="pair_whole"/>
+<symbol space="ram" offset="0x2e" name="pair_half"/>
+<symbol space="ram" offset="0x3c" name="pair_lost"/>
+<symbol space="ram" offset="0x48" name="bump"/>
+</binaryimage>
+<script>
+  <com>lo fu pair_init</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_whole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pair_lost</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore saved pairs #1: a counter set through a pair drives its loop" min="1" max="1">^  for \(.* = 1; .* != 4; .*\) \{$</stringmatch>
+<stringmatch name="TriCore saved pairs #2: the other half is still read after a later call" min="1" max="1">^  return bump\(a0\) \+ v3;$</stringmatch>
+<stringmatch name="TriCore saved pairs #3: the low half of a product set before the call is added to the result" min="1" max="1">^  v1 = .*bump\(a0\) \+ \(.*a0 \* a1 &amp; 0xffffffff\);$</stringmatch>
+<stringmatch name="TriCore saved pairs #4: its high half takes the carry" min="1" max="1">^  return CONCAT44\(.*a0 \* a1 >> 0x20\) \+ .*\(v1 >> 0x20\),.*v1\);$</stringmatch>
+<stringmatch name="TriCore saved pairs #5: the untouched half keeps its constant and the rewritten one its value" min="1" max="1">^  return bump\(a0\) - 3 \^ a1;$</stringmatch>
+<stringmatch name="TriCore saved pairs #6: a product in E6 is not forwarded across the call" min="1" max="1">^  return bump\(.*\) \+ v1;</stringmatch>
+</decompilertest>

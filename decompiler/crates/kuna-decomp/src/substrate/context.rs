@@ -815,6 +815,8 @@ pub struct ArchContext {
     /// `Funcdata::test_for_return_address` to detect a BRANCHIND that is really a
     /// tail return through the return-address register.
     pub default_return_addr: Option<kuna_num::pcoderaw::VarnodeData>,
+    /// (kuna) The prototype of a call that saves no context. See `kuna_fastcall`.
+    pub fast_call_fp: Option<Rc<crate::fspec::ProtoModel>>,
     /// Entry return-address storage for a bounded indirect-transfer proof.
     /// Falls back to a register the language names `ra` when the cspec names
     /// none, which only ever withholds entry facts from the proof.
@@ -1977,6 +1979,7 @@ impl ArchContext {
             defaultfp: None,
             evalfp_current: None,
             default_return_addr: None,
+            fast_call_fp: None,
             indirect_return_addr: None,
             // C++ Architecture default: trim_recurse_max = 5 (resetDefaults).
             trim_recurse_max: 5,

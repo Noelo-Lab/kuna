@@ -163,6 +163,9 @@ callee takes, and that saving the upper context keeps no argument or result.
 it would without the save and the restore.
 `kuna-xtensa-movsp.xml` checks that Xtensa `MOVSP` writes its source to its destination, for
 a destination other than A1 and for the stack pointer GCC moves to make room for `alloca`.
+`kuna-tricore-saved-pairs.xml` checks that D8-D15 values written as a pair stay known across
+ordinary calls, including a pair whose upper half is rewritten before the call.
+`kuna-tricore-fast-call.xml` checks `FCALL` against ordinary `CALL` and branches in repeated helpers.
 `kuna-outgrowncall.xml` checks, on PowerPC64, a call through a register that each
 case of a switch loads, where the first pass recovers one case of the table. With
 a different function in each case the call stays indirect after the restart adds
