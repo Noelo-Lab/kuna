@@ -590,7 +590,15 @@ pub(crate) fn survey(
     queues.stack = place("sp");
     let stops = Stops::new(arch);
     queues.stops = stops;
+    let address = |at| Address::new(Rc::clone(&code), at);
     let mut work: VecDeque<u64> = arch.symboltab.function_entry_offsets(&code).into();
+    // An asserted external has a symbol, not a body that failed to lift.
+    // Keep the ordinary outside-image contract, even for a named target.
+    {
+        let loader = arch.translate().loader_rc();
+        let mut image = loader.borrow_mut();
+        work.retain(|&at| image.load_fill(&mut [0], &address(at)).is_ok());
+    }
     queues.printed = work.iter().copied().collect();
     let mut waiting = queues.printed.clone();
     let mut visits: BTreeMap<u64, usize> = BTreeMap::new();
@@ -604,7 +612,6 @@ pub(crate) fn survey(
     // Where a block that opens saves the start of the one around it.
     let outer = arch.translate().get_register_data("lsa1").ok()
         .and_then(|r| Some(Loc(r.space.as_ref()?.get_index(), r.offset, r.size as i32)));
-    let address = |at| Address::new(Rc::clone(&code), at);
     loop {
         while let Some(at) = work.pop_front() {
             waiting.remove(&at);

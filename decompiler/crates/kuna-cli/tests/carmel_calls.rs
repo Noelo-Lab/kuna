@@ -152,6 +152,22 @@ fn delayed_save_addresses_refer_to_the_declared_entry_word() {
 }
 
 #[test]
+fn a_declared_external_does_not_create_a_return_pipeline() {
+    // A0L = *(R0+13); A1 = 0x90a; A1H = 0; call outside the image; return.
+    let image = write("carmel-external", &raw(&[
+        0xa0000d, 0xc36240, 0x80090a, 0xc6c224, 0x800000, 0xc64264,
+        call(0x100)[0], call(0x100)[1], RETURN[0], N,
+    ]));
+    let mut options = RAW.to_vec();
+    options.extend(["--addr", "0x40", "--option", "carmelc", "tasking", "--assert-strict",
+        "--assert", "function 0x146", "--assert", "prototype 0x146 void sub_146(unsigned int channel,unsigned long callback)"]);
+    let (c, _, _) = export(&image, &options);
+    assert!(c.contains("sub_146(") && c.contains("0x90a"), "{c}");
+    assert!(!c.contains("pendingYoung") && !c.contains("Pipeline:"), "{c}");
+    std::fs::remove_file(image).unwrap();
+}
+
+#[test]
 fn an_indirect_hook_preserves_the_store_operands_at_a_word_address() {
     // callabs(*(long*)0x300); *r0 = r4 || nop; return || nop
     let image = write("carmel-hook-store", &raw(&[0xb80300, 0xcf4401, 0x314008, N, RETURN[0], N]));

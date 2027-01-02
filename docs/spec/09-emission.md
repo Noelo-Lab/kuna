@@ -5592,7 +5592,9 @@ functions rely on it:
 - `ecfg` and `pacfg` are zero at entry, as C from `ccarm` needs them, unless the known callers set
   another value. A call of an unknown function with another `ecfg` is marked.
 
-Callers and targets outside the file, or known only by a pointer, have to keep to this. For the others
+Callers and targets outside the file, or known only by a pointer, have to keep to this.
+An asserted name or prototype at an unmapped address still describes an external target.
+A mapped function whose lift fails instead has unknown pending writes. For the others
 `kuna_carmelqueues.rs (survey)` checks it before the first function is printed. It lifts each function
 of the image once, follows its calls and repeats this until nothing changes.
 A queue that is not empty at a call or return is compared with the code behind it, as many
