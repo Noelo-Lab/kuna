@@ -89,11 +89,12 @@ fn lookup(data: &[u8], file: &Header, pc: u64, doc: &mut Value) -> Result<(), &'
     });
     let little = file.endian().map_err(|_| "invalid byte order")? == Endianness::Little;
     let index = &data[table.file_offset as usize..(table.file_offset + table.size) as usize];
+    let (entries, _) = index.as_chunks::<8>();
     let mut selected = None;
     let mut previous = None;
     let mut end = 1u64 << 32;
     // Check the whole ordering before trusting even an exact match.
-    for (i, pair) in index.chunks_exact(8).enumerate() {
+    for (i, pair) in entries.iter().enumerate() {
         let pos = i as u64 * 8;
         let at = table.address + pos;
         let (tagged, descriptor) = entry(pair, at, little).ok_or("reserved start bit")?;
