@@ -173,6 +173,14 @@
 	call [crd];
 }
 
+# rs1 = ra: the target is read before ra is written
+:c.jalr crd is crd & cop0001=0x2 & cop1315=0x4 & cop0206=0x0 & cop1212=0x1 & cop0711=1
+{
+	local target:$(XLEN) = crd;
+	ra = inst_next;
+	call [target];
+}
+
 # c.jr d 00008002 0000f07f BRANCH (0, 0) 
 :c.jr crd is crd & cop0001=0x2 & cop1315=0x4 & cop0206=0x0 & cop1212=0x0
 {

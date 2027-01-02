@@ -53,6 +53,12 @@ exception-level selection and the Octeon III ERETNC constructor. The native
 Ghidra SLEIGH compiler reproduces the previous digests on the base sources
 and agrees with Rust `slacomp` on all four updated streams.
 
+The six MIPS entries also cover the floating-point condition codes, the exact
+unordered compares, the paired-single compares and conditional moves, the
+32-bit `clz`/`clo` and the `drotrv` shift. The recorded C++ compiler reproduces
+the previous six digests on the previous sources and agrees with `slacomp` on
+the six updated streams.
+
 The SPARC entries include kuna's destination corrections for `fdtoi`, `fqtoi`,
 `fstox` and `fqtox`. The first three were regenerated with Ghidra's C++
 compiler on the corrected sources, which reproduces the previous hashes on the
@@ -62,6 +68,10 @@ conditions sampled before a delay slot (`icc`/`xcc` `cs`, `neg` and `vs`, and
 the non-annulled register branches). They were regenerated with the recorded
 C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
+They were regenerated again when `ldd`, `std`, `ldda` and `stda` began to move
+both registers of their pair. Ghidra's C++ `sleigh_opt` reproduces the previous
+two digests on the previous sources, and it and `slacomp` produce the same two
+new digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
 instructions with a 32-bit general destination, the scale of the half-precision
@@ -217,6 +227,10 @@ The RISC-V entry includes the Zcmp/Zcmt constructors (`riscv.zc.sinc`), the
 `Zcmp` context bit and the `c.fsdsp` guard on it. Its digest was regenerated
 with `slacomp`, which reproduces the previous RISC-V digest on the unmodified
 sources.
+It was regenerated again when `c.jalr ra` and the `fscsr`, `fsflags` and `fsrm`
+forms with one register twice began to read their source before they write.
+Ghidra's C++ `sleigh_opt` reproduces the previous digest on the previous
+sources, and it and `slacomp` produce the same new digest.
 
 The ARMv8 little-endian entry includes the Thumb `stmia` base writeback that
 applies when the base is in the register list. Its digest was regenerated with
@@ -232,6 +246,10 @@ The ARM entry includes the carry of the VFP compares (`FloatVectorCompare` in
 macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
+
+The ARMv8 little-endian digest also covers the A32 CPS Hyp mode operand.
+The pinned C++ compiler reproduced the previous digest and supplied the
+new one. Rust `slacomp` matched both streams.
 
 The Hexagon entry includes the `vhist` constructors and the bit 27 that the
 set-and-jump compounds require to be clear. It also includes the register shift
@@ -263,6 +281,11 @@ both previous digests and supplied the two new ones.
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
 single-file and recursive modes, including the `BUILD` and `INT_ADD` opcode
 names.
+
+The Octeon system constructors update the four big-endian variants and
+move source lines in the two generic MIPS entries. The pinned C++ compiler
+reproduced all six previous streams and supplied the new hashes. The Rust
+compiler matched both sets of decompressed element streams.
 
 ## Regeneration
 

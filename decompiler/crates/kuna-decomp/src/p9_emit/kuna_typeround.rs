@@ -398,7 +398,7 @@ impl SignPlan {
 ///
 /// Deliberately narrow: `char`, `wchar`, enums, bitfields, bools, typedefs and
 /// anything with a name of its own keep whatever type inference gave them.
-fn is_plain_integer(dt: &Datatype) -> bool {
+pub(crate) fn is_plain_integer(dt: &Datatype) -> bool {
     if dt.get_typedef().is_some() {
         return false;
     }
@@ -412,6 +412,16 @@ fn is_plain_integer(dt: &Datatype) -> bool {
         dt.get_metatype(),
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT
     )
+}
+
+/// Is `dt` an unsigned integer this pass may re-sign, or a value of an integer's
+/// width that no operation typed?
+pub(crate) fn is_undecided_integer(dt: &Datatype) -> bool {
+    match dt.get_metatype() {
+        type_metatype::TYPE_UINT => is_plain_integer(dt),
+        type_metatype::TYPE_UNKNOWN => dt.get_typedef().is_none(),
+        _ => false,
+    }
 }
 
 /// How one reader of the value affects the decision.
@@ -605,6 +615,18 @@ fn evidence_for(fd: &Funcdata, high: HighVariableId, castsign: bool) -> (Evidenc
     (verdict, cs)
 }
 
+/// Is the declared value `vn` as wide as the function's result, and is that a signed
+/// integer? Returning it converts at a fixed width, so this is a preference like the
+/// one for `<<`: `int f(..)` returns an `int`.
+fn returns_signed(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let proto = fd.get_func_proto();
+    let Some(v) = fd.vbank().get(vn).filter(|v| v.is_explicit()) else { return false };
+    proto.has_store()
+        && proto.get_output_type().is_some_and(|t| {
+            t.get_metatype() == type_metatype::TYPE_INT && is_plain_integer(t) && t.get_size() == v.get_size()
+        })
+}
+
 fn evidence_walk(fd: &Funcdata, high: HighVariableId, castsign: bool, cs: &mut CastsignWalk) -> Evidence {
     let Some(h) = fd.high_bank().get(high) else { return Evidence::Veto };
     let mut verdict = Evidence::None;
@@ -706,6 +728,8 @@ fn evidence_walk(fd: &Funcdata, high: HighVariableId, castsign: bool, cs: &mut C
                 }
                 let class = if crate::kuna_truncarg::zext_trimmed_arg(fd, op, slot) {
                     ReaderClass::Demands(Evidence::Unsigned)
+                } else if opc == OpCode::CPUI_RETURN && returns_signed(fd, vn) {
+                    ReaderClass::Demands(Evidence::Signed)
                 } else {
                     classify_reader(opc, slot)
                 };

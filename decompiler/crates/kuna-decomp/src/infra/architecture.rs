@@ -200,12 +200,29 @@ pub struct ArchWarning {
 #[derive(Debug, Clone, Default)]
 pub struct CommentDatabase {
     comments: Vec<ArchWarning>,
+    by_function: std::cell::OnceCell<std::collections::HashMap<Address, Vec<usize>>>,
 }
 
 impl CommentDatabase {
     /// Construct an empty comment database.
     pub fn new() -> CommentDatabase {
         CommentDatabase::default()
+    }
+
+    /// Apply the type-independent duplicate rule once for a whole source-line batch.
+    /// Borrow the strings for the index, then move the first occurrences in order.
+    pub fn extend_unique(&mut self, batch: Vec<ArchWarning>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.comments.len() + batch.len());
+        for c in &self.comments {
+            seen.insert((&c.func_addr, &c.addr, c.text.as_str()));
+        }
+        let keep: Vec<_> = batch.iter().map(|c| seen.insert((&c.func_addr, &c.addr, c.text.as_str()))).collect();
+        drop(seen);
+        self.by_function.take();
+        self.comments.extend(batch.into_iter().zip(keep).filter_map(|(c, keep)| keep.then_some(c)));
     }
 
     /// Store a comment unless an identical (type-agnostic on the address keys,
@@ -221,18 +238,10 @@ impl CommentDatabase {
         ad: &Address,
         txt: &str,
     ) -> bool {
-        for existing in self.comments.iter() {
-            if &existing.addr == ad && &existing.func_addr == fad && existing.text == txt {
-                // Matching text, don't store it (C++ deletes newcom, returns false).
-                return false;
-            }
+        if self.for_function(fad).any(|c| &c.addr == ad && c.text == txt) {
+            return false;
         }
-        self.comments.push(ArchWarning {
-            tp,
-            func_addr: fad.clone(),
-            addr: ad.clone(),
-            text: txt.to_string(),
-        });
+        self.add_comment(tp, fad, ad, txt);
         true
     }
 
@@ -240,6 +249,9 @@ impl CommentDatabase {
     /// console `comment instr` path which — unlike the warning sink — does not
     /// de-duplicate).
     pub fn add_comment(&mut self, tp: uint4, fad: &Address, ad: &Address, txt: &str) {
+        if let Some(index) = self.by_function.get_mut() {
+            index.entry(fad.clone()).or_default().push(self.comments.len());
+        }
         self.comments.push(ArchWarning {
             tp,
             func_addr: fad.clone(),
@@ -254,20 +266,40 @@ impl CommentDatabase {
     }
 
     pub(crate) fn retain_comments(&mut self, keep: impl FnMut(&ArchWarning) -> bool) {
+        let before = self.comments.len();
         self.comments.retain(keep);
+        if before != self.comments.len() {
+            self.by_function.take();
+        }
     }
 
-    pub(crate) fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
-        self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
+    /// Keep emission in insertion order, including unconditional duplicates.
+    pub(crate) fn for_function(&self, function: &Address) -> impl Iterator<Item = &ArchWarning> {
+        let index = self.by_function.get_or_init(|| {
+            let mut index = std::collections::HashMap::<Address, Vec<usize>>::new();
+            for (i, c) in self.comments.iter().enumerate() {
+                index.entry(c.func_addr.clone()).or_default().push(i);
+            }
+            index
+        });
+        index.get(function).into_iter().flatten().map(|&i| &self.comments[i])
     }
 
-    pub(crate) fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
+    /// The comments of `function`.
+    pub fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
+        self.for_function(function).cloned().collect()
+    }
+
+    /// Make `comments` the comments of `function`.
+    pub fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
         self.retain_comments(|c| &c.func_addr != function);
+        self.by_function.take();
         self.comments.extend(comments);
     }
 
     /// Clear all stored comments (C++ `CommentDatabase::clear`).
     pub fn clear(&mut self) {
+        self.by_function.take();
         self.comments.clear();
     }
 }
@@ -314,6 +346,12 @@ pub struct Architecture {
     /// Bounded ARM decode facts retained for inventory-seeded reference queries.
     pub arm_inventory_modes: Vec<(u64, u64, u32)>,
 
+    /// (kuna) By entry, the registers a function is stated to return with as they were
+    /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// Register ranges preserved at one indirect call, indexed by instruction, not destination.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
@@ -322,6 +360,10 @@ pub struct Architecture {
     /// own decompile reads ([`crate::kuna_entryregister`]).
     pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
+    /// (kuna) Register values stated for the entry of every function, where
+    /// `stated_entry_registers` states none for the same storage.
+    pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
@@ -515,6 +557,10 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// PPC32 ELF symbol bounds that supply no entry-suppression evidence.
+    pub kuna_ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Anonymous interior targets with one observed caller, as (target, site).
+    pub kuna_ppc32_pc_calls: Vec<(u64, u64)>,
     /// Function entries a caller seeded without a context before the analysis
     /// commit, which the commit's discovery walk starts from beside its own roots.
     pub kuna_seeded_entries: Vec<u64>,
@@ -529,6 +575,8 @@ pub struct Architecture {
     pub kuna_call_returns: Vec<(u64, u64)>,
     /// Decoded raw Thumb calls and their uniquely owned caller instructions.
     pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
+    /// Flat PPC32 image bounds and explicit entries for the shared-loop check.
+    pub raw_ppc32: Option<crate::kuna_funcboundflow::RawPpc32>,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -845,6 +893,9 @@ pub struct Architecture {
     /// (kuna) `option bejoinpass`: how a big-endian pair a call hands back to
     /// the RETURN joins. Read by [`crate::p4_calls::kuna_bejoinpass`].
     pub be_join_pass: crate::kuna_bejoinpass::BeJoinPassMode,
+    /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at
+    /// calls; see [`crate::p3_dataflow::kuna_slotbarrier`].
+    pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
     /// (kuna `octeoneffects`) Which Octeon atomic, reservation and ordering user
     /// operations guard memory; see [`crate::kuna_octeoneffects`].
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
@@ -1121,8 +1172,9 @@ pub struct Architecture {
     /// (kuna) Predicate strength for tolerating the caller's own caller-save
     /// spill among a trial Varnode's descendants in `Funcdata::onlyOpUse`
     /// (option `spillargtrial`).  `0` = off (upstream-faithful: every
-    /// `CPUI_STORE` makes the trial inactive), `1` = spill/reload pairs only,
-    /// `2` = any caller-frame store of the value.  See
+    /// `CPUI_STORE` makes the trial inactive), `1` = a call through a pointer
+    /// takes it back when the others through that pointer pass it, `2` =
+    /// spill/reload pairs only, `3` = any caller-frame store of the value.  See
     /// [`crate::p4_calls::kuna_spillargtrial`].
     pub spill_arg_trial: int4,
     /// (kuna) How much of the upstream index-alias arm at the end of
@@ -1601,6 +1653,9 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `unsetreads`) Name the locals that are read and never set in one
+    /// header warning. See [`crate::kuna_unsetreads`].
+    pub unset_reads: bool,
     /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
     /// unsigned, print a signed read of a `char` value (a sign extension, a
     /// signed comparison, division, remainder or right shift, an integer-to-float
@@ -1721,6 +1776,9 @@ pub struct Architecture {
     /// (kuna `outline report`) The image's twin index, built on first use and
     /// rebuilt when the function entries or the thresholds change.
     pub kuna_outline_twins: Option<Rc<crate::p8_structure::kuna_outlinetwin::TwinIndex>>,
+    /// (kuna `outline twin`) The calls the function being decompiled gets, and
+    /// the prototype of each twin called.
+    pub kuna_outline_calls: crate::p8_structure::kuna_outlinecall::OutlineCalls,
     /// (kuna `calleedeadarg`) Per-image cache of the callee entry-liveness probe
     /// ([`crate::kuna_calleedeadarg::probe_callee_entry_dead`]), keyed by the
     /// callee's `(space index, entry offset)`.  Each distinct function body is
@@ -1791,6 +1849,10 @@ pub struct Architecture {
     /// single-function mode (then no custom register is an argument, consistently
     /// on both sides) and empty with the `custom` extension off.
     pub kuna_custom_reg_callers: Rc<std::collections::HashMap<uintb, u16>>,
+    /// (kuna `calleereginputs custom`) Per function of a selection, the map
+    /// [`Self::kuna_custom_reg_callers`] holds while it is decompiled
+    /// ([`crate::p4_calls::kuna_calleereginputs::enter`]); empty elsewhere.
+    pub kuna_custom_reg_each: std::collections::HashMap<uintb, Rc<std::collections::HashMap<uintb, u16>>>,
     /// (kuna `calleereginputs custom`) The synthesized model for each input-register
     /// key, built once beside the map so the caller call site and the callee's
     /// own evaluation share one model instance.
@@ -1799,7 +1861,9 @@ pub struct Architecture {
     /// registers (EBX 1, ESI 2, EDI 4) the function's own body read on entry,
     /// plus 8 when it also read ECX or EDX, recorded after each decompile from
     /// the post-heritage entry reads. The callee half of the two-sided decision.
-    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u8>,
+    /// `usercall` adds the scratch registers, in both bytes
+    /// ([`crate::p4_calls::kuna_calleereginputs::PUSHED_SHIFT`]).
+    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u16>,
     /// (kuna `calleereginputs custom`) Per callee entry, every `(caller entry,
     /// call instruction)` a decompile printed a direct call to it from: a callee
     /// some decompile reaches from a site the call graph does not attribute to
@@ -2510,6 +2574,9 @@ pub struct Architecture {
     /// (kuna `swiftcall`) The Swift registers and the throwing model
     /// ([`crate::kuna_swiftcall`]).
     pub loader_swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub loader_vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub loader_swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -2891,9 +2958,12 @@ impl Architecture {
         let mut arch = Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
+            stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
+            assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -2957,12 +3027,15 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_ppc32_pc_bodies: Vec::new(),
+            kuna_ppc32_pc_calls: Vec::new(),
             kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
             kuna_raw_thumb_call_returns: Default::default(),
+            raw_ppc32: None,
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default
@@ -3042,6 +3115,7 @@ impl Architecture {
             import_tested_arg: false, // (kuna) option importtestedarg; reset_defaults sets the shipped default
             be_join: crate::kuna_bejoin::BeJoinMode::Off, // (kuna) option bejoin; reset_defaults sets the shipped default
             be_join_pass: crate::kuna_bejoinpass::BeJoinPassMode::Off, // (kuna) option bejoinpass; reset_defaults sets the shipped default
+            slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off, // (kuna) option slotbarrier; reset_defaults sets the shipped default
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off, // (kuna) option octeoneffects; reset_defaults sets the shipped default
             octeon_upstream_inject: Vec::new(), // (kuna) set by init_userops_and_fixups on an Octeon language
             call_wide: false,
@@ -3209,6 +3283,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            unset_reads: false, // (kuna) option unsetreads; reset_defaults sets the shipped default
             signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
@@ -3234,6 +3309,7 @@ impl Architecture {
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
             kuna_outline_twins: None,
+            kuna_outline_calls: Default::default(),
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_carried_walks: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
@@ -3246,6 +3322,7 @@ impl Architecture {
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),
             kuna_custom_reg_callers: Rc::new(std::collections::HashMap::new()),
+            kuna_custom_reg_each: std::collections::HashMap::new(),
             kuna_custom_reg_models: Rc::new(std::collections::HashMap::new()),
             kuna_custom_reg_reads: std::collections::HashMap::new(),
             kuna_custom_reg_calls: std::collections::HashMap::new(),
@@ -3381,6 +3458,7 @@ impl Architecture {
             loader_proto_models: Rc::default(),
             loader_input_hints: std::collections::BTreeMap::new(),
             loader_swift_abi: None,
+            loader_vftables: None,
             loader_swift_enum_cases: Rc::default(),
             analysis_pdb: true,
             macho_arm64e: false,
@@ -3496,6 +3574,7 @@ impl Architecture {
         self.import_tested_arg = false; // (kuna) option importtestedarg default-off: on x86-64, a call to an undeclared ELF import that recovered no argument keeps the leading registers the caller only tests and passes; a compiler also keeps test-only values there, so it can invent arguments
         self.callee_filled_arg = true; // (kuna) option calleefilledarg default-on: at an objc_msgSend$<sel> selector stub, a definitely-unused argument register the stub writes before reading is no parameter slot, so the positional rule does not end the list there; inert outside Objective-C (0/675)
         self.be_join = crate::kuna_bejoin::BeJoinMode::Callers; // (kuna) option bejoin default `callers` (#904): a big-endian or AVR pair joins high word first, as the ABI returns it, only where the instructions prove one wide value (a sign or zero extension, a product's halves made apart, two adjacent loads, a proven callee's pair) or a caller reads the second register after the call; `evidence` drops the callers, `on` is the instruction-shape guess, which also reads an int over the high half of a 64-bit temporary as that long long
+        self.slot_barrier = crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Poll; // (kuna) option slotbarrier default `poll` (0/675)
         self.octeon_effects = crate::kuna_octeoneffects::OcteonEffectsMode::Atomic; // (kuna) option octeoneffects default `atomic` (0/675)
         self.be_join_pass = crate::kuna_bejoinpass::BeJoinPassMode::Whole; // (kuna) option bejoinpass default `whole` (#904): a pair a call hands back untouched joins in the order of its proven side, and an unproven function handing back a proven callee's pair returns the callee's whole value
         self.call_wide = false;
@@ -3545,7 +3624,7 @@ impl Architecture {
         self.narrow_ret = true; // (kuna) option narrowret default-on: a call to a callee that returns a narrow value zero-extended reads that value
         self.vararg_shared_float = false; // (kuna) default-off: the register-choice reading holds only for -O0 code (post-RA scheduling defeats it at -O1+)
         self.call_overlap = crate::kuna_calloverlap::LEVEL_AUTO;
-        self.spill_arg_trial = 0; // (kuna) spillargtrial default-OFF opt-in (diverges from upstream onlyOpUse; the failure mode is a spurious trailing argument, which no gate can see)
+        self.spill_arg_trial = crate::p4_calls::kuna_spillargtrial::LEVEL_SIBLING; // (kuna) option spillargtrial default `sibling`: every STORE still rejects a trial, and a call through a pointer takes back the spilled argument every other call through that pointer passes
         self.index_alias_guard = crate::p3_dataflow::kuna_indexaliasguard::LEVEL_GLOBAL; // (kuna) DIV-147 restored upstream Heritage::guardLoads (heritage.cc:1570), which kuna shipped behind a hard-coded highPtrPossible == false; default `global` adds guardStores' INDIRECT on a global at each STORE into its space and a LOAD guard COPY of a global at each LOAD that may read it (0/675 datatest); `load` drops both, `off` drops all, `full` adds upstream guardStores
         self.call_array_extent = false;
         self.stack_struct = false;
@@ -3626,6 +3705,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.unset_reads = true; // (kuna) option unsetreads default-on: one header line, no other text changes
         self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
@@ -3679,7 +3759,7 @@ impl Architecture {
         self.ptr_from_use = crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void; // (kuna) option ptrfromuse default void: 0/675 datatests, stages PARITY OK, type_match 0 worse over 10,748 decbench functions; evidence in docs/features/ptrfromuse/default-on-evaluation.md
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
-        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` on a whole-binary run of an MSVC-linked image, else `on`
+        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` where a run over an MSVC-linked image can decide it, else `on`
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
@@ -4520,6 +4600,7 @@ impl Architecture {
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
+        ctx.signedness = self.signedness; // (kuna) signedness: a result
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
         if self.float_globals {
             ctx.float_globals = self.kuna_float_globals.clone(); // (kuna) floatglobals
@@ -4620,7 +4701,12 @@ impl Architecture {
         ctx.kuna_locked_call_audit = self.kuna_locked_call_audit;
         ctx.linux_syscall = self.linux_syscall.fires(self.image_linux_elf); // (kuna) linuxsyscall
         ctx.msvc_str_append = self.msvc_str_append; // msvcstrappend
+        ctx.slot_barrier = self.slot_barrier; // slotbarrier
+        ctx.slot_barrier_userops = crate::p3_dataflow::kuna_slotbarrier::userop_ids(&self.userops, self.slot_barrier);
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
+        ctx.octeon_ehb = self.userops.get_op_by_name(b"octeon_ehb")
+            .filter(|op| op.get_inject_id().is_none())
+            .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
@@ -4721,6 +4807,7 @@ impl Architecture {
         // `RuleIgnoreNan` reaches it via `glb`.
         ctx.nan_ignore_all = self.nan_ignore_all;
         ctx.nan_ignore_compare = self.nan_ignore_compare;
+        ctx.nan_test_explicit = self.archid.starts_with("MIPS:");
         // Share the populated data-type factory so `ActionInferTypes` (run via
         // `glb`) reaches the same interned core types this side cached.
         ctx.types = Some(self.types_rc());
@@ -4738,6 +4825,10 @@ impl Architecture {
         // (`option switchmodbound`) so `JumpBasic::recoverModel` reaches it.
         ctx.switch_modulo_bound = self.switch_modulo_bound;
         ctx.switch_extent = self.switch_extent;
+        ctx.ppc64_switch = matches!(
+            self.archid.as_str(),
+            "PowerPC:BE:64:default:default" | "PowerPC:BE:64:default:elfv2" | "PowerPC:LE:64:default:default"
+        );
         ctx.lazy_entry_starts = Rc::clone(&self.lazy_entry_starts);
         // (kuna) carry the constant-select indirect-branch gate
         // (`option constselectjump`) so `JumpTable::recoverModel` reaches it.
@@ -4797,6 +4888,8 @@ impl Architecture {
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
+        ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
+        ctx.kept_at_calls = Rc::clone(&self.kept_at_calls);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
@@ -4823,6 +4916,7 @@ impl Architecture {
         ctx.bound_proto_models = Rc::clone(&self.loader_proto_models);
         ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
+        ctx.vftables = self.loader_vftables.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
         ctx.delphi_register = crate::p4_calls::kuna_delphiregister::applies(self);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);
@@ -4862,17 +4956,20 @@ impl Architecture {
                 }
             }
         }
-        // A nested drive recovers a callee for its caller, so it does not read them.
-        let stated = entry.filter(|_| self.kuna_drive_publishes())
-            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        // A nested drive recovers a callee for its caller, so it does not read what
+        // was stated for that callee alone.
+        let stated = entry
+            .map(|entry| (entry, crate::kuna_entryregister::at_entry(self, entry, self.kuna_drive_publishes())))
+            .filter(|(_, stated)| !stated.is_empty());
         if let Some((entry, stated)) = stated {
             let mut track = ctx.tracked_sets.get_value(entry).clone();
-            crate::kuna_entryregister::merge(&mut track, stated);
-            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            crate::kuna_entryregister::merge(&mut track, &stated);
+            // `kuna_entryregister::apply` refuses to state a value for an entry that has
+            // no exclusive end; one stated for every function does not reach it.
             if let Some(stop) = entry.get_offset().checked_add(1) {
                 let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                 *ctx.tracked_sets.clear_range(entry, &end) = track;
-                ctx.entry_registers = stated.clone();
+                ctx.entry_registers = stated;
             }
         }
         Rc::new(ctx)

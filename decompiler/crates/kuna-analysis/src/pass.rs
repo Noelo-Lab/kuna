@@ -503,6 +503,10 @@ pub struct AnalysisOutput {
     /// every function), so the list is empty whenever their gates are off and the
     /// suppression is a no-op.
     pub fde_bodies: Vec<(u64, u64)>,
+    /// Sized ELF symbols usable only by the PPC32 PC-read check.
+    pub ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Interior PC-read targets with exactly one direct caller.
+    pub ppc32_pc_calls: Vec<(u64, u64)>,
     /// (kuna) Function entries strictly inside an FDE body that the image itself
     /// enters from outside it — the extra entry points of a multi-entry `.cold`
     /// fragment. Added after the [`Self::fde_bodies`] suppression. Produced only by
@@ -597,6 +601,8 @@ pub struct AnalysisOutput {
     /// (kuna `itaniumrtti`) The `this` of each member function of an Itanium
     /// class: an unlocked hint on the first argument register, typed `C *`.
     pub itanium_this_hints: Vec<InputHintFact>,
+    /// (kuna `vftableshape`) The recovered vftables.
+    pub vftables: Option<std::rc::Rc<kuna_decomp::kuna_vftabletype::VftableTypes>>,
     /// (kuna) Address ranges holding an **external reference** — an import slot
     /// whose contents the dynamic loader fills in with the address of a function
     /// living in another image (a PE IAT entry or a typed Mach-O lazy/non-lazy
@@ -1080,6 +1086,8 @@ impl AnalysisOutput {
         self.swift_witnesses.typed_data.extend(other.swift_witnesses.typed_data);
         self.entries.extend(other.entries);
         self.fde_bodies.extend(other.fde_bodies);
+        self.ppc32_pc_bodies.extend(other.ppc32_pc_bodies);
+        self.ppc32_pc_calls.extend(other.ppc32_pc_calls);
         self.fde_interior_entries.extend(other.fde_interior_entries);
         self.pdb_bodies.extend(other.pdb_bodies);
         self.entry_names.extend(other.entry_names);
@@ -1099,6 +1107,7 @@ impl AnalysisOutput {
         self.objc_self_types.extend(other.objc_self_types);
         self.objc_self_hints.extend(other.objc_self_hints);
         self.itanium_this_hints.extend(other.itanium_this_hints);
+        self.vftables = self.vftables.take().or(other.vftables);
         self.externref.extend(other.externref);
         self.import_slot_names.extend(other.import_slot_names);
         self.data_import_slots.extend(other.data_import_slots);

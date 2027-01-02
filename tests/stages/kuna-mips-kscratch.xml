@@ -49,25 +49,32 @@
 </script>
 <stringmatch name="Octeon scratch writes survive and word reads preserve both full registers" min="1" max="1">KScratch1 = x;
 KScratch2 = y;
+octeon_ehb\(\);
 \*out = KScratch1;
 out\[1\] = \(int\)KScratch2;
 return KScratch2;</stringmatch>
 <stringmatch name="Octeon scratch read before overwrite retains the previous value" min="1" max="1">v1 = KScratch1;
 KScratch1 = x;
+octeon_ehb\(\);
 return v1;</stringmatch>
 <stringmatch name="Octeon scratch word read sign extends the current value" min="1" max="1">return \(int\)KScratch2;</stringmatch>
 <stringmatch name="Octeon scratch zero write remains observable at return" min="1" max="1">KScratch1 = 0;</stringmatch>
 <stringmatch name="Octeon scratch state is visible on both sides of a call" min="1" max="1">KScratch1 = x;
+octeon_ehb\(\);
 observe\(x,y,out\);
+octeon_ehb\(\);
 return KScratch1;</stringmatch>
 <stringmatch name="Octeon scratch callee observes and replaces its caller's write" min="1" max="1">\*out = KScratch1;
 KScratch1 = y;</stringmatch>
 <stringmatch name="Octeon scratch consecutive writes remain observable" min="1" max="1">KScratch2 = x;
+octeon_ehb\(\);
 KScratch2 = y;</stringmatch>
 <stringmatch name="Octeon II writes scratch three and keeps selector five generic" min="1" max="1">KScratch3 = x;
 setCopReg\(0,cop0_reg31\.5,y\);
+octeon_ehb\(\);
 \*out = \(int\)KScratch3;
 return cop0_reg31\.5;</stringmatch>
 <stringmatch name="Octeon II retains ordinary doubleword storage for selector five" min="1" max="1">cop0_reg31\.5 = y;
+octeon_ehb\(\);
 return y;</stringmatch>
 </decompilertest>

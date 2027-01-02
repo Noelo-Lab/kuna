@@ -72,17 +72,53 @@ pub fn qualified<'a>(manage: &'a AddrSpaceManager, name: Option<&str>) -> Option
         .find(|space| qualifier(manage, space).as_deref() == Some(name))
 }
 
-/// The qualifier and the offset of a generated data name: `dat_30` and
-/// `dat_INTMEM_30` are at 0x30.
-pub fn parse(name: &str) -> Option<(Option<&str>, u64)> {
+/// The byte `offset` of `space` as a generated data name spells it: the address in the
+/// units of the space, as listings and comments print it. A byte inside a word adds its
+/// place (`51_byte1`).
+pub fn spell(space: &AddrSpace, offset: u64) -> String {
+    let unit = u64::from(space.get_word_size().max(1));
+    match offset % unit {
+        0 => format!("{:x}", offset / unit),
+        byte => format!("{:x}_byte{byte}", offset / unit),
+    }
+}
+
+/// The place a generated data name states.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Named {
+    /// The [`qualifier`] of its memory, if the name has one.
+    pub space: Option<String>,
+    /// The address in the units of that memory.
+    pub address: u64,
+    /// The byte inside that unit.
+    pub byte: u64,
+}
+
+impl Named {
+    /// The memory and the byte offset in it.
+    pub fn resolve<'a>(&self, manage: &'a AddrSpaceManager) -> Option<(&'a Rc<AddrSpace>, u64)> {
+        let space = qualified(manage, self.space.as_deref())?;
+        let unit = u64::from(space.get_word_size().max(1));
+        let offset = self.address.checked_mul(unit)?.checked_add(self.byte)?;
+        (self.byte < unit).then_some((space, offset))
+    }
+}
+
+/// Reads a generated data name: `dat_30` and `dat_INTMEM_30` are at address 0x30.
+pub fn parse(name: &str) -> Option<Named> {
     let rest = name.strip_prefix("dat_")?;
+    let (rest, byte) = match rest.rsplit_once("_byte") {
+        Some((rest, byte)) => (rest, byte.parse().ok().filter(|&byte| byte > 0)?),
+        None => (rest, 0),
+    };
     let (space, digits) = match rest.rsplit_once('_') {
         Some((space, digits)) if !space.is_empty() => (Some(space), digits),
         Some(_) => return None,
         None => (None, rest),
     };
     let hex = !digits.is_empty() && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    Some((space, u64::from_str_radix(digits, 16).ok().filter(|_| hex)?))
+    let address = u64::from_str_radix(digits, 16).ok().filter(|_| hex)?;
+    Some(Named { space: space.map(str::to_string), address, byte })
 }
 
 #[cfg(test)]
@@ -91,10 +127,12 @@ mod tests {
 
     #[test]
     fn generated_names_keep_their_space() {
-        assert_eq!(parse("dat_30"), Some((None, 0x30)));
-        assert_eq!(parse("dat_INTMEM_30"), Some((Some("INTMEM"), 0x30)));
-        assert_eq!(parse("dat_a_b_ff"), Some((Some("a_b"), 0xff)));
-        for other in ["dat_", "dat__30", "dat_foo", "dat_INTMEM_", "dat_12x3", "dat_3F", "data_30"] {
+        let named = |space: Option<&str>, address, byte| Some(Named { space: space.map(str::to_string), address, byte });
+        assert_eq!(parse("dat_30"), named(None, 0x30, 0));
+        assert_eq!(parse("dat_INTMEM_30"), named(Some("INTMEM"), 0x30, 0));
+        assert_eq!(parse("dat_a_b_ff"), named(Some("a_b"), 0xff, 0));
+        assert_eq!(parse("dat_51_byte1"), named(None, 0x51, 1));
+        for other in ["dat_", "dat__30", "dat_foo", "dat_INTMEM_", "dat_12x3", "dat_3F", "data_30", "dat_51_byte0", "dat_51_byte"] {
             assert_eq!(parse(other), None, "{other}");
         }
     }

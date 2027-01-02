@@ -12,7 +12,10 @@ in CI. `make test-cli` is the entry point.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from itertools import groupby, repeat
 import json
+import multiprocessing
 import os
 import sys
 
@@ -37,14 +40,24 @@ def is_jvm_case(path):
     return bool(rel) and jvm_scope.in_java_section(rel)
 
 
-def run_one(path, reps=None):
-    """(name, ok, verdict_or_error). A probe here asserts the FIXED behaviour, so ok == passed."""
+def _read(path):
     name = os.path.basename(path)[:-5]
     try:
         with open(path) as fh:
-            doc = json.load(fh)
+            return name, json.load(fh), None
     except (OSError, ValueError) as exc:
-        return name, False, {"error": "unreadable: %s" % exc}
+        return name, None, "unreadable: %s" % exc
+
+
+def run_one(path, reps=None):
+    """(name, ok, verdict_or_error). A probe here asserts the FIXED behaviour, so ok == passed."""
+    return _run(_read(path), reps)
+
+
+def _run(case, reps):
+    name, doc, error = case
+    if error:
+        return name, False, {"error": error}
 
     # Refuse rather than skip: a dataset-backed probe here would pass on a developer's box
     # and fail in CI, which is worse than not having the test. The predicate is the one
@@ -67,10 +80,61 @@ def run_one(path, reps=None):
     return name, bool(v.get("passed")) and not v.get("flaky"), v
 
 
+# Unknown commands and flags, especially output paths or nested workers, stay serial.
+_READ_ONLY = {"decompile", "decompile-all", "functions", "xrefs", "disassemble",
+              "strings", "read"}
+_FLAGS = frozenset("""
+    --addr --assert --assert-strict --base --bytes --count --define-function --encoding
+    --filter --follow --from --functions --help --isa --json --kind --language
+    --min-length --min-size --mode --name --no-vars --omit --option --raw-image
+    --section --sleighpath --summary --target --to --types
+""".split())
+
+
+def _parallel(case):
+    _, doc, _ = case
+    if not isinstance(doc, dict) or doc.get("kind") != "cli":
+        return False
+    expect, cmd = doc.get("expect"), doc.get("cmd")
+    return (isinstance(expect, dict) and not {"wall_ms", "max_rss_kb"}.intersection(expect)
+            and doc.get("env") in (None, {}, {"SLEIGHHOME": "{{SPECS}}"})
+            and isinstance(cmd, list) and len(cmd) >= 2 and all(isinstance(s, str) for s in cmd)
+            and cmd[0] == "{{KUNA}}" and cmd[1] in _READ_ONLY
+            and all(s in _FLAGS for s in cmd[2:] if s.startswith("-")))
+
+
+def _row(case, reps):
+    name, ok, v = _run(case, reps)
+    return {"name": name, "ok": ok, "error": v.get("error"), "flaky": v.get("flaky"),
+            "clauses": [c for c in (v.get("clauses") or []) if not c.get("ok")]}
+
+
+def _rows(paths, reps, jobs):
+    inputs = map(_read, paths)
+    # Ambient debugging flags can direct otherwise read-only probes to a shared file.
+    shared = any(key.startswith("KUNA_") and any(part in key for part in
+                 ("DUMP", "_LOG", "_WRITE", "REPLAY_DIR")) for key in os.environ)
+    if jobs == 1 or len(paths) == 1 or shared:
+        for case in inputs:
+            yield _row(case, reps)
+        return
+    # Process main threads keep probe's SIGALRM regex timeout. Drain each ordered
+    # group before a serial case, and send a whole probe (including repeats) at once.
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
+        for parallel, group in groupby(inputs, _parallel):
+            if parallel:
+                yield from pool.map(_row, group, repeat(reps))
+            else:
+                for case in group:
+                    yield _row(case, reps)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m scripts.repipe.clitests")
     ap.add_argument("--dir", default=None)
     ap.add_argument("--reps", type=int, default=None)
+    ap.add_argument("--jobs", type=int, choices=range(1, 9), default=min(2, os.cpu_count() or 1),
+                    help="workers for read-only CLI cases (default up to 2, 1 for serial)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--name", action="append", default=[])
     ap.add_argument("--skip-jvm", action="store_true",
@@ -91,11 +155,9 @@ def main(argv=None):
         return 0
 
     rows, failed = [], 0
-    for p in paths:
-        name, ok, v = run_one(p, args.reps)
-        rows.append({"name": name, "ok": ok,
-                     "error": v.get("error"), "flaky": v.get("flaky"),
-                     "clauses": [c for c in (v.get("clauses") or []) if not c.get("ok")]})
+    for v in _rows(paths, args.reps, args.jobs):
+        name, ok = v["name"], v["ok"]
+        rows.append(v)
         if not ok:
             failed += 1
         if not args.json:

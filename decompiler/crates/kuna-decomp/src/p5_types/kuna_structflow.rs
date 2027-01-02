@@ -1,5 +1,5 @@
 //! (kuna `structmerge flow`) One record for every parameter a pointer reaches
-//! through a call.
+//! through a call, and for the function that returned it.
 //!
 //! # The gap
 //!
@@ -30,7 +30,11 @@
 //!   stored to it;
 //! * every member whose loaded pointer is indexed by a value that is not a
 //!   constant;
-//! * what each `RETURN` returns, in the same terms.
+//! * what each `RETURN` returns, in the same terms, and every result of a direct
+//!   call;
+//! * what `structsynth` measured and did not type ([`Measured`]): the object the
+//!   function returns beside a null, and a call's result read past the record
+//!   its callee stated.
 //!
 //! # The merge
 //!
@@ -88,8 +92,44 @@
 //! may be a member of the next element of an array of them (`t[1].parent = t`),
 //! not one of this record.
 //!
-//! The convergence sweep then decompiles again every function naming a record
-//! that was merged away, callees first. A redone parameter whose own measured
+//! # Returns
+//!
+//! What a function returns is the object its callers get. A constructor returns
+//! the record it allocated, or a null where it could not, so the value it
+//! returns is a phi `structsynth` does not type; the family of values behind
+//! the phi is measured as one base instead
+//! ([`crate::kuna_structsynth::returned`]) and the measurement filed. A
+//! function speaks for its result ([`speaking`]) where every value it returns is
+//! a null or named above, and it returns a synthesized record, filed a
+//! measurement, or only hands on what functions that speak return. An allocator
+//! measures nothing of what it returns, so its callers share nothing; an error
+//! code, a sentinel, the address of a member, an element or a static object is
+//! not named, so a function that returns one says nothing.
+//!
+//! After the arguments, the results of each function that speaks join what it
+//! returns, all of them or none: where two callers read two records of one
+//! result, the function hands out memory with a header rather than an object,
+//! and its return type is at most the header it measured itself. Two records
+//! that differ only in an integer against a pointer at one offset agree, as
+//! they do through an argument.
+//! The claims a returned object adds are not counted against the growth cap of a
+//! reader the arguments already joined ([`Spare`]): a constructor that fills
+//! every field must not cost a thin reader the union it had. A function that
+//! returns the object untyped takes the union as its return type where its own
+//! measurement makes a record, or a parameter holds the same object, under the
+//! same cap.
+//!
+//! # The sweep
+//!
+//! The convergence sweep then decompiles again the functions naming a record
+//! that was merged away and the functions whose return takes a union. C reads a
+//! call's result at the type its callee declares, so a return type changes only
+//! together with every caller whose C rests on it ([`Uses`]), and with the same
+//! of each caller that hands the result on: the sweep's line budget admits that
+//! unit whole or the function keeps what it returned
+//! (`kuna-cli/src/decompile_all/return_units.rs`).
+//!
+//! A redone parameter whose own measured
 //! layout the union contains, field for field, and whose unclaimed bytes the
 //! union lays out as the reader's own layout does ([`fits`]), is typed with
 //! the union. A reader that hands `&p->member` on (to a call, a `RETURN` or a
@@ -102,17 +142,17 @@
 //! # Limits
 //!
 //! Only a pointer passed unchanged (offset 0) joins: `&p->member` handed to a
-//! callee is a record inside a record, which is not followed, and neither is a
-//! returned pointer. A member is typed only with a record a parameter holds,
-//! so a pointer only locals and globals carry stays a word. Only parameters are
-//! retyped: a local that holds a call's result keeps the record the ledger gives
-//! it. The sweep is one pass with the batch's line budget, so a function the
-//! budget does not reach keeps the record it had, which still exists. Like the
-//! sweep itself the merge needs one process that decompiles the whole program
+//! callee is a record inside a record, which is not followed. A member is typed
+//! only with a record a parameter or a return holds, so a pointer only locals
+//! and globals carry stays a word. Only parameters and returns are retyped: a
+//! local takes the record the prototypes around it state. The sweep has the
+//! batch's line budget, so a function it does not reach keeps the record it had,
+//! which still exists, and one with more callers than it covers keeps what it
+//! returned. Like the sweep itself the merge needs one process that decompiles the whole program
 //! callee first: `kuna decompile`, `--jobs N`, `--stream` and `protoorder
 //! off|lock` behave as `off`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -120,8 +160,8 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, intb, uint4, uintb};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::VarnodeId;
-use crate::dtype::{type_metatype, Datatype, TypeFactory};
+use crate::context::{OpId, VarnodeId};
+use crate::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 use crate::op::PcodeOp;
@@ -147,6 +187,8 @@ pub enum Source {
     /// Any other value, by the creation index of the Varnode holding it. The
     /// index means something only inside one summary.
     Value(uint4),
+    /// What the function returns, where it returns a synthesized record.
+    Return,
 }
 
 /// A value passed unchanged to a direct call.
@@ -160,6 +202,9 @@ pub struct Flow {
     pub arg: usize,
     /// The call instruction.
     pub at: uintb,
+    /// The caller holds the value as a pointer. A call's result it holds as a
+    /// word is followed only where the callee says it returns a record.
+    pub pointer: bool,
 }
 
 /// A pointer kept in a member of another value: loaded from it or stored to it.
@@ -188,7 +233,8 @@ pub struct Param {
 pub struct Summary {
     /// The function's parameters, in slot order.
     pub params: Vec<Param>,
-    /// Every pointer value passed unchanged to a direct call.
+    /// Every pointer value, and every call's result, passed unchanged to a
+    /// direct call.
     pub calls: Vec<Flow>,
     /// The synthesized record of each non-parameter value in [`Summary::calls`].
     pub values: BTreeMap<uint4, Rc<Datatype>>,
@@ -200,6 +246,54 @@ pub struct Summary {
     pub indexed: Vec<(Source, intb)>,
     /// What each `RETURN` returns.
     pub returns: Vec<Source>,
+    /// What is known of the object the function returns a pointer to, when
+    /// every returned value is a null or one a summary names.
+    pub returned: Option<Returned>,
+    /// Every result of a direct call, and the callee.
+    pub results: Vec<(uint4, Key)>,
+    /// What the function measured of a record it did not type: a result past
+    /// the record the callee stated, and what it returns ([`Source::Return`]).
+    pub measured: BTreeMap<Source, Claims>,
+}
+
+/// What a function says of the object it returns a pointer to.
+#[derive(Debug, Clone, Default)]
+pub struct Returned {
+    /// The synthesized record the function's return type points at.
+    pub record: Option<Rc<Datatype>>,
+    /// Every value it returns is the result of a direct call to one of these,
+    /// or a null.
+    pub forwards: Vec<Key>,
+    /// The variable holding the returned values holds no other value.
+    pub alone: bool,
+}
+
+/// The fields one reader measured, and whether they make a record on that
+/// reader's evidence alone.
+#[derive(Debug, Clone)]
+pub struct Claims {
+    pub fields: Vec<TypeField>,
+    pub size: int4,
+    pub record: bool,
+}
+
+/// Whose record a [`Measured`] layout is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    /// The result of this call.
+    Result(OpId),
+    /// The object the function returns.
+    Returned,
+}
+
+/// A layout `structsynth` measured and did not type.
+#[derive(Debug, Clone)]
+pub struct Measured {
+    pub of: Subject,
+    pub fields: Vec<TypeField>,
+    pub size: int4,
+    /// The function's own evidence makes it a record.
+    pub record: bool,
 }
 
 /// The whole-program run's summaries and the merge decided from them.
@@ -211,11 +305,57 @@ pub struct Ledger {
     pub summaries: BTreeMap<Key, Summary>,
     /// Function key -> the union each merged parameter takes, by storage.
     pub decided: BTreeMap<Key, Rc<Unions>>,
+    /// The driver keeps [`Ledger::uses`], through the rounds after the merge too.
+    pub watching: bool,
+    /// Function key -> the return types the C of its latest decompile rests on.
+    pub uses: BTreeMap<Key, Uses>,
 }
 
-/// The unions one function's parameters take: storage, size, the union, and the
-/// record the parameter had before the merge.
-pub type Unions = Vec<(Address, int4, Rc<Datatype>, Rc<Datatype>)>;
+impl Ledger {
+    /// The type the function `k` returns, as its latest decompile prints it.
+    pub fn output(&self, k: Key) -> Option<&Rc<Datatype>> {
+        self.uses.get(&k).and_then(|u| u.output.as_ref())
+    }
+
+    /// Take the union back from the return of the function `k`, which then
+    /// returns what it returned before the merge.
+    pub fn withdraw_return(&mut self, k: Key) {
+        if let Some(u) = self.decided.get_mut(&k).filter(|u| u.returned.is_some()) {
+            let params = u.params.clone();
+            *u = Rc::new(Unions { params, returned: None });
+        }
+    }
+}
+
+/// The unions one function takes.
+#[derive(Debug, Default)]
+pub struct Unions {
+    /// Each merged parameter.
+    pub params: Vec<ParamUnion>,
+    /// The record the function returns.
+    pub returned: Option<ReturnUnion>,
+}
+
+/// The union one parameter takes.
+#[derive(Debug, Clone)]
+pub struct ParamUnion {
+    pub addr: Address,
+    pub size: int4,
+    pub union: Rc<Datatype>,
+    /// The record the parameter had before the merge.
+    pub had: Rc<Datatype>,
+    pub spare: Spare,
+}
+
+/// The union the object a function returns takes.
+#[derive(Debug)]
+pub struct ReturnUnion {
+    pub union: Rc<Datatype>,
+    /// The record the function returned before the merge.
+    pub had: Option<Rc<Datatype>>,
+    /// The variable holding the returned values holds no other value.
+    pub alone: bool,
+}
 
 /// The key of a function entry.
 pub fn key_of(a: &Address) -> Option<Key> {
@@ -298,6 +438,15 @@ fn is_pointer(fd: &mut Funcdata, vn: VarnodeId) -> bool {
     fd.high_get_type(vn)
         .or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())))
         .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR)
+}
+
+/// Is `vn` the pointer-wide result of a call?
+fn is_result(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let wide = fd.get_arch().types().map_or(8, |t| t.get_size_of_pointer());
+    fd.vbank().get(vn).is_some_and(|v| {
+        v.get_size() == wide
+            && v.get_def().and_then(|d| fd.obank().get(d)).is_some_and(|op| op.code() == OpCode::CPUI_CALL)
+    })
 }
 
 /// Is `vn`, or a copy of it, added to a value that is not a constant: an array
@@ -388,22 +537,18 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
         let ins: Vec<Option<VarnodeId>> = (1..o.num_input()).map(|s| o.get_in(s)).collect();
         for (arg, vn) in ins.into_iter().enumerate() {
             let Some(vn) = vn else { continue };
-            if !is_pointer(fd, vn) {
+            let pointer = is_pointer(fd, vn);
+            let root = copy_root(fd, vn);
+            if !pointer && !is_result(fd, root) {
                 continue;
             }
-            let root = copy_root(fd, vn);
             let Some(from) = source_of(fd, &summary.params, root) else { continue };
             note_value(fd, &mut summary, from, root);
-            summary.calls.push(Flow { from, callee, arg, at });
+            summary.calls.push(Flow { from, callee, arg, at, pointer });
         }
     }
-    for r in crate::kuna_structsynth::returned_values(fd) {
-        let root = copy_root(fd, r);
-        if let Some(src) = source_of(fd, &summary.params, root) {
-            note_value(fd, &mut summary, src, root);
-            summary.returns.push(src);
-        }
-    }
+    note_returned(fd, &mut summary);
+    note_results(fd, &mut summary);
     let stores: Vec<_> = fd.obank().iter_code(OpCode::CPUI_STORE).collect();
     for id in stores {
         let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
@@ -434,6 +579,86 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
     arch.kuna_structflow.summaries.insert(me, summary);
 }
 
+/// File what the function returns: each returned value, and behind a phi each
+/// value it joins. [`Summary::returned`] is filed only where every one of them
+/// is a null or named, so a function that returns a code, an interior address
+/// or a static object beside the record says nothing to its callers.
+fn note_returned(fd: &mut Funcdata, summary: &mut Summary) {
+    let mut work = crate::kuna_structsynth::returned_values(fd);
+    let mut seen: BTreeSet<VarnodeId> = BTreeSet::new();
+    let (mut named, mut called) = (true, true);
+    let mut forwards = Vec::new();
+    while let Some(r) = work.pop() {
+        let root = copy_root(fd, r);
+        if !seen.insert(root) {
+            continue;
+        }
+        let Some(v) = fd.vbank().get(root) else { continue };
+        if v.is_constant() && v.get_offset() == 0 {
+            continue;
+        }
+        let Some(src) = source_of(fd, &summary.params, root).filter(|_| seen.len() <= MAX_COPIES) else {
+            named = false;
+            continue;
+        };
+        let def = v.get_def();
+        match def.and_then(|d| fd.obank().get(d)) {
+            Some(op) if op.code() == OpCode::CPUI_MULTIEQUAL => {
+                work.extend((0..op.num_input()).filter_map(|i| op.get_in(i)))
+            }
+            Some(op) if op.code() == OpCode::CPUI_CALL => match def.and_then(|d| direct_callee(fd, d)) {
+                Some(k) => forwards.push(k),
+                None => called = false,
+            },
+            _ => called = false,
+        }
+        note_value(fd, summary, src, root);
+        summary.returns.push(src);
+    }
+    if !named || summary.returns.is_empty() {
+        return;
+    }
+    let record = fd.get_func_proto().get_output_type().and_then(|t| synthesized_record(t));
+    if !called {
+        forwards.clear();
+    }
+    let alone = crate::kuna_structsynth::returned::returned_alone(fd);
+    summary.returned = Some(Returned { record, forwards, alone });
+}
+
+/// The function the call `op` names.
+fn direct_callee(fd: &Funcdata, op: OpId) -> Option<Key> {
+    let callee = fd.get_call_specs(fd.get_call_specs_index(op)?).get_entry_address();
+    key_of(callee).filter(|_| !callee.is_invalid())
+}
+
+/// File every result of a direct call with the callee, the record the caller
+/// keeps it as, and what `structsynth` measured and did not type.
+fn note_results(fd: &mut Funcdata, summary: &mut Summary) {
+    let mut ids: BTreeMap<OpId, uint4> = BTreeMap::new();
+    for i in 0..fd.num_calls() {
+        let op = fd.get_call_specs(i).get_op();
+        let Some(out) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_CALL).and_then(|o| o.get_out()) else {
+            continue;
+        };
+        let Some(callee) = direct_callee(fd, op) else { continue };
+        let Some(Source::Value(id)) = source_of(fd, &summary.params, out) else { continue };
+        note_value(fd, summary, Source::Value(id), out);
+        summary.results.push((id, callee));
+        ids.insert(op, id);
+    }
+    for m in fd.kuna_structflow_measured() {
+        let src = match m.of {
+            Subject::Returned => Source::Return,
+            Subject::Result(op) => match ids.get(&op) {
+                Some(&id) => Source::Value(id),
+                None => continue,
+            },
+        };
+        summary.measured.insert(src, Claims { fields: m.fields.clone(), size: m.size, record: m.record });
+    }
+}
+
 /// File what the summary needs about a value it names: the synthesized record
 /// a non-parameter value has, and the member it was loaded from, transitively.
 fn note_value(fd: &mut Funcdata, summary: &mut Summary, src: Source, root: VarnodeId) {
@@ -441,7 +666,9 @@ fn note_value(fd: &mut Funcdata, summary: &mut Summary, src: Source, root: Varno
     for _ in 0..MAX_COPIES {
         let (src, root) = at;
         let Source::Value(id) = src else { return };
-        if let Some(rec) = fd.high_get_type(root).and_then(|t| synthesized_record(&t)) {
+        // A call result the caller keeps as another type is converted first.
+        let held = crate::kuna_callrettype::converted_result(fd, root);
+        if let Some(rec) = fd.high_get_type(held).and_then(|t| synthesized_record(&t)) {
             summary.values.entry(id).or_insert(rec);
         }
         if summary.members.iter().any(|m| !m.stored && m.value == src) {
@@ -469,6 +696,7 @@ fn strength(k: &FieldKey) -> Option<u8> {
         return Some(2);
     }
     match k.ty.split(':').next().unwrap_or("") {
+        "TYPE_PTR" => Some(3), // a vftable pointer, which is no evidence of one record
         "TYPE_INT" | "TYPE_UINT" | "TYPE_BOOL" => Some(1),
         "TYPE_UNKNOWN" => Some(0),
         _ => None,
@@ -516,7 +744,7 @@ fn covers(union: &Layout, own: &Layout) -> bool {
 /// Does the reader of `own` take a union laid out as `union`: does the union
 /// cover its claims within the growth cap? A claim `renames` holds is read as
 /// the union spells that offset.
-fn takes(union: &Layout, size: int4, own: &Datatype, renames: &BTreeMap<int4, FieldKey>) -> bool {
+fn takes(union: &Layout, size: int4, own: &Datatype, renames: &BTreeMap<int4, FieldKey>, spare: Spare) -> bool {
     let Some(mut own) = ledger::layout_of(own) else { return false };
     for k in own.fields.iter_mut() {
         if renames.get(&k.offset) == Some(k) {
@@ -525,7 +753,7 @@ fn takes(union: &Layout, size: int4, own: &Datatype, renames: &BTreeMap<int4, Fi
             }
         }
     }
-    covers(union, &own) && capped(union, size, &own)
+    covers(union, &own) && capped(union, size, &own, spare)
 }
 
 /// One class of the merge: the records its members carry, and their union.
@@ -547,6 +775,11 @@ struct Class {
     members: BTreeMap<int4, Vec<Node>>,
     /// Offsets whose loaded pointer is indexed; such a member is never typed.
     indexed: BTreeSet<int4>,
+    /// What each function that returns the object untyped measured of it.
+    measured: BTreeMap<Node, Claims>,
+    /// For each parameter record, the claims and the size its readers' arguments
+    /// alone agree on: what the growth cap counts.
+    argued: BTreeMap<String, (usize, int4)>,
 }
 
 impl Class {
@@ -568,6 +801,29 @@ impl Class {
             c.params.insert(rec.get_name().to_string(), Rc::clone(rec));
         }
         Some(c)
+    }
+
+    /// The class of what `n` measured and did not type. What a function returns
+    /// takes the union; a result takes it from its callee.
+    fn measured(n: Node, c: &Claims) -> Class {
+        let mut out = Class { size: c.size, ..Default::default() };
+        for f in &c.fields {
+            if f.field_type.get_metatype() == type_metatype::TYPE_ARRAY {
+                continue;
+            }
+            if let Some(k) = ledger::claim_key(f.offset, &f.field_type) {
+                out.claims.insert(f.offset, (k, Rc::clone(&f.field_type)));
+            }
+        }
+        if n.1 == Source::Return {
+            out.measured.insert(n, c.clone());
+        }
+        out
+    }
+
+    /// Is some value of the class a record on its reader's own evidence?
+    fn is_record(&self) -> bool {
+        !self.params.is_empty() || self.measured.values().any(|m| m.record)
     }
 
     /// The two classes as one, or `None` where their records disagree.
@@ -594,6 +850,11 @@ impl Class {
             out.members.entry(*off).or_default().extend(kids.iter().copied());
         }
         out.size = self.size.max(other.size);
+        out.measured.extend(other.measured.iter().map(|(n, c)| (*n, c.clone())));
+        for (name, &(claims, size)) in &other.argued {
+            let had = out.argued.entry(name.clone()).or_insert((claims, size));
+            *had = (had.0.max(claims), had.1.max(size));
+        }
         for (name, rec) in &other.records {
             out.records.entry(name.clone()).or_insert_with(|| Rc::clone(rec));
         }
@@ -601,6 +862,15 @@ impl Class {
             out.params.entry(name.clone()).or_insert_with(|| Rc::clone(rec));
         }
         Some(out)
+    }
+
+    /// What the returned values brought past the arguments of the readers of
+    /// the parameter record `name`.
+    fn spare(&self, name: &str) -> Spare {
+        self.argued.get(name).map_or(Spare::default(), |&(claims, size)| Spare {
+            claims: self.claims.len().saturating_sub(claims),
+            size: self.size.saturating_sub(size),
+        })
     }
 
     /// The union's claims as the ledger spells them.
@@ -638,9 +908,28 @@ impl Classes {
         if self.parent.contains_key(&n) {
             return true;
         }
-        let Some(c) = Class::of(rec, matches!(n.1, Source::Param(_))) else { return false };
+        let Some(c) = Class::of(rec, matches!(n.1, Source::Param(_) | Source::Return)) else { return false };
         self.parent.insert(n, n);
         self.class.insert(n, c);
+        true
+    }
+
+    /// [`Classes::add`] with what the value's reader measured past its record,
+    /// where the two agree.
+    fn add_measured(&mut self, n: Node, rec: Option<&Rc<Datatype>>, claims: Option<&Claims>) -> bool {
+        let fresh = !self.parent.contains_key(&n);
+        if !self.add(n, rec) {
+            return false;
+        }
+        if let Some(c) = claims.filter(|_| fresh) {
+            let mut own = Class::measured(n, c);
+            if rec.is_some() {
+                own.measured.clear();
+            }
+            if let Some(both) = self.class[&n].join(&own) {
+                self.class.insert(n, both);
+            }
+        }
         true
     }
 
@@ -657,6 +946,29 @@ impl Classes {
         self.class.remove(&gone);
         self.class.insert(keep, joined);
         true
+    }
+
+    /// Note what the arguments alone brought to each parameter record's class,
+    /// before any returned object joins ([`Class::spare`]).
+    fn count_arguments(&mut self) {
+        for c in self.class.values_mut() {
+            let argued = (c.claims.len(), c.size);
+            c.argued = c.params.keys().map(|n| (n.clone(), argued)).collect();
+        }
+    }
+
+    /// Do the classes of `a` and of every one of `others` agree with each other?
+    fn agree(&mut self, a: Node, others: &[Node]) -> bool {
+        let root = self.find(a);
+        let Some(mut all) = self.class.get(&root).cloned() else { return false };
+        let roots: BTreeSet<Node> = others.iter().map(|&n| self.find(n)).filter(|&r| r != root).collect();
+        roots.into_iter().all(|r| match self.class.get(&r).and_then(|c| all.join(c)) {
+            Some(both) => {
+                all = both;
+                true
+            }
+            None => false,
+        })
     }
 
     /// Mark the member at `off` of `n`'s class as holding an array.
@@ -684,7 +996,7 @@ impl Classes {
         let roots: BTreeSet<Node> = kids.into_iter().map(|k| self.find(k)).collect();
         let mut held: Option<Node> = None;
         for &r in &roots {
-            if self.class.get(&r).is_some_and(|c| !c.params.is_empty()) {
+            if self.class.get(&r).is_some_and(|c| c.is_record()) {
                 if held.is_some_and(|h| h != r) {
                     return Err(());
                 }
@@ -709,7 +1021,16 @@ fn record_of(summary: &Summary, src: Source) -> Option<&Rc<Datatype>> {
     match src {
         Source::Param(j) => summary.params.get(j).and_then(|p| p.record.as_ref()),
         Source::Value(id) => summary.values.get(&id),
+        Source::Return => summary.returned.as_ref().and_then(|r| r.record.as_ref()),
     }
+}
+
+/// A class's union and what takes it: the records, by name, and the functions
+/// that return the object untyped.
+struct Taken {
+    union: Rc<Datatype>,
+    records: BTreeSet<String>,
+    returns: BTreeSet<Node>,
 }
 
 /// Mints each class's union, pointees first, and decides which parameter records
@@ -725,8 +1046,8 @@ struct Minter<'a> {
     done: BTreeMap<Node, Option<Rc<Datatype>>>,
     /// Classes being resolved: a member pointing back at one is not typed.
     open: BTreeSet<Node>,
-    /// Class root -> its union and the names of the records that take it.
-    taken: BTreeMap<Node, (Rc<Datatype>, BTreeSet<String>)>,
+    /// Class root -> its union, and what takes it.
+    taken: BTreeMap<Node, Taken>,
     /// How many members were typed as pointers to a record.
     typed: usize,
 }
@@ -873,10 +1194,15 @@ impl Minter<'_> {
         let takers = class
             .params
             .iter()
-            .filter(|(_, rec)| takes(&ul, size, rec, renames))
+            .filter(|(name, rec)| takes(&ul, size, rec, renames, class.spare(name)))
             .map(|(name, _)| name.clone())
             .collect();
         Some((takers, fields, size))
+    }
+
+    /// Does some reader of the class's one record claim more than it holds?
+    fn past_its_record(&self, class: &Class) -> bool {
+        class.records.values().next().and_then(|r| ledger::layout_of(r)).is_some_and(|l| l.fields.len() < class.claims.len())
     }
 
     /// `void *` at pointer width, the stand-in type of a self member the ledger
@@ -902,10 +1228,11 @@ impl Minter<'_> {
         renames: &BTreeMap<int4, FieldKey>,
     ) -> Option<Rc<Datatype>> {
         let only = || (class.params.len() == 1).then(|| class.params.values().next().cloned()).flatten();
-        if class.params.is_empty() {
+        if !class.is_record() {
             return None;
         }
-        if class.records.len() < 2 && typed.is_empty() {
+        let single = class.records.len() < 2 && class.measured.is_empty() && !self.past_its_record(class);
+        if single && typed.is_empty() {
             return only();
         }
         let names = || class.records.keys().cloned().collect::<Vec<_>>().join(" ");
@@ -932,7 +1259,7 @@ impl Minter<'_> {
                 planned = without;
             }
         }
-        if class.records.len() < 2 && typed.is_empty() {
+        if single && typed.is_empty() {
             return only();
         }
         let selfs: Vec<int4> = selfs.into_iter().collect();
@@ -959,7 +1286,7 @@ impl Minter<'_> {
         let takers: BTreeSet<String> = class
             .params
             .iter()
-            .filter(|(name, rec)| name.as_str() != u.get_name() && takes(&ul, u.get_size(), rec, renames))
+            .filter(|(name, rec)| name.as_str() != u.get_name() && takes(&ul, u.get_size(), rec, renames, class.spare(name)))
             .map(|(name, _)| name.clone())
             .collect();
         if self.trace {
@@ -981,10 +1308,19 @@ impl Minter<'_> {
             );
         }
         self.typed += typed.len();
+        let returns: BTreeSet<Node> = class
+            .measured
+            .iter()
+            .filter(|(_, c)| {
+                let own = ledger::layout_of_fields(&c.fields, c.size, &[]);
+                covers(&ul, &own) && capped(&ul, u.get_size(), &own, Spare::default())
+            })
+            .map(|(n, _)| *n)
+            .collect();
         let all = class.params.keys().all(|n| n.as_str() == u.get_name() || takers.contains(n));
         let kept = only().filter(|r| !takers.contains(r.get_name()));
-        if !takers.is_empty() {
-            self.taken.insert(root, (Rc::clone(&u), takers));
+        if !takers.is_empty() || !returns.is_empty() {
+            self.taken.insert(root, Taken { union: Rc::clone(&u), records: takers, returns });
         }
         if all {
             Some(u)
@@ -995,25 +1331,29 @@ impl Minter<'_> {
 }
 
 /// Decide the merge from every summary filed so far: mint each class's union
-/// and record, per function, the parameters that take it. Returns the names of
-/// the records whose readers take a union instead, for the convergence sweep.
-pub fn decide(arch: &mut Architecture) -> Vec<String> {
+/// and record, per function, the parameters and the returned object that take it.
+/// Returns what the convergence sweep has to decompile again.
+pub fn decide(arch: &mut Architecture) -> Stale {
     let types = arch.types_rc();
     let trace = trace_on();
     let mut classes = Classes::default();
     let (mut joined, mut refused) = (0usize, 0usize);
     let summaries = &arch.kuna_structflow.summaries;
+    let speaks = speaking(summaries);
     for (&caller, summary) in summaries {
         for flow in &summary.calls {
+            let of_record = |src| {
+                summary.results.iter().any(|(id, callee)| Source::Value(*id) == src && speaks.contains(callee))
+            };
+            if !flow.pointer && !of_record(flow.from) {
+                continue;
+            }
             let Some(callee) = summaries.get(&flow.callee) else { continue };
             let Some(rec) = callee.params.get(flow.arg).and_then(|p| p.record.as_ref()) else { continue };
             let theirs = (flow.callee, Source::Param(flow.arg));
             let mine = (caller, flow.from);
-            let my_rec = match flow.from {
-                Source::Param(j) => summary.params.get(j).and_then(|p| p.record.as_ref()),
-                Source::Value(id) => summary.values.get(&id),
-            };
-            if !classes.add(theirs, Some(rec)) || !classes.add(mine, my_rec) {
+            let my_rec = record_of(summary, flow.from);
+            if !classes.add(theirs, Some(rec)) || !classes.add_measured(mine, my_rec, summary.measured.get(&flow.from)) {
                 continue;
             }
             let ok = classes.union(mine, theirs);
@@ -1026,6 +1366,48 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
                     flow.arg,
                     my_rec.map_or("-", |r| r.get_name()),
                     rec.get_name(),
+                    if ok { "" } else { ": disagree" }
+                );
+            }
+            if ok {
+                joined += 1;
+            } else {
+                refused += 1;
+            }
+        }
+    }
+    classes.count_arguments();
+    // What a function returns is what its callers get, where the function itself
+    // says what that is: an allocator's callers share nothing.
+    let mut results: BTreeMap<Node, Vec<Node>> = BTreeMap::new();
+    for (&f, summary) in summaries {
+        let own = speaks.contains(&f).then_some(&summary.returns).into_iter().flatten();
+        let own = own.map(|&src| ((f, Source::Return), (f, src)));
+        let called = summary.results.iter().filter(|(_, callee)| speaks.contains(callee));
+        let called = called.map(|&(id, callee)| ((callee, Source::Return), (f, Source::Value(id))));
+        for (ret, value) in own.chain(called) {
+            let from = &summaries[&ret.0];
+            if classes.add_measured(ret, record_of(from, ret.1), from.measured.get(&ret.1))
+                && classes.add_measured(value, record_of(summary, value.1), summary.measured.get(&value.1))
+            {
+                results.entry(ret).or_default().push(value);
+            }
+        }
+    }
+    for (ret, values) in results {
+        // Callers that read different records of one function's result say it
+        // hands out memory, not an object: none of them learns from another.
+        let agreed = classes.agree(ret, &values);
+        for value in values {
+            let ok = agreed && classes.union(ret, value);
+            if trace {
+                eprintln!(
+                    "structflow: {:#x} returns {} to {:#x} {:?} ({}){}",
+                    ret.0 .1,
+                    record_of(&summaries[&ret.0], ret.1).map_or("-", |r| r.get_name()),
+                    value.0 .1,
+                    value.1,
+                    record_of(&summaries[&value.0], value.1).map_or("-", |r| r.get_name()),
                     if ok { "" } else { ": disagree" }
                 );
             }
@@ -1082,33 +1464,116 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
     let mut replaced: BTreeSet<String> = BTreeSet::new();
     let nodes: Vec<Node> = classes.parent.keys().copied().collect();
     for node in nodes {
-        let (key, Source::Param(j)) = node else { continue };
         let root = classes.find(node);
-        let Some((u, takers)) = taken.get(&root) else { continue };
-        let Some(p) = arch.kuna_structflow.summaries.get(&key).and_then(|s| s.params.get(j)) else { continue };
-        let Some(rec) = p.record.as_ref().filter(|r| takers.contains(r.get_name())) else { continue };
-        replaced.insert(rec.get_name().to_string());
-        decided.entry(key).or_default().push((p.addr.clone(), p.size, Rc::clone(u), Rc::clone(rec)));
+        let Some(t) = taken.get(&root) else { continue };
+        let (key, src) = node;
+        let Some(summary) = summaries.get(&key) else { continue };
+        let rec = record_of(summary, src).filter(|r| r.get_name() != t.union.get_name());
+        match src {
+            Source::Value(id) => {
+                // A result takes the union its callee returns.
+                let Some(&(_, callee)) = summary.results.iter().find(|(v, _)| *v == id) else { continue };
+                let ret = (callee, Source::Return);
+                if !speaks.contains(&callee) || classes.find(ret) != root {
+                    continue;
+                }
+                let fits = |r: &Rc<Datatype>| {
+                    let ul = ledger::layout_of(&t.union);
+                    ul.is_some_and(|ul| takes(&ul, t.union.get_size(), r, &BTreeMap::new(), Spare::default()))
+                };
+                if let Some(r) = rec.filter(|r| fits(r)) {
+                    replaced.insert(r.get_name().to_string());
+                }
+            }
+            Source::Param(j) => {
+                let Some(rec) = rec.filter(|r| t.records.contains(r.get_name())) else { continue };
+                replaced.insert(rec.get_name().to_string());
+                let p = &summary.params[j];
+                decided.entry(key).or_default().params.push(ParamUnion {
+                    addr: p.addr.clone(),
+                    size: p.size,
+                    union: Rc::clone(&t.union),
+                    had: Rc::clone(rec),
+                    spare: classes.class[&root].spare(rec.get_name()),
+                });
+            }
+            Source::Return => {
+                let had = rec.filter(|r| t.records.contains(r.get_name()));
+                if had.is_none() && !t.returns.contains(&node) {
+                    continue;
+                }
+                if let Some(r) = had {
+                    replaced.insert(r.get_name().to_string());
+                }
+                let alone = summary.returned.as_ref().is_some_and(|r| r.alone);
+                decided.entry(key).or_default().returned =
+                    Some(ReturnUnion { union: Rc::clone(&t.union), had: had.cloned(), alone });
+            }
+        }
     }
     if trace {
         eprintln!(
-            "structflow: {joined} edges joined, {refused} refused, {linked} member edges, {typed} members typed, {} records replaced, {} functions retyped",
+            "structflow: {joined} edges joined, {refused} refused, {linked} member edges, {typed} members typed, {} records replaced, {} functions retyped, {} returns typed",
             replaced.len(),
-            decided.len()
+            decided.len(),
+            decided.values().filter(|u| u.returned.is_some()).count()
         );
     }
+    let returning = decided.iter().filter(|(_, u)| u.returned.is_some()).map(|(k, _)| *k).collect();
     arch.kuna_structflow.decided = decided.into_iter().map(|(k, v)| (k, Rc::new(v))).collect();
-    replaced.into_iter().collect()
+    Stale { records: replaced.into_iter().collect(), returning }
+}
+
+/// What the convergence sweep decompiles again for the merge.
+#[derive(Debug, Default)]
+pub struct Stale {
+    /// The records whose readers take a union instead.
+    pub records: Vec<String>,
+    /// The functions whose return takes a union.
+    pub returning: BTreeSet<Key>,
+}
+
+/// The functions whose returned object their callers' results join: one that
+/// returns a record or measured one, or that only hands on what such functions
+/// return.
+fn speaking(summaries: &BTreeMap<Key, Summary>) -> BTreeSet<Key> {
+    let of = |s: &Summary| {
+        s.returned.as_ref().is_some_and(|r| r.record.is_some() || s.measured.contains_key(&Source::Return))
+    };
+    let mut out: BTreeSet<Key> = summaries.iter().filter(|(_, s)| of(s)).map(|(k, _)| *k).collect();
+    loop {
+        let more: Vec<Key> = summaries
+            .iter()
+            .filter(|(k, _)| !out.contains(k))
+            .filter(|(_, s)| {
+                s.returned.as_ref().is_some_and(|r| !r.forwards.is_empty() && r.forwards.iter().all(|f| out.contains(f)))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// What of a union the growth cap does not count: the claims and bytes only the
+/// object a function returned brought.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Spare {
+    pub claims: usize,
+    pub size: int4,
 }
 
 /// The growth cap: at most [`MAX_CLAIM_GROWTH`] times the claims and
-/// [`MAX_SIZE_GROWTH`] times the size of `own`.
-fn capped(union: &Layout, size: int4, own: &Layout) -> bool {
-    union.fields.len() <= own.fields.len().saturating_mul(MAX_CLAIM_GROWTH)
-        && size as usize <= (own.size.max(1) as usize).saturating_mul(MAX_SIZE_GROWTH)
+/// [`MAX_SIZE_GROWTH`] times the size of `own`, `spare` aside.
+fn capped(union: &Layout, size: int4, own: &Layout, spare: Spare) -> bool {
+    union.fields.len().saturating_sub(spare.claims) <= own.fields.len().saturating_mul(MAX_CLAIM_GROWTH)
+        && (size.saturating_sub(spare.size)) as usize <= (own.size.max(1) as usize).saturating_mul(MAX_SIZE_GROWTH)
 }
 
-/// The union decided for the parameter of `data` stored at `vn`, when it holds
+/// The union decided for the parameter of `data` stored at `vns`, or for the
+/// record it returns when `vns` are returned values, when it holds
 /// every claim the reader measured ([`covers`]), lays the reader's own members
 /// over every byte the reader accessed without claiming, and stays within the
 /// growth cap of what the reader measured.
@@ -1119,7 +1584,7 @@ fn capped(union: &Layout, size: int4, own: &Layout) -> bool {
 /// match the reader's layout by shape and be taken anyway.
 pub(crate) fn fits(
     data: &Funcdata,
-    vn: VarnodeId,
+    vns: &[VarnodeId],
     want: &Layout,
     own: &[Member],
     unclaimed: &[(int4, int4)],
@@ -1129,20 +1594,27 @@ pub(crate) fn fits(
         return None;
     }
     let decided = data.kuna_structflow_unions()?;
-    let v = data.vbank().get(vn).filter(|v| v.is_input())?;
-    let (_, _, u, had) = decided.iter().find(|(addr, size, _, _)| *size == v.get_size() && addr == v.get_addr())?;
+    let v = data.vbank().get(*vns.first()?)?;
+    let (u, had, spare) = if v.is_input() {
+        let at = |p: &&ParamUnion| p.size == v.get_size() && &p.addr == v.get_addr();
+        decided.params.iter().find(at).map(|p| (&p.union, Some(&p.had), p.spare))?
+    } else {
+        let rets = crate::kuna_structsynth::returned_values(data);
+        let ret = decided.returned.as_ref()?;
+        rets.iter().any(|&r| vns.contains(&r) || vns.contains(&copy_root(data, r))).then_some((&ret.union, ret.had.as_ref(), Spare::default()))?
+    };
     let layout = ledger::layout_of(u)?;
     let held = ledger::members_of(u);
     // A member the reader measured as a pointer to the union is the union's self pointer.
     let mine = ledger::spelled_as_self(want, u);
     let ok = covers(&layout, &mine)
-        && capped(&layout, u.get_size(), &mine)
+        && capped(&layout, u.get_size(), &mine, spare)
         && (unclaimed.is_empty() || ledger::keeps_unclaimed(&held, own, unclaimed));
-    let handed = handed_on_offsets(data, vn, unit);
+    let handed = handed_on_offsets(data, vns, unit);
     let taken = match ok {
         false => None,
         true if keeps_handed_on(&handed, &layout, &mine) => Some(Rc::clone(u)),
-        true => own_record(had, want, own, unclaimed),
+        true => had.and_then(|had| own_record(had, want, own, unclaimed)),
     };
     if trace_on() {
         eprintln!(
@@ -1186,10 +1658,10 @@ fn keeps_handed_on(handed: &BTreeSet<intb>, union: &Layout, want: &Layout) -> bo
     })
 }
 
-/// The nonzero byte offsets `c` at which `p + c`, for the parameter input `vn`
-/// with `unit` bytes to an address, is passed to a call, returned or stored as
+/// The nonzero byte offsets `c` at which `p + c`, for the values `roots` of one
+/// pointer with `unit` bytes to an address, is passed to a call, returned or stored as
 /// a value.
-fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId, unit: u32) -> BTreeSet<intb> {
+fn handed_on_offsets(fd: &Funcdata, roots: &[VarnodeId], unit: u32) -> BTreeSet<intb> {
     // Calls have no op-code list of their own; their specs list every one.
     let calls = (0..fd.num_calls()).map(|i| (fd.get_call_specs(i).get_op(), 1));
     let rest = [OpCode::CPUI_RETURN, OpCode::CPUI_STORE]
@@ -1200,8 +1672,8 @@ fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId, unit: u32) -> BTreeSet<intb> 
         let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
         for slot in first..op.num_input() {
             let Some(input) = op.get_in(slot) else { continue };
-            if let Some((root, off)) = interior_of(fd, input, 0) {
-                if root == vn && off != 0 {
+            if let Some(off) = interior_of(fd, input, roots, 0) {
+                if off != 0 {
                     out.insert(AddrSpace::address_to_byte_int(off, unit));
                 }
             }
@@ -1210,34 +1682,42 @@ fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId, unit: u32) -> BTreeSet<intb> 
     out
 }
 
-/// [`peel_base`] down to a parameter input, also through the inputs of a
-/// `MULTIEQUAL` that all peel to one address.
-fn interior_of(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<(VarnodeId, intb)> {
+/// A shared phi may be reachable with different budgets. Keep its answers
+/// local to one query with fixed roots, including failures at the depth limit.
+type InteriorJoins = HashMap<(VarnodeId, usize), Option<intb>>;
+
+/// The offset of the address `vn` from one of `roots`, as [`peel_base`] finds
+/// it, also through the inputs of a `MULTIEQUAL` that all peel to one address.
+fn interior_of(fd: &Funcdata, vn: VarnodeId, roots: &[VarnodeId], depth: usize) -> Option<intb> {
+    interior_path(fd, vn, roots, depth, &mut InteriorJoins::new())
+}
+
+fn interior_path(
+    fd: &Funcdata,
+    vn: VarnodeId,
+    roots: &[VarnodeId],
+    depth: usize,
+    joins: &mut InteriorJoins,
+) -> Option<intb> {
     if depth > MAX_COPIES {
         return None;
     }
-    let v = fd.vbank().get(vn)?;
-    if v.is_input() {
-        return Some((vn, 0));
+    if roots.contains(&vn) {
+        return Some(0);
     }
+    let v = fd.vbank().get(vn)?;
     let op = fd.obank().get(v.get_def()?)?;
     match op.code() {
-        OpCode::CPUI_COPY | OpCode::CPUI_CAST => interior_of(fd, op.get_in(0)?, depth + 1),
-        OpCode::CPUI_INDIRECT if !op.is_indirect_creation() => interior_of(fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => interior_path(fd, op.get_in(0)?, roots, depth + 1, joins),
+        OpCode::CPUI_INDIRECT if !op.is_indirect_creation() => interior_path(fd, op.get_in(0)?, roots, depth + 1, joins),
         OpCode::CPUI_MULTIEQUAL => {
-            let mut seen: Option<(VarnodeId, intb)> = None;
-            for i in 0..op.num_input() {
-                let input = op.get_in(i)?;
-                if input == vn {
-                    continue;
-                }
-                let got = interior_of(fd, input, depth + 1)?;
-                if seen.is_some_and(|s| s != got) {
-                    return None;
-                }
-                seen = Some(got);
+            // Only joins branch. Straight-line pointer arithmetic needs no table entries.
+            if let Some(&answer) = joins.get(&(vn, depth)) {
+                return answer;
             }
-            seen
+            let answer = interior_join(fd, vn, op, roots, depth, joins);
+            joins.insert((vn, depth), answer);
+            answer
         }
         OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
             let c = fd.vbank().get(op.get_in(1)?)?;
@@ -1245,8 +1725,8 @@ fn interior_of(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<(VarnodeId,
                 return None;
             }
             let bits = 64 - 8 * c.get_size().clamp(1, 8) as u32;
-            let (root, off) = interior_of(fd, op.get_in(0)?, depth + 1)?;
-            Some((root, off.wrapping_add(((c.get_offset() << bits) as intb) >> bits)))
+            let off = interior_path(fd, op.get_in(0)?, roots, depth + 1, joins)?;
+            Some(off.wrapping_add(((c.get_offset() << bits) as intb) >> bits))
         }
         OpCode::CPUI_PTRADD => {
             let (i, e) = (fd.vbank().get(op.get_in(1)?)?, fd.vbank().get(op.get_in(2)?)?);
@@ -1255,11 +1735,34 @@ fn interior_of(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<(VarnodeId,
             }
             let bits = 64 - 8 * i.get_size().clamp(1, 8) as u32;
             let index = ((i.get_offset() << bits) as intb) >> bits;
-            let (root, off) = interior_of(fd, op.get_in(0)?, depth + 1)?;
-            Some((root, off.wrapping_add(index.wrapping_mul(e.get_offset() as intb))))
+            let off = interior_path(fd, op.get_in(0)?, roots, depth + 1, joins)?;
+            Some(off.wrapping_add(index.wrapping_mul(e.get_offset() as intb)))
         }
         _ => None,
     }
+}
+
+fn interior_join(
+    fd: &Funcdata,
+    vn: VarnodeId,
+    op: &PcodeOp,
+    roots: &[VarnodeId],
+    depth: usize,
+    joins: &mut InteriorJoins,
+) -> Option<intb> {
+    let mut seen: Option<intb> = None;
+    for i in 0..op.num_input() {
+        let input = op.get_in(i)?;
+        if input == vn {
+            continue;
+        }
+        let got = interior_path(fd, input, roots, depth + 1, joins)?;
+        if seen.is_some_and(|s| s != got) {
+            return None;
+        }
+        seen = Some(got);
+    }
+    seen
 }
 
 /// Hand a function about to be decompiled the unions its parameters take.
@@ -1274,9 +1777,12 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
 }
 
 /// One `structflow:` line per decision on stderr under `KUNA_STRUCTFLOW_TRACE=1`.
-fn trace_on() -> bool {
+pub(crate) fn trace_on() -> bool {
     std::env::var_os("KUNA_STRUCTFLOW_TRACE").is_some()
 }
+
+mod uses;
+pub use uses::{note as note_uses, same_output, Uses};
 
 #[cfg(test)]
 mod tests;
