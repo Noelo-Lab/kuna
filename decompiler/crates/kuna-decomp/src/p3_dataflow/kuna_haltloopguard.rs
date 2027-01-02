@@ -27,7 +27,7 @@ use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::{BlockId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::FxHashSet;
 use crate::varnode::varnode_flags;
@@ -36,6 +36,75 @@ use crate::varnode::varnode_flags;
 /// graph reached from the function's start block that holds a cycle and has no
 /// edge out of it: the block through which a depth-first walk entered it.
 pub(crate) fn exitless_loops(fd: &Funcdata) -> Vec<BlockId> {
+    sink_heads(fd, &[])
+}
+
+/// A call after a loop may disappear with the loop's exit. If its sole
+/// read of a global through INDIRECT takes
+/// the stored register instead of the global now, early removal deletes
+/// the store before `after_pruning` can see it.
+pub(super) fn crosses_loop(fd: &Funcdata, copy: OpId, global: VarnodeId, marker: OpId) -> bool {
+    let value = fd.vbank().get(global).expect("COPY output");
+    if !value.is_persist() || !value.is_addr_tied() {
+        return false;
+    }
+    let reader = fd.obank().get(marker).expect("marker");
+    if reader.code() != OpCode::CPUI_INDIRECT || reader.is_indirect_store()
+        || fd.lone_descend(global) != Some(marker)
+    {
+        return false;
+    }
+    let store = fd.obank().get(copy).expect("COPY").get_parent();
+    let mut at = reader.get_parent();
+    while let Some(bb) = at {
+        if Some(bb) == store {
+            break;
+        }
+        let block = fd.bblocks_ref().block(bb);
+        if (0..block.size_in()).any(|i| block.is_back_edge_in(i)) {
+            return true;
+        }
+        at = block.get_immed_dom();
+    }
+    false
+}
+
+/// A stack load can become constant after globals have already been
+/// renamed. Removing the last exit also removes the RETURN that read the
+/// globals. Recover the same reaching values as renaming: the header's
+/// joins, then the last definition of each range on the dominator chain.
+pub(super) fn after_pruning(fd: &mut Funcdata, changed: &[BlockId]) {
+    if changed.is_empty() {
+        return;
+    }
+    for head in sink_heads(fd, changed) {
+        let mut seen = FxHashSet::default();
+        let mut reaching = Vec::new();
+        let mut block = Some(head);
+        while let Some(bb) = block {
+            let mut cursor = fd.bb_op_tail(bb);
+            while let Some(id) = cursor {
+                let op = fd.obank().get(id).expect("block operation");
+                cursor = op.basic_neighbours().0;
+                if bb == head && op.code() != OpCode::CPUI_MULTIEQUAL {
+                    continue;
+                }
+                let Some(out) = op.get_out() else { continue };
+                let v = fd.vbank().get(out).expect("operation output");
+                if v.is_persist() && v.is_addr_tied() && !op.is_return_copy()
+                    && seen.insert((v.get_space().get_index(), v.get_offset(), v.get_size()))
+                {
+                    reaching.push(out);
+                }
+            }
+            block = fd.bblocks_ref().block(bb).get_immed_dom();
+        }
+        mark(fd, &reaching);
+    }
+}
+
+/// With a nonempty filter, visit only cycles containing a pruned branch.
+fn sink_heads(fd: &Funcdata, changed: &[BlockId]) -> Vec<BlockId> {
     let g = fd.bblocks_ref();
     let Some(root) = g.root else { return Vec::new() };
     let n = g.block(root).get_size() as usize;
@@ -102,7 +171,7 @@ pub(crate) fn exitless_loops(fd: &Funcdata) -> Vec<BlockId> {
                 }
             }
         }
-        if sink && cyclic {
+        if sink && cyclic && (changed.is_empty() || members.iter().any(|&m| changed.contains(&blocks[m]))) {
             heads.push(blocks[v]);
         }
     }

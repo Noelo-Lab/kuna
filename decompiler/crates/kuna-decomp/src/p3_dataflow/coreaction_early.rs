@@ -1046,6 +1046,7 @@ impl Action for ActionDeterminedBranch {
         // — so `bblocks_get_size()` is stable across the loop (matching the C++
         // `for(i=0;i<graph.getSize();++i)`).
         let size = data.bblocks_get_size();
+        let mut pruned = Vec::new();
         for i in 0..size {
             let bb = data.bblocks_get_block(i);
             let cbranch = match data.bb_op_tail(bb) {
@@ -1078,8 +1079,12 @@ impl Action for ActionDeterminedBranch {
                 cond_vn.get_offset()
             };
             let num: kuna_base::types::int4 = if (val != 0) != is_flip { 0 } else { 1 };
-            self.base.count += data.remove_branch(bb, num).map(|_| 1).unwrap_or(0);
+            if data.remove_branch(bb, num).is_ok() {
+                self.base.count += 1;
+                pruned.push(bb);
+            }
         }
+        super::kuna_haltloopguard::after_pruning(data, &pruned);
         0
     }
 }

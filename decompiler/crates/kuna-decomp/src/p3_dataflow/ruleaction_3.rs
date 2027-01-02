@@ -2018,6 +2018,9 @@ impl Rule for RulePropagateCopy {
                 if data.vbank().get(vn).expect("RulePropagateCopy: stale vn").is_addr_force() {
                     continue; // Don't propagate if we are keeping the COPY anyway
                 }
+                if super::kuna_haltloopguard::crosses_loop(data, copyop, vn, op) {
+                    continue;
+                }
                 if crate::p3_dataflow::kuna_indexaliasguard::keeps_store_guard_input(data, op, vn) {
                     continue;
                 }
