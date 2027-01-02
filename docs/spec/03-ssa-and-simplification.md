@@ -2159,7 +2159,22 @@ analysis does not hold the array the walk stays in, one more analysis lays it
 out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
 dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
 walk by one constant are, does not ask for the second analysis by itself
-(`tests/stages/kuna-walkstoreguard.xml`).
+(`tests/stages/kuna-walkstoreguard.xml`), with two exceptions: one that steps
+over more than the store writes (a field of each structure of an array), and one
+that steps down, unless it stores bytes. It is made only for a slot whose value
+is read after the store (`kuna_storereach.rs (is_read)`). The first window has only the four elements, or the sixteen,
+above the start. Its constant steps say whether a walk goes down: it only steps
+back, or steps back no farther than forward. A longer step back, or a step by a
+run-time amount, is that of a circular buffer, which returns to a start.
+Its window has as many elements below each start
+(`PointerWalk::below`). Where the loop has one step and its end is known, the
+window is exactly what it writes (`kuna_storereach.rs (walk_extent)`): by the
+address the loop stops at (`endptrbound`, chapter 06), or by how often an exit
+test on a counter lets it go round (`kuna_counterbound.rs (loop_visits)`). An
+address handed out reaches only the bytes above it, so `RuleIndirectCollapse`
+would drop the `INDIRECT`s below the start again;
+`kuna_stackstoreguard.rs (keeps_walk_guard)` keeps those such a walk may write
+(`tests/stages/kuna-downwalk.xml`).
 
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
