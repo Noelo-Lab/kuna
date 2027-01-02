@@ -5720,7 +5720,7 @@ impl PrintC {
             if let Some(out) = o.get_out() {
                 if fd.vbank().get(out).map(|v| v.is_implied()).unwrap_or(false)
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
                 {
                     continue;
                 }
@@ -5807,7 +5807,7 @@ impl PrintC {
     fn needs_storage_assignment(&self, fd: &Funcdata, op: OpId) -> bool {
         self.out_lang == crate::kuna_lang::OutLang::C
             && crate::kuna_stackviews::enabled(fd)
-            && (crate::kuna_stackbytes::assignment(fd, op).is_some()
+            && (crate::kuna_stackbytes::materializes(fd, op)
                 || crate::kuna_stackassign::assignment(fd, op).is_some())
     }
 
@@ -5817,7 +5817,7 @@ impl PrintC {
         };
         if operation.not_printed()
             && !(self.out_lang == crate::kuna_lang::OutLang::C
-                && crate::kuna_stackbytes::assignment(fd, op).is_some())
+                && crate::kuna_stackbytes::materializes(fd, op))
         {
             return true;
         }
@@ -6606,7 +6606,7 @@ impl PrintC {
                 continue;
             }
             let implied = o.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|v| v.is_implied());
-            if !implied || crate::kuna_stackbytes::assignment(fd, inst).is_some() {
+            if !implied || crate::kuna_stackbytes::materializes(fd, inst) {
                 return false;
             }
         }
@@ -7084,7 +7084,7 @@ impl PrintC {
             if o.get_out().is_some_and(|out| {
                 fd.vbank().get(out).is_some_and(|v| v.is_implied())
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
             }) {
                 continue;
             }
@@ -7127,7 +7127,7 @@ impl PrintC {
             if o.get_out().is_some_and(|out| {
                 fd.vbank().get(out).is_some_and(|v| v.is_implied())
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
             }) {
                 continue;
             }
@@ -7215,7 +7215,7 @@ impl PrintC {
             if let Some(out) = o.get_out() {
                 if fd.vbank().get(out).map(|v| v.is_implied()).unwrap_or(false)
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && (crate::kuna_stackbytes::assignment(fd, inst).is_some()
+                        && (crate::kuna_stackbytes::materializes(fd, inst)
                             || crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst)))
                 {
                     continue;
@@ -7532,6 +7532,14 @@ impl PrintC {
             return;
         }
         if self.out_lang == crate::kuna_lang::OutLang::C {
+            if let Some((out, piece)) = crate::kuna_stackbytes::native_word(fd, op) {
+                // The merged low half already names the destination. Print
+                // its extraction from the original scalar, not a self-copy.
+                self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
+                self.push_vn_explicit_ir(fd, arch, out, op);
+                self.op_push_ir(fd, arch, piece, Some(op));
+                return;
+            }
             if let Some(assignment) = crate::kuna_stackbytes::assignment(fd, op) {
                 self.emit_byte_assignment_ir(fd, arch, op, assignment);
                 return;
@@ -7722,6 +7730,15 @@ impl PrintC {
             if opc == OpCode::CPUI_INT_ADD && self.op_named_pointer_add_ir(fd, arch, op, read_op) {
                 return;
             }
+            if opc == OpCode::CPUI_CAST && self.rt_ctx.ccarm {
+                if let Some((address, load, ty)) = crate::kuna_aggregatecast::record_load(fd, op) {
+                    self.push_op(&tokens::DEREFERENCE, Some(op_key(load)));
+                    self.push_cast_open(&ty, op);
+                    self.push_vn_ir(fd, arch, address, load);
+                    self.push_cast_close(&ty);
+                    return;
+                }
+            }
             if let Some(transfer) = crate::kuna_aggregatecast::storage_transfer(fd, op) {
                 self.op_aggregate_transfer_ir(fd, arch, op, transfer);
                 return;
@@ -7877,6 +7894,17 @@ impl PrintC {
             // COPY (printc.cc:501 opCopy): just push the input.
             OpCode::CPUI_COPY => {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
+                    if let Some(local) = self.entry_stack.as_ref().filter(|_| arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op)) {
+                        self.push_atom(&Atom::with_op(
+                            if fd.obank().get(op).and_then(|o| o.get_out()).is_some_and(|v| fd.vn_type_def_facing(v).get_ptr_to().is_some()) {
+                                local.clone()
+                            } else {
+                                format!("(unsigned int){local}")
+                            }, TagType::VarToken,
+                            crate::printlanguage::SyntaxHighlight::var_color, op_key(op),
+                        ));
+                        return;
+                    }
                     if self.out_lang == crate::kuna_lang::OutLang::Go {
                         let target = fd.obank().get(op).and_then(|o| o.get_out()).map(|out| fd.vn_type_def_facing(out));
                         if let Some(target) = target { self.push_go_value_as(fd, arch, vn, op, &target); }
@@ -11583,6 +11611,17 @@ impl PrintC {
             } else {
                 None
             };
+            if arch.tasking_c && size == 2 && range.offset == 0
+                && fd.vbank().get(assignment.output).is_some_and(|v| v.get_size() == size && v.get_space().get_word_size() == 2)
+                && crate::kuna_stackviews::access_type(fd, assignment.output, op, -1).is_some()
+            {
+                if let Some((source, read_op)) = scalar_source {
+                    self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
+                    self.push_vn_explicit_ir(fd, arch, assignment.output, op);
+                    self.push_stackbyte_source_ir(fd, arch, source, op, mods, read_op);
+                    continue;
+                }
+            }
             let (front, back) = if let Some((source, _)) = scalar_source {
                 let source_size = fd.vbank().get(source).unwrap().get_size();
                 let datatype = factory.get_base(source_size, type_metatype::TYPE_UINT).unwrap();
@@ -14218,8 +14257,9 @@ impl PrintC {
             && arch.remote_scope.is_none()
             && crate::kuna_wordc::applies(arch)
             && fd.obank().iter_alive().any(|op| {
-                self.unnamed_address(fd, arch, op)
-                    .is_some_and(|(loc, _)| crate::kuna_callerstack::saved_return(arch, fd, &loc).is_some())
+                (arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op))
+                    || self.unnamed_address(fd, arch, op)
+                        .is_some_and(|(loc, _)| crate::kuna_callerstack::saved_return(arch, fd, &loc).is_some())
             })
     }
 
@@ -14790,7 +14830,7 @@ impl PrintC {
             if !valueon {
                 // EMIT  &name  (printc.cc:1095)
                 let tok = self.lang_token(&tokens::ADDRESSOF);
-            self.push_op(tok, Some(op_key(op)));
+                self.push_op(tok, Some(op_key(op)));
             } else if arrayvalue {
                 // EMIT  name  with a trailing subscript (printc.cc:1099)
                 self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
@@ -16849,7 +16889,8 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
         let h = self.fd.high_bank().get(high)?;
         if h
             .kuna_symbol_type()
-            .is_some_and(|t| matches!(t.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION))
+            .is_some_and(|t| matches!(t.get_metatype(), TYPE_ARRAY | TYPE_STRUCT)
+                || t.get_metatype() == TYPE_UNION && !(self.fd.get_arch().tasking_c && t.get_name().starts_with("stack_views_")))
         {
             return None;
         }

@@ -746,6 +746,25 @@ fn each_call_sets_the_guard_bytes() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// A stated long omits the carry. The next call still consumes that byte, even
+/// when the producer returns through a typed wrapper.
+#[test]
+fn a_typed_wrapper_forwards_the_guard_to_the_next_call() {
+    // testbit(a0,15); if (eq1) skip the call and return the input.
+    let wrapper = [0x30f01e, N, 0x281c18, N];
+    let code = [&call(6)[..], &call(16), &RETURN, &wrapper, &call(4), &RETURN, &[0x930c02, N], &RETURN, &SUM_GUARD].concat();
+    let file = write("typed-guard", &raw(&code));
+    let options = [
+        "--entry", "0x46", "--entry", "0x4e", "--entry", "0x52", "--assert-strict",
+        "--assert", "prototype 0x46 long sub_46(long a,long b)", "--assert", "prototype 0x4e long sub_4e(long a,long b)",
+    ];
+    let (c, _, _) = export(&file, &[&RAW[..], &options].concat());
+    std::fs::remove_file(file).unwrap();
+    assert!(!c.contains("resultGuard0 is not set here"), "{c}");
+    assert!(function(&c, "sub_4e").contains("resultGuard0 = "), "{c}");
+    assert!(function(&c, "sub_40").contains("entryGuard0 = resultGuard0 & 0xff;"), "{c}");
+}
+
 /// In the same cycle one function calls `(*a5)` behind its first call. Nothing says what
 /// that reads, so nothing there is set to 0.
 #[test]
@@ -837,6 +856,18 @@ fn the_guard_byte_behind_an_unknown_call_is_asked_for() {
         assert!(lines[asked].starts_with('v') && lines[asked - 1].contains("(*"), "{c}");
         std::fs::remove_file(file).unwrap();
     }
+}
+
+#[test]
+fn an_indirect_result_passed_to_a_guard_reader_needs_a_provider() {
+    let code = [&CALL_A5[..], &call(4), &RETURN, &[0xbe00c0, N], &RETURN].concat();
+    let file = write("indirect-guard-argument", &raw(&code));
+    let (c, _, _) = export(&file, &[&RAW[..], &["--entry", "0x46"]].concat());
+    std::fs::remove_file(file).unwrap();
+    let caller = function(&c, "sub_40");
+    assert!(caller.contains("callGuard0()"), "{c}");
+    assert!(caller.contains("\n  entryGuard0 = "), "{c}");
+    assert!(!caller.contains("entryGuard0 is not set"), "{c}");
 }
 
 /// `if (x < y) return; g = h;` leaves the argument in a0 on one path and `h` on the

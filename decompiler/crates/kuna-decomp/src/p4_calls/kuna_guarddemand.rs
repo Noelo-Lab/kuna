@@ -402,7 +402,7 @@ impl Flow {
 }
 
 /// The bytes that each function reads at its entry, and those above its result that a
-/// caller reads. Those in `declared` return what their prototype says and nothing else.
+/// caller reads. A prototype states the C result, not the guard a later call consumes.
 pub(crate) fn solve(flows: &BTreeMap<Key, Flow>, declared: &BTreeSet<Key>) -> (BTreeMap<Key, Guards>, BTreeMap<Key, Results>) {
     let mut needs: BTreeMap<Key, Guards> = BTreeMap::new();
     let mut wanted: BTreeMap<Key, Results> = BTreeMap::new();
@@ -423,9 +423,12 @@ pub(crate) fn solve(flows: &BTreeMap<Key, Flow>, declared: &BTreeSet<Key>) -> (B
             };
             let entry = needs.entry(*key).or_default();
             (0..3).for_each(|n| raise(&mut entry[n], flow.entry[n]));
-            for (callee, behind) in flow.calls.iter().filter(|(callee, _)| !declared.contains(callee)) {
+            for (callee, behind) in &flow.calls {
+                // For a stated result, follow only demand from another call or a
+                // forwarded guard. A local use of the C result alone is not enough.
+                let mask = if declared.contains(callee) { !ALWAYS } else { Needed::MAX };
                 let above = wanted.entry(*callee).or_default();
-                (0..2).for_each(|n| raise(&mut above[n], behind[n]));
+                (0..2).for_each(|n| raise(&mut above[n], behind[n] & mask));
             }
         }
         if !changed {

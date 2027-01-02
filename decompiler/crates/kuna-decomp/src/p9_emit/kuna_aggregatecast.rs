@@ -1,6 +1,6 @@
 //! Equal-width aggregate CAST operations transfer object representations.
 use crate::context::{OpId, VarnodeId};
-use crate::dtype::{type_metatype, Datatype, DatatypeKind};
+use crate::dtype::{type_metatype, Datatype, DatatypeKind, TypeFactory};
 use crate::funcdata::Funcdata;
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
@@ -9,6 +9,38 @@ pub(crate) struct Transfer {
     pub input: VarnodeId,
     pub source: Rc<Datatype>,
     pub target: Rc<Datatype>,
+}
+
+/// A by-value argument can be typed as its first (and only) array field.
+/// Read the record at the same address: C cannot cast the array value.
+pub(crate) fn record_load(fd: &Funcdata, op: OpId) -> Option<(VarnodeId, OpId, Rc<Datatype>)> {
+    let cast = fd.obank().get(op)?;
+    let target = fd.vn_type_def_facing(cast.get_out()?);
+    let DatatypeKind::Struct { field, bitfield } = &target.kind else { return None };
+    let [member] = field.as_slice() else { return None };
+    if !bitfield.is_empty() || member.offset != 0 || member.field_type.get_metatype() != type_metatype::TYPE_ARRAY
+        || member.field_type.get_size() != target.get_size()
+    {
+        return None;
+    }
+    let input = cast.get_in(0)?;
+    let value = fd.vbank().get(input)?;
+    if !value.is_implied() || value.get_size() != target.get_size()
+        || !Rc::ptr_eq(&fd.vn_type_read_facing(input, op), &member.field_type)
+    {
+        return None;
+    }
+    let load = value.get_def()?;
+    let read = fd.obank().get(load)?;
+    if read.code() != OpCode::CPUI_LOAD || crate::kuna_codespace::accesses(fd, load) {
+        return None;
+    }
+    let address = read.get_in(1)?;
+    let pointer = fd.vn_type_read_facing(address, load);
+    let ty = fd.get_arch().types_rc()?.get_type_pointer(
+        pointer.get_size(), target, pointer.get_word_size()?,
+    ).ok()?;
+    Some((address, load, ty))
 }
 
 pub(crate) fn storage_transfer(fd: &Funcdata, op: OpId) -> Option<Transfer> {

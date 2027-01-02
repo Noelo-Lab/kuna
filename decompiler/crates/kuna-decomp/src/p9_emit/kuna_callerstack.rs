@@ -94,6 +94,26 @@ pub(crate) const ENTRY_LOCAL: &str = "entryStack";
 /// The start of the warning, which has a kind of its own.
 pub(crate) const INCOMPLETE: &str = "Incomplete without entryStackPointer";
 
+/// A loop that pushes a runtime number of words can carry the original SP
+/// through an explicit COPY rather than a stack-space PTRSUB.
+pub(crate) fn copied_sp(fd: &Funcdata, op: crate::context::OpId) -> bool {
+    let Some(copy) = fd.obank().get(op) else { return false };
+    if copy.code() != kuna_num::opcodes::OpCode::CPUI_COPY || copy.not_printed() {
+        return false;
+    }
+    let Some(input) = copy.get_in(0).and_then(|v| fd.vbank().get(v)) else { return false };
+    if !input.is_input() || !input.is_spacebase() {
+        return false;
+    }
+    let Some(stack) = fd.get_arch().manage().get_stack_space() else { return false };
+    if stack.num_spacebase() != 1 || !stack.stack_grows_negative() || stack.get_word_size() != 2 {
+        return false;
+    }
+    let Ok(base) = stack.get_spacebase(0) else { return false };
+    base.size == 2 && input.get_size() == 2 && input.get_offset() == base.offset
+        && base.space.as_ref().is_some_and(|s| std::rc::Rc::ptr_eq(s, input.get_space()))
+}
+
 /// The distance in words from the entry stack pointer to `loc`, if a word of the return
 /// address that the caller of a Carmel function saved is there. An argument above it is
 /// no part of this: it needs a parameter, and keeps its storage name until it has one.

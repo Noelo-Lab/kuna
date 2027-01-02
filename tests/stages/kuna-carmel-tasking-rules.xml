@@ -14,6 +14,31 @@
 0ad82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 341280 1801cc
 00ec2b 00ec2b 005031 00ec2b
 </bytechunk>
+<!-- Update a field in the first word of a float through a pointer argument. -->
+<bytechunk space="CODE" offset="0xa8">
+80a6b1 80a431 0a068f 2525f7 00038f 3535f5
+442b92 34ab31 03078f 3301f8 00ecab 00ec2b
+80a631 00ec2b 03078f 3535f5 14aab1 00d82b
+</bytechunk>
+<!-- Store two longs, flipping the sign in the last word, then pass all four words. -->
+<bytechunk space="CODE" offset="0x117c">00d82b 00ec2b</bytechunk>
+<bytechunk space="CODE" offset="0x1bde">
+fbffbf 9f02c6 00d9b1 5a2730 8a3730 00ec2b 0200a0 3562c3
+fd008a 9e61c3 008080 2842c6 fdff80 804ec0 2012be d40e6f
+102dbe f02d3e ff008d 9e61c3 76fcbf 0382cf 8a33b0 5a2630
+0e582c 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- Push nine words in reverse order as a single by-value record. -->
+<bytechunk space="CODE" offset="0x12dd4">
+ffffbf 9f02c6 040080 944ec0 07468f 9262c2 09c02b 00ec2b
+2a4d31 00ec2b 0e582c 00ec2b 00d82b 00ec2b 1b468f 9662c2
+09c02b 00ec2b ba2730 00ec2b 603f2b 00ec2b 1230ac 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x12dd4" name="pass_big"/>
+<symbol space="CODE" offset="0x12dfe" name="call_pass"/>
+<symbol space="CODE" offset="0x117c" name="sum"/>
+<symbol space="CODE" offset="0x1bde" name="sub"/>
+<symbol space="CODE" offset="0xa8" name="field"/>
 <symbol space="CODE" offset="0" name="nested"/>
 <symbol space="CODE" offset="0x78" name="ports"/>
 </binaryimage>
@@ -25,6 +50,22 @@
   <com>load function ports</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option stackviews on</com>
+  <com>parse line extern void field(float *p);</com>
+  <com>load function field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern double sum(double *rhs,unsigned long low,unsigned long high);</com>
+  <com>parse line extern double sub(double *rhs,unsigned long low,unsigned long high);</com>
+  <com>load function sub</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line struct big { int w[9]; };</com>
+  <com>parse line extern void pass_big(struct big b);</com>
+  <com>parse line extern void call_pass(void);</com>
+  <com>load function call_pass</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Carmel tasking rules: two loops are two loops" min="2" max="2">\} while \(</stringmatch>
@@ -32,4 +73,11 @@
 <stringmatch name="Carmel tasking rules: a port write lands before the return" min="1" max="1">ext_write\(</stringmatch>
 <stringmatch name="Carmel tasking rules: so does the store" min="1" max="1">\*a0 = </stringmatch>
 <stringmatch name="Carmel tasking rules: nothing is passed on" min="0" max="0">pending|next_</stringmatch>
+<stringmatch name="Carmel tasking rules: a field update preserves the other bits" min="1" max="1">\*\(uint2 \*\)p = .* &amp; 0xfc07 \|</stringmatch>
+<stringmatch name="Carmel tasking rules: stack views do not byte-copy pointer arguments" min="0" max="0">__builtin_memcpy</stringmatch>
+<stringmatch name="Carmel tasking rules: both low words reach the double" min="2" max="2">\.view_uint2(_at4\.value)? = (\(uint2\))?v[0-9]+;</stringmatch>
+<stringmatch name="Carmel tasking rules: both high words reach the double" min="2" max="2">\.view_uint2_at[26]\.value = </stringmatch>
+<stringmatch name="Carmel tasking rules: pass an array record by value" min="1" max="1">pass_big\(\*\(big \*\)</stringmatch>
+<stringmatch name="Carmel tasking rules: loop pushes start at the original stack pointer" min="1" max="1">entryStackPointer\(\);</stringmatch>
+<stringmatch name="Carmel tasking rules: no raw SP register" min="0" max="0">Register0074</stringmatch>
 </decompilertest>

@@ -1262,7 +1262,12 @@ is. If some path has no value to return, the C keeps `v = f()` for a `void f`, w
 does not compile, rather than a variable without a value. A guard byte says nothing about
 the value below it. One that is only passed on makes no parameter (`kuna_sharedslots.rs
 (passed_guard)`), and setting its variable is no other use of a result or argument
-(`kuna_callguards.rs (is_guard)`). When what a function returns changes its size, its readers are
+(`kuna_callguards.rs (is_guard)`). A loop may carry a 40-bit accumulator but use
+only the low long. When every use discards the unknown byte above that long, the C
+uses zero for padding rather than calling `callGuard0` or `callGuard1`.
+A stated prototype fixes the C return type. It does not suppress a guard byte
+passed through that return to a subsequent call that reads it.
+When what a function returns changes its size, its readers are
 decompiled again. A function that prints more than `HELD_LINES` lines waits until the smaller
 ones have settled, so all that changed for it costs one decompile (`callee_first.rs (settle)`).
 A used slot also means that the ones before it are taken, as for the pointers. A

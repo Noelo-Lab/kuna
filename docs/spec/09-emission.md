@@ -5558,6 +5558,18 @@ program's state; assigning it does not configure the hardware of the rebuild.
 Portable C asserts no entry value, and an effect stays explicit unless the target
 operation already supplies it.
 
+With `stackviews on`, TASKING C keeps ordinary typed loads and stores through
+cast pointers outside recovered frame storage. `ccarm` addresses words and
+does not accept the compound literals used by portable C for byte copies.
+When the address of a stack union goes to an integer pointer, the export casts
+it to the final parameter type, just as it does for a union field.
+A native word copied into an exact scalar view of shared stack storage
+is assigned to that member even if the SSA value is inlined elsewhere.
+The low word can come from a long or a four-word result. `CONCAT26`
+joins the top word to the other three without a scalar 64-bit type.
+For a by-value record consisting solely of one array, an inlined load of
+that array can read the full record instead. C has no array-to-record cast.
+
 **The contract of TASKING C.** Portable C passes on everything that one function can leave for
 another inside the processor: writes on their way through the pipeline, old words of pointers and operands,
 the state of hardware loops and the mode registers. Compiled code uses none of that at a call. With
@@ -5736,7 +5748,8 @@ does not link until the user supplies a function that stops.
 An address of the return address that the caller saved prints as
 `((void *)((int *)entryStack + 1))`, or `+ 2` for its high word
 (`kuna_callerstack.rs (saved_return)`). In TASKING C the entry stack pointer itself prints as
-`entryStack`, where no local is there. A function that pops its return address reads it
+`entryStack`, where no local is there. A loop that starts pushing at a copy of the
+incoming SP takes its initial address from the same local. A function that pops its return address reads it
 there, and the check of a `return` that shares its issue with another read uses the
 zones of both words. Such a function declares
 `void *entryStack = entryStackPointer();` ahead of its statements

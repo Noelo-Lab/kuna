@@ -426,6 +426,9 @@ only, like a move into a pointer: full mode can stop the write, the other
 modes cannot. A guarded group on the left records which pointers it moved,
 so that a second step on the right ends as `0xffff` only if both took place.
 See `tests/stages/kuna-carmel-guarded-address.xml`.
+A guarded half-word move uses a temporary private to its side of the issue.
+When the condition fails the destination keeps its value; the temporary
+is not an input to the function, even inside a loop.
 `link` saves the old frame pointer at the free stack word. It sets the
 pointer one word below the save and includes the save in the negative
 stack adjustment. As with a call, the new stack pointer is available

@@ -609,6 +609,14 @@ const HELPERS: &[(&str, &str, &str)] = &[
     r.w[2] = high;
     return r;
 "),
+    ("CONCAT26", "undefined8(unsigned int high, undefined6 low)", "\
+    undefined8 r;
+    r.w[0] = low.w[0];
+    r.w[1] = low.w[1];
+    r.w[2] = low.w[2];
+    r.w[3] = high;
+    return r;
+"),
     ("CONCAT44", "undefined8(unsigned long high, unsigned long low)", "\
     undefined8 r;
     r.w[0] = (unsigned int)low;

@@ -390,6 +390,10 @@ pub fn due(arch: &mut Architecture) -> BTreeSet<Key> {
 /// Is the guard byte `vn` read only to set the variable of a callee? What stands beside
 /// it in a wider value does not count.
 pub(crate) fn only_passed_on(data: &Funcdata, vn: VarnodeId) -> bool {
+    only_moved(data, vn, None)
+}
+
+fn only_moved(data: &Funcdata, vn: VarnodeId, skipped: Option<&BTreeSet<OpId>>) -> bool {
     use crate::p4_calls::kuna_valueparts::{moved, Moved, Part};
     let Some(size) = data.vbank().get(vn).map(|v| v.get_size()) else { return false };
     let start = Part { vn, at: 0, size };
@@ -398,15 +402,30 @@ pub(crate) fn only_passed_on(data: &Funcdata, vn: VarnodeId) -> bool {
     while let Some(part) = work.pop() {
         let Some(v) = data.vbank().get(part.vn) else { return false };
         for op in v.descend_iter() {
+            if skipped.is_some_and(|skip| skip.contains(&op)) {
+                continue;
+            }
             let Some(op) = data.obank().get(op) else { return false };
             let Some((id, out)) = op.get_out().and_then(|id| Some((id, data.vbank().get(id)?))) else { return false };
+            if op.code() == OpCode::CPUI_CAST && v.get_size() != out.get_size() {
+                return false;
+            }
             for slot in (0..op.num_input()).filter(|slot| op.get_in(*slot) == Some(part.vn)) {
                 let next = match moved(data, op, slot, part, id, out.get_size()) {
                     Moved::To(next) => next,
                     Moved::Gone => continue,
                     Moved::Computed => return false,
                 };
-                if is_guard(data, id) || !seen.insert(next) {
+                if is_guard(data, id) {
+                    if skipped.is_some() {
+                        return false;
+                    }
+                    continue;
+                }
+                if skipped.is_some() && (out.is_persist() || out.is_addr_tied()) {
+                    return false;
+                }
+                if !seen.insert(next) {
                     continue;
                 }
                 if seen.len() > MAX_VALUES {
@@ -429,9 +448,21 @@ fn known(data: &Funcdata, vn: VarnodeId) -> bool {
         if v.is_constant() || v.is_input() {
             continue;
         }
-        let Some(op) = v.get_def().and_then(|op| data.obank().get(op)) else { return false };
-        if op.is_indirect_creation() || seen.len() > MAX_VALUES {
+        let Some(id) = v.get_def() else { return false };
+        let Some(op) = data.obank().get(id) else { return false };
+        if seen.len() > MAX_VALUES {
             return false;
+        }
+        if op.is_indirect_creation() {
+            // An indirect call has no body to revisit. Keep the consumer so
+            // ask() materializes the byte immediately after the call.
+            let Some((call, n)) = result_byte(data, id) else { return false };
+            if v.get_size() != 1 || data.get_arch().carmel_call_guards[n].is_none()
+                || !data.obank().get(call).is_some_and(|op| op.code() == OpCode::CPUI_CALLIND)
+            {
+                return false;
+            }
+            continue;
         }
         if op.is_call() || op.code() == OpCode::CPUI_LOAD {
             continue;
@@ -507,6 +538,20 @@ impl Action for ActionCallGuards {
             self.base.count += 1;
         }
         for (indirect, call, n) in left_by_calls(data, &skip) {
+            // A loop phi may carry all 40 bits while every use extracts only the low long.
+            // Give the discarded padding a defined value, not a read from the environment.
+            if unknown_result_guard(data, indirect).is_some() {
+                if let Some(byte) = data.obank().get(indirect).and_then(|op| op.get_out()) {
+                    if only_moved(data, byte, Some(&skip)) {
+                        let zero = data.new_constant(1, 0);
+                        if data.total_replace(byte, zero).is_ok() {
+                            data.op_destroy(indirect);
+                            self.base.count += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
             let Some(at) = data.obank().get(call).map(|op| op.get_addr().clone()) else { continue };
             data.warning(&format!("Bits 39 to 32 of a{n} are read after this call and not known"), &at);
             if unknown_result_guard(data, indirect).is_some() {
