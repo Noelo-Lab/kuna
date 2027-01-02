@@ -55,6 +55,70 @@ fn node(f: u64, slot: usize) -> Node {
     ((0, f), Source::Param(slot))
 }
 
+fn pointer_op(fd: &mut Funcdata, code: OpCode, inputs: &[VarnodeId]) -> VarnodeId {
+    let op = fd.new_op(inputs.len() as int4, fd.get_address().clone());
+    fd.op_set_opcode_code(op, code);
+    for (slot, &input) in inputs.iter().enumerate() {
+        fd.op_set_input(op, input, slot as int4).unwrap();
+    }
+    fd.new_unique_out(8, op).unwrap()
+}
+
+#[test]
+fn shared_joins_keep_their_offset_and_respect_each_paths_depth() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let mut value = root;
+    for _ in 0..MAX_COPIES / 2 {
+        let a = fd.new_constant(8, 8);
+        let b = fd.new_constant(8, 8);
+        let left = pointer_op(&mut fd, OpCode::CPUI_INT_ADD, &[value, a]);
+        let right = pointer_op(&mut fd, OpCode::CPUI_PTRSUB, &[value, b]);
+        value = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[left, right]);
+    }
+    assert_eq!(interior_of(&fd, value, &[root], 0), Some(8 * (MAX_COPIES / 2) as intb));
+    assert_eq!(interior_of(&fd, value, &[root], 1), None);
+
+    // The short arm reaches the input at exactly the limit. Reusing its
+    // answer for the longer arm in the same query would accept this join.
+    let shared = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[root, root]);
+    let longer = pointer_op(&mut fd, OpCode::CPUI_COPY, &[shared]);
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[shared, longer]);
+    assert_eq!(interior_of(&fd, join, &[root], MAX_COPIES - 3), Some(0));
+    assert_eq!(interior_of(&fd, join, &[root], MAX_COPIES - 2), None);
+}
+
+#[test]
+fn shared_joins_use_the_roots_of_this_query() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in, reg_addr};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let other = fd.new_varnode(8, &reg_addr(&fd, 0x40), None);
+    let other = fd.set_input_varnode(other).unwrap();
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[root, other]);
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+    assert_eq!(interior_of(&fd, join, &[root, other], 0), Some(0));
+    assert_eq!(interior_of(&fd, join, &[other], 0), None);
+}
+
+#[test]
+fn interior_joins_reject_disagreement_and_follow_only_nonself_inputs() {
+    use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, make_sp_in};
+    let mut fd = build_fd();
+    let root = make_sp_in(&mut fd);
+    let minus_one = fd.new_constant(1, 0xff);
+    let left = pointer_op(&mut fd, OpCode::CPUI_INT_ADD, &[root, minus_one]);
+    let join = pointer_op(&mut fd, OpCode::CPUI_MULTIEQUAL, &[left, root]);
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+    let def = fd.vbank().get(join).unwrap().get_def().unwrap();
+    fd.op_set_input(def, join, 1).unwrap();
+    assert_eq!(interior_of(&fd, join, &[root], 0), Some(-1));
+    let cycle = pointer_op(&mut fd, OpCode::CPUI_COPY, &[join]);
+    fd.op_set_input(def, cycle, 1).unwrap();
+    assert_eq!(interior_of(&fd, join, &[root], 0), None);
+}
+
 #[test]
 fn option_parses_flow_and_flow_is_not_the_sibling_rule() {
     let (mode, _) = crate::kuna_structmerge::OptionStructMerge.apply("flow").unwrap();

@@ -1037,6 +1037,23 @@ warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
 
+**Locals read and never set (P9/`warning-style`, `option unsetreads on|off`).**
+A register or stack slot whose value the analysis lost prints as an ordinary
+local with no assignment, in a body that otherwise looks complete. One header
+warning names them all, `Read but never set: v3 (r0), v9 (stack - 0x20)`
+(`kuna_unsetreads.rs (warning)`), written by `printc.rs
+(PrintC::emit_comment_func_header)` after the warnings the analysis recorded.
+A local counts as set when a printed operation defines any of its instances
+(the statements of a `for` header and a `p++` included), or
+when the C prints its address, since its writer can then be anywhere; phi nodes
+and call side effects set nothing. Pieces of one variable are taken together by
+name. Parameters and globals are not named, nor is the word that holds the
+return address (a program's entry point pops `argc` there), nor an environment
+register: one the calling convention neither passes an argument in nor lets a call destroy,
+when the function only adds a constant to it or loads through it, as with a GOT
+or TOC base or a thread pointer (`kuna_unsetreads.rs (is_environment)`).
+Pinned by `tests/stages/kuna-unsetreads.xml`.
+
 **Compact C (P9/`compact-c`, `option compactc off|comments|on`).** For a
 consumer that pays per token, `comments` leaves out the text that says how
 the code was printed rather than what it does
@@ -1121,6 +1138,11 @@ mutually cast-free unless the operator *cares* about signedness (the
 peeled in parallel first — different word sizes or different address spaces
 force a cast, `void *` never does, and once inside a pointer the signedness
 care is always on.
+
+When C truncates a value directly into a declared integer, the cast uses
+that integer type even if a pointer temporary shares its storage. This
+applies to a whole scalar write, not a field or a pointer expression used
+inside another expression.
 
 An unknown scalar destination prints as integer storage, so assignments from
 pointers still require a conversion when `care_ptr_uint` is set. The unknown
@@ -1226,6 +1248,11 @@ size (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_signedread.rs (cast)`),
 and the read prints `(unsigned long)(int)(a1 - 1U) >> 6`. The suffix stays: an
 unsigned reader of the same expression (`4 < a4 + 2U`) still needs it. This is
 a correctness fix with no option.
+
+*(kuna)* Two arithmetic right shifts by the same count that only meet in `==` or `!=`
+are equal exactly when the logical shifts are. Over unsigned values they are printed
+without a cast: `a->width >> 2 == b->width >> 2`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_shiftequal.rs`).
 
 **An unsigned read of an expression C evaluates as signed (kuna).** The
 mirror case: C promotes an operand narrower than `int` to `int`, so
@@ -3708,8 +3735,24 @@ at all — an extension describes the operand it widened, not the widened value,
 so `int v = *p;` off an `unsigned char *` and `uintmax_t max = (long)(int)n;`
 off a `movslq` are both ordinary C. Nothing else changes: no Varnode type, no
 inference pass, no cast decision, and no prototype or symbol type — so the
-`variables` JSON surface and every recovered signature are byte-identical, and
-so is the whole output under `upstream`.
+`variables` JSON surface is byte-identical, as is every recovered signature but
+for the function's own result (next paragraph), and so is the whole output under
+`upstream`.
+
+**(kuna) signedness — a function that returns a negative number returns a signed
+one.** The declaration walk ends at a `return`, which is neutral, so a function
+that only moves constants (`if (!p) return -1; … return 0;`) has no demand at all:
+it was declared `unsigned int`, returned `0xffffffff`, and every caller testing the
+sign cast the call. The result is decided earlier, in `ActionOutputPrototype`
+(chapter 04), before the casts are set and before callers take the type
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_resultsign.rs (result_type)`).
+It follows the values the RETURNs hand back through copies and merges. A constant
+from -4096 to -2, a -1 beside a returned 0, or a signed comparison of a returned
+value makes the result signed. An unsigned comparison, division, right shift or
+extension refuses, as does any other constant with the top bit set: UEFI's
+`0x8000000e` belongs to an unsigned type. A lone -1 is not enough, because it is
+often the largest unsigned value (`uid_t`, "no such index"). Only a four-byte
+integer that inference left unsigned or unknown changes, and only its sign.
 
 Which arm ships. `auto` is the default: it moves a declaration only when every
 signedness-sensitive reader of the value agrees and nothing vetoes it, so the
@@ -4695,7 +4738,7 @@ records ride `FuncResult::warnings` across the `--jobs` wire and the result
 store, and each address is mapped to the target's address units as
 `line_mappings` is. `kind` is the kind of an engine stem the slugs leave whole
 (`STEMS`: decode failures, flow truncation, out-of-bounds and unmapped flow,
-unrecovered jump tables, declined structuring), else the slug
+unrecovered jump tables, declined structuring, locals read and never set), else the slug
 `printc.rs (warning_slug)` gives the text, less its ` xN` count, so a slug added
 there is a kind at once; else a kuna warning's producer tag, else `other`.
 `message` is the stored text less its `WARNING: ` marker. Both warning styles

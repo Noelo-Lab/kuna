@@ -346,6 +346,10 @@ pub struct Architecture {
     /// Bounded ARM decode facts retained for inventory-seeded reference queries.
     pub arm_inventory_modes: Vec<(u64, u64, u32)>,
 
+    /// (kuna) By entry, the registers a function is stated to return with as they were
+    /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
@@ -354,6 +358,10 @@ pub struct Architecture {
     /// own decompile reads ([`crate::kuna_entryregister`]).
     pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
+    /// (kuna) Register values stated for the entry of every function, where
+    /// `stated_entry_registers` states none for the same storage.
+    pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
@@ -547,6 +555,10 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// PPC32 ELF symbol bounds that supply no entry-suppression evidence.
+    pub kuna_ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Anonymous interior targets with one observed caller, as (target, site).
+    pub kuna_ppc32_pc_calls: Vec<(u64, u64)>,
     /// Function entries a caller seeded without a context before the analysis
     /// commit, which the commit's discovery walk starts from beside its own roots.
     pub kuna_seeded_entries: Vec<u64>,
@@ -561,6 +573,8 @@ pub struct Architecture {
     pub kuna_call_returns: Vec<(u64, u64)>,
     /// Decoded raw Thumb calls and their uniquely owned caller instructions.
     pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
+    /// Flat PPC32 image bounds and explicit entries for the shared-loop check.
+    pub raw_ppc32: Option<crate::kuna_funcboundflow::RawPpc32>,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -1637,6 +1651,9 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `unsetreads`) Name the locals that are read and never set in one
+    /// header warning. See [`crate::kuna_unsetreads`].
+    pub unset_reads: bool,
     /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
     /// unsigned, print a signed read of a `char` value (a sign extension, a
     /// signed comparison, division, remainder or right shift, an integer-to-float
@@ -1830,6 +1847,10 @@ pub struct Architecture {
     /// single-function mode (then no custom register is an argument, consistently
     /// on both sides) and empty with the `custom` extension off.
     pub kuna_custom_reg_callers: Rc<std::collections::HashMap<uintb, u16>>,
+    /// (kuna `calleereginputs custom`) Per function of a selection, the map
+    /// [`Self::kuna_custom_reg_callers`] holds while it is decompiled
+    /// ([`crate::p4_calls::kuna_calleereginputs::enter`]); empty elsewhere.
+    pub kuna_custom_reg_each: std::collections::HashMap<uintb, Rc<std::collections::HashMap<uintb, u16>>>,
     /// (kuna `calleereginputs custom`) The synthesized model for each input-register
     /// key, built once beside the map so the caller call site and the callee's
     /// own evaluation share one model instance.
@@ -1838,7 +1859,9 @@ pub struct Architecture {
     /// registers (EBX 1, ESI 2, EDI 4) the function's own body read on entry,
     /// plus 8 when it also read ECX or EDX, recorded after each decompile from
     /// the post-heritage entry reads. The callee half of the two-sided decision.
-    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u8>,
+    /// `usercall` adds the scratch registers, in both bytes
+    /// ([`crate::p4_calls::kuna_calleereginputs::PUSHED_SHIFT`]).
+    pub kuna_custom_reg_reads: std::collections::HashMap<uintb, u16>,
     /// (kuna `calleereginputs custom`) Per callee entry, every `(caller entry,
     /// call instruction)` a decompile printed a direct call to it from: a callee
     /// some decompile reaches from a site the call graph does not attribute to
@@ -2549,6 +2572,9 @@ pub struct Architecture {
     /// (kuna `swiftcall`) The Swift registers and the throwing model
     /// ([`crate::kuna_swiftcall`]).
     pub loader_swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub loader_vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub loader_swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -2930,9 +2956,11 @@ impl Architecture {
         let mut arch = Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
+            stated_kept_registers: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
+            assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -2996,12 +3024,15 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_ppc32_pc_bodies: Vec::new(),
+            kuna_ppc32_pc_calls: Vec::new(),
             kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
             kuna_raw_thumb_call_returns: Default::default(),
+            raw_ppc32: None,
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default
@@ -3249,6 +3280,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            unset_reads: false, // (kuna) option unsetreads; reset_defaults sets the shipped default
             signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
@@ -3287,6 +3319,7 @@ impl Architecture {
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),
             kuna_custom_reg_callers: Rc::new(std::collections::HashMap::new()),
+            kuna_custom_reg_each: std::collections::HashMap::new(),
             kuna_custom_reg_models: Rc::new(std::collections::HashMap::new()),
             kuna_custom_reg_reads: std::collections::HashMap::new(),
             kuna_custom_reg_calls: std::collections::HashMap::new(),
@@ -3422,6 +3455,7 @@ impl Architecture {
             loader_proto_models: Rc::default(),
             loader_input_hints: std::collections::BTreeMap::new(),
             loader_swift_abi: None,
+            loader_vftables: None,
             loader_swift_enum_cases: Rc::default(),
             analysis_pdb: true,
             macho_arm64e: false,
@@ -3668,6 +3702,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.unset_reads = true; // (kuna) option unsetreads default-on: one header line, no other text changes
         self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
@@ -3721,7 +3756,7 @@ impl Architecture {
         self.ptr_from_use = crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void; // (kuna) option ptrfromuse default void: 0/675 datatests, stages PARITY OK, type_match 0 worse over 10,748 decbench functions; evidence in docs/features/ptrfromuse/default-on-evaluation.md
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
-        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` on a whole-binary run of an MSVC-linked image, else `on`
+        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` where a run over an MSVC-linked image can decide it, else `on`
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
@@ -4562,6 +4597,7 @@ impl Architecture {
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
+        ctx.signedness = self.signedness; // (kuna) signedness: a result
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
         if self.float_globals {
             ctx.float_globals = self.kuna_float_globals.clone(); // (kuna) floatglobals
@@ -4665,6 +4701,9 @@ impl Architecture {
         ctx.slot_barrier = self.slot_barrier; // slotbarrier
         ctx.slot_barrier_userops = crate::p3_dataflow::kuna_slotbarrier::userop_ids(&self.userops, self.slot_barrier);
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
+        ctx.octeon_ehb = self.userops.get_op_by_name(b"octeon_ehb")
+            .filter(|op| op.get_inject_id().is_none())
+            .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
@@ -4783,6 +4822,10 @@ impl Architecture {
         // (`option switchmodbound`) so `JumpBasic::recoverModel` reaches it.
         ctx.switch_modulo_bound = self.switch_modulo_bound;
         ctx.switch_extent = self.switch_extent;
+        ctx.ppc64_switch = matches!(
+            self.archid.as_str(),
+            "PowerPC:BE:64:default:default" | "PowerPC:BE:64:default:elfv2" | "PowerPC:LE:64:default:default"
+        );
         ctx.lazy_entry_starts = Rc::clone(&self.lazy_entry_starts);
         // (kuna) carry the constant-select indirect-branch gate
         // (`option constselectjump`) so `JumpTable::recoverModel` reaches it.
@@ -4842,6 +4885,7 @@ impl Architecture {
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
+        ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
@@ -4868,6 +4912,7 @@ impl Architecture {
         ctx.bound_proto_models = Rc::clone(&self.loader_proto_models);
         ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
+        ctx.vftables = self.loader_vftables.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
         ctx.delphi_register = crate::p4_calls::kuna_delphiregister::applies(self);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);
@@ -4907,17 +4952,20 @@ impl Architecture {
                 }
             }
         }
-        // A nested drive recovers a callee for its caller, so it does not read them.
-        let stated = entry.filter(|_| self.kuna_drive_publishes())
-            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        // A nested drive recovers a callee for its caller, so it does not read what
+        // was stated for that callee alone.
+        let stated = entry
+            .map(|entry| (entry, crate::kuna_entryregister::at_entry(self, entry, self.kuna_drive_publishes())))
+            .filter(|(_, stated)| !stated.is_empty());
         if let Some((entry, stated)) = stated {
             let mut track = ctx.tracked_sets.get_value(entry).clone();
-            crate::kuna_entryregister::merge(&mut track, stated);
-            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            crate::kuna_entryregister::merge(&mut track, &stated);
+            // `kuna_entryregister::apply` refuses to state a value for an entry that has
+            // no exclusive end; one stated for every function does not reach it.
             if let Some(stop) = entry.get_offset().checked_add(1) {
                 let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                 *ctx.tracked_sets.clear_range(entry, &end) = track;
-                ctx.entry_registers = stated.clone();
+                ctx.entry_registers = stated;
             }
         }
         Rc::new(ctx)

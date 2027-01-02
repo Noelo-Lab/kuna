@@ -1,0 +1,149 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: a function in a table that runs on an object which
+    does not hold that table (`option vftableshape on|off`, default off).
+
+    Issue:      kuna GH-1970 - `c->ops->flush(c->ctx)` runs a function of the
+                table `ops` on the context, whose first word is another table
+                or a pointer to plain data.
+    Stage:      P5 type-propagation (`p5_types/kuna_vftabletype.rs`), from
+                the tables a P1 pass recovers.
+    P0 assert:  `option vftableshape on|off`.
+
+    The XML wrapper only provides the harness architecture. The passes clear
+    it and load `vftablecontext_pe_x64.exe`, clang-cl /GR- /O2, and then the
+    same source at /Od (source and recipe in the fixtures README).
+
+    Pass 1 (off) prints every call raw. Pass 2 (on): a sink stores the callback
+    table and calls it with its context, so the calls stay raw; the callbacks
+    call a slot of the stream itself. The context of the next table points at
+    plain data and nothing of it is typed. A filter calls its interface with
+    itself through its first word, and a table of helpers at 0x10 raw. In
+    `either_word` one variable is the table on one path and the object on the
+    other, and the object is not typed as a table. Pass 3 (on, /Od): the same.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablecontext_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load addr 0x180001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001440</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001290</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800012a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800012c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001330</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001350</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001370</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablecontext_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>option structdefs on</com>
+  <com>read symbols</com>
+  <com>load addr 0x180001270</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001410</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001440</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001290</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800012a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800012c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001330</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001350</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x180001370</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1800010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftablecontext_od_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>option structdefs on</com>
+  <com>read symbols</com>
+  <com>load addr 0x190001670</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1900013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x190001400</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x190001450</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-VFTABLECONTEXT #1: on, the sink stores its callback table" min="1" max="1">a0->pVftable = \(vftable_t \*\)vftable_180002050;</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #2: the sink calls a callback with its context, not itself: raw in both passes" min="2" max="2">v1 = \(\*\(code \*\)\*a0->field_0x0\)\(a0->field_0x8\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #3: off, a callback calls a method of its context" min="1" max="1">v2 = \(\*\*\(code \*\*\)\(\*a0 \+ 0x10\)\)\(a0\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #4: on, through a slot" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x10\)\(a0\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #5: no function names one table" min="0" max="0">vftable_1[89]00020[0-9a-f]+_t</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #6: a limit read from plain data stays a load in every pass" min="3" max="3">return \*\(unsigned long long \*\)\(\*a0 \+ 8\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #7: a name or a path read from plain data too, at /O2" min="2" max="2">return \*\(unsigned long long \*\)\(a0->field_0x0 \+ \(uint8\)\(a0->field_0x8 == 0\) \* 0x10\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #8: and at /Od" min="1" max="1">v1 = \*a0->field_0x0;</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #9: and the difference of two words of it" min="2" max="2">return \*\(int8 \*\)\(a0->field_0x0 \+ 8\) - \(a1 \+ \*\(int8 \*\)\(a0->field_0x0 \+ 0x18\)\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #10: the port calls through its table with its context: raw in both passes" min="2" max="2">v4 = \(\*\(code \*\)a0->field_0x0\[2\]\)\(a0->field_0x8,a1\);</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #11: on, a helper at /O2 calls the interface in the first word" min="1" max="1">v1 = a0->pVftable->slot_0x0;</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #12: on, so do the next helper and the callbacks, at /O2 and at /Od" min="4" max="4">v1 = a0->pVftable->slot_0x8;</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #13: a table of helpers at 0x10 stays raw in both passes" min="2" max="2">a0->field_0x10\[1\]</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #14: on, a variable that is a table or an object is neither" min="0" max="0">vftable_t \*(a0|v\d+)[,;)]</stringmatch>
+<stringmatch name="KUNA-VFTABLECONTEXT #15: on, its object still calls a slot" min="1" max="1">\(\(vftable_t \*\)\*a0\)->slot_0x8;</stringmatch>
+</decompilertest>

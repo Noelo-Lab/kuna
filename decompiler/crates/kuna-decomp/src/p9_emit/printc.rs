@@ -3144,6 +3144,7 @@ impl PrintC {
             self.emit_go_atomic_return(fd, arch, &plan);
             self.emit_comment_group(fd, None);
         } else {
+            debug_assert_eq!(fd.undecided_block(), None, "a block with two ways out has no branch");
             self.store_sinks = self.plan_store_sinks(fd, arch);
             self.tls_folds = if self.out_lang == crate::kuna_lang::OutLang::C {
                 crate::p9_emit::kuna_tlsfold::plan(fd, arch)
@@ -3601,6 +3602,7 @@ impl PrintC {
             .for_function(func_addr)
             .filter(|c| c.tp == comment_type::warningheader)
             .map(|c| c.text.clone())
+            .chain(arch.unset_reads.then(|| crate::kuna_unsetreads::warning(fd, arch)).flatten())
             .collect();
         for text in headers {
             // (kuna compactc) A structuring note is left out in either style.
@@ -8995,6 +8997,23 @@ impl PrintC {
         self.op_type_cast_ir_with(fd, arch, op, false)
     }
 
+    /// (kuna) The declared type of the integer variable that this SUBPIECE writes
+    /// whole, even if the value it writes there also serves as a pointer. A cast to
+    /// the pointer type would assign a pointer to an integer.
+    fn truncated_integer_target(&self, fd: &Funcdata, op: OpId, out: VarnodeId) -> Option<std::rc::Rc<Datatype>> {
+        if self.out_lang != crate::kuna_lang::OutLang::C || fd.obank().get(op)?.code() != OpCode::CPUI_SUBPIECE {
+            return None;
+        }
+        let value = fd.vbank().get(out)?;
+        if value.is_implied() { return None; }
+        let high = fd.high_bank().get(value.get_high()?)?;
+        if high.kuna_symbol_offset() > 0 { return None; }
+        let declared = high.kuna_symbol_type()?;
+        (declared.get_size() == value.get_size()
+            && matches!(declared.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT))
+            .then(|| std::rc::Rc::clone(declared))
+    }
+
     /// [`op_type_cast_ir`](Self::op_type_cast_ir), leaving the cast out when
     /// `implied` (kuna `castimplied`: C's own conversion performs it).
     fn op_type_cast_ir_with(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, implied: bool) {
@@ -9064,7 +9083,14 @@ impl PrintC {
                 .get(op)
                 .and_then(|o| o.get_out())
                 .map(|out| crate::kuna_bitcast::array_float_conversion(fd, op)
-                    .unwrap_or_else(|| fd.vn_type_def_facing(out)))
+                    .unwrap_or_else(|| {
+                        let ty = fd.vn_type_def_facing(out);
+                        if ty.get_metatype() == type_metatype::TYPE_PTR {
+                            self.truncated_integer_target(fd, op, out).unwrap_or(ty)
+                        } else {
+                            ty
+                        }
+                    }))
         };
         if self.out_lang == crate::kuna_lang::OutLang::Rust {
             if let (Some(ct), Some(vn)) = (cast_ty.as_ref(), fd.obank().get(op).and_then(|o| o.get_in(0))) {
@@ -15276,7 +15302,7 @@ type DeclTypeOverride = (String, String, Option<(String, int4)>, Option<std::rc:
 /// (mapped, in-scope) storage member - the C++ symbol's `getFirstWholeMap()`
 /// storage - else instance 0.  Shared by the type-name/comment path and the
 /// array-declarator fallback (GH-9184) so both anchor on the same Varnode.
-fn decl_rep_varnode(
+pub(crate) fn decl_rep_varnode(
     fd: &Funcdata,
     high: crate::context::HighVariableId,
 ) -> Option<crate::context::VarnodeId> {
@@ -15446,7 +15472,10 @@ pub fn declaration_text(ct: &std::rc::Rc<crate::dtype::Datatype>, name: &str, rt
 pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
     match arch.stated_data_names.get(&addr) {
         Some(stated) => stated.name.clone(),
-        None => kuna_address_data_name(arch.kuna_name_style(), addr),
+        None => {
+            let space = arch.manage().get_default_data_space().map(|space| &**space);
+            kuna_address_data_name(arch.kuna_name_style(), space, addr)
+        }
     }
 }
 
@@ -15460,8 +15489,10 @@ pub fn data_name_in(arch: &Architecture, space: &kuna_base::space::AddrSpace, of
     }
     let style = arch.kuna_name_style();
     match crate::kuna_dataspace::qualifier(manage, space) {
-        Some(space) if style != crate::database::KunaNameStyle::Ghidra => format!("dat_{space}_{offset:x}"),
-        _ => kuna_address_data_name(style, offset),
+        Some(name) if style != crate::database::KunaNameStyle::Ghidra => {
+            format!("dat_{name}_{}", crate::kuna_dataspace::spell(space, offset))
+        }
+        _ => kuna_address_data_name(style, Some(space), offset),
     }
 }
 
@@ -15928,14 +15959,21 @@ fn kuna_global_naming(spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
     matches!(spc.get_type(), spacetype::IPTR_PROCESSOR)
 }
 
-/// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex offset>`; ghidra-mode
+/// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex address>` in the units of `space`; ghidra-mode
 /// (`name_style_ghidra`) prints the Ghidra GUI convention `DAT_%08x` instead
 /// (what Java's `isDynamicSymbolName` recognizes as dynamic).
-fn kuna_address_data_name(style: crate::database::KunaNameStyle, off: u64) -> String {
+fn kuna_address_data_name(
+    style: crate::database::KunaNameStyle,
+    space: Option<&kuna_base::space::AddrSpace>,
+    off: u64,
+) -> String {
     if style == crate::database::KunaNameStyle::Ghidra {
         return format!("DAT_{off:08x}");
     }
-    format!("dat_{off:x}")
+    match space {
+        Some(space) => format!("dat_{}", crate::kuna_dataspace::spell(space, off)),
+        None => format!("dat_{off:x}"),
+    }
 }
 
 /// The name of data no symbol covers at `loc`, in any processor space: a caller

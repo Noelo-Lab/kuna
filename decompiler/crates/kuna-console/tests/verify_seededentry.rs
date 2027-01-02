@@ -1623,3 +1623,48 @@ fn mips16_odd_address_declare_seed_remove_and_raw_dedup() {
     );
 }
 
+#[test]
+fn removing_a_function_also_removes_its_pending_symbol_extent() {
+    let file = repo_root().join("decompiler/crates/kuna-cli/tests/fixtures/ppc-symbol-read.elf");
+    for pending in [false, true] {
+        let mut prog = Bootstrap::new(&specs())
+            .options(&LoadOptions::default())
+            .object(file.to_str().unwrap())
+            .unwrap();
+        if !pending {
+            prog = commit(prog);
+            assert_eq!(prog.arch().kuna_ppc32_pc_bodies, [(0x1000, 0x1024)]);
+        }
+        assert!(prog.remove_function(0x1000).unwrap());
+        if pending {
+            prog = commit(prog);
+        }
+        assert!(prog.arch().kuna_ppc32_pc_bodies.is_empty());
+    }
+}
+
+#[test]
+fn the_last_removed_interior_entry_restores_the_pc_read_bound() {
+    let file = repo_root().join("decompiler/crates/kuna-cli/tests/fixtures/ppc-symbol-read.elf");
+    for pending in [false, true] {
+        let mut prog = Bootstrap::new(&specs())
+            .options(&LoadOptions::default())
+            .object(file.to_str().unwrap())
+            .unwrap();
+        if !pending {
+            prog = commit(prog);
+        }
+        for vma in [0x1008, 0x1014] {
+            let at = code(&prog, vma);
+            prog.declare_function(at, None, 0, NameSource::Declared).unwrap();
+        }
+        if pending {
+            prog = commit(prog);
+        }
+        assert!(prog.arch().kuna_ppc32_pc_bodies.is_empty());
+        assert!(prog.remove_function(0x1008).unwrap());
+        assert!(prog.arch().kuna_ppc32_pc_bodies.is_empty());
+        assert!(prog.remove_function(0x1014).unwrap());
+        assert_eq!(prog.arch().kuna_ppc32_pc_bodies, [(0x1000, 0x1024)]);
+    }
+}

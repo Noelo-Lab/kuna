@@ -592,6 +592,7 @@ impl ConsoleProgram {
             out.fid_names.retain(|m| (m.addr & mask) != vma);
             out.noreturn.retain(|fact| fact.addr == 0 || (fact.addr & mask) != vma);
             out.fde_bodies.retain(|&(lo, _)| (lo & mask) != vma);
+            out.ppc32_pc_bodies.retain(|&(lo, _)| lo != vma);
             out.fde_interior_entries.retain(|&entry| (entry & mask) != vma);
             out.prototypes_at.retain(|&(entry, _)| (entry & mask) != vma);
             out.main_decl_at.retain(|&(entry, _)| (entry & mask) != vma);
@@ -634,6 +635,9 @@ impl ConsoleProgram {
         found |= declared_changed;
         self.seeded.added.remove(&vma);
         found |= self.unseed(vma)?;
+        self.ppc32_pc_mappings.remove(&vma);
+        self.ppc32_pc_symbols.retain(|&(lo, _)| lo != vma);
+        self.refresh_pc_read_bound(vma);
         let arch = self.arch_mut();
         if arch.func_sizes.iter().any(|&(at, _)| at & mask == vma) {
             Rc::make_mut(&mut arch.func_sizes).retain(|&(at, _)| at & mask != vma);
@@ -642,6 +646,7 @@ impl ConsoleProgram {
         let before_bodies = arch.kuna_function_bodies.len();
         arch.kuna_function_bodies.retain(|&(lo, _)| lo & mask != vma);
         found |= arch.kuna_function_bodies.len() != before_bodies;
+        arch.kuna_ppc32_pc_bodies.retain(|&(lo, _)| lo != vma);
         if let Some(scan) = arch.kuna_float_scan.as_mut() {
             if scan.seeds.iter().any(|&seed| seed & mask == vma) {
                 let mut updated = (**scan).clone();

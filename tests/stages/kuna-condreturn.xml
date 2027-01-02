@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="Hexagon:LE:32:default">
+<!--
+    kuna testcase: a conditional move and a conditional return on one predicate.
+
+    Stage:      P4 calls (`kuna-decomp/src/substrate/expression.rs`,
+                `BooleanExpressionMatch::verify_condition`, read by
+                `p4_calls/kuna_condexeretuse.rs`).
+
+    `f29` ends its first path with `if (!p0) r0 = r1` and `if (!p0) jumpr:nt r31`.
+    Return recovery runs before the rules that simplify the two conditions, and
+    did not see that both test the lowest bit of p0. The square in r0 then
+    seemed to reach the sum on the other path too, which counted as another use,
+    and the function printed as `void` while `use` reads its result.
+
+    Built with clang 23.1.7 for hexagon-unknown-elf, `-mv60 -O1 -mno-packets
+    -fomit-frame-pointer -G0 -ffreestanding`, from:
+
+extern volatile int seen; volatile int seen;
+__attribute__((noinline)) unsigned f29(unsigned a) {
+  if (a &lt; 200) return a * a;
+  seen += (int)(a + a * a); seen += (int)a; seen += (int)a; seen += (int)(a * a); seen += (int)(a + a);
+  return a;
+}
+unsigned use(unsigned a, unsigned b) { return f29(a + b) * 3 + f29(b); }
+-->
+<bytechunk space="ram" offset="0x20000" readonly="true">
+e0d88075 01c000ed 00c08174 00c07f53 014c0000 82c50078 03c001f3 03c0423e
+00c0423e 00c0423e 43c1008c 01c0423e 03c0423e 00c09f52 0040007f 00c0007f
+01c09da0 00d0dda1 10c06170 00c001f3 d8ffff5b 11c06070 00c07070 d2ffff5b
+60c011e1 10c0dd91 1ec01e96
+</bytechunk>
+<symbol space="ram" offset="0x20000" name="f29"/>
+<symbol space="ram" offset="0x20040" name="use"/>
+</binaryimage>
+<script>
+  <com>load function f29</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Conditional return #1: the function returns a value" min="0" max="0">void f29</stringmatch>
+<stringmatch name="Conditional return #2: the square on one path" min="1" max="1">return a0 \* a0;</stringmatch>
+<stringmatch name="Conditional return #3: the argument on the other" min="1" max="1">return a0;</stringmatch>
+</decompilertest>
