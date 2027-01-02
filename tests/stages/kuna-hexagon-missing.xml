@@ -12,6 +12,7 @@
 <symbol space="ram" offset="0x1014" name="copy_bytes"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>load function sum_bytes</com>
   <com>decompile</com>
   <com>print C</com>

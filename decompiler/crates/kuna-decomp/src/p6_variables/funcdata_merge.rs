@@ -765,6 +765,9 @@ impl MergeContext for Funcdata {
     fn vn_is_spacebase(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.is_spacebase()).unwrap_or(false)
     }
+    fn vn_loads_number_pointer(&self, vn: VarnodeId) -> bool {
+        crate::kuna_fieldpointer::loads_number_pointer(self, vn, false)
+    }
     fn vn_is_proto_partial(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.is_proto_partial()).unwrap_or(false)
     }

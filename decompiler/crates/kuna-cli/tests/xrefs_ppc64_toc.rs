@@ -96,6 +96,106 @@ fn word(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&word);
 }
 
+enum Bypass {
+    Branch(u32),
+    LocalEntry(u8, Option<u64>),
+}
+
+/// Move the table and cases together into the padding at the end of
+/// .text. Make room for three words around the compare and branch.
+fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>) -> Vec<u64> {
+    let (start, cases, addend) = if image == ELF_V1 { (0x340, 0x380, 0x2ac) } else { (0x338, 0x370, 0x298) };
+    let jump = start + 0x28;
+    let address = format!("{jump:#x}");
+    let change = |b: &mut Vec<u8>| {
+        b.copy_within(start..cases + 0x68, start + 12);
+        word(b, addend, (jump + 4) as u32);
+        let cmp = start + 4 * before.len();
+        let default = cases + 12 + 0x60;
+        assert!(before.len() + after.len() <= 3);
+        for (i, &insn) in before.iter().enumerate() {
+            word(b, start + i * 4, insn);
+        }
+        word(b, cmp, 0x2809_0005); // cmplwi r9,5
+        word(b, cmp + 4, 0x4181_0000 | (default - cmp - 4) as u32); // bgt default
+        for (i, at) in (cmp + 8..start + 20).step_by(4).enumerate() {
+            word(b, at, after.get(i).copied().unwrap_or(0x6000_0000)); // nop
+        }
+        word(b, start + 24, 0x7929_1764); // sldi r9,r9,2
+        word(b, start + 28, 0x7d2a_4aaa); // lwax r9,r10,r9
+        match bypass {
+            Some(Bypass::Branch(opcode)) => {
+                // A case reaches the compare without executing the load.
+                let at = cases + 12 + 0x2c;
+                word(b, at, opcode | ((cmp as u32).wrapping_sub(at as u32) & 0x03ff_fffc));
+            }
+            Some(Bypass::LocalEntry(bits, size)) => {
+                assert_eq!(image, ELF_V2);
+                // st_other on choose in .dynsym and .symtab.
+                for sym in [0x180 + 8 * 24, 0xf68 + 18 * 24] {
+                    assert_eq!(b[sym + 5], 3 << 5);
+                    b[sym + 5] = bits << 5;
+                    if let Some(bytes) = size {
+                        b[sym + 16..sym + 24].copy_from_slice(&bytes.to_le_bytes());
+                    }
+                }
+            }
+            None => {}
+        }
+    };
+    let args = ["--from", &address, "--kind", "jump"];
+    let doc = patched_switch(image, change, &args);
+    let off = patched_switch(image, change, &[&args[..], &["--option", "switchextent", "off"]].concat());
+    assert_eq!(doc["xrefs"], off["xrefs"]);
+    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+}
+
+const LOAD_WORD: u32 = 0x8123_0000; // lwz r9,0(r3)
+const LOAD_BYTE: u32 = 0x8923_0000; // lbz r9,0(r3)
+
+#[test]
+fn toc_switch_uses_a_single_load_to_bound_a_wide_scale() {
+    for (image, first) in [(ELF_V1, 0x38c), (ELF_V2, 0x37c)] {
+        let targets: Vec<u64> = (0..6).map(|i| first + i * 16).collect();
+        for load in [LOAD_WORD, LOAD_BYTE] {
+            assert_eq!(selector_cases(image, &[load], &[], None), targets, "{image}");
+            let default = 0x3860_ffff; // li r3,-1
+            assert_eq!(selector_cases(image, &[load, default], &[], None), targets, "{image}");
+        }
+    }
+}
+
+#[test]
+fn toc_switch_local_entry_must_execute_the_load() {
+    let before = [LOAD_BYTE, 0x3860_ffff]; // lbz and li after the global entry pair
+    let cases = |bits, size| selector_cases(ELF_V2, &before, &[], Some(Bypass::LocalEntry(bits, size)));
+    assert_eq!(cases(3, None).len(), 6); // +8, at the load
+    assert!(cases(4, None).is_empty()); // +16, at the comparison
+    assert!(cases(4, Some(16)).is_empty()); // A short symbol cannot prove the load ran.
+    assert!(cases(5, None).is_empty()); // +32, at the shift
+}
+
+#[test]
+fn toc_switch_needs_the_same_loaded_value_on_every_path() {
+    for image in [ELF_V1, ELF_V2] {
+        let reject = |before: &[u32], after: &[u32]| {
+            assert!(selector_cases(image, before, after, None).is_empty(), "{image} {before:x?} {after:x?}");
+        };
+        reject(&[0x8143_0000], &[]); // lwz r10,0(r3)
+        reject(&[0xa923_0000], &[]); // lha r9,0(r3) sign extends
+        reject(&[LOAD_WORD, 0x3920_ffff], &[]); // li r9,-1 clobbers the selector
+        reject(&[LOAD_WORD, 0x3863_ffff], &[]); // addi is not li
+        reject(&[LOAD_WORD, 0x3840_ffff], &[]); // li r2,-1 replaces the TOC
+        reject(&[LOAD_WORD], &[0x7c89_2378]); // mr r9,r4 after the guard
+        reject(&[LOAD_WORD], &[LOAD_WORD]);
+        reject(&[LOAD_BYTE], &[LOAD_BYTE]);
+        reject(&[LOAD_BYTE], &[0x9883_0000, LOAD_BYTE]); // stb r4,0(r3) then reload
+        for branch in [0x4800_0000, 0x4800_0001] { // b or bl to the compare
+            assert!(selector_cases(image, &[LOAD_WORD], &[], Some(Bypass::Branch(branch))).is_empty(), "{image} {branch:x}");
+        }
+    }
+}
+
 #[test]
 fn toc_switch_uses_the_relocation_addend_and_signed_deltas() {
     let doc = patched_switch(ELF_V1, |b| {
@@ -301,6 +401,148 @@ fn toc_switch_votes_for_calls_to_known_function_entries() {
     }, &["--from", "0x354", "--kind", "call", "--option", "calltable", "on"]);
     assert_eq!(vote(false)["count"], 6);
     assert_eq!(vote(true)["count"], 0);
+}
+
+/// A linked, fixed executable with its TOC at 0x23000. Both possible
+/// low halves land in .rodata. The original entry reads value.
+fn fixed_entry(change: impl FnOnce(&mut [u8]), args: &[&str]) -> Value {
+    patched_switch("toc_offset_ppc64le", |b| change(b), args)
+}
+
+fn local_entry(b: &mut [u8], other: u8) {
+    b[0x32a0 + 20 * 24 + 5] = other; // read_far's st_other in .symtab
+}
+
+#[test]
+fn a_global_entry_low_half_is_no_address() {
+    let from = &["--from", "read_far"];
+    for (first, lo) in [
+        (0x3c40_0002, 0x3000), // lis r2,2
+        (0x3c4c_0002, 0x2d80), // addis r2,r12,2
+    ] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x280, first);
+            word(b, 0x284, 0x3842_0000 | lo);
+            word(b, 0x28c, 0x3880_0000 | lo); // li r4,lo
+        }, from);
+        assert_eq!(doc["count"], 2, "{doc}");
+        let rows = doc["xrefs"].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["from_address"] == 0x28c && r["kind"] == "data" && r["to_address"] == lo));
+        assert!(rows.iter().any(|r| r["kind"] == "read" && r["to_address"] == 0x22000));
+    }
+    let to = &["--to", "0x3000", "--kind", "data"];
+    for (first, last, count) in [
+        (0x3c40_0002, 0x4e80_0020, 0), // complete pair
+        (0x3c40_0001, 0x4e80_0020, 1), // wrong high half
+        (0x6000_0000, 0x4e80_0020, 1), // no high half
+        (0x3c40_0002, 0x4bff_fff8, 1), // branch into the pair
+    ] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x280, first);
+            word(b, 0x28c, last);
+        }, to);
+        assert_eq!(doc["count"], count, "{doc}");
+    }
+}
+
+#[test]
+fn an_unproven_entry_keeps_the_scalar_reference() {
+    let from = &["--from", "read_far", "--kind", "data"];
+    let interior = fixed_entry(|b| {
+        // The arithmetic would give the TOC if r12 held 0x284. It
+        // actually cancels the high half and r2 holds 0x2d7c.
+        word(b, 0x280, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x284, 0x3c4c_0002); // addis r2,r12,2
+        word(b, 0x288, 0x3842_2d7c); // addi r2,r2,0x2d7c
+    }, from);
+    let writable = fixed_entry(|b| word(b, 64 + 2 * 56 + 4, 7), from); // PF_R | PF_W | PF_X
+    let alternate = fixed_entry(|b| local_entry(b, 2 << 5), from); // local entry at the addi
+    // e_entry bypasses the lis, so the addi is owned by a different function.
+    let process = fixed_entry(|b| word(b, 24, 0x284), &["--to", "0x3000", "--kind", "data"]);
+    let unflagged = fixed_entry(|b| {
+        // Only read_far is walked. The skipped write_far can bypass the lis.
+        word(b, 24, 0x2d00);
+        word(b, 0x3590 + 64 + 8, 2); // .text: SHF_ALLOC
+        word(b, 0x3590 + 2 * 64 + 8, 6); // .rodata: add SHF_EXECINSTR
+        word(b, 0xd00, 0x4e80_0020);
+        word(b, 0x2a0, 0x3840_0000); // li r2,0
+        word(b, 0x2a4, 0x4bff_ffe0); // b 0x284
+    }, from);
+    assert_eq!(interior["xrefs"][0]["from_address"], 0x288, "{interior}");
+    for doc in [writable, alternate, process, unflagged] {
+        assert_eq!(doc["xrefs"][0]["from_address"], 0x284, "{doc}");
+    }
+}
+
+#[test]
+fn the_relative_form_needs_an_incoming_entry_address() {
+    let local = fixed_entry(|b| {
+        local_entry(b, 0); // read_far has no distinct local entry
+        word(b, 0x280, 0x3c4c_0002);
+        word(b, 0x284, 0x3842_2d80);
+        word(b, 0x2a0, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x2a4, 0x4bff_ffdd); // bl read_far
+    }, &["--from", "read_far", "--kind", "data"]);
+    let back = fixed_entry(|b| {
+        word(b, 0x280, 0x3c4c_0002); // addis r2,r12,2
+        word(b, 0x284, 0x3842_2d80);
+        word(b, 0x288, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x28c, 0x4bff_fff4); // b read_far
+    }, &["--from", "read_far", "--kind", "data"]);
+    let fall = fixed_entry(|b| {
+        for at in (0x280..0x29c).step_by(4) { word(b, at, 0x6000_0000); }
+        word(b, 0x29c, 0x3d80_fffe); // lis r12,-2, then fall into write_far
+        word(b, 0x2a0, 0x3c4c_0002);
+        word(b, 0x2a4, 0x3842_2d60);
+        word(b, 0x2a8, 0x4e80_0020);
+    }, &["--from", "write_far", "--kind", "data"]);
+    let focus = fixed_entry(|b| {
+        word(b, 0x280, 0x4e80_0020); // only the query starts a walk at 0x290
+        word(b, 0x290, 0x3c4c_0002);
+        word(b, 0x294, 0x3842_2d70);
+        word(b, 0x298, 0x4e80_0020);
+    }, &["--from", "0x290", "--kind", "data"]);
+    for (doc, at) in [(local, 0x284), (back, 0x284), (fall, 0x2a4), (focus, 0x294)] {
+        assert_eq!(doc["xrefs"][0]["from_address"], at, "{doc}");
+    }
+}
+
+#[test]
+fn an_absolute_entry_overwrites_an_unknown_r2() {
+    let doc = fixed_entry(|b| {
+        local_entry(b, 0);
+        word(b, 0x280, 0x7c62_1b78); // mr r2,r3
+        word(b, 0x284, 0x3c40_0002); // lis r2,2
+        word(b, 0x288, 0x3842_3000);
+    }, &["--from", "read_far", "--kind", "data"]);
+    assert_eq!(doc["count"], 0, "{doc}");
+}
+
+/// The other function clears r2, then executes a prefixed instruction
+/// the default decoder cannot lift. Its branch bypasses the lis.
+#[test]
+fn an_unwalked_branch_can_enter_the_low_half() {
+    let doc = fixed_entry(|b| {
+        word(b, 0x2a0, 0x3840_0000); // li r2,0
+        word(b, 0x2a4, 0x0410_0000); // pld r3,0(0),1
+        word(b, 0x2a8, 0xe460_0000);
+        word(b, 0x2ac, 0x4bff_ffd8); // b 0x284
+    }, &["--to", "0x3000", "--kind", "data"]);
+    assert_eq!(doc["count"], 1, "{doc}");
+}
+
+/// Leave just the pair and a return. No TOC read can trigger the
+/// reachability pass. A dynamic write to either instruction invalidates
+/// the pair even when the file bytes compute the right value.
+#[test]
+fn an_entry_offset_needs_stable_code_but_no_later_load() {
+    for (relocation, count) in [(0x22008, 0), (0x280, 1), (0x284, 1)] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x3288, relocation); // R_PPC64_ADDR64
+            word(b, 0x288, 0x4e80_0020); // blr
+        }, &["--from", "read_far", "--kind", "data"]);
+        assert_eq!(doc["count"], count, "{doc}");
+    }
 }
 
 /// The last is a position-dependent executable, whose global entries the

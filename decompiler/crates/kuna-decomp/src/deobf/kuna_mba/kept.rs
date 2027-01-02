@@ -8,14 +8,18 @@ use crate::kuna_structsynth::shard::{discard_since, MintMark};
 
 const MAX_REWRITES_DOUBTED: u32 = 64;
 const MAX_OPERATIONS_DOUBTED: usize = 8_000;
+const COLUMNS_PER_LINE: usize = 120;
 
 type Printed = (usize, usize, usize);
 
 pub(super) fn printed_length(text: &str) -> Printed {
+    let widths = || text.lines().map(|line| line.trim().len());
     (
         text.matches("goto ").count(),
-        text.lines().count(),
-        text.lines().map(|line| line.trim().len()).sum(),
+        widths()
+            .map(|width| width.div_ceil(COLUMNS_PER_LINE).max(1))
+            .sum(),
+        widths().sum(),
     )
 }
 
@@ -83,6 +87,7 @@ pub(super) fn with_mba_withdrawn<T>(
     driven.ok()?.ok()
 }
 
+#[inline(never)]
 pub(crate) fn unless_it_prints_longer(
     arch: &mut Architecture,
     rewritten: Funcdata,

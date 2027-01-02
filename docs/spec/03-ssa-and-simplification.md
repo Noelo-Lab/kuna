@@ -614,6 +614,9 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
 - *killed by call* → an INDIRECT *creation* (a definition from nothing) whose
   output is the potential return value, registered as an output trial when the
   call's output recovery is active;
+- (kuna) the lookup takes one record, so a range that spans two registers needs a record of
+  its own: `tricore.cspec` lists E8, E10, E12 and E14 after D8 to D15, which `CALL` saves.
+  `FCALL` saves none of them. Its separate call model does not preserve those pairs;
 - input-active call → a fresh varnode at the range is appended to the CALL as a
   tentative argument and an input trial registered — this is where register and
   stack arguments physically join the call op (chapter 04 judges the trials);
@@ -866,7 +869,13 @@ flows across (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepreserves.r
 (callee_preserves_range)`). The output-active arm is skipped for the same range:
 a register the callee provably never writes cannot be carrying its return value
 either, so registering an output trial for it would put the clobber straight
-back.
+back. Where the walk ends early, at a call through a pointer for one, a `keeps`
+directive can state the registers instead (`kuna_calleepreserves.rs
+(is_stated)`); every byte of the range has to be in one of them, and no other
+condition is asked (`tests/stages/kuna-keeps.xml`).
+For an indirect call, `keeps @0x1003 rdx` supplies the same evidence at the
+instruction address instead of a callee entry. It does not resolve the pointer
+or apply at any other call that reads it.
 
 Absence of a recorded write is not on its own enough to act on, and the second
 half of the test is what keeps the rule off a body that is not really a body. A
@@ -3536,6 +3545,14 @@ to 63 must keep the 64-bit operation, while a byte rotate's `x >> (n & 31)`
 still prints narrow in C. Rust, which shifts at the operand's own width, keeps
 the `V`-width bound. This is a correctness requirement, with no option.
 
+`RuleSubCommute` in the same file holds a left shift to the same bound. It turns
+the low bytes of `zext(V) << n` or `concat(U, V) << n` into a shift at the width of
+those bytes only when a variable `n` is proven below that width, with the same
+promotion to 32 bits in C. Where promotion makes both shifts 32 bits wide, as for a
+byte of a 4-byte shift, the narrow form loses nothing and is kept. The low 4 bytes of a 64-bit `x << (n & 63)` are zero from
+count 32 on, so they stay a cast of the 64-bit shift. A constant count still
+commutes: one at or past the narrow width folds to zero and is never printed.
+
 **Lowering a non-least-significant truncation.** A SUBPIECE carries a byte
 offset, and only the offset-0 form has a C spelling: it is a cast. Every other
 offset is a p-code-level slice with no operator in the language, so the printer
@@ -3717,7 +3734,7 @@ their full width. Ordering operations have no pointer input.
 
 **(kuna) Octeon memory effects — `option octeoneffects`, default `atomic`,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_octeoneffects.rs`.** It
-resolves the atomic, reservation and ordering operations an Octeon language
+resolves the atomic, reservation, system and ordering operations an Octeon language
 declares, unless a compiler spec injects its own p-code for one. A
 fetch-and-add, exchange, load-linked, store-conditional or cache-block zero
 accesses memory through its address operand, so under `atomic` heritage places
@@ -3727,9 +3744,20 @@ partial overlaps, through the shared helper in
 that the system-call guards also use. A guard retains preceding stores even when the
 instruction result has no scalar consumer, so a store that only a load-linked
 reads is kept, and a later read cannot reuse a value from before the update.
+Both guarded modes also retain writable memory across changes to EntryHi
+and CVMMemCtl, TLBR, TLBWI, TLBWR, guest TLB operations and hypercalls.
+CACHE and the two PREF block commands (29 discards dirty state and 30
+prepares for store) receive the same conservative treatment. Their effect
+can extend beyond a single operand or the current virtual mapping. Even
+private stack ranges retain guards. Ordinary PREF hints receive no guard.
+WAIT and SYNCI take a guard only in `ordered`. EHB resolves execution
+hazards and carries no RAM effect. None of these operations makes its first
+argument a RAM pointer for N32 truncation. Under `off` the system operations
+remain visible without the guards.
+
 Read-only image ranges are never guarded, so a GOT or `.rodata` read still
 folds as it does after an ordinary store, and only an address-tied range is
-forced: a guard on a local whose address never escapes collapses under
+forced. For the atomic families a guard on a local whose address never escapes collapses under
 `RuleIndirectCollapse`, so a spill stays a value. Cache-block zeroing is the
 exception: it can overwrite such a local through a neighboring stack address,
 so its guards survive even when that local's own address never escapes
@@ -4671,7 +4699,10 @@ satisfy the two-block merge condition
    `flags & mask` can compute the AND separately if both inputs are the
    same SSA values or equal constants. This does not extend to address-tied,
    persistent or volatile inputs, or inputs defined by a marker such as
-   MULTIEQUAL. Two polls of the same address need not read the same value;
+   MULTIEQUAL. Two polls of the same address need not read the same value.
+   (kuna) Two conditions that mask the lowest bit out of one value match as
+   well, whatever copies and negations follow the mask (`LowBit::of`): Hexagon
+   tests a predicate as `p0 & 1` or its complement, computed anew at each jump;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
@@ -5536,6 +5567,20 @@ stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
 
+**entryacrosscall** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(RuleEntryAcrossCall)`, oppool1, fires on INDIRECT and MULTIEQUAL, and only for a
+register that an `entry-register` directive names. A read of the register behind a
+call gets the constant that the register had before it if every path gives the same
+one and each call on the way leaves the register alone. That needs the code of all
+that the call runs: a direct call to a local body, followed to its returns, with
+the direct calls in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(read_register_tree)`, at most 16 bodies). A body met again adds nothing, so recursion
+ends. An indirect call or jump, an import, a user operation or a longer tree proves
+nothing, and the read stays. The INDIRECT stays too: the callee may read what
+this function wrote to the register, so that write is live. A register the convention
+kills gets an INDIRECT that carries its value, not a creation, on the same proof.
+
 **trivialshift** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleTrivialShift)`, oppool1. A constant shift by zero is its operand, and a
@@ -6289,6 +6334,12 @@ later reservations to retain the current backing. A proved restoration with a
 later frame observer can instead delimit a nested, aligned VLA. Both structurers
 preserve its explicit basic-block boundaries; values used afterward are captured
 at their existing definitions, not recomputed from the expired array.
+Nested reservations can end at a shared restore. A final array load may
+follow the stack adjustment, even in the next packet. Keep the scope open
+through those reads but not across a call, store or new reservation. A recovered
+switch or hardware-loop edge must stay within the same single-entry region
+or reach its exit. On TriCore and Hexagon, stacked variadic arguments below
+the array are call inputs, not part of the source array.
 Unrepresentable regions and missing lifetime proofs decline recovery rather than
 retaining loop-local storage as function-lifetime alloca.
 Lifetime graph and SSA walks are bounded. A cumulative four-million-operation

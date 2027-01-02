@@ -62,6 +62,11 @@ fn fewer_lines_print_shorter_and_then_fewer_characters() {
     assert_eq!(printed_length(two_lines), (0, 2, 14));
     assert!(printed_length(two_lines) < printed_length(two_long_lines));
     assert!(printed_length(two_long_lines) < printed_length(three_lines));
+    let full_line = "x".repeat(120);
+    let overlong_line = "x".repeat(361);
+    assert_eq!(printed_length(&full_line), (0, 1, 120));
+    assert_eq!(printed_length(&overlong_line), (0, 4, 361));
+    assert!(printed_length(three_lines) < printed_length(&overlong_line));
 }
 
 #[test]

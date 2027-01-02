@@ -479,12 +479,14 @@ impl Pending {
                 }
             }
             let back = |pending: &mut Self, from: u64, to: u64| pending.away.push((from, to, id));
-            match (insn.toc, entry_half(toc, body, i), away) {
+            let half = entry_half(toc, body, i);
+            // Even in a refused body, a lis overwrites the previous r2.
+            if half == Some(true) { self.pairs.push((insn.vma, id)); }
+            match (insn.toc, half, away) {
                 (Write::None, ..) => {}
                 (_, Some(_), Away::Loading(_)) | (Write::Reload, _, Away::Loading(_)) => refuse(),
                 (_, Some(false), _) => {}
                 (_, Some(true), _) => {
-                    self.pairs.push((insn.vma, id));
                     // The stretch ends before the pair, which is an entry.
                     if let Away::Called { from, .. } = away {
                         back(self, from, insn.vma.wrapping_sub(5));
@@ -539,6 +541,39 @@ impl Pending {
         if refused {
             self.refused.push(id);
         }
+    }
+
+    /// Scalar rows a verified ELFv2 entry would supersede. Unlike a TOC
+    /// access later in the body, this needs only the two entry words.
+    pub(super) fn entry_offsets(
+        &self,
+        toc: &Toc,
+        file: &object::File,
+        pool: &super::kuna_poolref::PoolImage,
+        mapped: &[(u64, u64)],
+        global_entry: impl Fn(u64) -> bool,
+    ) -> Vec<(u64, u64)> {
+        use object::elf::{PF_R, PF_W, PF_X};
+        if toc.save != 24 { return Vec::new(); }
+        let entries = std::cell::OnceCell::new();
+        self.pairs.iter().filter_map(|&(half, _)| {
+            let start = half.checked_sub(4)?;
+            let end = half.checked_add(4)?;
+            let high = pool.word32_at(start)? as u32;
+            let next = pool.word32_at(half)? as u32;
+            let (lo, relative) = super::kuna_tocreach::entry_offset(high, next, start, toc.value)?;
+            if !super::xrefs::looks_like_address(lo) || !in_range(mapped, lo) { return None; }
+            let flags = crate::loader::kuna_dynrelocs::mapped_flags(file, start, end)?;
+            if flags & (PF_R | PF_W | PF_X) != (PF_R | PF_X) { return None; }
+            // Only a distinct local entry after the pair establishes the
+            // ABI promise about r12. A local entry at the addi bypasses
+            // even an absolute high half.
+            let locals = entries.get_or_init(|| super::kuna_ppclocalentry::declared_local_entries(file));
+            if locals.contains_key(&half) || (relative && (locals.get(&end) != Some(&start) || !global_entry(start))) {
+                return None;
+            }
+            Some((half, lo))
+        }).collect()
     }
 
     /// The references that hold now the whole walk is known, as `(from, to,

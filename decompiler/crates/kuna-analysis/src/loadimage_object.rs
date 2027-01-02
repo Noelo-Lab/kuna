@@ -966,6 +966,7 @@ pub struct ObjectLoadImage {
     /// The load-time fixups this loader read: the words it did not apply when the
     /// list is complete, else why the bytes are no run-time value.
     fixups: kuna_sleigh::loadimage::FixupCoverage,
+    ppc64_switch_page_mask: Option<u64>,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
     /// The address space the file bytes map to (C++ `spaceid`, null until
@@ -1424,15 +1425,56 @@ fn patch_segments(segments: &mut [Segment], vma: u64, value: u64, width: usize, 
     false
 }
 
+/// Reuse the sorted fixup sites, before resolved rebases are filtered
+/// out. Both the dispatch and its table rely on the file's code bytes.
+fn ppc64_switch_pages(file: &object::File, sites: &crate::loader::kuna_dynrelocs::FixupSites) -> Option<u64> {
+    use crate::loader::kuna_dataptrs::Coverage;
+    if file.architecture() != object::Architecture::PowerPc64
+        || !matches!(file, object::File::Elf64(_))
+        || !matches!(sites.coverage, Coverage::Complete(_))
+    {
+        return None;
+    }
+    // COPY has a symbol-dependent extent. Other PowerPC64 relocations
+    // write at most three words, including an ELFv1 descriptor.
+    if file.dynamic_relocations()?.any(|(_, r)| {
+        matches!(r.flags(), object::RelocationFlags::Elf { r_type: object::elf::R_PPC64_COPY })
+    }) {
+        return None;
+    }
+    let mut mask = 0xffff;
+    for seg in file.segments() {
+        let lo = seg.address();
+        if (lo ^ seg.file_range().0) & mask != 0 { mask = 0xfff; }
+        if matches!(seg.flags(), SegmentFlags::Elf { p_flags } if p_flags & object::elf::PF_X != 0) {
+            let span = lo.saturating_sub(23)..lo.checked_add(seg.size())?;
+            let first = sites.sites.partition_point(|s| s.vma < span.start);
+            let last = sites.sites.partition_point(|s| s.vma < span.end);
+            if first == last { continue; }
+            // A NONE record is padding. Count it once so it cannot hide
+            // another relocation or a packed rebase at the same address.
+            let padding = file.dynamic_relocations()?.filter(|(at, r)| {
+                span.contains(at)
+                    && matches!(r.flags(), object::RelocationFlags::Elf { r_type: object::elf::R_PPC64_NONE })
+            }).count();
+            if last - first != padding { return None; }
+        }
+    }
+    Some(mask)
+}
+
 /// The fixup words whose run-time value the image bytes do not hold, as
 /// [`kuna_sleigh::loadimage::FixupCoverage`]: `Complete` only when every relocation
 /// table was read. `written` is the words the loader already applied.
-fn fixup_coverage_of(file: &object::File, bytes: &[u8], written: &HashSet<u64>) -> kuna_sleigh::loadimage::FixupCoverage {
+fn fixup_coverage_of(
+    file: &object::File, bytes: &[u8], written: &HashSet<u64>,
+) -> (kuna_sleigh::loadimage::FixupCoverage, Option<u64>) {
     use crate::loader::kuna_dataptrs::Coverage;
     use crate::loader::kuna_dynrelocs::FixupKind;
     use kuna_sleigh::loadimage::FixupCoverage;
     let sites = crate::loader::kuna_dynrelocs::fixup_sites(file, bytes);
-    match sites.coverage {
+    let pages = ppc64_switch_pages(file, &sites);
+    let coverage = match sites.coverage {
         Coverage::Complete(_) => FixupCoverage::Complete(std::sync::Arc::new(
             sites
                 .sites
@@ -1453,7 +1495,8 @@ fn fixup_coverage_of(file: &object::File, bytes: &[u8], written: &HashSet<u64>) 
         Coverage::None | Coverage::Unsupported => {
             FixupCoverage::Unknown("the image keeps no relocation metadata kuna reads".into())
         }
-    }
+    };
+    (coverage, pages)
 }
 
 fn runtime_code_relocation(file: &object::File<'_>) -> bool {
@@ -2115,7 +2158,7 @@ impl ObjectLoadImage {
         }
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
-        let fixups = fixup_coverage_of(&file, bytes, &dynrelocs.writes.iter().map(|w| w.vma).collect());
+        let (fixups, ppc64_switch_page_mask) = fixup_coverage_of(&file, bytes, &dynrelocs.writes.iter().map(|w| w.vma).collect());
 
         let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
             &file,
@@ -2124,6 +2167,7 @@ impl ObjectLoadImage {
         Ok(ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
             fixups,
+            ppc64_switch_page_mask,
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2342,6 +2386,7 @@ impl ObjectLoadImage {
 
         Ok(ObjectLoadImage {
             runtime_code_relocation: true,
+            ppc64_switch_page_mask: None,
             fixups: kuna_sleigh::loadimage::FixupCoverage::Unknown("a relocatable object links into other modules".into()),
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
@@ -2854,6 +2899,20 @@ impl LoadImage for ObjectLoadImage {
         self.fixups.clone()
     }
 
+    fn ppc64_switch_code(&self, start: u64, end: u64) -> bool {
+        let Some(mask) = self.ppc64_switch_page_mask else { return false };
+        if end <= start { return false; }
+        let mut pages = self.segment_info.iter().filter(|seg| {
+            seg.size != 0 && (seg.vma & !mask) < end
+                && seg.vma.saturating_add(seg.size) > (start & !mask)
+        });
+        let Some(segment) = pages.next() else { return false };
+        pages.next().is_none()
+            && matches!(segment.access, Some(SegmentAccess { read: true, write: false, execute: true }))
+            && segment.vma <= start && end - segment.vma <= segment.size
+            && self.bytes.supplied_covers(start, end)
+    }
+
     fn is_unresolved_fixup(&self, addr: &Address, size: u32) -> bool {
         let start = addr.get_offset();
         self.in_code_space(addr)
@@ -3175,6 +3234,9 @@ fn language_id_for(
         return Ok(id.into_bytes());
     }
     if let Some(id) = crate::loader::kuna_tricoretarget::language_id(file) {
+        return Ok(id.into_bytes());
+    }
+    if let Some(id) = crate::loader::kuna_xtensatarget::language_id(file) {
         return Ok(id.into_bytes());
     }
     if let Some(id) = crate::loader::kuna_mipstarget::language_id(file)? {
@@ -3566,6 +3628,7 @@ pub fn elf_language_ids() -> Vec<String> {
     out.extend(crate::loader::kuna_ppc64elfv2target::language_ids());
     out.extend(crate::loader::kuna_mipstarget::language_ids());
     out.extend(crate::loader::kuna_tricoretarget::language_ids());
+    out.extend(crate::loader::kuna_xtensatarget::language_ids());
     out.extend(crate::loader::kuna_mipsocteon::language_ids());
     out.extend(crate::loader::kuna_riscvzc::language_ids());
     out.sort();

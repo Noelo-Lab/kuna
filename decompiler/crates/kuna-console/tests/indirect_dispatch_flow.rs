@@ -325,7 +325,7 @@ fn word_addressed_dispatch_follows_bytes_and_labels_selectors() {
         for word in [0x18, 0x30, 0x48] {
             assert!(body.contains(&format!("case {:#x}:", word | tag)), "{body}");
         }
-        for slot in ["dat_200", "dat_202", "dat_204"] {
+        for slot in ["dat_100", "dat_101", "dat_102"] {
             assert!(body.contains(slot), "{body}");
         }
         std::fs::remove_file(path).unwrap();

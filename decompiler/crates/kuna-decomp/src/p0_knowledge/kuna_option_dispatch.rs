@@ -868,6 +868,7 @@ kuna_options! { self, p1;
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
+    "unsetreads" => on_off!(unset_reads, "header warning for locals read and never set"),
     "signedchar" => on_off!(signed_char, "signed char reads where plain char is unsigned"),
     "castternary" => on_off!(cast_ternary, "conditional-arm cast elision"),
     "nullelse" => on_off!(null_else, "null default printed as the else arm"),

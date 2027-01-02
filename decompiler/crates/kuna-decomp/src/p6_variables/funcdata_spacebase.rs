@@ -1524,6 +1524,12 @@ impl Funcdata {
             if let Some(c) = &ct {
                 if c.get_metatype() == crate::dtype::type_metatype::TYPE_PTR {
                     let mut inner = c.get_ptr_to();
+                    if let Some(record) = inner.as_ref().filter(|t| t.get_metatype() == type_metatype::TYPE_STRUCT) {
+                        let addr = Address::new(Rc::clone(space), offset);
+                        if let Some(element) = crate::kuna_stablenames::array_element(self, base, &addr, record) {
+                            inner = Some(element);
+                        }
+                    }
                     while let Some(i) = &inner {
                         if i.get_metatype() == crate::dtype::type_metatype::TYPE_ARRAY {
                             inner = i.get_array_base();
@@ -2128,6 +2134,11 @@ impl Funcdata {
                         if o.get_out().is_some_and(|out| self.kuna_stack_call_sp.values().flatten().any(|&sp| sp == out)
                             || self.kuna_stack_scope_holds.contains(&out)
                                 && self.vbank().get(out).is_some_and(|v| v.get_space().get_type() == kuna_base::space::spacetype::IPTR_INTERNAL))
+                        {
+                            continue;
+                        }
+                        if exempt_scramble
+                            && o.get_out().is_some_and(|out| crate::p3_dataflow::kuna_stackalloc::saves_stack_pointer(self, vn, out))
                         {
                             continue;
                         }
