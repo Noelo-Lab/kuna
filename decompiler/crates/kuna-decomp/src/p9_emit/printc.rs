@@ -3090,11 +3090,13 @@ impl PrintC {
         self.setup_comments(fd, arch);
         let markup = MarkupRef::none();
 
+        // The preambles belong to the function's element: the Ghidra client
+        // discards an answer that holds anything beside it.
+        let id1 = self.emit.begin_function();
         self.emit_type_definition_preamble(fd);
         self.emit_bytearray_preamble(fd);
         let mmio_definitions = self.plan_mmio_masks(fd, arch);
 
-        let id1 = self.emit.begin_function();
         // emitCommentFuncHeader(fd): the header warning comments (C++
         // printc.cc:2801) — the `Comment::warningheader` lines the analysis
         // buffered into `glb->commentdb` (e.g. "Inlined function: X").  The full
@@ -3279,12 +3281,24 @@ impl PrintC {
         op: OpId,
         vn: VarnodeId,
     ) {
+        self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        self.push_bytearray_element(access, op, vn);
+    }
+
+    /// `name[offset]`, in tokens: a markup client reads a name token as one identifier.
+    fn push_bytearray_element(&mut self, access: &crate::kuna_bytearrayc::Access, op: OpId, vn: VarnodeId) {
+        self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
         self.push_atom(&Atom::with_op_vn(
-            format!("&{}[{}]", access.name, access.offset),
+            &access.name,
             TagType::VarToken,
             crate::printlanguage::SyntaxHighlight::var_color,
             op_key(op),
             vn_key(vn),
+        ));
+        self.push_atom(&Atom::syntax(
+            access.offset.to_string(),
+            TagType::Syntax,
+            crate::printlanguage::SyntaxHighlight::const_color,
         ));
     }
 
@@ -3300,13 +3314,7 @@ impl PrintC {
         };
         if access.size == 1 {
             self.named_globals.record(fd, arch, fd.vbank().get(vn).unwrap().get_addr(), &access.name);
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(vn),
-            ));
+            self.push_bytearray_element(&access, op, vn);
             return true;
         }
         let ty = fd.vbank().get(vn).unwrap().get_type_read_facing(op).clone();
@@ -3368,13 +3376,7 @@ impl PrintC {
         self.named_globals.record(fd, arch, fd.vbank().get(out).unwrap().get_addr(), &access.name);
         if access.size == 1 {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(out),
-            ));
+            self.push_bytearray_element(&access, op, out);
             self.push_bytearray_store_value(fd, arch, op, out);
             return true;
         }
@@ -4386,11 +4388,16 @@ impl PrintC {
     /// [`declared_local`](Self::declared_local) say what a print of `fd` names
     /// each local while `arch`'s printer keeps its state.
     pub fn declarations_of(arch: &Architecture, fd: &Funcdata) -> PrintC {
+        Self::document_of(arch, fd).0
+    }
+
+    /// (kuna) The printer of [`declarations_of`](Self::declarations_of), with what it printed.
+    pub fn document_of(arch: &Architecture, fd: &Funcdata) -> (PrintC, String) {
         let mut print = PrintC::new();
         print.set_name(&arch.print().name);
         print.options = arch.print().options;
-        print.doc_function_full(fd, arch);
-        print
+        let text = print.doc_function_full(fd, arch);
+        (print, text)
     }
 
     /// (kuna) The highs of the last printed document that read through another
@@ -4474,7 +4481,9 @@ impl PrintC {
             declared = Some(object);
         }
 
-        if let Some(locked) = locked_scalar_local_type(fd, high) {
+        let locked = crate::kuna_resizedlocal::declared_type(fd, high)
+            .or_else(|| locked_scalar_local_type(fd, high));
+        if let Some(locked) = locked {
             type_name = type_name_for_decl(&locked, rt.clone());
             declared = Some(locked);
         }

@@ -852,7 +852,7 @@ impl Funcdata {
         }
         for op in self.bb_ops(bb) {
             let o = self.obank().get(op).expect("bb_has_only_markers: stale op");
-            if o.is_marker() {
+            if o.is_marker() && !crate::p3_dataflow::kuna_slotbarrier::is_spontaneous(self, op) {
                 continue;
             }
             if o.is_branch() {

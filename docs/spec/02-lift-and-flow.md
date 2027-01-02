@@ -180,9 +180,11 @@ read a displacement to the GOT with a reserved primary opcode or
 a branch encoding that points into the non-executable dynamic
 table. Neither word provides an executable continuation.
 
-For other literals check possible returns on both edges, even
-when the load was the last instruction in the search. Preserve a
-call if a return could resume in the skipped bytes. A temporary
+For other literals the fall-through path usually settles it: after
+the load it calls, jumps away or restores LR from another register
+before it returns. Otherwise check possible returns on both edges,
+even when the load was the last instruction in the search. Preserve
+a call if a return could resume in the skipped bytes. A temporary
 `mtlr` can itself be replaced by the caller's saved LR before a
 return. Check the register definitions and possible spills at
 the restore. Keep the call on an unresolved exit or if the
@@ -231,6 +233,15 @@ bytes and its PC write preserves interworking. Other PC loads retain their
 existing branch behavior; an explicitly prepared LR retains the indirect-call
 form. This is a SLEIGH correctness repair, without an inference option.
 
+On the A32 v7 and v8 targets, including BE8, `CPS #26` names Hyp mode.
+The lift emits `requestHypMode()` and continues at the next word. The
+request is opaque because the image supplies neither the current privilege
+level nor the availability of Hyp. CPS can retain Hyp when already there,
+but cannot enter it from another mode (Arm DDI 0406, B9, restrictions on
+updates to CPSR.M). The mode operand itself changes no interrupt masks.
+`CPSIE` and `CPSID` with this operand also emit the existing operations
+for the selected A, I and F bits.
+
 The 16-bit Thumb `stmia Rn!,{list}` always writes the base back, adding four
 bytes per listed register, and disassembles with the `!`. Upstream gave it
 `ldmia`'s rule, which skips the writeback when `Rn` is in the list, so after
@@ -269,6 +280,24 @@ double destinations use the V9 encoding that maps an odd encoded field into
 the upper register bank. The rules apply in both language variants. See the
 [SPARC V9 instruction mapping](https://docs.oracle.com/cd/E19963-01/html/821-1607/sparcv9-32853.html).
 This is a SLEIGH correctness repair, without an inference option.
+
+SPARC `ldd`, `std`, `ldda` and `stda` move a pair of integer registers. The
+word at the address goes with the even register and the next word with the odd
+one. In the 64-bit language a load zero-extends each word and a store writes
+the low 32 bits of each register; upstream loaded and stored the even register
+as one 64-bit value and left the odd one alone. In the 32-bit language the pair
+is one 8-byte register, and `ldda` and `stda` move 8 bytes as `ldd` and `std`
+do. Of the pair that starts at `%g0` a load writes `%g1` only, and a store
+writes 0 and `%g1`. An odd register number is an illegal instruction and does
+not decode. A load to `%sp` also writes `%o7`, so it sets `didrestore` as every
+other write of `%o7` does. In the 64-bit language an `ldda` with a twin ASI
+(0x22-0x24, 0x26, 0x27, 0x2a-0x2c, 0x2e, 0x2f, 0x34, 0x3c, 0xe2, 0xe3, 0xea
+and 0xeb) is `ldtxa` and loads two 64-bit words. An immediate ASI is matched at
+decode; the `%asi` form tests the register in p-code, and the test folds after
+`wr %g0,0xe2,%asi`. Not modelled: the byte order of the little-endian ASIs, a
+twin load in the 32-bit language, and a twin ASI on `stda`, which the manual
+does not define. This is a SLEIGH correctness repair, without an inference
+option.
 
 The AArch64 float-to-integer conversions and round-to-integral instructions
 round in the mode they name. Upstream lifts every scalar, SIMD-scalar and
@@ -476,6 +505,20 @@ loop decompiles to its single conditional store instead of a loop that tests
 an uninitialized reservation flag. The generic constructor takes precedence
 for ordinary encodings in every PowerPC language, the ISA languages included.
 This is a SLEIGH correctness repair, without an inference option.
+
+LoongArch `ll.w` and `ll.d` set the link flag (`LLbit`). `sc.w` and `sc.d` write the
+flag to `rd` and store the value `rd` held only while it is set, so a retry loop
+decompiles to its single store and a lone `sc` returns whether it stored. This is a
+SLEIGH correctness repair, without an inference option.
+
+The other LoongArch constructors follow Volume 1 of the reference manual as well.
+`fmax`, `fmin`, `fmaxa` and `fmina` return the number when one operand is a NaN;
+their NaN test is a branch of its own behind the comparison, because
+`RuleIgnoreNan` drops a test joined to it. `fcmp.cne` and `fcmp.sne` are false for
+unordered operands. `fmadd`, `fmsub`, `fnmadd` and `fnmsub` read `fa` as a register.
+`movcf2gr` clears the bits above the flag, `amswap_db.w` sign-extends the old word,
+`ldle.d` loads eight bytes, and `bytepick.w`, `bytepick.d`, `revh.2w` and `revh.d`
+place each byte as the manual does. These are SLEIGH correctness repairs too.
 
 The generic 64-bit PowerPC constructors (the languages without the `IS_ISA`
 instruction set, including e500) decode extended opcode 21 of primary opcode
@@ -5187,6 +5230,17 @@ were lost. Exercised by `tests/stages/kuna-riscv-zcmp.xml` (the issue's
 and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
+
+### RISC-V instructions that name one register twice (#2463)
+
+`c.jalr rs1` writes the return address to `ra` and jumps to `rs1`; `fscsr`,
+`fsflags` and `fsrm` with `rd, rs1` write the old CSR value to `rd` and `rs1` to
+the CSR. Each reads its source before it writes, so `c.jalr ra` calls the
+pointer that was in `ra`, and `fsrm a5,a5` swaps `a5` with the rounding mode.
+A constructor for the case of equal registers copies the source first. The
+constructors for different registers keep their p-code, which writes the
+destination first. The uncompressed `jalr` computes its target before it writes
+`rd`. No option gates this.
 
 ### PowerPC indexed loads and stores (kuna #2464)
 

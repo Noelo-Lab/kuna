@@ -80,7 +80,7 @@ use kuna_sleigh::loadimage_xml::LoadImageXml;
 use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
 
-use crate::entry_selector::ObjectSectionLocation;
+use crate::entry_selector::{parse_number, ObjectSectionLocation};
 pub use kuna_analysis::kuna_namesource::{NameOrigin, NameSource};
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
@@ -1129,7 +1129,7 @@ impl ConsoleProgram {
     }
 
     /// The loaded image's file name, as the loader reports it.
-    fn image_path(&self) -> String {
+    pub fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
     }
 
@@ -1861,6 +1861,7 @@ impl ConsoleProgram {
                             suggestion: nearest_spelling(&entries, want),
                             named_entries: named_entry_count(&entries),
                             data: self.data_name(want),
+                            decimal: parse_number(want).and_then(|vma| self.decimal_address_hint(vma)),
                         });
                     }
                 }
@@ -1920,6 +1921,7 @@ impl ConsoleProgram {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
                     rebased: self.rebased_vma(raw),
+                    decimal: self.decimal_address_hint(raw),
                 })
             }
         }
@@ -1958,6 +1960,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             })?;
         let known = self.entry_at_exact_address(address);
         if self.entry_bytes_mapped(address) {
@@ -1995,6 +1998,7 @@ impl ConsoleProgram {
             selector,
             relocatable: !self.object_sections.is_empty(),
             rebased: None,
+            decimal: None,
         })
     }
 
@@ -2055,6 +2059,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             });
         }
         let candidates = sections
@@ -2094,6 +2099,7 @@ impl ConsoleProgram {
                 suggestion: None,
                 named_entries: 0,
                 data: None,
+                decimal: None,
             }),
             1 => Ok(candidates.remove(0)),
             _ => Err(EntryLookupError::Ambiguous {
@@ -5792,8 +5798,12 @@ pub(crate) fn bootstrap_raw_image(
         let entry_units = if arm32 { entry & !1 } else { entry };
         let normalized = address_to_byte(entry_units, "entry")?;
         if normalized < image_base || normalized >= image_end {
+            let decimal = (word_size == 1)
+                .then(|| crate::kuna_decimaladdress::hint(entry, |at| (image_base..image_end).contains(&at)))
+                .flatten()
+                .unwrap_or_default();
             return Err(KunaError::lowlevel(format!(
-                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}"
+                "raw entry 0x{entry:x} is outside mapped range 0x{display_image_base:x}..0x{display_image_end:x}{decimal}"
             )));
         }
         if !normalized_entries.contains(&normalized) {
@@ -8553,6 +8563,9 @@ fn commit_analysis_output(
     //     function Swift already hinted keeps that one.
     commit_input_hints(prog, code_space, &out.objc_self_hints);
     commit_input_hints(prog, code_space, &out.itanium_this_hints);
+    if let Some(vftables) = &out.vftables {
+        prog.arch_mut().loader_vftables = Some(Rc::clone(vftables));
+    }
 
     // 7d. (kuna `swiftmetadata`) Each local Swift enum's case count by its
     //     metadata accessor: the bound of the table its `switch` indexes

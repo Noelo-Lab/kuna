@@ -300,6 +300,34 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   registerProgram baseline (`Architecture::reset_wire_defaults` + the DIV-77
   ghidra-mode preset layer) and then applies the deltas — a previously-sent
   non-default option reverts when the user sets it back to default.
+- **kuna's own options** have no wire element, and `DecompileProcess` spawns the
+  binary with no argument, so `KUNA_GHIDRA_OPTIONS` carries them: `NAME=VALUE`
+  settings separated by `;`, in the environment Ghidra passes on
+  (`kuna-ghidra/src/kuna_user_options.rs`). They are set on top of the preset
+  layer at registerProgram and again after each reset; `;;` stands for a `;`
+  inside a value. A refused one (no such option, an invalid or missing value, an
+  option Ghidra itself sends, an option that cannot act here) is a `WARNING:`
+  line under the banner of every function and a `Warning:` line in the setOptions
+  answer, with comment delimiters and control characters neutralized and at most
+  200 characters of the setting. It is not reported on registerProgram's answer,
+  where any text fails the program open.
+- **Options that cannot act here** are the P1 ones that act while kuna loads a
+  file (all but `libctypes`, `noreturn_known` and `sourcelang`); eight later ones that read
+  only what that load found (`callwide`, `chkstkdarwin`, `cstringconst`,
+  `floatglobals`, `globalref`, `importdata`, `libcnames`, `rustfmt`); the four
+  that need a whole-program run (`callbacktype`, `calleevote`, `callerptr`,
+  `callrettype`); and `outlang` with another language than C, since the client
+  reads the C token stream. An `auto` value that asks for the file's format
+  (`linuxsyscall`, `syscallregs`, `pebnames`, `callmechanisms`, `fpuemu`) acts as
+  `off`; `on` works.
+- **What the client cannot read.** `DecompileResults` accepts only `<function>`
+  and `<parammeasures>` in the answer, so everything the printer writes, the
+  definitions of `structdefs` and `bytearrayc` included, belongs inside the
+  function's element. `PcodeDataTypeManager` finds a named type by its id, which
+  a type kuna made up does not have in the program; a symbol without a type
+  fails the function. Such a type is sent as an unnamed one of its size
+  (`p5_types/kuna_hosttype.rs`): the C names the structure, and the program
+  receives undefined bytes.
 - **The `Kuna v…` banner**: ghidra-mode prints a one-line plate comment
   (`/* Kuna v<MAJOR.MINOR> */`, the release `KUNA_VERSION` bake) at the top of
   every decompiled function so it is visible in the GUI that kuna is the active
@@ -604,7 +632,8 @@ pins now hold the Phase-3 level.
       `__security_check_cookie` it names with its own call fixup, and a call to
       a checker it does not name would print as the function's return value.
       `stackstruct` is held off: Java finds a structure by its database id, and
-      a local whose type has none fails the whole function.
+      a synthesized one has none, so the program would receive the local as
+      undefined bytes.
       Ghidra loads the image itself, so the preset skips the file-loader
       overrides for `macho-arm64e` and `ppc32picimports`.
 
@@ -639,6 +668,8 @@ pins now hold the Phase-3 level.
       declarator into base-word `<type>` tokens + `<syntax>` separators, so
       Java's `getC()` (`IllegalCharCppTransformer`) no longer mangles
       `unsigned long *` to `unsigned_long__` (ghidra-sim mangled pins → 0).
+      A number in the declarator is a separator too: as a `<type>` token,
+      `(*)[16]` came back as `(*)[_6]` and `(long){0}` as `(long){_}`.
 - [x] The rename/retype PERSISTENCE loop: the function `<localdb>` answer's
       non-parameter locals (what Java sends after
       `HighFunctionDBUtil.updateDBVariable` committed a user edit) seed the
