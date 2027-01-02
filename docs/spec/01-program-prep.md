@@ -14649,7 +14649,11 @@ a tail jump lowered to a call — is evidence: that is a property of the call
 instruction. For its *successor* only **positive** evidence counts: the successor
 is data (outside every executable range, so the compiler emitted nothing there to
 fall into), or the successor is another function's entry (the compiler left the
-caller no tail at all). The legacy tally had a third arm ahead of those two — the
+caller no tail at all). Such an entry does not count where both it and the function
+of the call are guesses, which nothing names or calls and the file does not state
+(an unwind record, the entry point or a landing pad would): the cases of a switch
+whose table the walk could not read look like that, and one that ends in a call runs
+into the next. The legacy tally had a third arm ahead of those two — the
 successor is not a decoded instruction start.
 
 That third arm is a statement about kuna, not about the program. The Listing walk
