@@ -273,10 +273,9 @@ fn trial_rejects_when_inpaths_diverge() {
 // verifySameCondition (integration: BooleanExpressionMatch through condexe)
 // =============================================================================
 
-/// Build the canonical CONDEXE diamond where init and iblock branch on the SAME
-/// condition; verify the full positive `trial`.
-#[test]
-fn trial_accepts_same_condition_diamond() {
+/// The canonical CONDEXE diamond where init and iblock branch on the SAME condition: the
+/// function, iblock, posta and the branch of iblock.
+fn same_condition_diamond() -> (Funcdata, BlockId, BlockId, OpId) {
     // initblock(CBRANCH cond) -> {prea, preb} ; both -> iblock(CBRANCH cond) ->
     // {posta, postb}.  cond is shared (an INT_EQUAL output read by both CBRANCHs).
     let mut fd = build_fd();
@@ -323,11 +322,45 @@ fn trial_accepts_same_condition_diamond() {
     place(&mut fd, iblock_cb, iblock);
 
     fd.structure_reset();
+    (fd, iblock, posta, iblock_cb)
+}
+
+#[test]
+fn trial_accepts_same_condition_diamond() {
+    let (fd, iblock, ..) = same_condition_diamond();
     let mut ce = ConditionalExecution::new(&fd);
     assert!(
         ce.trial(iblock, &fd),
         "init and iblock branch on the same condition with the canonical diamond => removable"
     );
+}
+
+/// A copy in the block of a value from before it. The reader behind the block gets the value, and
+/// no block is left with two ways out and no branch.
+#[test]
+fn a_copy_of_an_earlier_value_does_not_stop_the_removal_halfway() {
+    let (mut fd, iblock, posta, iblock_cb) = same_condition_diamond();
+    let init = fd.bblocks_get_block(0);
+    let early = new_op(&mut fd, 1, 0x1000, OpCode::CPUI_INT_NEGATE);
+    let word = mk_input(&mut fd, 0x20, 4);
+    wire_read(&mut fd, early, word, 0);
+    let value = mk_out(&mut fd, early, 0x90, 4);
+    fd.op_insert_begin(early, init);
+    let copy = new_op(&mut fd, 1, 0x4000, OpCode::CPUI_COPY);
+    wire_read(&mut fd, copy, value, 0);
+    let copied = mk_out(&mut fd, copy, 0xa0, 4);
+    fd.op_insert_before(copy, iblock_cb);
+    let reader = new_op(&mut fd, 1, 0x5000, OpCode::CPUI_INT_NEGATE);
+    wire_read(&mut fd, reader, copied, 0);
+    mk_out(&mut fd, reader, 0xb0, 4);
+    place(&mut fd, reader, posta);
+
+    fd.structure_reset();
+    let mut ce = ConditionalExecution::new(&fd);
+    assert!(ce.trial(iblock, &fd));
+    ce.execute(&mut fd).unwrap();
+    assert_eq!(fd.obank().get(reader).unwrap().get_in(0), Some(value));
+    assert_eq!(fd.undecided_block(), None);
 }
 
 /// Same diamond but the two CBRANCHs key on UNRELATED conditions =>

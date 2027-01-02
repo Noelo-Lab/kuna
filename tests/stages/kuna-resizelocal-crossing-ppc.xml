@@ -1,0 +1,32 @@
+<!-- A `retype` to two bytes of a local that another two-byte store crosses the new end of, on
+     big-endian PowerPC gcc 12 -O0 code:
+       unsigned long long cross(unsigned long long a, unsigned int n) {
+         unsigned char b[8]; unsigned long long q;
+         memcpy(b, &a, 8);
+         if (cond(n)) { unsigned short h = n; memcpy(b + 1, &h, 2); }
+         memcpy(&q, b, 8); return q; }
+     The store starts inside the local, so no cut is where it starts: its piece runs to the cut at
+     the end, and the local keeps the byte below it. -->
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default:default">
+  <bytechunk space="ram" offset="0x401000" readonly="true">9421ffe093e1001c7c3f0b78907f0008813f00081d2900075529077a7d234b78397f002083ebfffc7d615b784e8000209421ffc07c0802a69001004493e1003c</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">7c3f0b78907f0028909f002c90bf0030815f0028817f002c915f0008917f000c813f00307d234b784bffff997c691b782c09000041820018813f0030b13f0018</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">393f0009a15f0018b1490000815f0008817f000c915f0010917f0014815f0010817f00147d4353787d645b78397f0040800b00047c0803a683ebfffc7d615b78</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">4e800020</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401030" name="cross"/>
+</binaryimage>
+<script>
+  <com>load function cross</com>
+  <com>decompile</com>
+  <com>retype v1 short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Two bytes" min="1" max="1">^  int2 v1; // stack - 0x38$</stringmatch>
+<stringmatch name="The byte past them" min="1" max="1">^  char v2; // stack - 0x36$</stringmatch>
+<stringmatch name="The store keeps the high byte" min="1" max="1">^    \*\(char \*\)&amp;v1 = \(char\)\(\(uint4\)a0 >> 0x18\);$</stringmatch>
+<stringmatch name="Its high byte is in the local" min="1" max="1">^    \(\(char \*\)&amp;v1\)\[1\] = \(char\)\(a2 >> 8\);$</stringmatch>
+<stringmatch name="Its low byte is past it" min="1" max="1">^    v2 = \(char\)a2;$</stringmatch>
+</decompilertest>

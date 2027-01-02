@@ -16,9 +16,14 @@
     </context_set>
   </context_data>
   <volatile inputop="read_volatile" outputop="write_volatile">
-    <range space="register" first="0x2060" last="0x2067"/>
-    <range space="register" first="0x2070" last="0x2077"/>
+    <!-- TLB, interrupt, timer, exception and debug state. -->
+    <range space="register" first="0x2000" last="0x2077"/>
+    <range space="register" first="0x20b8" last="0x20c7"/>
     <range space="register" first="0x20f0" last="0x20f7"/>
+    <range space="register" first="0x2648" last="0x264f"/>
+    <range space="register" first="0x2658" last="0x265f"/>
+    <range space="register" first="0x2748" last="0x274f"/>
+    <range space="register" first="0x2758" last="0x275f"/>
   </volatile>
   <register_data>
     <register name="contextreg" hidden="true"/>

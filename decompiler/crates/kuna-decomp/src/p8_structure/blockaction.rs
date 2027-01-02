@@ -3762,7 +3762,12 @@ impl ConditionalJoin {
             let multi = data.new_op(2, addr.clone());
             data.op_set_opcode(multi, crate::typeop::type_op_for(OpCode::CPUI_MULTIEQUAL));
             let size = data.vbank().get(vn1).expect("setupMultiequals: stale vn1").get_size();
-            let outvn = data.new_unique_out(size, multi).expect("setupMultiequals: newUniqueOut");
+            // (kuna `slotbarrier`) two versions of one guarded slot stay in it
+            let outvn = match crate::p3_dataflow::kuna_slotbarrier::joined_slot(data, vn1, vn2) {
+                Some(slot) => data.new_varnode_out(size, &slot, multi),
+                None => data.new_unique_out(size, multi),
+            }
+            .expect("setupMultiequals: newUniqueOut");
             data.op_set_input(multi, vn1, 0).expect("setupMultiequals: opSetInput 0");
             data.op_set_input(multi, vn2, 1).expect("setupMultiequals: opSetInput 1");
             self.mergeneed[idx].1 = Some(outvn);

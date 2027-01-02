@@ -197,6 +197,7 @@ pub(crate) fn console_form(
         Body::EntryRegister { func, register, value } => {
             (Slot::Jump, format!("map entry-register {func} {register} {value:#x}"))
         }
+        Body::Keeps { func, registers } => (Slot::Program, format!("map keeps {func} {}", registers.join(" "))),
         Body::Import { addr, name } => (Slot::Program, format!("map import {addr:#x} {name}")),
         Body::MmioMask { addr, size, mask, name } => {
             (Slot::Program, format!("map mmio-mask {addr:#x} {size} {mask:#x} {name}"))
