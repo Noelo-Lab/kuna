@@ -84,6 +84,21 @@ fn a_return_stands_above_its_statement() {
     assert_eq!(above, [0x1009], "{text}");
 }
 
+/// Also where the condition closes a loop.
+#[test]
+fn a_conditional_branch_stands_above_its_condition() {
+    // test edi,edi; jz 1014; 1004: mov eax,[rsi]; add rsi,4; cmp eax,edi; jnz 1004; mov eax,1; ret;
+    // 1014: xor eax,eax; ret
+    let code = b"\x85\xff\x74\x10\x8b\x06\x48\x83\xc6\x04\x39\xf8\x75\xf6\xb8\x01\x00\x00\x00\xc3\x31\xc0\xc3";
+    let text = ok(run("decompile", X64, code, &["0x1000", "--asm"]));
+    let lines: Vec<&str> = text.lines().collect();
+    let line_of = |at: u64| {
+        let from = lines.iter().position(|line| row(line).is_some_and(|row| row.0 == at)).unwrap();
+        lines[from..].iter().find(|line| row(line).is_none()).unwrap().trim()
+    };
+    assert!(line_of(0x1002).starts_with("if (") && line_of(0x100c).contains("while ("), "{text}");
+}
+
 #[test]
 fn a_request_that_has_no_such_text_is_refused() {
     for (command, args, reason) in [

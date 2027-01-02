@@ -4307,12 +4307,41 @@ fn resolve_markup_provenance(
             Some((op.get_time() as u64, op.get_addr().get_offset()))
         })
         .collect();
-    resolve_markup_provenance_with_addresses(markup, &op_addresses)
+    resolve_markup_provenance_with_addresses(markup, &op_addresses, &tested_by_branches(fd))
+}
+
+/// The addresses of the conditional branches that test the result of each op printed
+/// as part of their condition, by the op's time. The branch itself prints no token,
+/// so its line is that of the comparison.
+fn tested_by_branches(fd: &Funcdata) -> BTreeMap<u64, Vec<u64>> {
+    let mut tested: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (_, id) in fd.obank().iter_all() {
+        let Some(branch) = fd.obank().get(id).filter(|op| op.code() == OpCode::CPUI_CBRANCH && !op.is_dead()) else {
+            continue;
+        };
+        if branch.get_addr().get_space().is_none() {
+            continue;
+        }
+        let mut condition = branch.get_in(1);
+        // A condition that is not implied is a variable set on a line of its own.
+        while let Some(def) = condition
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|vn| vn.is_implied())
+            .and_then(|vn| fd.obank().get(vn.get_def()?))
+        {
+            tested.entry(def.get_time() as u64).or_default().push(branch.get_addr().get_offset());
+            condition = matches!(def.code(), OpCode::CPUI_BOOL_NEGATE | OpCode::CPUI_COPY)
+                .then(|| def.get_in(0))
+                .flatten();
+        }
+    }
+    tested
 }
 
 fn resolve_markup_provenance_with_addresses(
     markup: &crate::prettyprint::MarkupProvenance,
     op_addresses: &BTreeMap<u64, u64>,
+    branches: &BTreeMap<u64, Vec<u64>>,
 ) -> CodeProvenance {
     let mut line_addresses: BTreeMap<usize, BTreeSet<u64>> = BTreeMap::new();
     let mut variable_lines: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
@@ -4322,7 +4351,9 @@ fn resolve_markup_provenance_with_addresses(
             continue;
         }
         if let Some(address) = association.opref.and_then(|opref| op_addresses.get(&opref)) {
-            line_addresses.entry(association.line_number).or_default().insert(*address);
+            let line = line_addresses.entry(association.line_number).or_default();
+            line.insert(*address);
+            line.extend(association.opref.and_then(|opref| branches.get(&opref)).into_iter().flatten());
         }
         if let Some(varref) = association.varref {
             variable_lines.entry(varref).or_default().insert(association.line_number);
