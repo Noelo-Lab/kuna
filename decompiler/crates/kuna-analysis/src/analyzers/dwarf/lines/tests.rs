@@ -15,6 +15,34 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[test]
+fn line_owners_match_the_first_containing_die() {
+    let mut ranges = [
+        FuncRange { low: 15, high: 18 },
+        FuncRange { low: 10, high: 22 },
+        FuncRange { low: 10, high: 25 },
+        FuncRange { low: 20, high: 28 },
+        FuncRange { low: 28, high: 32 },
+        FuncRange { low: 0, high: 5 },
+        FuncRange { low: 0, high: 5 },
+        FuncRange {
+            low: u64::MAX - 3,
+            high: u64::MAX,
+        },
+    ];
+    for _ in 0..ranges.len() {
+        for slice in [&ranges[..4], &ranges[..5], &ranges[..]] {
+            let owners = LineOwners::new(slice);
+            for pc in (0..35).rev().chain([20, 15, 15, u64::MAX, u64::MAX - 1, 0]) {
+                let first = slice.iter().find(|r| r.low <= pc && pc < r.high);
+                assert_eq!(owners.at(pc), first.map(|r| r.low), "PC {pc:#x}");
+            }
+        }
+        ranges.rotate_left(1);
+    }
+    assert_eq!(LineOwners::new(&[]).at(0), None);
+}
+
 /// Parse the `.debug_line` of a fixture and return the recovered
 /// `(addr -> "file:line")` comment map, keyed by instruction VMA.
 ///

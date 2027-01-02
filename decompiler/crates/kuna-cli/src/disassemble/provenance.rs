@@ -168,6 +168,10 @@ pub(super) fn of(
         return Provenance { segments: Vec::new(), ranges: Vec::new() };
     }
     let Some((bytes, file)) = view else { return unknown() };
+    // The decoded NSO image has no one-to-one file offset mapping.
+    if kuna_analysis::loader::nso::is_view(bytes) {
+        return unknown();
+    }
     let Some(segments) = segment_map(file, bytes, slice) else { return unknown() };
     if !same_extents(&segments, &prog.segments()) {
         return unknown();

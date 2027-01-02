@@ -1380,7 +1380,7 @@ impl<'a> Emitter<'a> {
             return MemRef::Unknown;
         }
         let Some(acc) = tr.accesses.iter().find(|a| a.op_index == i) else { return MemRef::Unknown };
-        match self.arena.affine_probe(acc.addr_expr) {
+        match self.arena.certain_affine(acc.addr_expr) {
             Some((Some(b), k)) if Some(b) == self.conf.sp0 => MemRef::Stack { off: k, size: acc.size as u32 },
             Some((None, _)) => MemRef::Global,
             _ => MemRef::Unknown,
@@ -1931,7 +1931,7 @@ impl<'a> Emitter<'a> {
         if passes.any(|a| a.addr_expr != acc.addr_expr) {
             return None;
         }
-        let (Some(base), k) = self.arena.affine_probe(acc.addr_expr)? else { return None };
+        let (Some(base), k) = self.arena.certain_affine(acc.addr_expr)? else { return None };
         if Some(base) != self.conf.sp0 {
             return None;
         }
@@ -1979,7 +1979,7 @@ impl<'a> Emitter<'a> {
             }
         }
         if self.conf.remat_sp && out_vn.size == self.conf.ptr_size as u32 {
-            if let (Some(sp0), Some((Some(base), k))) = (self.conf.sp0, self.arena.affine_probe(v)) {
+            if let (Some(sp0), Some((Some(base), k))) = (self.conf.sp0, self.arena.certain_affine(v)) {
                 if base == sp0 {
                     self.stats.remat += 1;
                     return self.frame_op(out_vn.clone(), k);

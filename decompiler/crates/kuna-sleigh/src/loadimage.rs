@@ -157,6 +157,10 @@ pub trait LoadImage {
     /// loader lists no fixups.
     fn is_unresolved_fixup(&self, _addr: &Address, _size: u32) -> bool { false }
 
+    /// The PPC64 switch and its inline data occupy file-backed RX pages
+    /// with no competing mapping or load-time writes to code.
+    fn ppc64_switch_code(&self, _start: u64, _end: u64) -> bool { false }
+
     /// The container explicitly selects the ARM VFP procedure-call standard.
     fn arm_vfp_args(&self) -> bool { false }
 

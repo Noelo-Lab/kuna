@@ -46,28 +46,37 @@ fn address(token: &str) -> Option<u64> {
 
 /// Widen the image selection so it holds the addresses `argv` names, and
 /// rewrite a stub address to the function it jumps to.
-pub(crate) fn apply(sub: &str, argv: &mut [String], limit: usize) {
+pub(crate) fn apply(sub: &str, argv: &mut [String], limit: usize) -> Result<(), String> {
     if argv.iter().any(|arg| arg == "--raw-image") {
-        return;
+        return Ok(());
     }
     let through_stubs = match sub {
         "decompile" | "disassemble" => true,
         "xrefs" => false,
-        _ => return,
+        _ => return Ok(()),
     };
     let Some(selected) = kuna_decomp::kuna_dyldcache::selected_image() else {
-        return;
+        return Ok(());
     };
-    let Some(cache) = argv.iter().find(|a| !a.starts_with('-') && is_dyld_cache_file(Path::new(a))).cloned() else {
-        return;
+    let batch = sub == "xrefs" && argv.iter().any(|arg| arg == "--batch");
+    let cache = if batch {
+        crate::managed::input_operand(sub, argv).filter(|path| is_dyld_cache_file(Path::new(path)))
+    } else {
+        argv.iter().find(|a| !a.starts_with('-') && is_dyld_cache_file(Path::new(a))).map(String::as_str)
+    };
+    let Some(cache) = cache else {
+        return Ok(());
     };
     let addrs: Vec<(u64, bool)> = argv.iter().filter_map(|a| address(a)).map(|a| (a, through_stubs)).collect();
     if addrs.is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(followed) = follow_images(Path::new(&cache), &selected, &addrs, limit) else {
-        return;
+    let Ok(followed) = follow_images(Path::new(cache), &selected, &addrs, limit) else {
+        return Ok(());
     };
+    if batch && followed.images != selected {
+        return Err("xrefs --batch requires a fixed selection: name all images with --image or pass --follow-images 0".into());
+    }
     for step in &followed.steps {
         let stub = if step.target == step.requested {
             String::new()
@@ -88,7 +97,7 @@ pub(crate) fn apply(sub: &str, argv: &mut [String], limit: usize) {
         }
     }
     if followed.images == selected {
-        return;
+        return Ok(());
     }
     kuna_decomp::kuna_dyldcache::set_dyldimage_env(&followed.images);
     for i in 2..argv.len() {
@@ -96,6 +105,7 @@ pub(crate) fn apply(sub: &str, argv: &mut [String], limit: usize) {
             argv[i] = followed.images.clone();
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

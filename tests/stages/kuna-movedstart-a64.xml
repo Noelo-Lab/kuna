@@ -1,0 +1,32 @@
+<decompilertest>
+<!--
+    A walk over an array that starts where an earlier loop stopped (P5; rangeutil.rs, aarch64, clang -O2).
+
+    int tail(unsigned a, int b, int c) {
+        int v[4], i = 4, s = 0;
+        v[0] = b; v[1] = c; v[2] = b + 1; v[3] = c + 2;
+        do i -= 1; while (a >>= 1);
+        for (int *q = v + i; q < v + 4; q++) s = s * 5 + *q;
+        return s;
+    }
+
+    The quick value analysis gives the first loop up after three values. The second loop took the third for its
+    lowest start, so the store of v[0] counted as one that nothing reads, and vanished.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x101000" readonly="true">
+e10bbe29280400114a080011a9008052e82b012908028052007c015329050051081100d1a0ffff353f1100716c010054e0031f2ae90300910a08000b2b6968b8
+1f3100f10811009160010a0b6bffff54ff430091c0035fd6e0031f2aff430091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="tail"/>
+</binaryimage>
+<script>
+  <com>lo fu tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="MOVEDSTART-A64 #1: the first element is written" min="1" max="1">^  v2\[0\] = a1;</stringmatch>
+<stringmatch name="MOVEDSTART-A64 #2: the array has its four elements" min="1" max="1">^  int4 v2 \[4\];</stringmatch>
+<stringmatch name="MOVEDSTART-A64 #3: and the other three are written" min="3" max="3">^  v2\[[123]\] = a[12]( \+ [12])?;</stringmatch>
+</decompilertest>

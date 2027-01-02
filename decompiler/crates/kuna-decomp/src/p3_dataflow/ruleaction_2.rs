@@ -800,7 +800,10 @@ impl Rule for RuleDoubleSub {
             return 0;
         }
         let in_vn = op_in(data, op2, 0);
-        if vn_free(data, in_vn) {
+        // (kuna) A constant is free too, and each reader gets its own. Before the registers are
+        // divided into lanes, the cuts of a vector constant still tell which lanes it has.
+        let lanes_are_cut = vn_constant(data, in_vn) && data.lanes_divided();
+        if vn_free(data, in_vn) && !lanes_are_cut {
             return 0;
         }
         let offset1 = vn_offset(data, op_in(data, op, 1)) as int4;
