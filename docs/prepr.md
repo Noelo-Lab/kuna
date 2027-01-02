@@ -28,26 +28,49 @@ Seconds. Errors fail the run:
 A new `kuna_*.rs` with no `phases.d/` row prints a warning: that is right
 only for a strict correctness fix (`docs/agents.md`, "Adding features").
 
-## `aritydiff`: call arities over real binaries
+## `aritydiff` checks arguments and return use
 
+Run from the repo root with two builds, or pass the same executable twice
+to compare targets or a head-only option. For example, with the release
+CLI and specs built locally, these examples use checked-in inputs.
+
+```sh
+k=decompiler/target/release/kuna
+f=decompiler/crates/kuna-analysis/tests/fixtures
+python3 -m scripts.prepr.aritydiff "$k" "$k" "$f/preparedreturn_ppc32_calls.so" \
+  --base-target PowerPC:BE:32:default --head-target PowerPC:BE:32:e500 -v
+python3 -m scripts.prepr.aritydiff "$k" "$k" "$f/fauxware" \
+  --prototype 'int printf(char *fmt, ...)' --json
 ```
-python -m scripts.prepr.aritydiff BASE_KUNA HEAD_KUNA --corpus msvc32 [BINARY ...] [-v]
-python -m scripts.prepr.aritydiff BASE_KUNA HEAD_KUNA --corpus msvc32 --option NAME on
+
+For a branch comparison, build `BASE_KUNA` from the merge base and
+`HEAD_KUNA` from the branch in separate target directories. Each build
+finds its own specs unless you set `KUNA_SPECS` for both. The checker
+passes `--option` settings only to the head build.
+
+```sh
+python3 -m scripts.prepr.aritydiff BASE_KUNA HEAD_KUNA --corpus msvc32 -v
+python3 -m scripts.prepr.aritydiff BASE_KUNA HEAD_KUNA BINARY --option NAME on
 ```
 
-Both builds run `decompile-all` over every binary; each call whose argument
-count changed is reported per binary, with `-v` listing them. Build `BASE_KUNA`
-from the merge base (`git worktree add`, a separate `CARGO_TARGET_DIR`).
-Each build reads the specs it finds itself; export `KUNA_SPECS` to give both
-the same tree. `--option` applies to the head only, so a default-off option can
-be measured.
+The checker reads one function at a time and leaves variable recovery
+enabled. For native binaries it requests `decompile-all --json --language c`.
+It pairs calls by caller address and printed callee, using instruction
+addresses from `--tokens` to distinguish repeated calls. A unique
+function token or indirect call's dereference takes precedence over
+line mappings. The checker uses line mappings when a call token lacks
+an address, an older build rejects `--tokens` or you pass `--line-only`.
+A partial overlap between two multi-instruction lines is insufficient.
+A single call on each side can be paired by name when mappings are absent.
+Unresolved pairs appear as unmatched. If counts agree, the tool also
+shows tentative changes in print order for review. Indirect calls are
+grouped under `(*)`. A binary with no evaluated pairs is `UNTESTED`.
+Check this count before claiming coverage, even when the command exits
+successfully.
 
-The checker reads each build's JSON output one function at a time.
-It matches native functions by entry address and JVM methods by class,
-method name and descriptor. The order of the records can differ.
-The CLI still extracts variables because it can use them to decide
-which function body to keep. A failed command or incomplete JSON stops
-the comparison.
+JVM inputs use the default renderer. Methods are identified by class,
+method name and descriptor. C declarations and return-use checks apply
+only to native code.
 
 For Java and Kotlin, a nested method can also appear in its enclosing
 method's source. The checker uses the source path, line and column to
@@ -56,12 +79,38 @@ own identities even when they share a declaration. The checker looks
 inside Kotlin string templates and counts a trailing lambda as an argument.
 It compares printed calls and does not infer implicit bytecode calls.
 
-The run fails when a call loses an argument, a function stops decompiling, or
-a binary prints fewer calls. A failure is not a verdict: classify every lost
-argument against the disassembly (a stray slot that should go, or a real
-argument that must not), and do the same for gained ones, which pass the gate
-but are as often a stray slot as a recovered argument. Summarize the
-classification in the PR body.
+Use `-v` for each change or `--json` for per-binary records. A function
+counts as changed if its text changes or a matched call changes arity
+or return use. The report counts argument gains and losses, changes in
+return use, unmatched calls and errors on each side.
+Return use describes the printed expression. It cannot establish whether
+a later statement reads an assigned variable.
+
+- Repeat `--prototype` to supply known, simple C function declarations
+  for the comparison. They apply to every native input in the run and take
+  precedence over inference. They never change what kuna decompiles.
+  Use `void` for an empty parameter list. A final `...` allows extra
+  arguments beyond the fixed prefix. A bare `(...)` has no fixed prefix.
+- Otherwise the checker infers a signature only when both builds print
+  a unique definition with the same name, argument count, variadic
+  status and void or value return. The printed name distinguishes an
+  export from a differently named PLT stub. An unspecified `()` or
+  `KUNA_ANY_ARGS` supplies no argument count but preserves the return type.
+- A change that contradicts a signature fails. For a known
+  `void quiet(void)`, changing `quiet(7)` to `quiet()` is a correction.
+  The reverse change fails. Using a void result also fails.
+- When calls cannot be paired reliably, the checker flags any increase
+  in the number of arity or void-result violations for that callee in
+  the caller. Matching by print order alone cannot excuse a loss.
+- Other losses of arguments or return use still fail pending review,
+  including losses at unknown calls. Gains without contradictory
+  evidence require inspection and do not fail on their own. Compare
+  inferred signatures with the disassembly before relying on them.
+
+The run also fails if either command fails, a function vanishes or
+starts failing, or a binary prints fewer calls. If every function fails
+and the command still emits JSON, the report keeps the individual
+errors. The other setting and remaining binaries are still checked.
 
 `--corpus msvc32` is five public 32-bit MSVC executables, downloaded on first
 use and pinned by SHA-256 (`scripts/prepr/corpus.py`): setuptools 59.6.0
