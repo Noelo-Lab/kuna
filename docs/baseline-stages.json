@@ -6522,6 +6522,8 @@
     "data:Variadic double #7: show3 takes d0 whole",
     "data:Variadic double #8: the double's words print as its bits, not as SUB84",
     "data:Variadic double #9: only the armfloatargs off pass keeps the three words",
+    "data:Volatile write barrier: a load ahead of the write stays ahead",
+    "data:Volatile write barrier: a load behind the write needs no variable",
     "data:WALKOFFSET #1: the elements the loop writes are read after it",
     "data:WALKOFFSET #2: so is the last one",
     "data:WALKROUNDS #1: the array the loop writes ends before the one it reads",

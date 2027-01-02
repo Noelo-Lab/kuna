@@ -764,6 +764,11 @@ high would collide after inflating its cover to the candidate's
 mode of a wrong "implied" is a value printed at a program point where it no
 longer holds — which is why every unsafe case resolves to explicit.
 
+A volatile write is no STORE op, but stores just the same. A LOAD from its space
+whose value is used behind it keeps a statement of its own ahead of it
+(`coreaction_cleanup.rs (writes_loaded_space)`). A write in another space does not
+hold it back.
+
 A ZPULL or SPULL whose input is a non-printing LOAD prints that memory read
 as a named bitfield access, and so does one that names its field through the
 LOAD's pointer while the LOAD is printed for another reader of the whole word

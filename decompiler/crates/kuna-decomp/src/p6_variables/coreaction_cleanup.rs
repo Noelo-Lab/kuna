@@ -1112,6 +1112,7 @@ impl Action for ActionMarkImplied {
         let memory_ops = crate::kuna_memoryguard::memory_ops(data);
         let mut checks = ImpliedChecks {
             stores: StoreBlocks::new(data),
+            volatile_writes: StoreBlocks::volatile_writes(data),
             barriers: crate::p3_dataflow::kuna_slotbarrier::guarding_barriers(data, &memory_ops),
             memory_ops,
             copies: store_copies(data),
@@ -1182,6 +1183,7 @@ impl Action for ActionMarkImplied {
 /// One pass marks varnodes and refreshes covers without editing the ops.
 struct ImpliedChecks {
     stores: StoreBlocks,
+    volatile_writes: StoreBlocks,
     memory_ops: Vec<crate::context::OpId>,
     barriers: Vec<crate::context::OpId>,
     copies: Vec<crate::context::OpId>,
@@ -1195,9 +1197,19 @@ struct StoreBlocks(Vec<(int4, uintm, crate::context::OpId)>);
 
 impl StoreBlocks {
     fn new(data: &Funcdata) -> StoreBlocks {
-        let mut stores: Vec<_> = data
-            .obank()
-            .iter_code(OpCode::CPUI_STORE)
+        StoreBlocks::of(data, data.obank().iter_code(OpCode::CPUI_STORE))
+    }
+
+    /// (kuna) The live volatile writes. Each stores to memory as a STORE does, but is no STORE.
+    fn volatile_writes(data: &Funcdata) -> StoreBlocks {
+        StoreBlocks::of(data, data.obank().iter_code(OpCode::CPUI_CALLOTHER).filter(|&op| {
+            data.obank().get(op).and_then(|o| o.get_in(0)).and_then(|id| data.vbank().get(id))
+                .is_some_and(|id| id.get_offset() == u64::from(crate::userop::BUILTIN_VOLATILE_WRITE))
+        }))
+    }
+
+    fn of(data: &Funcdata, ops: impl Iterator<Item = crate::context::OpId>) -> StoreBlocks {
+        let mut stores: Vec<_> = ops
             .filter(|&op| data.obank().get(op).is_some_and(|o| !o.is_dead()))
             .map(|op| {
                 let (blk, point) = op_cover_pair(data, op);
@@ -1245,6 +1257,13 @@ fn store_copies(data: &Funcdata) -> Vec<crate::context::OpId> {
                 .is_some_and(|o| !o.is_dead() && o.get_addlflags() & kuna_storecopy != 0)
         })
         .collect()
+}
+
+/// (kuna) May the volatile write `op` change what a LOAD from the space `load_space` reads? Only
+/// another space rules it out: a LOAD by pointer has no address of its own to compare.
+fn writes_loaded_space(data: &Funcdata, op: crate::context::OpId, load_space: u64) -> bool {
+    data.obank().get(op).and_then(|o| o.get_in(1)).and_then(|at| data.vbank().get(at))
+        .is_some_and(|at| at.get_space().get_index() as u64 == load_space)
 }
 
 /// The `(block_index, CoverPoint)` of `op`, the pair `Cover::contain` keys on
@@ -1575,6 +1594,13 @@ fn check_implied_cover(
                     }
                 }
             }
+        }
+        // (kuna) Printed behind a volatile write, the LOAD could read the new value.
+        if !checks.volatile_writes.0.is_empty() && checks.volatile_writes.within(cover).any(|write| {
+            let (blk, point) = op_cover_pair(data, write);
+            cover.contain(blk, point, 2) && writes_loaded_space(data, write, load_space_off)
+        }) {
+            return false;
         }
         // (kuna heaprodatastring) a builtin copy that replaced STOREs is
         // checked as they were: its destination pointer and length.
@@ -3749,5 +3775,32 @@ mod tests {
         cover.add_def_point(None, true);
         cover.add_ref_point_for(&ctx, ops[7], crate::context::VarnodeId::default());
         check(&cover);
+    }
+
+    /// A volatile write holds back a LOAD from its own space only.
+    #[test]
+    fn a_volatile_write_touches_its_own_space_only() {
+        let mut manage = build_manager();
+        manage.insert_space(Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "program", false, 8, 1, 3, addrspace_flags::hasphysical, 1, 1,
+        ))).unwrap();
+        let glb = Rc::new(ArchContext::new(manage));
+        let space = |name: &str| Rc::clone(glb.manage().get_space_by_name(name).unwrap());
+        let (ram, program) = (space("ram"), space("program"));
+        let mut fd = Funcdata::new("func", "func", Rc::clone(&glb), Address::new(Rc::clone(&ram), 0x1000), 0x10000000, 0x40).unwrap();
+        let root = fd.bblocks_root_pub();
+        let bl = fd.bblocks_mut().new_block_basic(root);
+        let op = fd.new_op(1, Address::new(Rc::clone(&ram), 0x1000));
+        fd.op_set_opcode(op, crate::context::TypeOp::new(OpCode::CPUI_COPY, 0, "CPUI_COPY"));
+        let one = fd.new_constant(4, 1);
+        fd.op_set_input(op, one, 0).unwrap();
+        let vn = fd.new_varnode_out(4, &Address::new(Rc::clone(&ram), 0x8000), op).unwrap();
+        fd.op_insert_end(op, bl);
+        assert!(StoreBlocks::volatile_writes(&fd).0.is_empty(), "an ordinary write is none");
+        assert!(fd.replace_volatile(vn).unwrap());
+        let writes = StoreBlocks::volatile_writes(&fd);
+        assert_eq!(writes.0.len(), 1);
+        assert!(writes_loaded_space(&fd, writes.0[0].2, ram.get_index() as u64));
+        assert!(!writes_loaded_space(&fd, writes.0[0].2, program.get_index() as u64));
     }
 }
