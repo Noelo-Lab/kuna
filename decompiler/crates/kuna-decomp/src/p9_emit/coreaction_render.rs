@@ -1760,6 +1760,8 @@ pub struct ActionRestructureVarnode {
     base: ActionBase,
     /// C++ `int4 numpass` — passes performed for this function (reset to 0).
     numpass: i32,
+    /// (kuna) The layouts so far, to notice one that keeps coming back.
+    layouts: crate::p6_variables::kuna_layoutloop::LayoutLog,
 }
 
 impl ActionRestructureVarnode {
@@ -1769,6 +1771,7 @@ impl ActionRestructureVarnode {
         Box::new(ActionRestructureVarnode {
             base: ActionBase::new(0, "restructure_varnode", g),
             numpass: 0,
+            layouts: Default::default(),
         })
     }
 }
@@ -1784,11 +1787,12 @@ impl Action for ActionRestructureVarnode {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionRestructureVarnode { base: self.base.clone(), numpass: 0 }))
+        Some(Box::new(ActionRestructureVarnode { base: self.base.clone(), numpass: 0, layouts: Default::default() }))
     }
     /// C++ `ActionRestructureVarnode::reset`: `{ numpass = 0; }`.
     fn reset(&mut self, _data: &mut Funcdata) {
         self.numpass = 0;
+        self.layouts = Default::default();
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:2332 — ActionRestructureVarnode::apply
@@ -1797,7 +1801,10 @@ impl Action for ActionRestructureVarnode {
         let aliasyes = self.numpass != 0;
         // l1->restructureVarnode(aliasyes): re-derive the stack-frame layout from
         // the live (stack, off) Varnodes that RuleLoad/StoreVarnode produced.
-        count += data.restructure_varnode(aliasyes);
+        if !self.layouts.settled() {
+            count += data.restructure_varnode(aliasyes);
+            self.layouts.note(data);
+        }
         // A layout that spoiled stack protection or allocation recovery must
         // restart without it before later actions can settle this analysis.
         if (data.stack_store_guard_spoiled()

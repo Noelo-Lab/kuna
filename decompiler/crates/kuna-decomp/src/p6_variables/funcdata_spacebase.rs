@@ -666,6 +666,9 @@ impl Funcdata {
         super::kuna_callarrayextent::coalesce_delay_slot_init(self, &mut state, &space);
         super::kuna_callarrayextent::coalesce(self, &mut state, &space);
         super::kuna_splitinit::coalesce(self, &mut state, &space);
+        if self.get_arch().array_extent != super::kuna_arrayextent::LEVEL_OFF {
+            super::kuna_wideinit::coalesce(self, &mut state, &space);
+        }
         super::kuna_arraysize::gather(self, &mut state, &space);
 
         let reach_checks = match self.get_arch().types_rc() {
