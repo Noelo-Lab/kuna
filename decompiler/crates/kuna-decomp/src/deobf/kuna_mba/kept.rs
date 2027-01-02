@@ -34,7 +34,12 @@ impl Before {
         }
     }
 
-    fn restore_comments(&self, arch: &mut Architecture) {
+    /// Destroy the structures minted since ([`discard_since`]).
+    pub(crate) fn discard_minted(&self, arch: &Architecture) -> bool {
+        discard_since(arch, &self.minted)
+    }
+
+    pub(crate) fn restore_comments(&self, arch: &mut Architecture) {
         arch.commentdb
             .replace_comments_of(&self.entry, self.comments.clone());
     }

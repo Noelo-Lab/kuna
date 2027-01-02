@@ -796,6 +796,23 @@ fn a_value_over_two_locals_is_unaliased_only_where_both_are() {
     assert!(!sl.is_unaliased_throughout(&at(-0x18), 8), "a local and a gap whose address is handed out");
 }
 
+/// A type-locked local outlives the pass that found no address reaching it, and an address
+/// handed out can come to light in a later one.
+#[test]
+fn a_locked_local_is_aliased_once_an_address_reaches_it() {
+    let mut sl = scope_local();
+    let spc = Rc::clone(sl.get_space_id());
+    let at = |offset: i64| Address::new(Rc::clone(&spc), offset as u64);
+    let locked = sl
+        .add_symbol("", base(4, type_metatype::TYPE_INT), &at(-8), &Address::new_invalid())
+        .expect("addSymbol");
+    sl.set_attribute(locked, crate::varnode::varnode_flags::typelock);
+    sl.mark_unaliased(&[], 2);
+    assert!(sl.is_unaliased_throughout(&at(-8), 4), "no address is known yet");
+    sl.mark_unaliased(&[-0xci64 as u64], 2);
+    assert!(!sl.is_unaliased_throughout(&at(-8), 4), "the address below it reaches it");
+}
+
 #[test]
 fn scope_local_query_properties_marks_mapped_range_addrtied() {
     use crate::varnode::varnode_flags;
