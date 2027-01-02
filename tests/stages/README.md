@@ -4,6 +4,11 @@
 selected interrupt masks survive lifting, and flow reaches SETEND and
 the return in the same function.
 
+`kuna-ppc64-called-switch.xml` checks the direct call and six-way
+word guard in a big-endian callee. The paired `xrefs_ppc64_toc.rs`
+test checks the unnamed ELFv1 descriptor and exact jump destinations
+with `switchextent` on and off.
+
 `kuna-ppc64-loaded-selector.xml` checks a six-way switch on a word
 loaded from memory. It uses the ELFv1 dispatch from `selector_cases`
 in `xrefs_ppc64_toc.rs`, which checks the jump targets with and without

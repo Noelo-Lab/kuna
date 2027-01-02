@@ -87,7 +87,7 @@
 //! the word. A checked switch can use a sealed word as its table base
 //! ([`super::kuna_ppc64switch`]). It files jumps, not a second data row.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use kuna_base::space::{spacetype, AddrSpace};
@@ -108,6 +108,9 @@ pub(super) struct Toc {
     /// The offset from `r1` of the slot the image's ABI saves `r2` in.
     save: u64,
     pub(super) value: u64,
+    /// ELFv1 code entry to its descriptor addresses. Keep aliases until
+    /// their relocations are checked. An unknown TOC rules out the entry.
+    pub(super) descriptors: BTreeMap<u64, SmallVec<[Option<u64>; 1]>>,
 }
 
 /// The TOC pointer of a PowerPC64 ELF image with one TOC base.
@@ -127,13 +130,17 @@ pub(super) fn detect(
         _ if file.section_by_name(".opd").is_some() => 40,
         _ => 24,
     };
-    let value = crate::loader::kuna_ppc64_stubs::uniform_toc(file)?;
+    let (value, stated) = crate::loader::kuna_ppc64_stubs::uniform_toc(file)?;
+    let mut descriptors = BTreeMap::<_, SmallVec<_>>::new();
+    for d in stated.0 {
+        descriptors.entry(d.entry).or_default().push((d.toc == Some(value)).then_some(d.address));
+    }
     let register = arch.manage().get_space_by_name("register").cloned()?;
     let reg = |name: &str| {
         let vn = translate.get_register_data(name).ok()?;
         (vn.size == 8 && vn.space.as_ref().is_some_and(|s| Rc::ptr_eq(s, &register))).then_some(vn.offset)
     };
-    Some(Toc { r2: reg("r2")?, r1: reg("r1")?, r12: reg("r12")?, save, register, value })
+    Some(Toc { r2: reg("r2")?, r1: reg("r1")?, r12: reg("r12")?, save, register, value, descriptors })
 }
 
 /// What an instruction does to `r2`.
