@@ -226,6 +226,24 @@ instruction is a direct `B` over that word into text, discovery also
 seeds the branch destination. The target may be runtime startup rather
 than `nnMain`, so this evidence supplies no name.
 
+MOD0 supplies the relative dynamic-table address. The loader checks table
+extents against decoded segments and reconciles the NSO header's rodata
+descriptors with dynamic tags. It exposes rebased copies of dynamic symbols
+and AArch64 RELA records to the ELF analyzers without rewriting the original
+tables. Packed RELR entries use the original slot contents as addends.
+At most 4 Mi relocations are exposed for a module. A table that would
+exceed that is left out.
+RELATIVE, ABS64, GLOB_DAT and JUMP_SLOT writes require a locally
+known value. An external SDK call receives a name when its AArch64
+ADRP/LDR/ADD/BR veneer references a named relocation slot and both low
+offsets agree. Existing C++ demangling applies. No other module is loaded.
+
+The MOD0 exception range is an unwind index, not `.eh_frame`. For a version
+1 header with encodings `1b 03 3b`, the loader follows the PC-relative
+pointer and checks each frame against its index entry and preceding CIE.
+Only the validated record span is exposed to the ELF function-start scanner.
+Missing or invalid optional tables do not prevent segment loading.
+
 The Intel HEX reader (`decompiler/crates/kuna-analysis/src/loader/ihex.rs (read)`)
 validates record lengths, checksums, and EOF. A segment or linear extension
 replaces the base for later data addresses. Start records carry either CS:IP

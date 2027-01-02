@@ -2479,7 +2479,7 @@ pub fn collect_landing_pad_entries(file: &object::File, bytes: &[u8]) -> Vec<u64
 /// 'z': aug-data-len(ULEB) then the aug-data, in which each aug-string char after
 /// 'z' is handled — 'R' → next byte is fdeEncoding; 'L' → 1 byte; 'P' → 1 enc
 /// byte + a personality pointer of that enc's size; 'S' → 0.
-fn parse_cie_fde_encoding(rec: &[u8], ptr_size: usize) -> Option<u8> {
+pub(crate) fn parse_cie_fde_encoding(rec: &[u8], ptr_size: usize) -> Option<u8> {
     // rec = [length:u32][cieId:u32][version:u8][aug-string\0]...
     let mut p = 8usize; // skip length + cieId
     let version = *rec.get(p)?;

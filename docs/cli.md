@@ -2027,6 +2027,11 @@ The analysis base is `0x7100000000`; add the module-relative offset to that
 base. Raw and LZ4 segments can coexist. Object views use a synthetic ELF
 layout, not offsets into the original NSO.
 
+Kuna reads MOD0 relocations and dynamic symbols, demangles SDK names and
+names import stubs without loading other modules. It applies module-local
+RELA and packed RELR fixups, leaving external pointers unresolved. Stripped SDK routines
+without symbol or import evidence still need a matching FID or BSim library.
+
 ### UEFI TE images
 
 UEFI TE images are recognized directly on `decompile`,

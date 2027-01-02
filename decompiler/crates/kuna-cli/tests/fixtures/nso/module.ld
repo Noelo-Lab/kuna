@@ -30,6 +30,7 @@ SECTIONS {
   .dynsym : { *(.dynsym) } :ro
   .dynstr : { *(.dynstr) } :ro
   .rela.dyn : { *(.rela.dyn) } :ro
+  .relr.dyn : { *(.relr.dyn) } :ro
   .rela.plt : { *(.rela.plt) } :ro
   .eh_frame_hdr : { *(.eh_frame_hdr) } :ro
   .eh_frame : { *(.eh_frame) } :ro

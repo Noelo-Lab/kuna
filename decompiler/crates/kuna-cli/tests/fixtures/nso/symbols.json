@@ -1,4 +1,8 @@
 {
+  "dynamic": {
+    "_ZN2nn7fixture5twiceEj": 8,
+    "nnMain": 32
+  },
   "minimal": {
     "adjust": 44,
     "nnMain": 8
@@ -9,5 +13,9 @@
     "seed": 8192,
     "table": 4124,
     "totals": 8384
+  },
+  "unwind": {
+    "isolated": 8,
+    "nnMain": 36
   }
 }
