@@ -718,17 +718,23 @@ fn collect_entries_with_pe_mode(file: &object::File, bytes: &[u8], pe_arm: bool)
 /// entry that was dropped (e.g. it duplicates a real funcsym) is never emitted.
 /// This is purely additive: it never changes WHICH entries are discovered.
 pub fn collect_entry_names(file: &object::File, kept: &[u64]) -> Vec<(u64, String)> {
-    let mut out: Vec<(u64, String)> = Vec::new();
-    for (addr, name) in dynamic_entry_names(file) {
-        if kept.contains(&addr) {
-            out.push((addr, name));
-        }
-    }
+    let mut out = dynamic_entry_names(file);
+    retain_entry_names(&mut out, kept);
     // A VMA can be named by at most one dynamic source (INIT vs FINI tables are
     // disjoint pointer arrays); dedup defensively to keep the overlay a clean map.
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.dedup_by(|a, b| a.0 == b.0);
     out
+}
+
+fn retain_entry_names(names: &mut Vec<(u64, String)>, kept: &[u64]) {
+    // Discovery supplies sorted addresses. Keep accepting arbitrary slices
+    // and avoid a sortedness pass for the usual handful of callbacks.
+    if names.len() > 8 && kept.is_sorted() {
+        names.retain(|(addr, _)| kept.binary_search(addr).is_ok());
+    } else {
+        names.retain(|(addr, _)| kept.contains(addr));
+    }
 }
 
 // ===========================================================================
@@ -3226,6 +3232,17 @@ mod tests {
         // Every named VMA is a genuinely-discovered entry (overlay never invents).
         for (addr, _name) in &names {
             assert!(entries.contains(addr), "named entry {addr:#x} not in discovered set");
+        }
+    }
+
+    #[test]
+    fn filtering_many_entry_names_keeps_duplicates_in_original_order() {
+        let names: Vec<_> = (0..24).rev().map(|n| (n % 10, format!("ctor_{n}"))).collect();
+        let expected: Vec<_> = names.iter().filter(|(a, _)| matches!(a, 0 | 3 | 9)).cloned().collect();
+        for kept in [[0, 3, 3, 9], [9, 0, 3, 3]] {
+            let mut selected = names.clone();
+            super::retain_entry_names(&mut selected, &kept);
+            assert_eq!(selected, expected);
         }
     }
 

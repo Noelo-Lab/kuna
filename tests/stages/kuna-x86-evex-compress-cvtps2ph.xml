@@ -30,6 +30,7 @@ f877c3
 <symbol space="ram" offset="0x1050" name="h8s"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>disassemble 0x1000 0x1063</com>
   <com>lo fu cstore</com>
   <com>decompile</com>

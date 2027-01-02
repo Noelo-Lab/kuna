@@ -88,6 +88,13 @@ fn the_code_after_a_call_that_ends_a_sized_symbol_is_an_entry() {
     assert_eq!(run(body().into_iter().chain(padded).collect(), &[]), Ok(0x118));
 }
 
+/// A halt loop of one instruction, `b .`, branches to its own start.
+#[test]
+fn an_instruction_that_branches_to_itself_is_an_entry() {
+    let after = insn(0x110, FlowKind::UnconditionalBranch, &[0x110]);
+    assert_eq!(run(body().into_iter().chain([after]).collect(), &[]), Ok(0x110));
+}
+
 /// A branch in x86 bytes the walk did not decode refuses its target; the same bytes
 /// inside a decoded instruction are no branch.
 #[test]

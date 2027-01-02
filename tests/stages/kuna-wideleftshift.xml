@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna: the low half of a 64-bit left shift keeps the 64-bit shift when its
+    count can reach the narrow width.
+
+    Stage / sub-stage: P3 simplification (ruleaction_4.rs, RuleSubCommute).
+    Correctness fix, no option, one pass.
+
+    Source (clang -O2, bytes verbatim below):
+
+        unsigned mix(unsigned x, unsigned n) {
+            return (unsigned)((unsigned long)x << (n & 63)) ^ 5;
+        }
+        unsigned ok32(unsigned x, unsigned n) { return (x << (n & 31)) ^ 5; }
+
+    mix shifts with shlq %cl,%rax, so a count of 32 or more leaves 0 in EAX.
+    The truncation was pushed through the shift and printed
+    x << (n & 0x3f) ^ 5 on a 4-byte x, which C leaves undefined for those
+    counts.  ok32 uses shll, whose count stays below 32, and keeps the narrow
+    shift.
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+89f189f848d3e083f005c3
+</bytechunk>
+<bytechunk space="ram" offset="0x10040" readonly="true">
+89f189f8d3e083f005c3
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="mix"/>
+<symbol space="ram" offset="0x10040" name="ok32"/>
+</binaryimage>
+<script>
+  <com>parse line extern uint4 mix(uint4 x, uint4 n);</com>
+  <com>parse line extern uint4 ok32(uint4 x, uint4 n);</com>
+  <com>lo fu mix</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ok32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WIDELEFTSHIFT #1: a count up to 63 shifts at 8 bytes" min="1" max="1">return \(uint4\)\(\(uint8\)x &lt;&lt; \(\(uint1\)n &amp; 0x3f\)\) \^ 5;</stringmatch>
+<stringmatch name="WIDELEFTSHIFT #2: no 4-byte shift by a count up to 63" min="0" max="0">return x &lt;&lt; \(\(uint1\)n &amp; 0x3f\)</stringmatch>
+<stringmatch name="WIDELEFTSHIFT #3: a count below 32 keeps the 4-byte shift" min="1" max="1">return x &lt;&lt; \(\(uint1\)n &amp; 0x1f\) \^ 5;</stringmatch>
+</decompilertest>
