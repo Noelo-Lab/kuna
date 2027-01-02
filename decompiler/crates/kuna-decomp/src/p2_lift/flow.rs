@@ -3269,6 +3269,7 @@ truncating the fall-through here"
         let mut load_bypasses = BTreeMap::new();
         let mut open_indexed = BTreeSet::new();
         let mut guarded_indexed = BTreeSet::new();
+        let mut word_guarded = None;
         let mut bypass_budget = KUNA_BYPASS_REPLAY_BUDGET;
         loop {
             loop {
@@ -3300,6 +3301,11 @@ truncating the fall-through here"
                     }
                     let num = self.data.get_jump_table(jt_idx as int4).num_entries();
                     let table = self.data.get_jump_table(jt_idx as int4);
+                    if self.data.get_arch().ppc64_switch {
+                        if let Some(blocks) = table.kuna_ppc64_guard_blocks() {
+                            word_guarded = Some((indop, blocks));
+                        }
+                    }
                     let loaded = (num > 0 && table.kuna_reads_table_entries() && !table.is_override())
                         .then(|| self.table_load_suffix(indop)).flatten();
                     for i in 0..num {
@@ -3333,9 +3339,19 @@ truncating the fall-through here"
                         }
                     }
                 }
-                if !provisional.is_empty() || !load_bypasses.is_empty() {
+                if !provisional.is_empty() || !load_bypasses.is_empty() || word_guarded.is_some() {
                     new_edges.extend(crate::kuna_indirectreturn::reentry_edges(
                         &self.data, mark, |to| self.target(to).ok(), |op| self.fallthru_op(op)));
+                }
+                // The PPC64 argument assumption applies only to the two
+                // entry blocks. A newly decoded edge into either can bring
+                // a different register value, even via the compare itself.
+                if let Some((jump, blocks)) = &word_guarded {
+                    if new_edges.iter().any(|&(_, to)| {
+                        self.data.obank().get(to).is_some_and(|op| blocks.in_range(op.get_addr(), 1))
+                    }) {
+                        open_indexed.insert(*jump);
+                    }
                 }
                 let dispatches: std::collections::BTreeSet<OpId> = provisional.iter().copied()
                     .filter(|&op| self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND)
