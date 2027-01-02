@@ -1,0 +1,27 @@
+{
+  "dynamic": {
+    "_ZN2nn7fixture5twiceEj": 8,
+    "nnMain": 32
+  },
+  "minimal": {
+    "adjust": 44,
+    "nnMain": 8
+  },
+  "segments": {
+    "current": 8200,
+    "nnMain": 8,
+    "seed": 8192,
+    "table": 4124,
+    "totals": 8384
+  },
+  "services": {
+    "event": 52,
+    "heap": 32,
+    "nnMain": 16,
+    "query": 76
+  },
+  "unwind": {
+    "isolated": 8,
+    "nnMain": 36
+  }
+}

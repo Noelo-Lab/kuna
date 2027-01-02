@@ -250,7 +250,7 @@ fn adopt(arch: &mut Architecture, body: &Rc<RecoveredBody>, fd: &mut Funcdata) {
 
 /// Point the translator at `overlay`. Through the shared handle: taking the
 /// translator mutably resets per-image state other passes keep.
-fn install(arch: &mut Architecture, overlay: Option<Rc<PcodeOverlay>>) {
+pub(crate) fn install(arch: &mut Architecture, overlay: Option<Rc<PcodeOverlay>>) {
     if let Some(s) = arch.translate().as_sleigh() {
         if overlay.is_some() || s.pcode_overlay().is_some() {
             s.set_pcode_overlay(overlay);

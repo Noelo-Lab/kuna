@@ -1358,6 +1358,9 @@ impl Funcdata {
                 } else if opc == OpCode::CPUI_PTRSUB {
                     self.cast_fixup_ptrsub(op);
                 }
+                if opc == OpCode::CPUI_INT_SRIGHT {
+                    crate::p9_emit::kuna_shiftequal::rewrite(self, op);
+                }
                 // (kuna `castarith`) A pointer plus whole elements stays pointer arithmetic.
                 if self.get_arch().cast_arith
                     && self.obank().get(op).map(|o| o.code()) == Some(OpCode::CPUI_INT_ADD)

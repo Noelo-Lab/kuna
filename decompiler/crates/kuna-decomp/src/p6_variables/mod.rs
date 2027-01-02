@@ -32,6 +32,7 @@ pub mod kuna_undefname;
 pub mod kuna_stablenames;
 pub mod kuna_typemerge;
 pub mod kuna_isolated;
+pub mod kuna_framelayout; // (kuna `--assert`) what a resized local changed elsewhere in the frame
 pub mod kuna_libcnames;
 pub mod varmap;
 pub mod coreaction_cleanup;
@@ -76,4 +77,5 @@ pub(crate) mod kuna_wrappedstackaggregate;
 
 pub(crate) mod kuna_callarrayextent;
 pub(crate) mod kuna_splitinit;
+mod kuna_copiedrecord;
 pub(crate) mod kuna_stackstruct;

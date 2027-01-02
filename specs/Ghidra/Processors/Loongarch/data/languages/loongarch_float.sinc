@@ -81,7 +81,7 @@ define pcodeop uncertain_fcsr;
 #la-fp.txt movfcc2gr mask=0x0114dc00	[@orig_name=movcf2gr]
 #0x0114dc00	0xffffff00	r0:5,c5:3	['reg0_5_s0', 'fcc5_3_s0']
 :movcf2gr  RD, fccJ                  is op10_31=0x4537 & RD & fccJ {
-	RD[0,1] = fccJ[0,1];
+	RD = zext(fccJ);
 }
 
 
@@ -162,13 +162,19 @@ define pcodeop uncertain_fcsr;
 }
 
 
+# FMAX, FMIN, FMAXA and FMINA return the number when one operand is a NaN. The NaN test
+# stays a branch of its own: joined to the comparison, the decompiler drops it.
+
 #la-fp-s.txt fmax.s mask=0x01088000	
 #0x01088000	0xffff8000	f0:5, f5:5, f10:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0']
 :fmax.s  frD, frJ, frK               is op15_31=0x211 & frD & frJ & frK {
 	local jval = frJ;
 	local kval = frK;
-	local test = (jval f>= kval);
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	frD = jval;
+	if (jval f< kval) goto <other>;
+	if (!nan(jval)) goto inst_next;
+	<other>
+	frD = kval;
 }
 
 #la-fp-s.txt fmin.s mask=0x010a8000	
@@ -176,8 +182,11 @@ define pcodeop uncertain_fcsr;
 :fmin.s  frD, frJ, frK               is op15_31=0x215 & frD & frJ & frK {
 	local jval = frJ;
 	local kval = frK;
-	local test = (jval f<= kval);
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	frD = jval;
+	if (jval f> kval) goto <other>;
+	if (!nan(jval)) goto inst_next;
+	<other>
+	frD = kval;
 }
 
 
@@ -186,8 +195,13 @@ define pcodeop uncertain_fcsr;
 :fmaxa.s  frD, frJ, frK              is op15_31=0x219 & frD & frJ & frK {
 	local jval = frJ;
 	local kval = frK;
-	local test = (abs(jval) f>= abs(kval));
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local jmag = abs(jval);
+	local kmag = abs(kval);
+	frD = jval;
+	if ((jmag f< kmag) || ((jmag f== kmag) && (jval f< kval))) goto <other>;
+	if (!nan(jval)) goto inst_next;
+	<other>
+	frD = kval;
 }
 
 #la-fp-s.txt fmina.s mask=0x010e8000	
@@ -195,8 +209,13 @@ define pcodeop uncertain_fcsr;
 :fmina.s  frD, frJ, frK              is op15_31=0x21d & frD & frJ & frK {
 	local jval = frJ;
 	local kval = frK;
-	local test = (abs(jval) f<= abs(kval));
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local jmag = abs(jval);
+	local kmag = abs(kval);
+	frD = jval;
+	if ((jmag f> kmag) || ((jmag f== kmag) && (jval f> kval))) goto <other>;
+	if (!nan(jval)) goto inst_next;
+	<other>
+	frD = kval;
 }
 
 
@@ -425,7 +444,7 @@ fcond: SNaN^"un"   is ccf=0x4 & SNaN { FCMPR = nan(FCMP1) || nan(FCMP2); }
 fcond: SNaN^"ult"  is ccf=0x5 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f< FCMP2); }
 fcond: SNaN^"ueq"  is ccf=0x6 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f== FCMP2); }
 fcond: SNaN^"ule"  is ccf=0x7 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f<= FCMP2); }
-fcond: SNaN^"ne"   is ccf=0x8 & SNaN { FCMPR = FCMP1 f!= FCMP2; }
+fcond: SNaN^"ne"   is ccf=0x8 & SNaN { FCMPR = (FCMP1 f< FCMP2) || (FCMP2 f< FCMP1); }
 fcond: SNaN^"or"   is ccf=0xa & SNaN { FCMPR = !(nan(FCMP1) || nan(FCMP2)); }
 fcond: SNaN^"une"  is ccf=0xc & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f!= FCMP2); }
 

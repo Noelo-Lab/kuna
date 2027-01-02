@@ -176,25 +176,38 @@ pub fn call_output_foldable(data: &Funcdata, vn: VarnodeId) -> bool {
 /// Explicit inputs stop the walk because they already provide one textual
 /// evaluation point. A match means `root` must become that evaluation point.
 pub fn expression_contains_foldable_call(data: &Funcdata, root: VarnodeId) -> bool {
-    fn walk(data: &Funcdata, vn: VarnodeId, root: VarnodeId, seen: &mut Vec<VarnodeId>) -> bool {
-        if seen.contains(&vn) {
-            return false;
+    // Most duplicated expressions fit inline. A deep or shared expression
+    // needs constant-time membership and must not consume the native stack.
+    let mut todo = smallvec::SmallVec::<[VarnodeId; 8]>::new();
+    let mut short = smallvec::SmallVec::<[VarnodeId; 16]>::new();
+    let mut seen = crate::kuna_fasthash::FxHashSet::default();
+    todo.push(root);
+    while let Some(vn) = todo.pop() {
+        if seen.is_empty() {
+            if short.contains(&vn) {
+                continue;
+            }
+            short.push(vn);
+            if short.len() == short.capacity() {
+                seen.extend(short.iter().copied());
+            }
+        } else if !seen.insert(vn) {
+            continue;
         }
-        seen.push(vn);
         let Some(varnode) = data.vbank().get(vn) else {
-            return false;
+            continue;
         };
         if vn != root && varnode.is_explicit() {
-            return false;
+            continue;
         }
-        let Some(def) = varnode.get_def() else {
-            return false;
-        };
-        let Some(op) = data.obank().get(def) else {
-            return false;
+        let Some(op) = varnode.get_def().and_then(|def| data.obank().get(def)) else {
+            continue;
         };
         if op.is_call() {
-            return call_output_foldable(data, vn);
+            if call_output_foldable(data, vn) {
+                return true;
+            }
+            continue;
         }
 
         let (slot, slotback) = match op.code() {
@@ -203,14 +216,10 @@ pub fn expression_contains_foldable_call(data: &Funcdata, root: VarnodeId) -> bo
             OpCode::CPUI_SEGMENTOP => (2, 3),
             _ => (0, op.num_input()),
         };
-        (slot..slotback).any(|slot| {
-            op.get_in(slot)
-                .map(|input| walk(data, input, root, seen))
-                .unwrap_or(false)
-        })
+        // Reverse the push order to keep the left-to-right short circuit.
+        todo.extend((slot..slotback).rev().filter_map(|s| op.get_in(s)));
     }
-
-    walk(data, root, root, &mut Vec::new())
+    false
 }
 
 /// Does `op` read a varnode defined by a `CPUI_INDIRECT` attached to `call`

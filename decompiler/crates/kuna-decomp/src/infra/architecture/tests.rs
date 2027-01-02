@@ -260,6 +260,40 @@ fn name_function_angr_vs_upstream() {
 }
 
 #[test]
+fn comment_batches_keep_first_occurrences_and_refresh_function_views() {
+    let address = || Address::new(Rc::new(kuna_base::space::AddrSpace::new_for_decode(
+        kuna_base::space::spacetype::IPTR_PROCESSOR,
+    )), 0x1000);
+    let a = address();
+    let b = address();
+    let comment = |func: &Address, at: &Address, text: &str| ArchWarning {
+        tp: 2, func_addr: func.clone(), addr: at.clone(), text: text.into(),
+    };
+    let mut db = CommentDatabase::new();
+    db.add_comment(1, &a, &a, "one");
+    assert_eq!(db.comments_of(&a).len(), 1);
+    let batch = vec![
+        comment(&a, &a, "one"), comment(&b, &a, "one"), comment(&a, &b, "one"),
+        comment(&a, &a, "two"), comment(&a, &a, "two"),
+    ];
+    let mut reference = db.clone();
+    for c in &batch {
+        reference.add_comment_no_duplicate(c.tp, &c.func_addr, &c.addr, &c.text);
+    }
+    db.extend_unique(batch);
+    assert_eq!(db.comments(), reference.comments());
+    assert_eq!(db.comments_of(&a).len(), 3);
+    db.add_comment(2, &b, &a, "one");
+    assert_eq!(db.comments_of(&b).len(), 2);
+    db.retain_comments(|c| c.tp == 2);
+    assert_eq!(db.comments_of(&a), [comment(&a, &b, "one"), comment(&a, &a, "two")]);
+    db.replace_comments_of(&a, vec![comment(&a, &a, "three")]);
+    assert_eq!(db.comments_of(&a), [comment(&a, &a, "three")]);
+    db.clear();
+    assert!(db.comments_of(&b).is_empty());
+}
+
+#[test]
 fn comment_database_dedups_matching_text() {
     let mut db = CommentDatabase::new();
     let ram = Rc::new(kuna_base::space::AddrSpace::new(
