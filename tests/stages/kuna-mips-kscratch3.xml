@@ -18,9 +18,12 @@
 </script>
 <stringmatch name="Octeon III writes two distinct upper scratch selectors and reads each width" min="1" max="1">KScratch3 = x;
 KScratch4 = y;
+octeon_ehb\(\);
 \*out = \(int\)KScratch3;
 return KScratch4;</stringmatch>
 <stringmatch name="Octeon III preserves consecutive doubleword writes to scratch four" min="1" max="1">KScratch4 = x;
+octeon_ehb\(\);
 KScratch4 = y;
+octeon_ehb\(\);
 return KScratch4;</stringmatch>
 </decompilertest>

@@ -3,7 +3,8 @@
 //!
 //! Successors are read off each lift's own p-code by the rule the decompiler's
 //! flow follows ([`successors`]), so a predicated instruction falls through and
-//! a call is assumed to return. The walk stays inside one window: the caller's
+//! calls return unless the caller supplies a checked site and target.
+//! The walk stays inside one window: the caller's
 //! `--bytes` or range, else the function extent (64 bytes outside any function).
 
 use super::*;
@@ -97,6 +98,45 @@ struct Node {
     edges: Vec<Edge>,
 }
 
+/// A contract applies only to a single direct CALL that ends the lift.
+/// Conditional skips around it still have their own successor. Reject
+/// competing transfers, even if one looks dead, rather than guessing.
+fn direct_call(ops: &[RawPcodeOp], space: &str) -> Option<u64> {
+    let (last, prefix) = ops.split_last()?;
+    if last.opcode != "CALL" || prefix.iter().any(|op| {
+        matches!(op.opcode, "CALL" | "CALLIND" | "BRANCH" | "BRANCHIND" | "RETURN")
+    }) {
+        return None;
+    }
+    let [dest] = last.inputs.as_slice() else { return None };
+    (dest.space == space).then_some(dest.offset)
+}
+
+fn validate_call(
+    prog: &ConsoleProgram, region: &Region, lift: &Lift, target: u64,
+) -> Result<(), String> {
+    let site = region.address(lift.addr);
+    let contract = format!("--noreturn 0x{site:x} 0x{target:x}");
+    let space = prog.arch().manage().get_default_code_space()
+        .ok_or_else(|| format!("{contract}: no code space"))?;
+    let dest = direct_call(&lift.ops, space.get_name())
+        .ok_or_else(|| format!("{contract}: expected a single direct CALL ending the lift"))?;
+    if target.checked_mul(region.word_size) != Some(dest) {
+        return Err(format!("{contract}: call targets 0x{:x}", region.address(dest)));
+    }
+    // A load_fill probe can read padding left in the decoder's window.
+    let address = Address::new(Rc::clone(space), dest);
+    let loader = prog.arch().translate().loader_rc();
+    let mapped = loader.borrow().mapped_bytes(&address, 1).unwrap_or_else(|| {
+        // TE exposes its mapped sections as segments without a byte map.
+        prog.segments().iter().any(|&(start, size, _)| dest >= start && dest - start < size)
+    });
+    if !mapped {
+        return Err(format!("{contract}: destination is not mapped in this image"));
+    }
+    Ok(())
+}
+
 /// The successors of one lift, by the rule `FlowInfo::xrefControlFlow` applies
 /// (`p2_lift/flow.rs`): a branch into the constant space is p-code-relative and
 /// stays inside the lift, the ops after an unconditional transfer that no
@@ -105,7 +145,7 @@ struct Node {
 /// its end. A predicated instruction (ARM `movle`, x86 `CMOVG`) that skips its
 /// own body therefore names the next address twice, as a branch and as its
 /// fall-through. `None` for a relative branch that lands outside the lift.
-fn successors(ops: &[RawPcodeOp], next: u64) -> Option<Vec<Edge>> {
+fn successors(ops: &[RawPcodeOp], next: u64, noreturn: bool) -> Option<Vec<Edge>> {
     let mut edges = Vec::new();
     let (mut deepest, mut to_end, mut last) = (0usize, false, None);
     for (i, op) in ops.iter().enumerate() {
@@ -143,7 +183,8 @@ fn successors(ops: &[RawPcodeOp], next: u64) -> Option<Vec<Edge>> {
             _ => {}
         }
     }
-    if to_end || !matches!(last, Some("BRANCH" | "BRANCHIND" | "RETURN")) {
+    // A relative skip to the end bypasses even a no-return CALL.
+    if to_end || (!noreturn && !matches!(last, Some("BRANCH" | "BRANCHIND" | "RETURN"))) {
         edges.push(Edge {
             kind: "fallthrough",
             target: Some(next),
@@ -171,12 +212,15 @@ fn relative_target(index: usize, dest: &RawPcodeVarnode) -> Option<usize> {
 
 /// Walk direct flow from the start and render the blocks it reached.
 pub(super) fn render(args: &DisArgs) -> Result<Output, String> {
-    // A count limits work, not the window, so only a byte bound is the caller's.
-    let bounded = args.bytes.is_some() || split_range(args.spec.trim()).is_some();
-    with_target(args, bounded, |prog, args, region| walk(args, prog, region))
+    with_target(args, bounded(args), walk)
 }
 
-fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Output, String> {
+/// A count limits work. Only a byte bound sets the walk window.
+pub(super) fn bounded(args: &DisArgs) -> bool {
+    args.bytes.is_some() || split_range(args.spec.trim()).is_some()
+}
+
+pub(super) fn walk(prog: &ConsoleProgram, args: &DisArgs, mut region: Region) -> Result<Output, String> {
     require_mapped(args, prog, &region)?;
     let notes = data_notes(prog, &region);
     if region.end.is_none() {
@@ -192,6 +236,7 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
     let inside = |address: u64| address >= region.start && address < end;
     let limit = args.count.unwrap_or(DERIVED_INSTRUCTION_CAP);
     let mut queue = VecDeque::from([region.start]);
+    let mut leaders = BTreeSet::from([region.start]);
     let mut nodes = BTreeMap::<u64, Node>::new();
     let mut issues = Vec::new();
     let mut widest = 0u64;
@@ -221,7 +266,19 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
             issues.push(Issue::at("overlapping_instruction", addr));
         }
         widest = widest.max(lifted.size);
-        let edges = successors(&lifted.ops, next).unwrap_or_else(|| {
+        let site = region.address(addr);
+        let contract = args.noreturn.get(&site);
+        if let Some(&target) = contract {
+            validate_call(prog, &region, &lifted, target)?;
+            // A p-code-relative skip can still reach next. It begins a
+            // separate block because the path taking the call ends here.
+            leaders.insert(next);
+        }
+        let edges = successors(&lifted.ops, next, contract.is_some());
+        if contract.is_some() && edges.is_none() {
+            return Err(format!("--noreturn at 0x{site:x}: unsupported p-code flow"));
+        }
+        let edges = edges.unwrap_or_else(|| {
             issues.push(Issue::at("unsupported_pcode_flow", addr));
             vec![Edge {
                 kind: "unresolved",
@@ -254,7 +311,11 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
         );
     }
 
-    let mut leaders = BTreeSet::from([region.start]);
+    for &site in args.noreturn.keys() {
+        if !site.checked_mul(region.word_size).is_some_and(|addr| nodes.contains_key(&addr)) {
+            return Err(format!("--noreturn site 0x{site:x} was not reached and lifted in this walk"));
+        }
+    }
     let mut incoming = BTreeMap::<u64, usize>::new();
     for node in nodes.values() {
         for edge in &node.edges {
@@ -337,7 +398,7 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
     let start = region.address(region.start);
     let range_end = region.end_address(end);
     let text = if args.json {
-        let doc = vec![
+        let mut doc = vec![
             ("binary".into(), Json::Str(args.binary.clone())),
             ("kind".into(), Json::Str("flow".into())),
             ("target".into(), target_json(&region)),
@@ -361,6 +422,18 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
                 Json::Array(issues.iter().map(|issue| issue.json(&region)).collect()),
             ),
         ];
+        if !args.noreturn.is_empty() {
+            let assumptions = args.noreturn.iter().map(|(site, target)| {
+                Json::Object(vec![
+                    ("kind".into(), Json::Str("noreturn".into())),
+                    ("site".into(), Json::Number(site.to_string())),
+                    ("site_hex".into(), Json::Str(format!("0x{site:x}"))),
+                    ("target".into(), Json::Number(target.to_string())),
+                    ("target_hex".into(), Json::Str(format!("0x{target:x}"))),
+                ])
+            }).collect();
+            doc.push(("assumptions".into(), Json::Array(assumptions)));
+        }
         object_with_rows(doc, "blocks", &blocks) + "\n"
     } else {
         let plural = if nodes.len() == 1 {
@@ -373,6 +446,9 @@ fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Out
             nodes.len(),
             label(&region),
         );
+        for (site, target) in &args.noreturn {
+            out.push_str(&format!("# assume noreturn 0x{site:x} -> 0x{target:x}\n"));
+        }
         out.push_str(&text);
         if !complete {
             let issues: Vec<String> = issues.iter().map(|issue| issue.text(&region)).collect();
@@ -403,11 +479,25 @@ mod tests {
     }
 
     fn edges(ops: &[RawPcodeOp]) -> Vec<(&'static str, Option<u64>)> {
-        successors(ops, 0x104)
+        successors(ops, 0x104, false)
             .unwrap()
             .iter()
             .map(|e| (e.kind, e.target))
             .collect()
+    }
+
+    #[test]
+    fn noreturn_requires_one_terminal_call_and_preserves_internal_skips() {
+        let call = || op("CALL", &[("ram", 0x300, 4)]);
+        let ops = [op("CBRANCH", &[("const", 2, 4)]), call()];
+        assert_eq!(direct_call(&ops, "ram"), Some(0x300));
+        let bypass = successors(&ops, 0x104, true).unwrap();
+        assert_eq!(bypass.len(), 1);
+        assert_eq!(bypass[0].target, Some(0x104));
+        assert_eq!(direct_call(&ops, "other"), None);
+        assert_eq!(direct_call(&[call(), call()], "ram"), None);
+        assert_eq!(direct_call(&[op("RETURN", &[]), call()], "ram"), None);
+        assert_eq!(direct_call(&[call(), op("COPY", &[])], "ram"), None);
     }
 
     #[test]
@@ -440,7 +530,7 @@ mod tests {
         assert_eq!(edges(&internal), [("fallthrough", Some(0x104))]);
         let backward = [op("COPY", &[]), op("CBRANCH", &[("const", 0xffff_ffff, 4)])];
         assert_eq!(edges(&backward), [("fallthrough", Some(0x104))]);
-        assert!(successors(&[op("BRANCH", &[("const", 5, 4)])], 0x104).is_none());
+        assert!(successors(&[op("BRANCH", &[("const", 5, 4)])], 0x104, false).is_none());
         assert_eq!(
             edges(&[op("BRANCHIND", &[("register", 0, 4)])]),
             [("indirect", None)]

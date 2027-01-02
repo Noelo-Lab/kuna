@@ -2157,6 +2157,7 @@ impl Funcdata {
                 let previousop = prev.expect("op_insert_before: walked past begin (C++ UB)");
                 if self.obank().get(previousop).expect("op_insert_before").code()
                     != OpCode::CPUI_INDIRECT
+                    || crate::p3_dataflow::kuna_slotbarrier::is_spontaneous(self, previousop)
                 {
                     // Insertion point stays at `point`.
                     break;

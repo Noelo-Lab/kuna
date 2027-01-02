@@ -211,6 +211,8 @@ pub struct SimOracle {
     /// A packed `<optionslist>` the session sends with setOptions after
     /// setAction, as `DecompInterface` replays its options (`None` = none).
     pub wire_options: Option<Vec<u8>>,
+    /// What `KUNA_GHIDRA_OPTIONS` holds for the session.
+    pub user_options: String,
 }
 
 /// The two ways `DecompileCallback.getPcodeInject` declines to answer, which
@@ -352,6 +354,7 @@ impl SimOracle {
             namespaces: BTreeMap::new(),
             call_fixup_overrides: BTreeMap::new(),
             wire_options: None,
+            user_options: String::new(),
         }
     }
 
@@ -1045,10 +1048,11 @@ impl SimOracle {
         {
             let mut e = PackedEncode::new(&mut doc);
             e.open_element(&ELEM_HOLE);
-            if self.in_readonly(addr.get_offset()) {
+            let spc = addr.get_space().expect("hole address has a space");
+            // A register's address is in no memory block, whatever its offset.
+            if spc.get_name() == "ram" && self.in_readonly(addr.get_offset()) {
                 e.write_bool(&ATTRIB_READONLY, true);
             }
-            let spc = addr.get_space().expect("hole address has a space");
             e.write_space(&kuna_base::marshal::ATTRIB_SPACE, spc);
             e.write_unsigned_integer(&ATTRIB_FIRST, addr.get_offset());
             e.write_unsigned_integer(&ATTRIB_LAST, addr.get_offset());
