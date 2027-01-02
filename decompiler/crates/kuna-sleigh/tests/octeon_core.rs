@@ -305,7 +305,13 @@ fn other_cp0_writes_keep_the_existing_handler() {
         ("mips64be", 31, 2),
         ("octeonbe", 31, 2),
         ("octeonplusbe", 31, 3),
-        ("octeon2be", 31, 0),
+        ("mips64be", 31, 0),
+        ("octeon2be", 31, 1),
+        ("octeonplusbe", 4, 2),
+        ("octeonbe", 16, 4),
+        ("octeon2be", 25, 4),
+        ("octeon2be", 8, 1),
+        ("octeon3be", 29, 0),
         ("mips64be", 31, 4),
         ("octeonbe", 31, 4),
         ("octeonplusbe", 31, 5),
@@ -731,7 +737,7 @@ fn debug_resume_address_and_mode_are_separate_from_epc_and_status() {
         machine.capture("setISAMode", 0);
         assert_eq!(
             machine.step(&[
-                ("Debug", 0xc000_0081),
+                ("Debug", 0xc010_0081),
                 ("DEPC", value),
                 ("Status", 6),
                 ("v0", 9)
@@ -741,6 +747,91 @@ fn debug_resume_address_and_mode_are_separate_from_epc_and_status() {
         assert_eq!(machine.read("Debug"), 0x8000_0081);
         assert_eq!(machine.read("Status"), 6);
         assert_eq!(machine.read("v0"), 9);
+    }
+}
+
+#[test]
+fn cp0_desave_and_userlocal_keep_the_full_source() {
+    let value = 0x1234_5678_8000_0001;
+    for spec in SPECS {
+        for (read, expected) in [(0x4002_f800, 0xffff_ffff_8000_0001), (0x4022_f800, value)] {
+            let mut m = Machine::new(spec, 0x4084_f800, read);
+            m.step(&[("a0", value)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(m.read("DESAVE"), value);
+            assert_eq!(m.read("v0"), expected);
+        }
+    }
+    for spec in ["octeon2be", "octeon3be"] {
+        // CP0 4,2 and hardware register 29 access the same thread pointer.
+        for write in [0x4084_2002, 0x40a4_2002] {
+            let mut m = Machine::new(spec, write, 0x7c02_e83b);
+            m.step(&[("a0", value), ("Context", 7)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(m.read("v0"), value);
+            assert_eq!(m.read("UserLocal"), value);
+            assert_eq!(m.read("Context"), 7);
+        }
+    }
+}
+
+#[test]
+fn cp0_vector_base_preserves_cpu_number_and_identity_writes_are_only_events() {
+    for spec in SPECS {
+        for write in [0x4084_7801, 0x40a4_7801] {
+            let mut m = Machine::new(spec, write, 0x4002_7801);
+            m.step(&[("a0", 0xabcd_ffff_4123_4fff), ("EBase", 0xffff_ffff_8000_025a),
+                ("Status", 0x0040_0000)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(m.read("EBase"), 0xffff_ffff_8123_425a);
+            assert_eq!(m.read("v0"), m.read("EBase"));
+        }
+    }
+    for (spec, rd, sel, name) in [
+        ("octeonbe", 1, 0, "Random"),
+        ("octeonplusbe", 8, 0, "BadVAddr"),
+        ("octeon2be", 15, 0, "PRId"),
+        ("octeon2be", 16, 1, "Config1"),
+        ("octeon3be", 16, 3, "Config3"),
+        ("octeon3be", 8, 1, "BadInstr"),
+        ("octeon3be", 8, 2, "BadInstrP"),
+    ] {
+        let key = rd << 11 | sel;
+        for (write, expected) in [(0x4080_0000, 0), (0x40a4_0000, u64::MAX)] {
+            let mut m = Machine::new(spec, write | key, 0x4000_0000 | key);
+            let calls = m.capture("octeon_cp0_readonly_write", 0);
+            m.step(&[("zero", 37), ("a0", u64::MAX), (name, 0x1234)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(*calls.borrow(), [vec![u64::from(rd), u64::from(sel), expected]]);
+            assert_eq!(m.read(name), 0x1234);
+            assert_eq!(m.read("zero"), 37);
+        }
+    }
+}
+
+#[test]
+fn cp0_selected_controls_sample_the_applied_value() {
+    // Use a distinct callback result to test the slot and event routing
+    // independently of the hardware's implemented fields.
+    let accepted = 0x1234_5678_8000_0001;
+    for (spec, rd, sel, register) in [
+        ("octeonbe", 5, 1, "PageGrain"),
+        ("octeonplusbe", 18, 1, "WatchLo1"),
+        ("octeon2be", 16, 4, "Config4"),
+        ("octeon2be", 29, 2, "DTagHi"),
+        ("octeon3be", 25, 5, "PerfCount2"),
+        ("octeon3be", 27, 2, "ICacheDebug"),
+    ] {
+        let key = rd << 11 | sel;
+        for write in [0x4084_0000, 0x40a4_0000] {
+            let mut m = Machine::new(spec, write | key, 0x4022_0000 | key);
+            let calls = m.capture("octeon_cp0_write", accepted);
+            m.step(&[("a0", u64::MAX)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(*calls.borrow(), [vec![u64::from(rd), u64::from(sel), u64::MAX]]);
+            assert_eq!(m.read(register), accepted);
+            assert_eq!(m.read("v0"), accepted);
+        }
     }
 }
 
@@ -883,6 +974,10 @@ fn generic_cop2_forms_and_reserved_system_fields_do_not_leak_into_octeon() {
         (0x4200_0004, "tlbinvf", ""),
         (0x4200_0042, "", ""),
         (0x4084_c008, "", ""),
+        (0x4002_7809, "", ""),
+        (0x4022_f808, "", ""),
+        (0x4084_200a, "", ""),
+        (0x40a4_9009, "", ""),
         (0x4200_0010, "rfe", "tlbgp"),
         (0x4064_2907, "", "dmfgc0"),
         (0x4064_290f, "", ""),

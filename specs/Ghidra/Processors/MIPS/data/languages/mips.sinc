@@ -262,6 +262,81 @@ define register offset=0x1200 size=4 [
     fir     fccr       fexr     fenr    fcsr
 ];
 
+# Use the same selector names in the register bank and the RD0 operand.
+@ifdef OCTEON
+@define CP0_18_1 "WatchLo1"
+@define CP0_19_1 "WatchHi1"
+@define CP0_22_0 "MultiCoreDebug"
+@define CP0_25_0 "PerfCtl0"
+@define CP0_25_1 "PerfCount0"
+@define CP0_25_2 "PerfCtl1"
+@define CP0_25_3 "PerfCount1"
+@define CP0_27_1 "DCacheErr"
+@define CP0_28_1 "IDataLo"
+@define CP0_28_2 "DTagLo"
+@define CP0_28_3 "DDataLo"
+@define CP0_29_1 "IDataHi"
+@define CP0_29_2 "DTagHi"
+@define CP0_29_3 "DDataHi"
+@else
+@define CP0_18_1 "WatchLo.1"
+@define CP0_19_1 "WatchHi.1"
+@define CP0_22_0 "cop0_reg22"
+@define CP0_25_0 "PerfCnt"
+@define CP0_25_1 "PerfCnt.1"
+@define CP0_25_2 "PerfCnt.2"
+@define CP0_25_3 "PerfCnt.3"
+@define CP0_27_1 "CacheErr.1"
+@define CP0_28_1 "DataLo.1"
+@define CP0_28_2 "TagLo.2"
+@define CP0_28_3 "DataLo.3"
+@define CP0_29_1 "DataHi.1"
+@define CP0_29_2 "TagHi.2"
+@define CP0_29_3 "DataHi.3"
+@endif
+@ifdef OCTEON2
+@define CP0_4_2 "UserLocal"
+@define CP0_16_4 "Config4"
+@define CP0_23_6 "Debug2"
+@else
+@define CP0_4_2 "cop0_reg4.2"
+@define CP0_16_4 "cop0_reg16.4"
+@define CP0_23_6 "cop0_reg23.6"
+@endif
+@ifdef OCTEON3
+@define CP0_8_1 "BadInstr"
+@define CP0_8_2 "BadInstrP"
+@define CP0_10_5 "GuestCtl2"
+@define CP0_12_6 "GuestCtl0"
+@define CP0_12_7 "GTOffset"
+@define CP0_16_5 "Config5"
+@define CP0_16_6 "VMMemCtl2"
+@define CP0_16_7 "CvmVMConfig"
+@define CP0_22_2 "CvmCountOffset"
+@define CP0_25_4 "PerfCtl2"
+@define CP0_25_5 "PerfCount2"
+@define CP0_25_6 "PerfCtl3"
+@define CP0_25_7 "PerfCount3"
+@define CP0_27_2 "ICacheDebug"
+@define CP0_28_4 "TagLo1"
+@else
+@define CP0_8_1 "cop0_reg8.1"
+@define CP0_8_2 "cop0_reg8.2"
+@define CP0_10_5 "cop0_reg10.5"
+@define CP0_12_6 "cop0_reg12.6"
+@define CP0_12_7 "cop0_reg12.7"
+@define CP0_16_5 "cop0_reg16.5"
+@define CP0_16_6 "cop0_reg16.6"
+@define CP0_16_7 "cop0_reg16.7"
+@define CP0_22_2 "cop0_reg22.2"
+@define CP0_25_4 "PerfCnt.4"
+@define CP0_25_5 "PerfCnt.5"
+@define CP0_25_6 "PerfCnt.6"
+@define CP0_25_7 "PerfCnt.7"
+@define CP0_27_2 "CacheErr.2"
+@define CP0_28_4 "TagLo.4"
+@endif
+
 # COP-0 control registers, sel=0
 define register offset=0x2000 size=$(REGSIZE) [
     Index           Random          EntryLo0        EntryLo1 
@@ -269,8 +344,8 @@ define register offset=0x2000 size=$(REGSIZE) [
     BadVAddr        Count           EntryHi         Compare  
     Status          Cause           EPC             PRId 
     Config          LLAddr          WatchLo         WatchHi 
-    XContext        cop0_reg21      cop0_reg22      Debug
-    DEPC            PerfCnt         ErrCtl          CacheErr
+    XContext        cop0_reg21      $(CP0_22_0)     Debug
+    DEPC            $(CP0_25_0)     ErrCtl          CacheErr
     TagLo           TagHi           ErrorEPC        DESAVE 
 ];
 
@@ -278,12 +353,12 @@ define register offset=0x2000 size=$(REGSIZE) [
 define register offset=0x2100 size=$(REGSIZE) [
     MVPControl      VPEControl      TCStatus        cop0_reg3.1
     ContextConfig   PageGrain       SRSConf0        cop0_reg7.1
-    cop0_reg8.1     cop0_reg9.1     cop0_reg10.1    cop0_reg11.1
+    $(CP0_8_1)      cop0_reg9.1     cop0_reg10.1    cop0_reg11.1
     IntCtl          cop0_reg13.1    cop0_reg14.1    EBase
-    Config1         cop0_reg17.1    WatchLo.1       WatchHi.1
+    Config1         cop0_reg17.1    $(CP0_18_1)     $(CP0_19_1)
     cop0_reg20.1    cop0_reg21.1    cop0_reg22.1    TraceControl
-    cop0_reg24.1    PerfCnt.1       cop0_reg26.1    CacheErr.1
-    DataLo.1        DataHi.1        cop0_reg30.1    cop0_reg31.1
+    cop0_reg24.1    $(CP0_25_1)     cop0_reg26.1    $(CP0_27_1)
+    $(CP0_28_1)     $(CP0_29_1)     cop0_reg30.1    cop0_reg31.1
 ];
 
 # COP-0 control registers, sel=2
@@ -303,13 +378,13 @@ define register offset=0x2100 size=$(REGSIZE) [
 @endif
 define register offset=0x2200 size=$(REGSIZE) [
     MVPConf0        VPEConf0        TCBind          cop0_reg3.2
-    cop0_reg4.2     cop0_reg5.2     SRSConf1        cop0_reg7.2
-    cop0_reg8.2     cop0_reg9.2     cop0_reg10.2    cop0_reg11.2
+    $(CP0_4_2)      cop0_reg5.2     SRSConf1        cop0_reg7.2
+    $(CP0_8_2)      cop0_reg9.2     cop0_reg10.2    cop0_reg11.2
     SRSCtl          cop0_reg13.2    cop0_reg14.2    cop0_reg15.2
     Config2         cop0_reg17.2    WatchLo.2       WatchHi.2
-    cop0_reg20.2    cop0_reg21.2    cop0_reg22.2    TraceControl2
-    cop0_reg24.2    PerfCnt.2       cop0_reg26.2    CacheErr.2
-    TagLo.2         TagHi.2         cop0_reg30.2    $(CP0_31_2)
+    cop0_reg20.2    cop0_reg21.2    $(CP0_22_2)     TraceControl2
+    cop0_reg24.2    $(CP0_25_2)     cop0_reg26.2    $(CP0_27_2)
+    $(CP0_28_2)     $(CP0_29_2)     cop0_reg30.2    $(CP0_31_2)
 ];
 
 # COP-0 control registers, sel=3
@@ -320,8 +395,8 @@ define register offset=0x2300 size=$(REGSIZE) [
     SRSMap          cop0_reg13.3    cop0_reg14.3    cop0_reg15.3
     Config3         cop0_reg17.3    WatchLo.3       WatchHi.3
     cop0_reg20.3    cop0_reg21.3    cop0_reg22.3    UserTraceData
-    cop0_reg24.3    PerfCnt.3       cop0_reg26.3    CacheErr.3
-    DataLo.3        DataHi.3        cop0_reg30.3    $(CP0_31_3)
+    cop0_reg24.3    $(CP0_25_3)     cop0_reg26.3    CacheErr.3
+    $(CP0_28_3)     $(CP0_29_3)     cop0_reg30.3    $(CP0_31_3)
 ];
 
 # COP-0 control registers, sel=4
@@ -330,21 +405,21 @@ define register offset=0x2400 size=$(REGSIZE) [
     cop0_reg4.4     cop0_reg5.4     SRSConf3        cop0_reg7.4
     cop0_reg8.4     cop0_reg9.4     cop0_reg10.4    cop0_reg11.4
     cop0_reg12.4    cop0_reg13.4    cop0_reg14.4    cop0_reg15.4
-    cop0_reg16.4    cop0_reg17.4    WatchLo.4       WatchHi.4
+    $(CP0_16_4)     cop0_reg17.4    WatchLo.4       WatchHi.4
     cop0_reg20.4    cop0_reg21.4    cop0_reg22.4    TraceBPC
-    cop0_reg24.4    PerfCnt.4       cop0_reg26.4    CacheErr.4
-    TagLo.4         TagHi.4         cop0_reg30.4    $(CP0_31_4)
+    cop0_reg24.4    $(CP0_25_4)     cop0_reg26.4    CacheErr.4
+    $(CP0_28_4)     TagHi.4         cop0_reg30.4    $(CP0_31_4)
 ];
 
 # COP-0 control registers, sel=5
 define register offset=0x2500 size=$(REGSIZE) [
     cop0_reg0.5     VPESchedule     TCContext       cop0_reg3.5
     cop0_reg4.5     cop0_reg5.5     SRSConf4        cop0_reg7.5
-    cop0_reg8.5     cop0_reg9.5     cop0_reg10.5    cop0_reg11.5
+    cop0_reg8.5     cop0_reg9.5     $(CP0_10_5)     cop0_reg11.5
     cop0_reg12.5    cop0_reg13.5    cop0_reg14.5    cop0_reg15.5
-    cop0_reg16.5    cop0_reg17.5    WatchLo.5       WatchHi.5
+    $(CP0_16_5)     cop0_reg17.5    WatchLo.5       WatchHi.5
     cop0_reg20.5    cop0_reg21.5    cop0_reg22.5    cop0_reg23.5
-    cop0_reg24.5    PerfCnt.5       cop0_reg26.5    CacheErr.5
+    cop0_reg24.5    $(CP0_25_5)     cop0_reg26.5    CacheErr.5
     DataLo.5        DataHi.5        cop0_reg30.5    $(CP0_31_5)
 ];
 
@@ -365,10 +440,10 @@ define register offset=0x2600 size=$(REGSIZE) [
     cop0_reg0.6     VPEScheFBack    TCSchedule      cop0_reg3.6
     cop0_reg4.6     cop0_reg5.6     cop0_reg6.6     cop0_reg7.6
     cop0_reg8.6     $(CP0_9_6)     cop0_reg10.6    $(CP0_11_6)
-    cop0_reg12.6    cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
-    cop0_reg16.6    cop0_reg17.6    WatchLo.6       WatchHi.6
-    cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    cop0_reg23.6
-    cop0_reg24.6    PerfCnt.6       cop0_reg26.6    CacheErr.6
+    $(CP0_12_6)     cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
+    $(CP0_16_6)     cop0_reg17.6    WatchLo.6       WatchHi.6
+    cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    $(CP0_23_6)
+    cop0_reg24.6    $(CP0_25_6)     cop0_reg26.6    CacheErr.6
     TagLo.6         TagHi.6         cop0_reg30.6    cop0_reg31.6
 ];
 
@@ -377,10 +452,10 @@ define register offset=0x2700 size=$(REGSIZE) [
     cop0_reg0.7     VPEOpt          TCScheFBack     cop0_reg3.7
     cop0_reg4.7     cop0_reg5.7     cop0_reg6.7     cop0_reg7.7
     cop0_reg8.7     $(CP0_9_7)     cop0_reg10.7    $(CP0_11_7)
-    cop0_reg12.7    cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
-    cop0_reg16.7    cop0_reg17.7    WatchLo.7       WatchHi.7
+    $(CP0_12_7)     cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
+    $(CP0_16_7)     cop0_reg17.7    WatchLo.7       WatchHi.7
     cop0_reg20.7    cop0_reg21.7    cop0_reg22.7    cop0_reg23.7
-    cop0_reg24.7    PerfCnt.7       cop0_reg26.7    CacheErr.7
+    cop0_reg24.7    $(CP0_25_7)     cop0_reg26.7    CacheErr.7
     DataLo.7        DataHi.7        cop0_reg30.7    cop0_reg31.7
 ];
 
@@ -759,31 +834,31 @@ attach variables [ rd0_0 ] [
     BadVAddr        Count           EntryHi         Compare  
     Status          Cause           EPC             PRId 
     Config          LLAddr          WatchLo         WatchHi 
-    XContext        cop0_reg21      cop0_reg22      Debug
-    DEPC            PerfCnt         ErrCtl          CacheErr
+    XContext        cop0_reg21      $(CP0_22_0)     Debug
+    DEPC            $(CP0_25_0)     ErrCtl          CacheErr
     TagLo           TagHi           ErrorEPC        DESAVE 
 ];
 
 attach variables [ rd0_1 ] [
     MVPControl      VPEControl      TCStatus        cop0_reg3.1
     ContextConfig   PageGrain       SRSConf0        cop0_reg7.1
-    cop0_reg8.1     cop0_reg9.1     cop0_reg10.1    cop0_reg11.1
+    $(CP0_8_1)      cop0_reg9.1     cop0_reg10.1    cop0_reg11.1
     IntCtl          cop0_reg13.1    cop0_reg14.1    EBase
-    Config1         cop0_reg17.1    WatchLo.1       WatchHi.1
+    Config1         cop0_reg17.1    $(CP0_18_1)     $(CP0_19_1)
     cop0_reg20.1    cop0_reg21.1    cop0_reg22.1    TraceControl
-    cop0_reg24.1    PerfCnt.1       cop0_reg26.1    CacheErr.1
-    DataLo.1        DataHi.1        cop0_reg30.1    cop0_reg31.1
+    cop0_reg24.1    $(CP0_25_1)     cop0_reg26.1    $(CP0_27_1)
+    $(CP0_28_1)     $(CP0_29_1)     cop0_reg30.1    cop0_reg31.1
 ];
 
 attach variables [ rd0_2 ] [
     MVPConf0        VPEConf0        TCBind          cop0_reg3.2
-    cop0_reg4.2     cop0_reg5.2     SRSConf1        cop0_reg7.2
-    cop0_reg8.2     cop0_reg9.2     cop0_reg10.2    cop0_reg11.2
+    $(CP0_4_2)      cop0_reg5.2     SRSConf1        cop0_reg7.2
+    $(CP0_8_2)      cop0_reg9.2     cop0_reg10.2    cop0_reg11.2
     SRSCtl          cop0_reg13.2    cop0_reg14.2    cop0_reg15.2
     Config2         cop0_reg17.2    WatchLo.2       WatchHi.2
-    cop0_reg20.2    cop0_reg21.2    cop0_reg22.2    TraceControl2
-    cop0_reg24.2    PerfCnt.2       cop0_reg26.2    CacheErr.2
-    TagLo.2         TagHi.2         cop0_reg30.2    $(CP0_31_2)
+    cop0_reg20.2    cop0_reg21.2    $(CP0_22_2)     TraceControl2
+    cop0_reg24.2    $(CP0_25_2)     cop0_reg26.2    $(CP0_27_2)
+    $(CP0_28_2)     $(CP0_29_2)     cop0_reg30.2    $(CP0_31_2)
 ];
 
 attach variables [ rd0_3 ] [
@@ -793,8 +868,8 @@ attach variables [ rd0_3 ] [
     SRSMap          cop0_reg13.3    cop0_reg14.3    cop0_reg15.3
     Config3         cop0_reg17.3    WatchLo.3       WatchHi.3
     cop0_reg20.3    cop0_reg21.3    cop0_reg22.3    UserTraceData
-    cop0_reg24.3    PerfCnt.3       cop0_reg26.3    CacheErr.3
-    DataLo.3        DataHi.3        cop0_reg30.3    $(CP0_31_3)
+    cop0_reg24.3    $(CP0_25_3)     cop0_reg26.3    CacheErr.3
+    $(CP0_28_3)     $(CP0_29_3)     cop0_reg30.3    $(CP0_31_3)
 ];
 
 attach variables [ rd0_4 ] [
@@ -802,20 +877,20 @@ attach variables [ rd0_4 ] [
     cop0_reg4.4     cop0_reg5.4     SRSConf3        cop0_reg7.4
     cop0_reg8.4     cop0_reg9.4     cop0_reg10.4    cop0_reg11.4
     cop0_reg12.4    cop0_reg13.4    cop0_reg14.4    cop0_reg15.4
-    cop0_reg16.4    cop0_reg17.4    WatchLo.4       WatchHi.4
+    $(CP0_16_4)     cop0_reg17.4    WatchLo.4       WatchHi.4
     cop0_reg20.4    cop0_reg21.4    cop0_reg22.4    TraceBPC
-    cop0_reg24.4    PerfCnt.4       cop0_reg26.4    CacheErr.4
-    TagLo.4         TagHi.4         cop0_reg30.4    $(CP0_31_4)
+    cop0_reg24.4    $(CP0_25_4)     cop0_reg26.4    CacheErr.4
+    $(CP0_28_4)     TagHi.4         cop0_reg30.4    $(CP0_31_4)
 ];
 
 attach variables [ rd0_5 ] [
     cop0_reg0.5 VPESchedule TCContext   cop0_reg3.5
     cop0_reg4.5     cop0_reg5.5     SRSConf4        cop0_reg7.5
-    cop0_reg8.5     cop0_reg9.5     cop0_reg10.5    cop0_reg11.5
+    cop0_reg8.5     cop0_reg9.5     $(CP0_10_5)     cop0_reg11.5
     cop0_reg12.5    cop0_reg13.5    cop0_reg14.5    cop0_reg15.5
-    cop0_reg16.5    cop0_reg17.5    WatchLo.5       WatchHi.5
+    $(CP0_16_5)     cop0_reg17.5    WatchLo.5       WatchHi.5
     cop0_reg20.5    cop0_reg21.5    cop0_reg22.5    cop0_reg23.5
-    cop0_reg24.5    PerfCnt.5       cop0_reg26.5    CacheErr.5
+    cop0_reg24.5    $(CP0_25_5)     cop0_reg26.5    CacheErr.5
     DataLo.5        DataHi.5        cop0_reg30.5    $(CP0_31_5)
 ];
 
@@ -823,10 +898,10 @@ attach variables [ rd0_6 ] [
     cop0_reg0.6     VPEScheFBack    TCSchedule      cop0_reg3.6
     cop0_reg4.6     cop0_reg5.6     cop0_reg6.6     cop0_reg7.6
     cop0_reg8.6     $(CP0_9_6)     cop0_reg10.6    $(CP0_11_6)
-    cop0_reg12.6    cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
-    cop0_reg16.6    cop0_reg17.6    WatchLo.6       WatchHi.6
-    cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    cop0_reg23.6
-    cop0_reg24.6    PerfCnt.6       cop0_reg26.6    CacheErr.6
+    $(CP0_12_6)     cop0_reg13.6    cop0_reg14.6    cop0_reg15.6
+    $(CP0_16_6)     cop0_reg17.6    WatchLo.6       WatchHi.6
+    cop0_reg20.6    cop0_reg21.6    cop0_reg22.6    $(CP0_23_6)
+    cop0_reg24.6    $(CP0_25_6)     cop0_reg26.6    CacheErr.6
     TagLo.6         TagHi.6         cop0_reg30.6    cop0_reg31.6
 ];
 
@@ -834,10 +909,10 @@ attach variables [ rd0_7 ] [
     cop0_reg0.7     VPEOpt          TCScheFBack     cop0_reg3.7
     cop0_reg4.7     cop0_reg5.7     cop0_reg6.7     cop0_reg7.7
     cop0_reg8.7     $(CP0_9_7)     cop0_reg10.7    $(CP0_11_7)
-    cop0_reg12.7    cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
-    cop0_reg16.7    cop0_reg17.7    WatchLo.7       WatchHi.7
+    $(CP0_12_7)     cop0_reg13.7    cop0_reg14.7    cop0_reg15.7
+    $(CP0_16_7)     cop0_reg17.7    WatchLo.7       WatchHi.7
     cop0_reg20.7    cop0_reg21.7    cop0_reg22.7    cop0_reg23.7
-    cop0_reg24.7    PerfCnt.7       cop0_reg26.7    CacheErr.7
+    cop0_reg24.7    $(CP0_25_7)     cop0_reg26.7    CacheErr.7
     DataLo.7        DataHi.7        cop0_reg30.7    cop0_reg31.7
 ];
 

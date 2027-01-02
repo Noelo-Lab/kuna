@@ -287,6 +287,11 @@ move source lines in the two generic MIPS entries. The pinned C++ compiler
 reproduced all six previous streams and supplied the new hashes. The Rust
 compiler matched both sets of decompressed element streams.
 
+The Octeon root register selectors and transfer rules update the same
+six entries. The native and Rust compilers agree on the decompressed
+streams before and after the change. The eight generic MIPS XML files
+differ only in source line numbers.
+
 ## Regeneration
 
 Regenerate only for a reviewed compiler or upstream-spec change. Build

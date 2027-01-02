@@ -14,7 +14,46 @@ define pcodeop octeon_pref;
 define pcodeop octeon_pref_block;
 define pcodeop octeon_synci;
 
-OctSystem: RD0 is RD0 & (((rd<14 | rd=23) & sel=0) | ((rd=9 | rd=11) & (sel=6 | sel=7))) { export RD0; }
+# Keep the alternatives in one pattern. A less specific register/select
+# must still reach the ordinary MIPS handler. Saved PCs and kernel scratch
+# already have their own transfers in octeonInstructions.sinc.
+OctControl: RD0 is RD0 & (
+    (sel=0 & (rd=0 | rd=2 | rd=3 | rd=4 | rd=5 | rd=6 | rd=7 | rd=9 | rd=11 |
+              rd=13 | rd=16 | rd=18 | rd=19 | rd=20 | rd=22 | rd=23 | rd=27 | rd=28)) |
+    (sel=1 & (rd=5 | rd=12 | rd=18 | rd=19 | rd=27 | rd=28 | rd=29)) |
+    (sel=2 & (rd=12 | rd=16)) | ((sel=2 | sel=3) & (rd=28 | rd=29)) |
+    (rd=25 & sel<4) | (rd=9 & (sel=6 | sel=7)) | (rd=11 & sel=6)
+@ifdef OCTEON2
+    | (rd=16 & sel=4) | (rd=23 & sel=6)
+@endif
+@ifdef OCTEON3
+    | (rd=10 & sel=5) | (rd=12 & (sel=6 | sel=7)) | (rd=16 & sel>4) |
+    (rd=22 & sel=2) | (rd=25 & sel>3) | (rd=26 & sel=0) |
+    (rd=27 & sel=2) | (rd=28 & sel=4)
+@endif
+) { export RD0; }
+
+OctReadOnly: RD0 is RD0 & (
+    (sel=0 & (rd=1 | rd=8 | rd=15)) | (rd=16 & (sel=1 | sel=3))
+@ifdef OCTEON3
+    | (rd=8 & (sel=1 | sel=2))
+@endif
+) { export RD0; }
+
+OctSystem: RD0 is RD0 & (
+    (sel=0 & (rd<14 | rd=15 | rd=16 | rd=18 | rd=19 | rd=20 | rd=22 | rd=23 | rd=27 | rd=28 | rd=31)) |
+    (sel=1 & (rd=5 | rd=12 | rd=15 | rd=16 | rd=18 | rd=19 | rd=27 | rd=28 | rd=29)) |
+    (sel=2 & rd=12) | ((sel=2 | sel=3) & (rd=16 | rd=28 | rd=29)) |
+    (rd=25 & sel<4) | ((rd=9 | rd=11) & (sel=6 | sel=7))
+@ifdef OCTEON2
+    | (rd=4 & sel=2) | (rd=16 & sel=4) | (rd=23 & sel=6)
+@endif
+@ifdef OCTEON3
+    | (rd=8 & (sel=1 | sel=2)) | (rd=10 & sel=5) | (rd=12 & (sel=6 | sel=7)) |
+    (rd=16 & sel>4) | (rd=22 & sel=2) | (rd=25 & sel>3) | (rd=26 & sel=0) |
+    (rd=27 & sel=2) | (rd=28 & sel=4)
+@endif
+) { export RD0; }
 
 :mfc0 oct_rt, OctSystem is $(AMODE) & prime=16 & copop=0 & oct_rt & OctSystem & zero6=0 {
     local value:8 = OctSystem;
@@ -24,15 +63,35 @@ OctSystem: RD0 is RD0 & (((rd<14 | rd=23) & sel=0) | ((rd=9 | rd=11) & (sel=6 | 
     oct_rt = OctSystem;
 }
 
-# Status and the saved PCs have dedicated constructors. EntryHi can change
-# the active ASID even without an explicit TLB write.
-OctControl: RD0 is RD0 & (((rd<10 | rd=11 | rd=13 | rd=23) & sel=0) | (rd=9 & (sel=6 | sel=7)) | (rd=11 & sel=6)) { export RD0; }
+# MTC0 writes the full GPR to a 64-bit register. DMTC0 already does so.
+:mtc0 RTsrc, "DESAVE" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=31 & sel=0 & zero6=0 {
+    DESAVE = RTsrc;
+}
+@ifdef OCTEON2
+:mtc0 RTsrc, "UserLocal" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=4 & sel=2 & zero6=0 {
+    UserLocal = RTsrc;
+}
+@endif
+
+# In the standard EBase layout only the vector base field is writable.
+# A valid change to the base requires Status.BEV. Preserve the CPU number.
+macro octWriteEBase(src) {
+    EBase = 0xffffffff80000000 | (src & 0x3ffff000) | (EBase & 0x3ff);
+}
+:mtc0 RTsrc, "EBase" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=15 & sel=1 & zero6=0 {
+    octWriteEBase(RTsrc);
+}
+:dmtc0 RTsrc, "EBase" is $(AMODE) & prime=16 & copop=5 & RTsrc & rd=15 & sel=1 & zero6=0 {
+    octWriteEBase(RTsrc);
+}
+
 :mtc0 RTsrc, OctControl is $(AMODE) & prime=16 & copop=4 & RTsrc & OctControl & oct_cpr & sel & zero6=0 {
     OctControl = octeon_cp0_write(oct_cpr:1, sel:1, RTsrc);
 }
 :dmtc0 RTsrc, OctControl is $(AMODE) & prime=16 & copop=5 & RTsrc & OctControl & oct_cpr & sel & zero6=0 {
     OctControl = octeon_cp0_write(oct_cpr:1, sel:1, RTsrc);
 }
+# EntryHi can change the active ASID even without an explicit TLB write.
 :mtc0 RTsrc, "EntryHi" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=10 & sel=0 & zero6=0 {
     EntryHi = octeon_entryhi_write(RTsrc);
 }
@@ -48,7 +107,14 @@ OctControl: RD0 is RD0 & (((rd<10 | rd=11 | rd=13 | rd=23) & sel=0) | (rd=9 & (s
 :dmtc0 RTsrc, "CVMMemCtl" is $(AMODE) & prime=16 & copop=5 & RTsrc & rd=11 & sel=7 & zero6=0 {
     CVMMemCtl = octeon_memctl_write(RTsrc);
 }
+@ifdef OCTEON2
+:rdhwr oct_rt, "UserLocal" is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd=29 {
+    oct_rt = UserLocal;
+}
+:rdhwr oct_rt, rd_hw is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd_hw & rd!=4 & rd!=29 & rd!=31 {
+@else
 :rdhwr oct_rt, rd_hw is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd_hw & rd!=4 & rd!=31 {
+@endif
     oct_rt = getHWRegister(rd_hw);
 }
 :rdhwr oct_rt, "CVMCount" is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd=31 {
@@ -57,7 +123,7 @@ OctControl: RD0 is RD0 & (((rd<10 | rd=11 | rd=13 | rd=23) & sel=0) | (rd=9 & (s
 
 :deret is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=0x1f {
     local target:8 = DEPC;
-    Debug = Debug & ~0x40000000;
+    Debug = Debug & ~0x40100000; # Clear DM and IEXI together.
     JXWritePC(target);
     return[target];
 }
@@ -141,3 +207,12 @@ define pcodeop octeon_hypcall;
     octeon_hypcall(oct_hyp:2);
 }
 @endif
+
+# Keep the attempted write visible without reading or defining the register.
+define pcodeop octeon_cp0_readonly_write;
+:mtc0 RTsrc, OctReadOnly is $(AMODE) & prime=16 & copop=4 & RTsrc & OctReadOnly & oct_cpr & sel & zero6=0 {
+    octeon_cp0_readonly_write(oct_cpr:1, sel:1, RTsrc);
+}
+:dmtc0 RTsrc, OctReadOnly is $(AMODE) & prime=16 & copop=5 & RTsrc & OctReadOnly & oct_cpr & sel & zero6=0 {
+    octeon_cp0_readonly_write(oct_cpr:1, sel:1, RTsrc);
+}
