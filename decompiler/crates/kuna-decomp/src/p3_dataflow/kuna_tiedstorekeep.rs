@@ -49,6 +49,8 @@
 //!   this clause the brake also keeps ordinary arithmetic stores alive, which
 //!   turns 3 upstream datatests' if/else diamonds into `?:` ternaries and
 //!   degrades union field resolution: 7/675 assertions move.  With it, 0/675.
+//!   The value is followed through copies: `o = y; inc(&y); y = o; see(&y);`
+//!   stores a copy of what a callee left in `y`.
 //! - **the tied output must not be `persist`.**  A global already has heritage's
 //!   own RETURN-COPY (`addrforce`) keeping its last store printed, so the brake
 //!   buys nothing there; letting it fire on globals made the `copytrim` datatest
@@ -62,6 +64,16 @@ use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+
+/// Does `vn` come from a store that puts `old`, an older value of a frame slot, back into the
+/// slot? `o = y; inc(&y); y = o; see(&y);` A marker of the slot that read `old` itself would
+/// say that the slot still holds it, and the store would be gone. In a slot whose address
+/// nobody has, no call can have changed the value in between.
+pub fn puts_back(data: &Funcdata, vn: VarnodeId, old: VarnodeId) -> bool {
+    data.vbank().get(vn).zip(data.vbank().get(old)).is_some_and(|(v, old)| {
+        !old.is_persist() && !old.has_no_local_alias() && (v.is_stack_store() || v.get_addr() != old.get_addr())
+    })
+}
 
 /// Would propagating `invn` into marker `op` (in place of `vn`) orphan the
 /// address-tied `COPY` that stores a call's return value into a frame local?
@@ -80,11 +92,8 @@ pub fn declines(data: &Funcdata, op: OpId, vn: VarnodeId, invn: VarnodeId) -> bo
     if data.lone_descend(vn) != Some(op) {
         return false;
     }
-    let Some(def) = iv.get_def() else {
-        return false;
-    };
     matches!(
-        data.obank().get(def).map(|o| o.code()),
+        source(data, invn),
         Some(
             OpCode::CPUI_CALL
                 | OpCode::CPUI_CALLIND
@@ -92,4 +101,19 @@ pub fn declines(data: &Funcdata, op: OpId, vn: VarnodeId, invn: VarnodeId) -> bo
                 | OpCode::CPUI_INDIRECT
         )
     )
+}
+
+/// The most copies between a call's value and its store.
+const MAX_COPIES: u32 = 8;
+
+/// The operation that computes `vn`, seen through copies.
+fn source(data: &Funcdata, mut vn: VarnodeId) -> Option<OpCode> {
+    for _ in 0..MAX_COPIES {
+        let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+        if op.code() != OpCode::CPUI_COPY {
+            return Some(op.code());
+        }
+        vn = op.get_in(0)?;
+    }
+    None
 }

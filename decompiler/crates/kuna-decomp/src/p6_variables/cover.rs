@@ -1235,6 +1235,13 @@ impl PcodeOpSet {
         self.op_list.push(entry);
     }
 
+    /// (kuna) The ops of the set in block `block` past the order `after`, in order.
+    pub(crate) fn ops_after(&self, block: int4, after: Option<uintm>) -> impl Iterator<Item = (OpId, uintm)> + '_ {
+        let first = (block, after.map_or(0, |order| order.saturating_add(1)));
+        let from = self.op_list.partition_point(|e| (e.block_index, e.order) < first);
+        self.op_list[from..].iter().take_while(move |e| e.block_index == block).map(|e| (e.id, e.order))
+    }
+
     /// Install the secondary `affectsTest` (C++ pure-virtual override) — used by
     /// the owner-driven populate path to bind the freshly snapshotted
     /// store-guard data.
@@ -2475,6 +2482,8 @@ mod tests {
         assert_eq!(set.op_list[1].order, 20);
         assert_eq!(set.op_list[2].block_index, 2);
         assert_eq!(set.block_start, vec![0, 2]);
+        assert!(set.ops_after(0, Some(10)).map(|(_, order)| order).eq([20]));
+        assert!(set.ops_after(0, None).map(|(_, order)| order).eq([10, 20]));
 
         // affectsTest on the bound closure: a CALL (op #10) always affects;
         // the guarded STORE (op #20) only affects an address inside its range.

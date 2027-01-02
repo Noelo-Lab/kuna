@@ -2596,6 +2596,25 @@ both are read or neither is, and a copy that walks down is not read.
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
 
+`kuna-movedvalue{,-a64}.xml` checks a local whose value goes into another local before a
+call gets its address: the other local's slot is stored, also behind a branch that stores
+only one of two values. `saved` needs no store.
+
+`kuna-readbeforecall{,-a64}.xml` checks a local that is read before a call gets its address and
+changes it: the read stays in front of the call. `after` reads it behind the call.
+
+`kuna-latecallread{,-a64}.xml` checks a value that starts from a local and changes in a
+register, while a later call still reads the local: it gets a variable of its own.
+
+`kuna-loadswap{,-a64}.xml` checks a swap through two chosen pointers: both locals are read
+before one is written. `single` reads one.
+
+`kuna-oldback{,-a64}.xml` checks a store that puts the value from before a call back into a
+local that the call may change. `kept` puts nothing back.
+
+`kuna-loadcross{,-a64}.xml` checks a load through an index or a chosen pointer ahead of a write
+of a slot it may read: it gets a statement of its own. In `apart` the write is to another local.
+
 `kuna-mips-fp-condition-codes.xml` checks that a MIPS compare, branch and conditional move
 use the flag of the condition code they name, so selects and branches on several codes keep
 their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN

@@ -2038,6 +2038,10 @@ impl Rule for RulePropagateCopy {
                     if out_addr != invn_addr {
                         continue; // We must not allow merging of different addrtieds
                     }
+                    // (kuna) See [`crate::p3_dataflow::kuna_tiedstorekeep::puts_back`].
+                    if crate::p3_dataflow::kuna_tiedstorekeep::puts_back(data, vn, invn) {
+                        continue;
+                    }
                 }
                 // (kuna) The address-tied store brake widens the addrforce refusal
                 // just above: decline when this marker is the LAST reader of an

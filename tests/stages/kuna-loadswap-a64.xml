@@ -1,0 +1,44 @@
+<decompilertest>
+<!--
+Two pointers are each at one of two locals, and both locals are read through them before either is
+written. The first store printed ahead of the second load, which then read the new value. The value
+has to stay in its register until the slot is written. `single` reads once and needs none.
+clang -target aarch64-linux-gnu -O2 -fwrapv -ffreestanding -fomit-frame-pointer of:
+u64 through(u64 a, u64 b, u32 *q) { u32 x, z; fill(&x, 4); fill(&z, 4); u32 *p = &x; u32 *r = &z; if (a & 1) { sink(a); p = &z; r = &x; } u32 s = *p; u32 t = *r; x = s; z = t; if (b & 8) fill(&x, 4); else *q = t; see(&x, 4); see(&z, 4); return a; }
+u64 single(u64 a, u64 b) { u32 x, z; fill(&x, 4); fill(&z, 4); u32 *p = &x; if (a & 1) { sink(a); p = &z; } x = *p + 1; if (b & 8) fill(&z, 4); see(&x, 4); see(&z, 4); return a; }
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff4300d1e00700f9e10700b9e80740b9e90740f9280100b9ff430091c0035fd6
+ff4300d1e00700f9e10700b9e80740f9080140b9ff430091c0035fd6ff4300d1
+e00700f9ff430091c0035fd6ff0301d1f65702a9f50301aa81008052f44f03a9
+f30300aae0330091fe5f01a9f40302aaf6330091e3ffff97e023009181008052
+f7230091dfffff97b3000036e00313aaebffff97f6230091f7330091c90240b9
+e80240b9e827012975001837880200b904000014e033009181008052d1ffff97
+e033009181008052d6ffff97e023009181008052d3ffff97e00313aaf44f43a9
+f65742a9fe5f41a9ff030191c0035fd6ffc300d1f44f02a9f40301aaf30300aa
+e033009181008052fe5701a9f5330091bcffff97e023009181008052b9ffff97
+93000036e00313aac5ffff97f5230091a80240b908050011e80f00b994001836
+e023009181008052aeffff97e033009181008052b3ffff97e023009181008052
+b0ffff97e00313aaf44f42a9fe5741a9ffc30091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="see"/>
+<symbol space="ram" offset="0x10003c" name="sink"/>
+<symbol space="ram" offset="0x10004c" name="through"/>
+<symbol space="ram" offset="0x1000f0" name="single"/>
+</binaryimage>
+<script>
+  <com>lo fu through</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu single</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOADSWAP-A64 #1: through reads both before it writes one" min="1" max="1">v[0-9]+ = \*v[0-9]+;
+v[0-9]+ = \*v[0-9]+;
+v[0-9]+ = v[0-9]+;</stringmatch>
+<stringmatch name="LOADSWAP-A64 #2: single reads once" min="1" max="1">\*v[0-9]+ \+ 1;</stringmatch>
+</decompilertest>

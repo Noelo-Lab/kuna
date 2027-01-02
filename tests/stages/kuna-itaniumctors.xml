@@ -19,7 +19,9 @@
   through their first parameter as a constructor does: a by-value factory, a
   placement-new helper, the constructor of a class whose first member is a
   Gadget, and a `delete p` wrapper. None spilled `this` to its frame, so all
-  four stay sub_, while the destructor is still named.
+  four stay sub_, while the destructor is still named. use_gadgets loads two of
+  its members ahead of later calls (`mov 0x20(%rsp),%ebx`, `mov 0x30(%rsp),%r12d`),
+  so v1 and v2 hold them and the objects are v5 to v7.
 -->
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">

@@ -1583,6 +1583,10 @@ fn check_implied_cover(
     {
         return false;
     }
+    // (kuna) a load through an index or a chosen pointer stays ahead of a write of a slot it may read.
+    if load.is_some() && crate::p6_variables::kuna_slotloadorder::crosses_slot_write(data, vn) {
+        return false;
+    }
     // (kuna `stackstoreguard`) a frame slot is read ahead of a store that may write it.
     if crate::p6_variables::kuna_slotloadorder::rereads_slot(data, vn) {
         return false;
