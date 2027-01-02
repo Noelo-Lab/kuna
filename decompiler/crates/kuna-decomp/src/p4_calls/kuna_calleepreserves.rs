@@ -132,13 +132,19 @@ pub fn seed_callee_preserves(
 /// Do the registers a `keeps` directive names for the callee of `fc` cover
 /// `[addr, addr+size)`?
 pub fn is_stated(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
-    let stated = &data.get_arch().stated_kept_registers;
-    let Some(kept) = stated.get(fc.get_entry_address()) else { return false };
+    let arch = data.get_arch();
+    let by_entry = arch.stated_kept_registers.get(fc.get_entry_address());
+    let by_site = if arch.kept_at_calls.is_empty() {
+        None
+    } else {
+        data.obank().get(fc.get_op()).and_then(|op| arch.kept_at_calls.get(op.get_addr()))
+    };
+    if by_entry.is_none() && by_site.is_none() { return false; }
     let Some(space) = addr.get_space() else { return false };
     size > 0
         && (0..size as u64).all(|byte| {
             let at = addr.get_offset() + byte;
-            kept.iter().any(|(start, width)| {
+            by_entry.into_iter().chain(by_site).flatten().any(|(start, width)| {
                 start.get_space().is_some_and(|s| s.get_index() == space.get_index())
                     && (start.get_offset()..start.get_offset() + *width as u64).contains(&at)
             })

@@ -1868,6 +1868,8 @@ pub struct ArchContext {
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
     /// `Architecture::stated_kept_registers`.
     pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// `Architecture::kept_at_calls`.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -2290,6 +2292,7 @@ impl ArchContext {
             loader_mips_imports: Rc::default(),
             loader_call_imports: Rc::default(),
             stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),

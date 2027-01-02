@@ -163,7 +163,7 @@ mod tests {
                 "declared_proto_models_at", "dos_exit_sites", "dynreloc_const", "eh_sections", "error_noreturn_callsites",
                 "explicit_proto_models_at", "format_call_overrides", "format_stack_args", "func_sizes", "function_import_slots",
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
-                "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
+                "kept_at_calls", "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
                 "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
                 "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",

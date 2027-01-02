@@ -317,6 +317,8 @@ pub struct Architecture {
     /// (kuna) By entry, the registers a function is stated to return with as they were
     /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
     pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// Register ranges preserved at one indirect call, indexed by instruction, not destination.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
 
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
@@ -2900,6 +2902,7 @@ impl Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
             stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
@@ -4808,6 +4811,7 @@ impl Architecture {
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
         ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
+        ctx.kept_at_calls = Rc::clone(&self.kept_at_calls);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);

@@ -344,7 +344,7 @@ fn data_org(prog: &ConsoleProgram) -> DataOrg {
 }
 
 /// Convert a user-facing address and build it in the default code space.
-fn code_addr(prog: &ConsoleProgram, vma: u64) -> Result<Address, String> {
+pub(crate) fn code_addr(prog: &ConsoleProgram, vma: u64) -> Result<Address, String> {
     let vma = prog.input_code_offset(vma).map_err(|e| e.explain().to_string())?;
     let space = prog
         .arch()

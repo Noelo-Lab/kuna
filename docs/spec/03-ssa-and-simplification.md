@@ -853,6 +853,9 @@ back. Where the walk ends early, at a call through a pointer for one, a `keeps`
 directive can state the registers instead (`kuna_calleepreserves.rs
 (is_stated)`); every byte of the range has to be in one of them, and no other
 condition is asked (`tests/stages/kuna-keeps.xml`).
+For an indirect call, `keeps @0x1003 rdx` supplies the same evidence at the
+instruction address instead of a callee entry. It does not resolve the pointer
+or apply at any other call that reads it.
 
 Absence of a recorded write is not on its own enough to act on, and the second
 half of the test is what keeps the rule off a body that is not really a body. A

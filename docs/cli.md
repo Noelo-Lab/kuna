@@ -889,6 +889,12 @@ It says nothing about the arguments of the routine or its result; state those wi
 lists the directive. It is rejected for a function or register that does not exist, the stack
 pointer, a volatile register and one of more than 8 bytes.
 
+For a call through a pointer, `keeps @0x1003 rdx` says that every destination
+of the indirect call at `0x1003` preserves `rdx`. The destination stays indirect.
+The instruction must decode to one indirect call, not a jump or a direct call.
+This does not apply to other calls through the same pointer. Combine it with
+`callproto 0x1003 void hook(void)` to state the argument and result contract too.
+
 An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
 that function alone: its callers, its callees and every other function are decompiled as
 without it. It replaces a value the processor specification or the loader gives the same
