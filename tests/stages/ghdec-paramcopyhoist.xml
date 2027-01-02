@@ -49,6 +49,8 @@
     is emitted after the first guard, not with "v2 = a0;" at the top.
     Pass 2 (option paramcopyhoist on) proves the fix: both copy-shadows sit in the
     entry block, ahead of every guard.
+    Pass 3 prints that again under "option compactc comments", which leaves out the
+    note on the function header.
 -->
 <bytechunk space="ram" offset="0x101000">
 554889e548897df8488975f048837df8007413488b45f80fb60084c0750848c7
@@ -65,12 +67,15 @@
   <com>option paramcopyhoist on</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option compactc comments</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="paramcopyhoist #1: option off sinks the second parameter's copy-shadow below the first guard (gap reproduced)" min="1" max="1">v2 = NULL;
 v1 = a1;</stringmatch>
-<stringmatch name="paramcopyhoist #2: option on anchors both copy-shadows in the entry block, ahead of every guard" min="1" max="1">v2 = a0;
+<stringmatch name="paramcopyhoist #2: option on anchors both copy-shadows in the entry block, ahead of every guard" min="2" max="2">v2 = a0;
 v1 = a1;
 if</stringmatch>
-<stringmatch name="paramcopyhoist #3: both passes keep the guard writing NULL through each parameter" min="2" max="2">v1 = NULL;</stringmatch>
+<stringmatch name="paramcopyhoist #3: every pass keeps the guard writing NULL through each parameter" min="3" max="3">v1 = NULL;</stringmatch>
+<stringmatch name="paramcopyhoist #4: the hoist is logged on the function header, except under compactc" min="1" max="1">paramcopyhoist: anchored 1 parameter copy-shadow\(s\)</stringmatch>
 </decompilertest>

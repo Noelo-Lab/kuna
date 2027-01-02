@@ -1,0 +1,41 @@
+<decompilertest>
+<!--
+    An instruction that names one register as its source and its destination
+    reads it first.  c.jalr ra calls the pointer that was in ra, and fsrm,
+    fscsr and fsflags with one register twice write its old value to the CSR.
+      call_ra:    addi sp,sp,-16; sd ra,8(sp); ld ra,8(a0); c.jalr ra;
+                  ld ra,8(sp); addi sp,sp,16; ret
+      swap_rm:    fsrm a0,a0; ret
+      swap_csr:   fscsr a0,a0; ret
+      swap_flags: fsflags a0,a0; ret
+-->
+<binaryimage arch="RISCV:LE:64:default:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+411106e4833085008290a2604101828073152500828073153500828073151500
+8280
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="call_ra"/>
+<symbol space="ram" offset="0x100010" name="swap_rm"/>
+<symbol space="ram" offset="0x100016" name="swap_csr"/>
+<symbol space="ram" offset="0x10001c" name="swap_flags"/>
+</binaryimage>
+<script>
+<com>lo fu call_ra</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu swap_rm</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu swap_csr</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu swap_flags</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="c.jalr ra calls the pointer ra held" min="1" max="1">^  \(\*\(\(code \*\*\)a0\)\[1\]\)\(\);</stringmatch>
+<stringmatch name="fsrm writes the old value of its register to frm" min="1" max="1">^  frm = frm &amp; 0xfffffffffffffff8 \| \(uint8\)\(a0 &amp; 7\);</stringmatch>
+<stringmatch name="fscsr writes the old value of its register to fcsr" min="1" max="1">^  fcsr = a0;</stringmatch>
+<stringmatch name="fsflags writes the old value of its register to fflags" min="1" max="1">^  fflags = fflags &amp; 0xffffffffffffffe0 \| \(uint8\)\(a0 &amp; 0x1f\);</stringmatch>
+</decompilertest>

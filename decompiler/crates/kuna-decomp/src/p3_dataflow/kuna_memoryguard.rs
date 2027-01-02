@@ -86,7 +86,7 @@ pub fn guard_frame_builtins(
 
 /// Guard the range `[addr, addr+size)` with heritage properties `flags` across
 /// each of `ops`, pushing every guard output onto `write`.
-fn guard(data: &mut Funcdata, ops: &[OpId], flags: uint4, addr: &Address, size: int4, write: &mut Vec<VarnodeId>) {
+pub(super) fn guard(data: &mut Funcdata, ops: &[OpId], flags: uint4, addr: &Address, size: int4, write: &mut Vec<VarnodeId>) {
     for &op in ops {
         let guard = data.new_indirect_op(op, addr, size, 0);
         if let Some(input) = data.obank().get(guard).and_then(|o| o.get_in(0)) {
