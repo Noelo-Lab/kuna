@@ -1,0 +1,62 @@
+<decompilertest>
+<!--
+The functions of kuna-latecallread.xml for AArch64 (clang -O1).
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff8300d1fd7b01a9fd430091a01300d15b000094a0c35fb85c0000941f900171
+cbffff54a01300d15b000094fd7b41a9e0031f2aff830091c0035fd6ff8300d1
+fd7b01a9fd430091a01300d14c000094a0c35fb84d0000941f900171cbffff54
+a01300d14c000094a0c35fb8fd7b41a9ff830091c0035fd6fd7bbea9fd030091
+f30b00f9f303002aa07300913c000094a01f40b9530000343c0000941f180071
+6b000054a07300913b000094f30b40f9e0031f2afd7bc2a8c0035fd6ff8300d1
+fd7b01a9fd43009130000094a0c31fb8a01300d130000094a0c35fb8fd7b41a9
+ff830091c0035fd6ff8300d1fd7b01a9fd430091a01300d121000094a0c35fb8
+1f8c01710c01005420000094a0c31fb8a01300d120000094a0c35fb81f900171
+4bffff54fd7b41a9ff830091c0035fd6ffc300d1fd7b01a9fd430091f44f02a9
+f303002aa01300d10d000094a8c35fb87f020071a01300d114019f1a0e000094
+e003142a090000940000130bf44f42a9fd7b41a9ffc30091c0035fd6e8008052
+080000b9c0035fd60804000b00050011c0035fd6080040b908050011080000b9
+c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="loop"/>
+<symbol space="ram" offset="0x100078" name="passed"/>
+<symbol space="ram" offset="0x1000bc" name="stored"/>
+<symbol space="ram" offset="0x1000e8" name="counted"/>
+<symbol space="ram" offset="0x10017c" name="get"/>
+<symbol space="ram" offset="0x100188" name="step"/>
+<symbol space="ram" offset="0x100194" name="use"/>
+</binaryimage>
+<script>
+  <com>lo fu loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LATEREAD-A64 #1: use in loop reads the slot that get filled" min="1" max="1">^\s*get\(&amp;v1\);$
+^\s*v2 = v1;$
+^\s*do \{$
+^\s*v2 = step\(v2\);$
+^\s*\} while \(\(int4?\)v2 &lt; 100\);$
+^\s*use\(&amp;v1\);$</stringmatch>
+<stringmatch name="LATEREAD-A64 #2: use in passed reads the slot that get filled" min="1" max="1">^\s*get\(&amp;v1\);$
+^\s*v2 = v1;$
+^\s*if \(a0\)$
+^\s*v2 = step\(v1\);$
+^\s*if \((6 &lt;= v2|v2 &gt; 5)\)$
+^\s*use\(&amp;v1\);$</stringmatch>
+<stringmatch name="LATEREAD-A64 #3: stored has the result of step in the slot" min="1" max="1">^\s*v1 = step\(a0\);$
+^\s*use\(&amp;v1\);$
+^\s*return v1;$</stringmatch>
+<stringmatch name="LATEREAD-A64 #4: counted writes the slot ahead of use" min="1" max="1">^\s*v1 = step\(v1\);$
+^\s*use\(&amp;v1\);$</stringmatch>
+</decompilertest>

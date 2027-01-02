@@ -53,13 +53,14 @@
 //!   variable, or the range read as a wider value -- when typed index evidence
 //!   inside uses another element width (a byte walk over an `int` array), and
 //!   when another walk overlaps it without one containing the other.
-//! - Once the symbol at `start` is an array covering exactly `[start, end)`, the
-//!   end address is rebuilt as `&buf + (end - start)`, which renders `&buf[n]`.
+//! - Once the symbol at `start` is an array that ends at `end` and starts there (or, in a
+//!   function with guarded indexed stores, whole elements below), the end address is rebuilt as
+//!   `&buf + (end - &buf)`, which renders `&buf[n]`.
 //!   The rewrite happens at the address's definition when nothing but the
 //!   comparison consumes it (through copies, casts and phi plumbing), and in
 //!   front of the comparison otherwise, so an address that also means the
 //!   neighbour elsewhere keeps rendering as the neighbour there.  The rebuilt
-//!   `PTRSUB(sp, start) + span` is still an additive stack reference at `end`,
+//!   `PTRSUB(sp, buf) + span` is still an additive stack reference at `end`,
 //!   so later layouts see the same frame reference and the rewrite never
 //!   changes the frame.
 //!
@@ -675,17 +676,22 @@ pub fn coalesce_hints(
     }
 }
 
-fn array_covers(fd: &Funcdata, w: &PointerWalk) -> bool {
-    let Some(lm) = fd.get_scope_local() else { return false };
+/// The offset of the array that a walk over `[start, end)` stays in and ends with. Where stores
+/// through an index are guarded (`kuna_storereach.rs`) the walk may start at a later element:
+/// the guarded slots can make the layout join the array below to it.
+fn walked_array(fd: &Funcdata, w: &PointerWalk) -> Option<i64> {
+    let lm = fd.get_scope_local()?;
     let space = Rc::clone(lm.get_space_id());
     let addr = Address::new(Rc::clone(&space), space.wrap_offset(w.start as uintb));
     let size = (w.end - w.start) as int4;
-    lm.query_container(&addr, size, &Address::new_invalid()).is_some_and(|e| {
-        e.addr.get_offset() == addr.get_offset()
-            && e.size == size
-            && e.sym_type.get_metatype() == type_metatype::TYPE_ARRAY
-            && e.sym_type.get_size() == size
-    })
+    let e = lm.query_container(&addr, size, &Address::new_invalid())?;
+    let below = addr.get_offset().wrapping_sub(e.addr.get_offset()) as i64;
+    let element = e.sym_type.get_array_base().map(|element| element.get_align_size() as i64);
+    (e.size as i64 == below + size as i64
+        && e.sym_type.get_metatype() == type_metatype::TYPE_ARRAY
+        && e.sym_type.get_size() == e.size
+        && (below == 0 || (!fd.indexed_guard_stores().is_empty() && element == Some(w.step) && below % w.step == 0)))
+        .then(|| w.start - below)
 }
 
 /// Does every use of `def`'s output end at `cmp`, through plumbing and phis?
@@ -715,8 +721,8 @@ fn feeds_only(fd: &Funcdata, def: OpId, cmp: OpId) -> bool {
     true
 }
 
-/// Rebuild each walk's raw `sp + end` as `&buf + (end - start)` once the frame
-/// holds the array; returns the number of rewrites.
+/// Rebuild each walk's raw `sp + end` as `&buf + (end - buf)` once the frame
+/// holds an array that ends there (`walked_array`); returns the number of rewrites.
 pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerWalk]) -> int4 {
     if walks.is_empty() || !fd.has_type_recovery_started() {
         return 0;
@@ -731,13 +737,11 @@ pub fn rebase_bounds(fd: &mut Funcdata, space: &Rc<AddrSpace>, walks: &[PointerW
             Some(OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB)
         ) && input(fd, def, 0).map(|b| strip(fd, b)) == Some(sp)
             && input(fd, def, 1).and_then(|c| constant(fd, c)).and_then(|c| c.checked_mul(unit(fd))) == Some(w.end);
-        if !raw || !array_covers(fd, w) {
-            continue;
-        }
+        let Some(array) = walked_array(fd, w).filter(|_| raw) else { continue };
         let size = fd.vbank().get(sp).map(|v| v.get_size()).unwrap_or(0);
         let mask = calc_mask(size);
-        let start_c = fd.new_constant(size, ((w.start / unit(fd)) as uintb) & mask);
-        let span_c = fd.new_constant(size, (((w.end - w.start) / unit(fd)) as uintb) & mask);
+        let start_c = fd.new_constant(size, ((array / unit(fd)) as uintb) & mask);
+        let span_c = fd.new_constant(size, (((w.end - array) / unit(fd)) as uintb) & mask);
         if feeds_only(fd, def, w.cmp) {
             let base = fd.new_op_before(def, OpCode::CPUI_PTRSUB, sp, start_c, None);
             let Some(base_out) = fd.obank().get(base).and_then(|o| o.get_out()) else { continue };

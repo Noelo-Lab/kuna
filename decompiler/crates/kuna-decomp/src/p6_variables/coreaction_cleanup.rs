@@ -98,11 +98,12 @@
 //! type exposes `boxed(group)` returning the boxed action.  [`merge_actions`]
 //! enumerates the full merge-group set in C++ schedule order for the W8 assembler.
 
-use kuna_base::types::int4;
+use kuna_base::types::{int4, uintm};
 use kuna_num::opcodes::OpCode;
 
 use crate::action::{ruleflags, Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::funcdata::Funcdata;
+use crate::p3_dataflow::kuna_indexaliasguard::{self, GlobalWrites};
 
 // =============================================================================
 // ActionAssignHigh (coreaction.hh:340) — REALIZED
@@ -1085,10 +1086,15 @@ impl Action for ActionMarkImplied {
         // of each non-free, not-yet-marked Varnode's descend tree, classifying
         // each leaf as implied (if its cover permits) or explicit.
         let mut count = 0;
-        let stores = StoreBlocks::new(data);
         let memory_ops = crate::kuna_memoryguard::memory_ops(data);
-        let barriers = crate::p3_dataflow::kuna_slotbarrier::guarding_barriers(data, &memory_ops);
-        let copies = store_copies(data);
+        let mut checks = ImpliedChecks {
+            stores: StoreBlocks::new(data),
+            barriers: crate::p3_dataflow::kuna_slotbarrier::guarding_barriers(data, &memory_ops),
+            memory_ops,
+            copies: store_copies(data),
+            globals: GlobalWrites::default(),
+            tails: crate::funcdata::ImpliedTails::default(),
+        };
         // C++ iterates beginLoc()..endLoc(); iter_loc() is the loc-set order.
         let seeds: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
         for (i, seed) in seeds.into_iter().enumerate() {
@@ -1111,7 +1117,7 @@ impl Action for ActionMarkImplied {
                 if idx == descs.len() {
                     // All descendants traced -> classify vncur.
                     count += 1; // will be marked explicit or implied
-                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops, &barriers, &copies) {
+                    if check_implied_cover(data, vncur, &mut checks) {
                         // Merge::markImplied — the input cover-dirtying is
                         // load-bearing: Cover::rebuild walks forward through
                         // implied consumers, so an operand's Cover only grows to
@@ -1150,33 +1156,58 @@ impl Action for ActionMarkImplied {
     }
 }
 
-/// The live STOREs of a function by block, which [`ActionMarkImplied`] reads
-/// for every LOAD it classifies: a STORE outside the blocks a Cover covers is
-/// never contained in it, so only those inside are tested, instead of every
-/// STORE of the function for every LOAD. Marking changes no op, so one table
-/// serves the whole pass.
-struct StoreBlocks(Vec<(int4, crate::context::OpId)>);
+/// One pass marks varnodes and refreshes covers without editing the ops.
+struct ImpliedChecks {
+    stores: StoreBlocks,
+    memory_ops: Vec<crate::context::OpId>,
+    barriers: Vec<crate::context::OpId>,
+    copies: Vec<crate::context::OpId>,
+    globals: GlobalWrites,
+    tails: crate::funcdata::ImpliedTails,
+}
+
+/// Live STOREs by block and normalized CoverPoint order. Equal points
+/// remain in opcode-list order. Only the existence of an alias matters.
+struct StoreBlocks(Vec<(int4, uintm, crate::context::OpId)>);
 
 impl StoreBlocks {
     fn new(data: &Funcdata) -> StoreBlocks {
-        let mut stores: Vec<(int4, crate::context::OpId)> = data
+        let mut stores: Vec<_> = data
             .obank()
             .iter_code(OpCode::CPUI_STORE)
             .filter(|&op| data.obank().get(op).is_some_and(|o| !o.is_dead()))
-            .map(|op| (op_cover_pair(data, op).0, op))
+            .map(|op| {
+                let (blk, point) = op_cover_pair(data, op);
+                (blk, point.get_uindex(), op)
+            })
             .collect();
-        stores.sort_by_key(|&(blk, _)| blk);
+        stores.sort_by_key(|&(blk, order, _)| (blk, order));
         StoreBlocks(stores)
     }
 
-    /// The STOREs in the blocks `cover` covers.
-    fn within(&self, cover: &crate::cover::Cover) -> Vec<crate::context::OpId> {
-        let mut out = Vec::new();
-        for (lo, hi) in cover.block_runs() {
-            let from = self.0.partition_point(|&(blk, _)| blk < lo);
-            out.extend(self.0[from..].iter().take_while(|&&(blk, _)| blk <= hi).map(|&(_, op)| op));
-        }
-        out
+    /// Keep both endpoints for Cover::contain to decide. Wrapped intervals,
+    /// special boundaries and whole runs use the original block bounds.
+    fn within<'a>(&'a self, cover: &'a crate::cover::Cover) -> impl Iterator<Item = crate::context::OpId> + 'a {
+        use crate::cover::CoverPoint::Op;
+        cover.block_runs().flat_map(move |(lo, hi)| {
+            let mut start = (lo, 0);
+            let mut stop = (hi, uintm::MAX);
+            if lo == hi && self.0.len() > 8 {
+                let cb = cover.get_cover_block(lo);
+                if let (Some(Op { uindex: a, multiequal: false }), Some(Op { uindex: b, multiequal: false })) =
+                    (cb.get_start(), cb.get_stop())
+                {
+                    if a <= b {
+                        start.1 = a;
+                        stop.1 = b;
+                    }
+                }
+            }
+            let from = self.0.partition_point(|&(blk, order, _)| (blk, order) < start);
+            self.0[from..].iter()
+                .take_while(move |&&(blk, order, _)| (blk, order) <= stop)
+                .map(|&(_, _, op)| op)
+        })
     }
 }
 
@@ -1451,10 +1482,7 @@ fn is_possible_alias(
 fn check_implied_cover(
     data: &mut Funcdata,
     vn: crate::context::VarnodeId,
-    stores: &StoreBlocks,
-    memory_ops: &[crate::context::OpId],
-    barriers: &[crate::context::OpId],
-    copies: &[crate::context::OpId],
+    checks: &mut ImpliedChecks,
 ) -> bool {
     let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
         Some(d) => d,
@@ -1467,11 +1495,12 @@ fn check_implied_cover(
     // crossing tests are vacuously satisfied (C++ getCover would return null and
     // the LOAD/CALL loops below never run).
     if data.vbank().get(vn).map(|v| v.has_cover()).unwrap_or(false) {
-        data.update_varnode_cover(vn);
+        checks.tails.update(data, vn);
     }
-    let has_cover = data.vbank().get(vn).map(|v| v.cover().is_some()).unwrap_or(false);
+    let cover = data.vbank().get(vn).and_then(|v| v.cover());
+    let has_cover = cover.is_some();
 
-    if let Some(load) = load.filter(|_| has_cover) {
+    if let (Some(load), Some(cover)) = (load, cover) {
         // Check for loads crossing stores.
         let load_space_off = data
             .obank()
@@ -1483,8 +1512,7 @@ fn check_implied_cover(
         let load_ptr = data.obank().get(load).and_then(|o| o.get_in(1));
         let load_size = data.obank().get(load).and_then(|o| o.get_out())
             .and_then(|v| data.vbank().get(v)).map_or(1, |v| v.get_size());
-        let store_ops = data.vbank().get(vn).and_then(|v| v.cover()).map(|c| stores.within(c)).unwrap_or_default();
-        for storeop in store_ops {
+        for storeop in checks.stores.within(cover) {
             let sop = match data.obank().get(storeop) {
                 Some(s) => s,
                 None => continue,
@@ -1493,13 +1521,7 @@ fn check_implied_cover(
                 continue;
             }
             let (blk, point) = op_cover_pair(data, storeop);
-            let crosses = data
-                .vbank()
-                .get(vn)
-                .and_then(|v| v.cover())
-                .map(|c| c.contain(blk, point, 2))
-                .unwrap_or(false);
-            if crosses {
+            if cover.contain(blk, point, 2) {
                 // The LOAD crosses a STORE.  Let it through (cavalier) unless we
                 // can verify the pointers are the same.
                 let store_space_off = data
@@ -1533,13 +1555,9 @@ fn check_implied_cover(
         }
         // (kuna heaprodatastring) a builtin copy that replaced STOREs is
         // checked as they were: its destination pointer and length.
-        for &copy in copies {
+        for &copy in &checks.copies {
             let (blk, point) = op_cover_pair(data, copy);
-            let crosses = data
-                .vbank()
-                .get(vn)
-                .and_then(|v| v.cover())
-                .is_some_and(|c| c.contain(blk, point, 2));
+            let crosses = cover.contain(blk, point, 2);
             let Some(cop) = data.obank().get(copy).filter(|o| crosses && !o.is_dead()) else {
                 continue;
             };
@@ -1561,13 +1579,21 @@ fn check_implied_cover(
     // it may read; see [`crate::p3_dataflow::kuna_indexaliasguard`].
     if load.is_some()
         && has_cover
-        && crate::p3_dataflow::kuna_indexaliasguard::load_crosses_global_store(data, vn)
+        && kuna_indexaliasguard::load_crosses_global_store_with(data, vn, Some(&mut checks.globals))
     {
+        return false;
+    }
+    // (kuna) a load through an index or a chosen pointer stays ahead of a write of a slot it may read.
+    if load.is_some() && crate::p6_variables::kuna_slotloadorder::crosses_slot_write(data, vn) {
+        return false;
+    }
+    // (kuna `stackstoreguard`) a frame slot is read ahead of a store that may write it.
+    if crate::p6_variables::kuna_slotloadorder::rereads_slot(data, vn) {
         return false;
     }
     // (kuna `slotbarrier`) a load on its way into an escaped slot stays ahead of
     // the barrier that guards the slot.
-    if load.is_some() && has_cover && crate::p3_dataflow::kuna_slotbarrier::crosses_guard(data, vn, barriers) {
+    if load.is_some() && has_cover && crate::p3_dataflow::kuna_slotbarrier::crosses_guard(data, vn, &checks.barriers) {
         return false;
     }
     // (kuna) a load of a global holding a stored pointer stays ahead of a write;
@@ -1576,13 +1602,15 @@ fn check_implied_cover(
         return false;
     }
     // (kuna syscallregs) a system call's error flag reads like the call it
-    // follows, so it is printed ahead of any later call as well.
+    // follows, so it is printed ahead of any later call as well. So is a value read
+    // from a frame slot that a call can write.
     if (data.obank().get(def).map(|o| o.is_call()).unwrap_or(false)
         || load.is_some()
-        || crate::kuna_syscallregs::is_error_flag(data, def))
+        || crate::kuna_syscallregs::is_error_flag(data, def)
+        || crate::p6_variables::kuna_slotloadorder::reads_shared_slot(data, def))
         && has_cover
     {
-        for &callop in memory_ops {
+        for &callop in &checks.memory_ops {
             let (blk, point) = op_cover_pair(data, callop);
             if data.vbank().get(vn).and_then(|v| v.cover())
                 .is_some_and(|c| c.contain(blk, point, 2))
@@ -3621,7 +3649,8 @@ mod tests {
     fn store_blocks_offers_only_the_stores_a_cover_reaches() {
         use slotmap::KeyData;
         let op = |n: u64| crate::context::OpId::from(KeyData::from_ffi(n));
-        let stores = StoreBlocks(vec![(0, op(1)), (1, op(2)), (1, op(3)), (2, op(4)), (4, op(5)), (7, op(6))]);
+        let stores = StoreBlocks(vec![(0, 0, op(1)), (1, 0, op(2)), (1, 0, op(3)),
+                                      (2, 0, op(4)), (4, 0, op(5)), (7, 0, op(6))]);
         let point = crate::cover::CoverPoint::Op { uindex: 3, multiequal: false };
         let mut cover = crate::cover::Cover::new();
         cover.add_def_point(Some((1, point)), false);
@@ -3630,7 +3659,72 @@ mod tests {
             more.add_def_point(Some((blk, point)), false);
             cover.merge(&more);
         }
-        assert_eq!(stores.within(&cover), vec![op(2), op(3), op(5)]);
-        assert!(stores.within(&crate::cover::Cover::new()).is_empty());
+        assert_eq!(stores.within(&cover).collect::<Vec<_>>(), vec![op(2), op(3), op(5)]);
+        assert!(stores.within(&crate::cover::Cover::new()).next().is_none());
+    }
+
+    #[test]
+    fn store_intervals_match_full_scan_including_wraps_ties_and_block_runs() {
+        use crate::cover::{Cover, CoverPoint};
+        use crate::funcdata::FuncdataCoverCtx;
+
+        let mut fd = build_fd();
+        let root = fd.bblocks_root_pub();
+        let ram = Rc::clone(fd.get_arch().manage().get_space_by_name("ram").unwrap());
+        let mut ops = Vec::new();
+        let mut previous = None;
+        for i in 0..4 {
+            let block = fd.bblocks_mut().new_block_basic(root);
+            fd.bblocks_mut().block_mut(block).set_index(i);
+            if let Some(prev) = previous {
+                fd.bblocks_mut().add_edge(prev, block);
+            }
+            previous = Some(block);
+            for _ in 0..10 {
+                let op = fd.new_op(3, Address::new(ram.clone(), 0x1000 + ops.len() as u64));
+                fd.op_set_opcode_code(op, OpCode::CPUI_STORE);
+                fd.op_insert_end(op, block);
+                ops.push(op);
+            }
+        }
+        let dead = fd.new_op(3, Address::new(ram, 0x2000));
+        fd.op_set_opcode_code(dead, OpCode::CPUI_STORE);
+        for (i, &op) in ops.iter().enumerate() {
+            fd.obank_mut().get_mut(op).unwrap().set_order((i % 10) as uintm);
+        }
+        fd.obank_mut().get_mut(ops[4]).unwrap().set_order(3);
+        let stores = StoreBlocks::new(&fd);
+        assert_eq!(stores.0.len(), ops.len());
+        let mut ordered: Vec<_> = fd.obank().iter_code(OpCode::CPUI_STORE)
+            .filter(|&op| !fd.obank().get(op).unwrap().is_dead()).collect();
+        ordered.sort_by_key(|&op| {
+            let (block, point) = op_cover_pair(&fd, op);
+            (block, point.get_uindex())
+        });
+        let ctx = FuncdataCoverCtx::new(&fd);
+        let check = |cover: &Cover| {
+            let interior = |&op: &crate::context::OpId| {
+                let (block, point) = op_cover_pair(&fd, op);
+                cover.contain(block, point, 2)
+            };
+            assert_eq!(stores.within(cover).filter(interior).collect::<Vec<_>>(),
+                       ordered.iter().copied().filter(interior).collect::<Vec<_>>());
+        };
+        for start in [0, 2, 3, 5, 9] {
+            for &read in &ops {
+                let mut cover = Cover::new();
+                cover.add_def_point(Some((0, CoverPoint::Op { uindex: start, multiequal: false })), false);
+                cover.add_ref_point_for(&ctx, read, crate::context::VarnodeId::default());
+                check(&cover);
+                if start == 2 && read == ops[5] {
+                    // Both endpoints and both operations at the tied point survive selection.
+                    assert_eq!(stores.within(&cover).count(), 4);
+                }
+            }
+        }
+        let mut cover = Cover::new();
+        cover.add_def_point(None, true);
+        cover.add_ref_point_for(&ctx, ops[7], crate::context::VarnodeId::default());
+        check(&cover);
     }
 }

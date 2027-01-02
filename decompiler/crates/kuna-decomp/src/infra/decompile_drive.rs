@@ -20,6 +20,7 @@ use crate::architecture::Architecture;
 use crate::flow::{FlowEnvironment, FlowInfo};
 use crate::funcdata::{funcdata_flags, Funcdata};
 use crate::context::{HighVariableId, OpId, TypeOp};
+use crate::p6_variables::kuna_storereach::{next_guard, StoreGuard, UNGUARDED};
 
 use kuna_sleigh::translate::Translate;
 use kuna_sleigh::loadimage::ImageBytes;
@@ -1814,6 +1815,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // The call-guard seam's view of the callee's writes; shares rustabi's
     // cache, so this is a map lookup.
     crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_entryregister::seed(arch, fd);
     crate::kuna_calleememory::seed(arch, fd);
 }
 
@@ -1831,6 +1833,10 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
     let func_addr = fd.get_address().clone();
     crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
+    // (kuna `stackstoreguard`) A spoiled analysis is not the one that is printed.
+    if !fd.stack_store_guard_spoiled() && crate::p3_dataflow::kuna_stackstoreguard::may_print_stale(fd) {
+        fd.warning_header(UNGUARDED);
+    }
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -2839,7 +2845,8 @@ fn decompile_func_full_with_objects_inner(
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
-                       unguarded: bool,
+                       guard: StoreGuard,
+                       every: bool,
                        walks: StoreWalks,
                        narrow: bool,
                        zero_runs: bool,
@@ -2868,8 +2875,9 @@ fn decompile_func_full_with_objects_inner(
         fd.seed_prior_names(prior_names.clone());
         fd.set_kuna_record_names(record_names);
         fd.follow_stack_store_walks(walks);
-        if unguarded {
-            fd.withdraw_stack_store_guard();
+        fd.set_stack_store_guard(guard);
+        if !every {
+            fd.guard_written_slots();
         }
         if narrow {
             fd.narrow_stack_store_guard();
@@ -3093,6 +3101,7 @@ fn decompile_func_full_with_objects_inner(
         // The call-guard seam's view of the same decode: the registers the
         // callee is proven NOT to write.
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
+        crate::kuna_entryregister::seed(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3154,11 +3163,14 @@ fn decompile_func_full_with_objects_inner(
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
                 // window cut to four elements, when the whole window reached past them,
-                // and otherwise (or when that spoils too) without the guard. First of all,
+                // and otherwise (or when that spoils too) as `next_guard` says. First of all,
                 // where a guard went over a pointer the analysis could not follow, it is
                 // analyzed again with that pointer's walk (`pointer_walk`) and the cut
                 // window, and once more with the array it walks laid out
-                // (`recover_backing`); if that spoils, the steps go on from the analysis without walks. Before each
+                // (`recover_backing`); if that spoils, the steps go on from the analysis without walks. An
+                // analysis that guarded every slot is first repeated with the guard on the slots
+                // written by name alone, unless the layout spoils that one too, so that no step gives those
+                // up for the others. Before each
                 // of these steps a function with a run over the zero stores after an array
                 // is tried without runs, so a run never weakens the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
@@ -3167,40 +3179,46 @@ fn decompile_func_full_with_objects_inner(
                 // with that block complex from the first structuring on. Every analysis
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
-                let mut unguarded = false;
+                let mut guard = StoreGuard::default();
+                let mut every = true;
                 let mut walks = StoreWalks::Off;
                 let mut walked = false;
                 let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, walks, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), guard, every, walks, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
                     // declined one stopped early); a failed structuring retry keeps it.
-                    // The guard is judged on the first analysis only, as before.
+                    // The guard is judged only before the first structuring retry.
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0
-                            && !unguarded
+                            && guard != StoreGuard::Off
                             && (fd.stack_store_guard_spoiled() || (!walked && fd.unfollowed_store_seen()))
                         {
-                            if walks == StoreWalks::Followed {
-                                walks = StoreWalks::LaidOut;
-                            } else if walks == StoreWalks::LaidOut {
-                                walks = StoreWalks::Off;
-                            } else if !walked && fd.unfollowed_store_seen() {
-                                walks = StoreWalks::Followed;
-                                walked = true;
-                            } else if zero_runs && fd.zero_run_seen() {
-                                zero_runs = false;
-                            } else if !narrow && fd.stack_store_guard_widened() {
-                                narrow = true;
-                                wide_spoiled = true;
-                                zero_runs = true;
+                            if every && fd.stack_store_guard_spoiled() && !fd.named_slots_spoiled() {
+                                every = false;
                             } else {
-                                unguarded = true;
+                                every = true;
+                                if walks == StoreWalks::Followed {
+                                    walks = StoreWalks::LaidOut;
+                                } else if walks == StoreWalks::LaidOut {
+                                    walks = StoreWalks::Off;
+                                } else if !walked && fd.unfollowed_store_seen() {
+                                    walks = StoreWalks::Followed;
+                                    walked = true;
+                                } else if zero_runs && fd.zero_run_seen() {
+                                    zero_runs = false;
+                                } else if !narrow && fd.stack_store_guard_widened() {
+                                    narrow = true;
+                                    wide_spoiled = true;
+                                    zero_runs = true;
+                                } else {
+                                    guard = next_guard(fd, guard);
+                                }
                             }
                             true
                         } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
@@ -3217,7 +3235,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, walks, narrow || walks != StoreWalks::Off, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
+                    match attempt(None, guard, every, walks, narrow || walks != StoreWalks::Off, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
                         Err(_) if walks != StoreWalks::Off => walks = StoreWalks::Off,
                         Err(_) if !replace_on_error => break,
                         next => result = next,
@@ -4305,12 +4323,41 @@ fn resolve_markup_provenance(
             Some((op.get_time() as u64, op.get_addr().get_offset()))
         })
         .collect();
-    resolve_markup_provenance_with_addresses(markup, &op_addresses)
+    resolve_markup_provenance_with_addresses(markup, &op_addresses, &tested_by_branches(fd))
+}
+
+/// The addresses of the conditional branches that test the result of each op printed
+/// as part of their condition, by the op's time. The branch itself prints no token,
+/// so its line is that of the comparison.
+fn tested_by_branches(fd: &Funcdata) -> BTreeMap<u64, Vec<u64>> {
+    let mut tested: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (_, id) in fd.obank().iter_all() {
+        let Some(branch) = fd.obank().get(id).filter(|op| op.code() == OpCode::CPUI_CBRANCH && !op.is_dead()) else {
+            continue;
+        };
+        if branch.get_addr().get_space().is_none() {
+            continue;
+        }
+        let mut condition = branch.get_in(1);
+        // A condition that is not implied is a variable set on a line of its own.
+        while let Some(def) = condition
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|vn| vn.is_implied())
+            .and_then(|vn| fd.obank().get(vn.get_def()?))
+        {
+            tested.entry(def.get_time() as u64).or_default().push(branch.get_addr().get_offset());
+            condition = matches!(def.code(), OpCode::CPUI_BOOL_NEGATE | OpCode::CPUI_COPY)
+                .then(|| def.get_in(0))
+                .flatten();
+        }
+    }
+    tested
 }
 
 fn resolve_markup_provenance_with_addresses(
     markup: &crate::prettyprint::MarkupProvenance,
     op_addresses: &BTreeMap<u64, u64>,
+    branches: &BTreeMap<u64, Vec<u64>>,
 ) -> CodeProvenance {
     let mut line_addresses: BTreeMap<usize, BTreeSet<u64>> = BTreeMap::new();
     let mut variable_lines: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
@@ -4320,7 +4367,9 @@ fn resolve_markup_provenance_with_addresses(
             continue;
         }
         if let Some(address) = association.opref.and_then(|opref| op_addresses.get(&opref)) {
-            line_addresses.entry(association.line_number).or_default().insert(*address);
+            let line = line_addresses.entry(association.line_number).or_default();
+            line.insert(*address);
+            line.extend(association.opref.and_then(|opref| branches.get(&opref)).into_iter().flatten());
         }
         if let Some(varref) = association.varref {
             variable_lines.entry(varref).or_default().insert(association.line_number);

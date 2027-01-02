@@ -200,12 +200,29 @@ pub struct ArchWarning {
 #[derive(Debug, Clone, Default)]
 pub struct CommentDatabase {
     comments: Vec<ArchWarning>,
+    by_function: std::cell::OnceCell<std::collections::HashMap<Address, Vec<usize>>>,
 }
 
 impl CommentDatabase {
     /// Construct an empty comment database.
     pub fn new() -> CommentDatabase {
         CommentDatabase::default()
+    }
+
+    /// Apply the type-independent duplicate rule once for a whole source-line batch.
+    /// Borrow the strings for the index, then move the first occurrences in order.
+    pub fn extend_unique(&mut self, batch: Vec<ArchWarning>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.comments.len() + batch.len());
+        for c in &self.comments {
+            seen.insert((&c.func_addr, &c.addr, c.text.as_str()));
+        }
+        let keep: Vec<_> = batch.iter().map(|c| seen.insert((&c.func_addr, &c.addr, c.text.as_str()))).collect();
+        drop(seen);
+        self.by_function.take();
+        self.comments.extend(batch.into_iter().zip(keep).filter_map(|(c, keep)| keep.then_some(c)));
     }
 
     /// Store a comment unless an identical (type-agnostic on the address keys,
@@ -221,18 +238,10 @@ impl CommentDatabase {
         ad: &Address,
         txt: &str,
     ) -> bool {
-        for existing in self.comments.iter() {
-            if &existing.addr == ad && &existing.func_addr == fad && existing.text == txt {
-                // Matching text, don't store it (C++ deletes newcom, returns false).
-                return false;
-            }
+        if self.for_function(fad).any(|c| &c.addr == ad && c.text == txt) {
+            return false;
         }
-        self.comments.push(ArchWarning {
-            tp,
-            func_addr: fad.clone(),
-            addr: ad.clone(),
-            text: txt.to_string(),
-        });
+        self.add_comment(tp, fad, ad, txt);
         true
     }
 
@@ -240,6 +249,9 @@ impl CommentDatabase {
     /// console `comment instr` path which — unlike the warning sink — does not
     /// de-duplicate).
     pub fn add_comment(&mut self, tp: uint4, fad: &Address, ad: &Address, txt: &str) {
+        if let Some(index) = self.by_function.get_mut() {
+            index.entry(fad.clone()).or_default().push(self.comments.len());
+        }
         self.comments.push(ArchWarning {
             tp,
             func_addr: fad.clone(),
@@ -254,22 +266,40 @@ impl CommentDatabase {
     }
 
     pub(crate) fn retain_comments(&mut self, keep: impl FnMut(&ArchWarning) -> bool) {
+        let before = self.comments.len();
         self.comments.retain(keep);
+        if before != self.comments.len() {
+            self.by_function.take();
+        }
+    }
+
+    /// Keep emission in insertion order, including unconditional duplicates.
+    pub(crate) fn for_function(&self, function: &Address) -> impl Iterator<Item = &ArchWarning> {
+        let index = self.by_function.get_or_init(|| {
+            let mut index = std::collections::HashMap::<Address, Vec<usize>>::new();
+            for (i, c) in self.comments.iter().enumerate() {
+                index.entry(c.func_addr.clone()).or_default().push(i);
+            }
+            index
+        });
+        index.get(function).into_iter().flatten().map(|&i| &self.comments[i])
     }
 
     /// The comments of `function`.
     pub fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
-        self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
+        self.for_function(function).cloned().collect()
     }
 
     /// Make `comments` the comments of `function`.
     pub fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
         self.retain_comments(|c| &c.func_addr != function);
+        self.by_function.take();
         self.comments.extend(comments);
     }
 
     /// Clear all stored comments (C++ `CommentDatabase::clear`).
     pub fn clear(&mut self) {
+        self.by_function.take();
         self.comments.clear();
     }
 }
@@ -316,6 +346,12 @@ pub struct Architecture {
     /// Bounded ARM decode facts retained for inventory-seeded reference queries.
     pub arm_inventory_modes: Vec<(u64, u64, u32)>,
 
+    /// (kuna) By entry, the registers a function is stated to return with as they were
+    /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// Register ranges preserved at one indirect call, indexed by instruction, not destination.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
@@ -324,6 +360,10 @@ pub struct Architecture {
     /// own decompile reads ([`crate::kuna_entryregister`]).
     pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
+    /// (kuna) Register values stated for the entry of every function, where
+    /// `stated_entry_registers` states none for the same storage.
+    pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
@@ -706,6 +746,8 @@ pub struct Architecture {
     /// FACT, not an option: written once at `load file` and the thing `option
     /// syscallregs auto` tests.  The XML `<binaryimage>` bootstrap never sets it.
     pub image_os_userland: bool,
+    /// Register ABI selected by the NSO loader, independent of the ELF userland probe.
+    pub horizon_svc: Option<crate::kuna_syscallregs::HorizonLookup>,
     /// (kuna) Did the loader identify the image as an ELF built for Linux (an
     /// `EI_OSABI` of System V or GNU with no other system's ABI-tag note)?  A
     /// FACT, not an option: written once at `load file` and the thing `option
@@ -1613,6 +1655,9 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `unsetreads`) Name the locals that are read and never set in one
+    /// header warning. See [`crate::kuna_unsetreads`].
+    pub unset_reads: bool,
     /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
     /// unsigned, print a signed read of a `char` value (a sign extension, a
     /// signed comparison, division, remainder or right shift, an integer-to-float
@@ -2915,9 +2960,12 @@ impl Architecture {
         let mut arch = Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
+            stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
+            assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -3022,6 +3070,7 @@ impl Architecture {
             segment_defs: Vec::new(),
             syscall_regs: crate::kuna_syscallregs::SyscallRegsMode::Off, // (kuna) option syscallregs; reset_defaults sets the shipped default
             image_os_userland: false, // (kuna) a load-time fact; set by the console's `load file`
+            horizon_svc: None,
             image_linux_elf: false, // (kuna) a load-time fact; set by the console's `load file`
             x86_dynamic_elf: false,
             image_apple: false, // (kuna) a load-time fact; set by the console's `load file`
@@ -3237,6 +3286,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            unset_reads: false, // (kuna) option unsetreads; reset_defaults sets the shipped default
             signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
@@ -3658,6 +3708,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.unset_reads = true; // (kuna) option unsetreads default-on: one header line, no other text changes
         self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
@@ -4420,6 +4471,7 @@ impl Architecture {
         // BRANCHIND that is really a tail return through the return-address
         // register (the Switch-return jump-table failure mode `fail_return`).
         ctx.default_return_addr = self.default_return_addr.clone();
+        ctx.fast_call_fp = self.get_model(crate::kuna_fastcall::MODEL).cloned();
         ctx.indirect_return_addr = self
             .default_return_addr
             .clone()
@@ -4618,8 +4670,10 @@ impl Architecture {
         ctx.stack_alloc = self.stack_alloc;
         ctx.stack_alloc_scopes = self.stack_alloc
             && self.print.out_lang() == crate::kuna_lang::OutLang::C;
-        ctx.stack_alloc_stacked_varargs = self.archid.starts_with("AARCH64")
-            && crate::kuna_formatstring::target_vararg_abi(self) == crate::kuna_formatstring::VarargAbi::Nothing;
+        ctx.stack_alloc_stacked_varargs = match self.archid.split(':').next() {
+            Some("AARCH64") => crate::kuna_formatstring::target_vararg_abi(self) == crate::kuna_formatstring::VarargAbi::Nothing,
+            family => matches!(family, Some("Hexagon" | "tricore")),
+        };
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan
@@ -4667,8 +4721,11 @@ impl Architecture {
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
         ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
-        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
+        if ctx.syscall_regs_family == Some(crate::kuna_syscallregs::SyscallFamily::AArch64) {
+            ctx.horizon_svc = self.horizon_svc;
+        }
+        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland || ctx.horizon_svc.is_some());
         ctx.syscall_regs_userops =
             crate::kuna_syscallregs::userop_ids(&self.userops, ctx.syscall_regs_family);
         ctx.peb_names = self.peb_names.fires(
@@ -4840,6 +4897,8 @@ impl Architecture {
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
+        ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
+        ctx.kept_at_calls = Rc::clone(&self.kept_at_calls);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
@@ -4906,17 +4965,20 @@ impl Architecture {
                 }
             }
         }
-        // A nested drive recovers a callee for its caller, so it does not read them.
-        let stated = entry.filter(|_| self.kuna_drive_publishes())
-            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        // A nested drive recovers a callee for its caller, so it does not read what
+        // was stated for that callee alone.
+        let stated = entry
+            .map(|entry| (entry, crate::kuna_entryregister::at_entry(self, entry, self.kuna_drive_publishes())))
+            .filter(|(_, stated)| !stated.is_empty());
         if let Some((entry, stated)) = stated {
             let mut track = ctx.tracked_sets.get_value(entry).clone();
-            crate::kuna_entryregister::merge(&mut track, stated);
-            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            crate::kuna_entryregister::merge(&mut track, &stated);
+            // `kuna_entryregister::apply` refuses to state a value for an entry that has
+            // no exclusive end; one stated for every function does not reach it.
             if let Some(stop) = entry.get_offset().checked_add(1) {
                 let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                 *ctx.tracked_sets.clear_range(entry, &end) = track;
-                ctx.entry_registers = stated.clone();
+                ctx.entry_registers = stated;
             }
         }
         Rc::new(ctx)
@@ -5828,7 +5890,7 @@ impl Architecture {
             BUILTIN_KERNEL_BUG, BUILTIN_KERNEL_WARN, BUILTIN_MEMCMP, BUILTIN_MEMCPY, BUILTIN_MEMSET,
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
-            BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
+            BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SVC_RESULT, BUILTIN_SYSCALL_ERROR,
             BUILTIN_STRCAT, BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE,
             BUILTIN_WCSCPY, BUILTIN_WCSLEN, BUILTIN_WCSNCPY,
         };
@@ -5859,8 +5921,9 @@ impl Architecture {
             userops.register_builtin(BUILTIN_WCSNCPY, &adapter)?;
             // (kuna GH-9230/1537) the constant-fill recovery CALLOTHER.
             userops.register_builtin(BUILTIN_MEMSET, &adapter)?;
-            // (kuna syscallregs) the MIPS/PowerPC system-call failure flag.
+            // (kuna syscallregs) secondary registers written by the kernel.
             userops.register_builtin(BUILTIN_SYSCALL_ERROR, &adapter)?;
+            userops.register_builtin(BUILTIN_SVC_RESULT, &adapter)?;
             // (kuna strlenscan) the length an inline `repnz scasb` computes.
             userops.register_builtin(BUILTIN_STRLEN, &adapter)?;
             // (kuna kernelbug) the Linux `__bug_table` trap statements.

@@ -535,9 +535,8 @@ repeated high only repeats a test: the op is edited only by a trim, which ends
 that input's tests, so `merge_op` tests the distinct earlier highs in
 first-input order. The cover tests of one pass over the op's highs
 (`merge.rs (Merge::merge_test)`) see no edit between them either. Each high is
-listed once, and a repeat is tested against itself alone. That pair can still
-be refused by `kuna_tiedphitrim`'s exclusion; every other repeated pair would
-return the answer its first test cached. While such a pass runs, a high with 64
+listed once, and a repeat is not tested again: every pair would return the
+answer its first test cached, and a high is one variable with itself already. While such a pass runs, a high with 64
 or more instances is indexed by block
 (`variable.rs (HighIntersectTest::begin_instance_blocks)`): each block lists
 the instances whose Cover has that block, in instance order. A block test
@@ -549,6 +548,16 @@ the pass. The required tests' storage lookups over a high's members
 (`funcdata_merge.rs (MergeContext::bank_symbol)` and `kuna_stackvalueorder`'s
 stack-view test) skip a member at the same storage as the member looked up
 before it, which can only repeat that member's miss.
+
+(kuna) A register can hold the old value of a local over a call that may change the
+local, because the callee leaves that register alone (GCC's `-fipa-ra`:
+`mov 8(%rsp),%rcx; call mark; add %rcx,%rax`). The register's value and the
+local's new one then both begin at the call, and the Cover test takes ranges
+that only touch for apart. Where nothing reads the local again, it has no new
+value to test. `merge.rs (Merge::outlives_its_slot)` trims the input of the
+register's INDIRECT at every such call, so the old value is copied out ahead of
+the call. A value that waits in the frame itself, such as an argument that is
+already pushed, needs no copy.
 
 When the first pass fails, `merge_op` trims one input at a time and re-runs the
 whole pass after each trim, so a join whose conflict sits at its 115th input
@@ -613,6 +622,9 @@ marking (below), three passes fuse variables to reduce clutter:
   first already-accepted variable it passes the speculative rung and the
   cover test with; failures just keep it separate. This is the pass that
   turns dozens of same-typed temporaries into a handful of reused `vN`s.
+  The pass groups by type handle identity, retaining first-seen group and
+  member order. Larger heterogeneous sets use an ordered index. Each group
+  still computes its storage relationships after earlier merges have run.
   A persistent, input or address-tied high fails the speculative rung
   whatever it is paired with, and a merge never gives a high one of those
   properties, so `merge_linear` neither tests such a high nor keeps it among
@@ -762,12 +774,20 @@ return old + 1` retains the saved value instead of re-reading the field after
 the assignment; non-byte-aligned fields follow the same rule.
 
 Upstream tests every STORE of the function against each LOAD it classifies.
-Marking changes no op, so the walk lists the function's live STOREs by block
-once (`coreaction_cleanup.rs (StoreBlocks)`) and tests a LOAD only against
-the STOREs in blocks its cover reaches; one outside them is never contained
-in the cover. The STOREs are visited in block order rather than op order,
-which cannot change the answer: the test asks whether any of them crosses
-the LOAD and may alias it. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
+The search for a foldable call walks inputs in order and records visited
+values. Large expressions use a hash set. Within one marking pass, an
+increasing single-reader chain in one block can reuse its already verified
+endpoint. Dirty or unverified descendants, joins and backward reads fall
+back to the full cover walk.
+
+Marking changes no op, so the walk lists the function's live STOREs by
+block and point once (`coreaction_cleanup.rs (StoreBlocks)`). An ordinary
+interval in one block narrows the candidates to its inclusive bounds.
+Wrapped and special intervals retain the block scan. The exact cover and
+alias checks still decide whether any STORE crosses the LOAD. A separate
+per-pass index collects potential global writes in large blocks on first
+use, including merged global instances. Each load still checks its own
+address space, byte range and lifetime. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
 goes from 6.1 s to 0.8 s.
 
 Enabled system-call user ops follow the same memory fence as ordinary calls.
@@ -906,6 +926,56 @@ not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
 in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
 v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
 apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
+
+A call that has the slot's address may write it, and once nothing reads the slot behind the call no
+Varnode shows that. `o = x; inc(&x); return o;` printed as `inc(&x); return x;`. Two places now ask
+`kuna_slotloadorder.rs (is_shared)`, whether other code can reach the slot. `Merge::eliminateIntersect`
+cuts a read of the slot off with a COPY ahead of the call (`(reads_across_call)`), unless the callee's
+body shows that it leaves those bytes alone (`kuna_calleememory.rs (preserves)`), and
+`ActionMarkImplied` keeps an expression that reads the slot ahead of a later call or memory operation,
+as it does a LOAD (`(reads_shared_slot)`). A stack parameter has no Symbol before the pipeline ends, so
+nothing marks it as private: `varmap.rs (ScopeLocal::keeps_parameter)` finds it private while the
+function hands out no address at or below it.
+There is no COPY where a STORE through an index that no Varnode shows may have filled the slot since its
+value started (`kuna_stackstoreguard.rs (unseen_store_inside)`), since the COPY goes there. A COPY of a
+union whose reads all take one member has the member's type (`Funcdata::union_member_read`), so that
+`v1 = v3.u.stream; v1->lpVtbl->Release(v1);` is C.
+
+Such a call also reads the slot. `get(&s); x = s; do x = step(x); while (x < 100); use(&s);` printed
+`s = step(s)`, and `use` read the loop's value. `(call_sees_write)`, asked with the test of the crossed
+calls and so also before a forced merge, keeps a value apart when a call follows one of its writes
+before the slot is written. A COPY of the slot is no such write. A store right after the definition
+ends the path, and so does a live MULTIEQUAL or INDIRECT of the slot, whose input's Cover shows the old
+value. When the value is an input of a forced merge, the merge trims that input. A value that
+holds a COPY of the slot over a call that may write the slot stays apart as well (`(holds_over_call)`):
+`o = y; if (a) inc(&y); y = o; see(&y);` lost the store, since the walk of the crossed calls skips the
+block of `inc` (`Cover::intersect_op_set`, above) and nothing else reads what `inc` left. A LOAD through one
+of several frame addresses, whose guard has its range, counts as such a call for the bytes of that range:
+`s = *p; t = *q; x = s; y = t;`, with `p` and `q` each at `x` or `y`, printed `x = *p; y = *q;`, and the
+second LOAD read the new `x`.
+
+A LOAD through an index or a chosen address printed behind a write of a slot as well, though the program
+made it before: `t = v[i]; v[2] = 9; v[j] = t;` came out as `v[2] = 9; v[j] = v[i];`, which reads the 9
+for `i == 2`. The test of an implied LOAD looks for STOREs between it and its use, and the write of a
+slot is a COPY. `(crosses_slot_write)` looks for the writes of each slot in the bytes that the LOAD may
+read: those of its known addresses, or else the whole local that it indexes. With one in between, the
+value gets a statement of its own.
+
+The value that a slot held before a guarded STORE stays ahead of that STORE in the
+same way. Once nothing reads the slot after the STORE, the guard's INDIRECT is gone,
+and no Cover shows that a read which the program made first prints behind it
+(`a = *(float *)&h[4]; h[i & 15] = c; return a + *(float *)&h[8];`).
+`kuna_stackstoreguard.rs (store_inside)` asks whether a guarded STORE that may write
+the slot lies inside a Cover, and three places ask it. It passes over a STORE at which
+heritage gave the slot no INDIRECT (`LoadGuard::slots`), as at one it found only after it had
+renamed the slot: the value behind that STORE may be the one it wrote. `Merge::eliminateIntersect`
+cuts such a read off with a COPY ahead of the STORE
+(`kuna_slotloadorder.rs (reads_across_store)`). The COPY goes where the slot's value starts,
+so there is none where a STORE that has no INDIRECT may have filled the slot since
+(`kuna_stackstoreguard.rs (unseen_store_inside)`). And `(rereads_slot)` keeps the value a
+statement of its own instead of a part of the later expression, and `(keeps_apart)`
+keeps a value that is still read after the STORE out of the slot's variable
+(`outlives_store`).
 
 The alias test compares the two accesses, not only the two pointers. It proves
 a STORE harmless only when both pointers derive from one base through matching
@@ -1062,14 +1132,14 @@ register; after the merge the emitted C mutates the slot, so it claims a store
 the machine never performs, and if the slot's address escaped earlier — the
 usual case, since an escaped object is why the slot's entry value was
 INDIRECT-only in the first place — a later call handed that object reads a value
-that never existed. Nothing in the merge phalanx catches this. A CPUI_INDIRECT
+that never existed. No Cover shows this. A CPUI_INDIRECT
 is attached only where the storage is still live in the SSA, so a slot whose
 last read happens before the loop carries no INDIRECT at any call after it, its
 cover ends at that read, and `merge_test_required`'s cover intersection has
-nothing to intersect. This is upstream behaviour, not a porting gap — stock
-Ghidra emits the same fabricated store on the same input — so the flag ships
+nothing to intersect. `kuna_slotloadorder.rs (call_sees_write)` refuses the merge
+where such a call follows. Stock Ghidra emits the fabricated store, so the flag ships
 **off** and kuna's default keeps the register local. Turning it on reproduces
-Ghidra's partitioning; leaving it off restores the inert stub exactly, and
+Ghidra's partitioning but for those merges; leaving it off restores the inert stub exactly, and
 `indirectonly` then has no writer and both readers take their more-variables
 branch.
 
@@ -2182,7 +2252,14 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 `varmap.rs (RangeHint)` per source:
 
 - `funcdata_spacebase.rs (Funcdata::gather_varnodes)` — a *fixed* hint per
-  live stack Varnode, from its current data-type;
+  live stack Varnode, from its current data-type. One that only its own parts are
+  read from gives none, so a record that is copied whole and then changed in a
+  member became a local for each part. Kuna gives it one where a call gets the
+  address of its start and a part is read after the call
+  (`kuna_copiedrecord.rs (fills_parts)`): the callee may set the other members, and the
+  C read them as they were before the call. It asks for a record that the function got
+  in one piece, because a slot that only callees fill may be an array, and so may one
+  whose first bytes are a constant;
 - `funcdata_spacebase.rs (Funcdata::gather_open)` — an *open* (array-like)
   hint per pointer into the stack found by the alias checker; if the pointer
   arithmetic had an index Varnode, at least indices [0,3] are assumed
@@ -3166,9 +3243,11 @@ edge, a range outside the analyzed window, or another walk that overlaps the
 range without one of the two containing the other. Nested walks resolve to the
 outermost: the array hint the outer walk leaves carries index evidence that
 reaches past the inner walk's edge. Once the layout holds an array
-Symbol that covers exactly `[start, end)` — this pass's or a locked one from
+Symbol that covers exactly `[start, end)` (`(walked_array)`; in a function with guarded
+indexed stores it may start whole elements below, as the layout can join the array below to
+the walked one) — this pass's or a locked one from
 debug information — `kuna_endptrbound.rs (rebase_bounds)` rebuilds a compared
-address written as `sp + end` into `PTRSUB(sp, start) + (end - start)`, which
+address written as `sp + end` into `PTRSUB(sp, buf) + (end - buf)`, which
 renders `&buf[n]`; the array's slack makes the form stable against
 `RulePtrsubUndo`, and a bound already in that form is not rebuilt again. The
 rewrite is made at the address's defining op when every use of it ends at that
@@ -3178,7 +3257,7 @@ comparison alone, and an address that also means the neighbour elsewhere — the
 same register handed to a call as that object — keeps naming the neighbour
 there. The value compared never changes, and a rewrite is counted as a change
 of `ActionRestructureVarnode` so the next inference pass types it. The rebuilt
-`PTRSUB(sp, start) + span` is itself an additive stack reference at `end`, so
+`PTRSUB(sp, buf) + span` is itself an additive stack reference at `end`, so
 the alias gather still hands later layouts an open hint there and the rewrite
 never changes the layout that justified it. `option endptrbound off` restores
 the neighbour-bound layout.
@@ -3246,12 +3325,16 @@ unknown byte. A reach that holds a type-locked hint, spans more than 256 bytes,
 or leaves the analyzed range keeps its hints. Constant initializers and wider
 reads then map as pieces of the one array (`v1._0_4_ = 0x1020304; v1[i & 7] =
 j; return v1._6_2_;`). A reach that holds a float hint also keeps its hints, and
-the bases of the stores inside it are not absorbing (below). A float read from a
-byte array would be an integer piece, and a `(double)` cast of a piece converts
-its value instead of reinterpreting its bits, so the upstream layout stays
-(`double v1[3]; v1[0] = 3.75; ((char *)v1)[i & 7] = j; return (int)(v1[0] +
-v1[0]);`). When that layout is still wrong, the function falls back to no
-guard (below).
+the bases of the stores inside it are not absorbing (below), so that a value
+computed as a float stays one in the C (`double v1[3]; v1[0] = 3.75;
+((char *)v1)[i & 7] = j; return (int)(v1[0] + v1[0]);`). Where that layout is
+wrong, as for bytes copied in as one integer and read back as a float, the drive
+analyzes the function again with the float's bytes in the array too
+(`StoreGuard::Bytes`, below). The C then reads the float out of the array
+(`*(float *)v1`), which reinterprets its bits as the machine code does. A float cut out
+of a word of the array is cut from the type the word prints with, not from the declared
+one, so its bits are not converted either; and a word that fills the whole array keeps
+its own type, since C has no value of an array type.
 
 For a byte STORE whose value-set guard has a fully locked range and unit step,
 `kuna_storereach.rs (locked_byte_ranges)` supplies that proven span even when
@@ -3277,7 +3360,12 @@ them was its own local, which the C store through the array never writes
 `v2`). `kuna_storereach.rs (widen_open_hints)` raises the open hint at such a
 store's base to every element of its bound (`kuna_storereach.rs
 (store_window)`) when one of the store's guard INDIRECTs keeps a slot past the
-hint's end, and the slot then joins the array (`v1[5]`). The unlocked integer
+hint's end, and the slot then joins the array (`v1[5]`). The array is measured
+from the open hint (`kuna_storereach.rs (open_start)`), not from the low end of
+the bound: that end is lower for `base + (i + 4)` than for `(base + 4) + i`, and
+which of the two the pointer becomes depends on the layout. A layout that depended
+on the form in turn changed in every pass, and the analysis never ended (a 4-byte
+store that starts inside an 8-byte slot). The unlocked integer
 hints of another width inside the widened array are dropped, since an open
 range joins only hints of its element's width: `(int)(b[6] + b[1])` reads the
 low word of each `long`, and that word's hint would otherwise end the array
@@ -3452,6 +3540,12 @@ slot past a smaller array (`char v1[8]; unsigned int v2; v1[a0] = a1` for a
 16-byte union), and for a separate constant local anywhere above a walked
 buffer, which the guard therefore gives up on (`char v1[400]; unsigned int v2;
 v1[a0 & 0x1ff] = a1;` for a 512-byte union with a constant word at byte 400).
+A slot below that local spoils it too when it is read after the store: an index
+into a word below an array can be printed from the array (`v1[a2 - 8] = a3`), and
+the word is then read as it was before the store. A store whose own bound ends above the
+slot (chapter 03) doesn't count: `g[n & 15] = c` leaves an `h` below `g` alone.
+Neither does one whose index is not negative (`kuna_storereach.rs (least)`), as in
+`v1[((a & 1) + 1) - 1] = c`.
 The local holding a reach's base must also be able to hold it
 (`kuna_storereach.rs (holds_reach)`): an array of bytes or of 2-, 4- or 8-byte
 integers or unknowns, which ends at the next local and which the store writes by
@@ -3480,18 +3574,29 @@ which converts the value (`(unsigned short)v1` of a `double v1`). Float ops,
 copies and PIECEs into the range, and SUBPIECEs above the low end, which print
 as the bytes (`v1._6_2_`), do not. `decompile_drive.rs
 (decompile_func_full_with_override_dyn_prefollowed)` analyzes a spoiled
-function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
-with the guard off for it, not by a restart in place (when the guard kept a
+function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy,
+not by a restart in place, so nothing the guarded analysis recovered (its
+pending comments, its Override entries) seeds the second. When the guard kept a
 slot only an unbounded store's whole window reaches, the first such copy keeps
-the guard with that window cut to four elements, chapter 03, and only a second
-spoil turns it off; a function whose layout ran an array on over the zero stores
-after it is tried again without such runs, `Funcdata::withdraw_zero_runs`,
-before each of those steps), so nothing the guarded
-analysis recovered (its pending comments, its Override entries) seeds the
-second. The second analysis therefore prints
-the unguarded analysis. Another example is a buffer written only by a walk through a
-pointer kept in memory, which no guard covers, while the guard keeps its
-initializer (clang `-O0` `p = (j & 1) ? u.b : v.b; *p++ = j;`).
+the guard with that window cut to four elements, chapter 03. A function whose
+layout ran an array on over the zero stores after it is tried again without such
+runs, `Funcdata::withdraw_zero_runs`, before each of those steps. Each step is taken
+twice: first with the guard on every slot of the frame, and where that is spoiled, with it
+on only the slots that the function also writes by name (`Funcdata::guards_every_slot`,
+chapter 03). Fewer slots can spoil that guard, so no step gives it up for the wider one. The
+second try is left out where the layout splits or misplaces one of those slots already
+(`Funcdata::named_slots_spoiled`).
+After these steps
+`kuna_storereach.rs (next_guard)` chooses how. Where a float kept the hints of a reach,
+the guard stays on and every reach is bytes. Otherwise, or when that analysis is spoiled
+as well, the guard is off, and the function prints the unguarded analysis: a read after
+the store can print the bytes from before it. Such a function gets the warning
+`stackstoreguard`, and so does one whose guard heritage gave up because a stack pointer
+did not resolve (chapter 03), and one that guards only the slots written by name while it
+reads another slot behind a store that may write it (`kuna_stackstoreguard.rs
+(may_print_stale)`). Another example is a buffer written only by a walk through
+a pointer kept in memory, which no guard covers, while the guard keeps its initializer
+(clang `-O0` `p = (j & 1) ? u.b : v.b; *p++ = j;`).
 
 **An out-parameter takes the callee's declaration (kuna `castobject`, default
 on).** When two hints for the same bytes differ only in signedness, the ordering
@@ -3878,22 +3983,28 @@ Over that second span the question narrows to **writes**
 (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_callretfold.rs
 (op_is_write_barrier)`): a call, a `CPUI_STORE` or `CPUI_CALLOTHER`, or a write
 to persistent or address-tied storage. `CPUI_LOAD` is a barrier only up to the
-use. Both halves of that split are measured on the 37-binary sweep in
-`docs/features/gh657/`. Up to the use a `LOAD` is a hazard this pass can decide —
-the call may `STORE` what it reads, and the use is where the folded text lands,
-so the `LOAD` really is something the call moved across. Past the use the reads
-left in the span are the ones the folded expression is printed *beside*, inside
-the single statement the whole implied chain collapses into, so de-folding over
-them repositions no statement: counting them costs 117 further changed functions
-over the 37-binary sweep, and the shape that dominates is `__ctype_b_loc()`
-inlined into the same conditional as the loads it now sits next to. The INDIRECT
-half of the predicate stays on the span to the use for the same reason: asking it
-past the use changes 31 functions across `grep` O0, `tar` O0 and `ssh` O2 and
-de-folds 27, the dominant shape being `dat_33798 = *__errno_location();`, which
-is `call 4890; mov (%rax),%eax; mov %eax,0x33798` in `grep` O0 `sub_6c53` — one
-call, one load, one store, in exactly that order. `foldcallretphi` asks both
-questions in full over the whole distance, for its own folds, because those are
-the ones it released; the `foldcallretphi` entry below has that half. Provenance:
+use. Up to the use the call may `STORE` what a `LOAD` reads, and the folded text
+lands behind it. Past the use a read is printed *beside* the folded call, inside
+the one statement the chain collapses into, and C evaluates operands in any
+order: for `u64 m = mark(&t, 17); return t + m;` the text `t + mark(&t, 17)` lets
+a compiler read `t` before the call that changes it. So each statement in the
+span, the landing one included, may not read what the call can write: memory
+through a `LOAD` that runs after the call, or, behind the call's own INDIRECT, a
+global or a local whose address goes anywhere but to the function's own loads,
+stores and comparisons and to functions like `memcpy` that keep no pointer
+(`decompiler/crates/kuna-decomp/src/p6_variables/kuna_callretfold.rs
+(statement_reads_effect_of, is_open_to_calls, keeps_no_pointer)`). A register is neither: `*a1 =
+sink(1);` stays one statement. A value loaded before the call gets a statement of
+its own, because it crosses the call. The old value of a local whose address was
+handed on does not: `fill(&t); u64 o = t; return mark(&t, a) + o;` prints `return
+mark(&v1,a0) + v1;`. A read through the call's own result (`*f()`) follows the call in any order
+and is exempt. So are a direct read of read-only memory, which no call writes (an
+indexed read is a `LOAD` and counts), and the C library's functions that write
+nothing, its locators and `strlen`, `strcmp` and the like: `__ctype_b_loc()` stays
+inlined beside the loads it is printed next to, and `dat_33798 = *__errno_location();`
+stays one line.
+`foldcallretphi` asks both questions in full over the whole distance, for its own
+folds; the `foldcallretphi` entry below has that half. Provenance:
 `docs/features/gh657/`.
 
 The second span also keeps ordinary calls ahead of separate printed statements
@@ -4289,7 +4400,8 @@ this, `c = buf[0]; while (c) { x = c + acc + 1; ...; c = buf[n - 1]; } buf[0] = 
 would let `x` merge into `buf[0]`, printing `buf[0] = x` inside the loop, where the
 loop's first `buf[n - 1]` reads it back. The loop blocks are those the head
 dominates and that reach the head again. Second, `Merge` records each trimmed loop
-variable with its location, and `merge.rs (Merge::merge)` and
+variable with its location, also when a test of Covers or calls trimmed the read first, and
+`merge.rs (Merge::merge)` and
 `merge.rs (Merge::merge_test)` test every merge into that location as if the
 location's variable still held the loop variable
 (`kuna_tiedphitrim.rs (intersects)`). No address-tied variable merges with the
@@ -4298,8 +4410,11 @@ never merges two address-tied variables, and the loop variable used to be one.
 Without that, `buf[1] = c;` after a loop over `buf` would fold the loop variable
 into `buf[1]` through `merge_opcode`, printing the store before the loop, where
 the loop's first reload of `buf[1]` reads it back. Nothing whose Cover intersects
-the loop variable merges into its own location either. Every other merge is the
-one upstream makes, so the only change from upstream is that the loop variable's
+the loop variable merges into its own location either. The location's own values
+stay one variable: a global that is live over the loop
+(`for (p = head; p; p = p->next) if (p->next == n) { p->next = n->next; break; }`)
+would otherwise get a copy behind the loop that prints as a store of its own,
+`head = v1;`. Every other merge is the one upstream makes, so the only change from upstream is that the loop variable's
 own definitions print as that variable instead of as stores.
 
 The trim never removes an operation and refusing a merge never removes one either,

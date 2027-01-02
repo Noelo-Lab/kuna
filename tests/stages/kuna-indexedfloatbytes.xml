@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+A byte store through an index into eight bytes of the stack, read back as floats
+(clang -O2). The float kept its old layout in the reach of the store, that layout was
+wrong for bytes copied in as one integer, and the second analysis ran with no guard at
+all: the store went into a local of its own, and the float was read from the bytes before
+it. `word` reads an integer back and was right. In `arith` the bytes are a computed double, whose layout stays `float8 v1 [3]`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b0748894424f883e607885434f8f30f104424f831c00f2e05e20100000f97
+c0c366666666662e0f1f840000000000488b0748894424f883e607885434f8f3
+0f104424fcf30f5ac0c3660f1f440000488b0748894424f883e607885434f8f2
+0f2c4424f8c3662e0f1f840000000000488b0748894424f883e607885434f88b
+4424f8c36666662e0f1f840000000000f20f590570010000f20f114424e883e7
+074088743ce8f20f104424e8f20f58c0f20f2cc0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">
+0000c03f000000000000000000000e40
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="less"/>
+<symbol space="ram" offset="0x100030" name="wide"/>
+<symbol space="ram" offset="0x100050" name="trunc8"/>
+<symbol space="ram" offset="0x100070" name="word"/>
+<symbol space="ram" offset="0x100090" name="arith"/>
+</binaryimage>
+<script>
+  <com>lo fu less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu trunc8</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu arith</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="INDEXEDFLOATBYTES #1: four functions store through the index" min="4" max="4">^\s*v1\[a1 &amp; 7\] = a2;$</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #2: less reads its float from the bytes" min="1" max="1">^\s*return .*&lt; \*\(float4? \*\)v1;$</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #3: wide reads the upper four bytes" min="1" max="1">^\s*return .*\*\(float4? \*\)&amp;v1\[4\];$</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #4: trunc8 truncates the double that the bytes hold" min="1" max="1">^\s*return \((int|int4)\)\*\((double|float8) \*\)v1;$</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #7: word reads the bytes as an integer" min="1" max="1">^\s*return .*\*\((uint8|unsigned long) \*\)v1\b</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #5: arith stores into its doubles" min="1" max="1">^\s*\(\(char \*\)v1\)\[a1 &amp; 7\] = a2;$</stringmatch>
+<stringmatch name="INDEXEDFLOATBYTES #6: arith computes with doubles" min="1" max="1">^\s*return \((int|int4)\)\(v1\[0\] \+ v1\[0\]\);$</stringmatch>
+</decompilertest>

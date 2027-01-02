@@ -71,8 +71,10 @@ c3
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="CALLERBALANCE #1: a thunk call that pops its two arguments leaves the array where it was" min="1" max="1">^  return TakesTwo\(7,&amp;v1\) \+ v1 \+ v2;</stringmatch>
-<stringmatch name="CALLERBALANCE #2: so does the same callee called twice, once on one path only" min="1" max="1">^  return TakesTwo\(7,&amp;v2\) \+ v2;</stringmatch>
+<stringmatch name="CALLERBALANCE #1: a thunk call that pops its two arguments leaves the array where it was" min="1" max="1">^  v1 = TakesTwo\(7,&amp;v2\);
+  return v1 \+ v2 \+ v3;</stringmatch>
+<stringmatch name="CALLERBALANCE #2: so does the same callee called twice, once on one path only" min="1" max="1">^  v1 = TakesTwo\(7,&amp;v3\);
+  return v1 \+ v3;</stringmatch>
 <stringmatch name="CALLERBALANCE #3: an import that pops nothing in a GCC frame leaves the local it fills where it was" min="1" max="1">^  LeavesTwo\(7,v1\);$
 ^  return v1\[0\];</stringmatch>
 <stringmatch name="CALLERBALANCE #4: one import that pops nothing settles two callees whose returns state their pops" min="1" max="1">Quiet\(a0 - </stringmatch>

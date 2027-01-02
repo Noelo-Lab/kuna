@@ -259,7 +259,7 @@ pub(crate) fn normalize_storage(tok: &str) -> String {
 }
 
 /// A bare or `0x`-prefixed hexadecimal VMA (the `--define-function` convention).
-fn parse_vma(tok: &str) -> Option<u64> {
+pub(crate) fn parse_vma(tok: &str) -> Option<u64> {
     let tok = tok.trim();
     let body = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
     if body.is_empty() || !body.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -402,12 +402,21 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
             let (register, rest) = take_token(rest);
             let (value, tail) = take_token(rest);
             if value.is_empty() || !tail.is_empty() {
-                return Err(bad("entry-register takes exactly <func> <register> <value>"));
+                return Err(bad("entry-register takes exactly <func> <register> <value>, with * for every function"));
             }
             let value = parse_size(value)
                 .ok_or_else(|| bad("entry-register needs a value of at most 64 bits, decimal or hex with 0x"))?;
             let register = register.strip_prefix('%').unwrap_or(register).to_string();
             Body::EntryRegister { func: func.to_string(), register, value }
+        }
+        "keeps" => {
+            let mut words = rest.split_whitespace();
+            let func = words.next().unwrap_or_default().to_string();
+            let registers: Vec<String> = words.map(|name| name.strip_prefix('%').unwrap_or(name).to_string()).collect();
+            if registers.is_empty() {
+                return Err(bad("keeps takes <func> and one or more registers"));
+            }
+            Body::Keeps { func, registers }
         }
         "import" => {
             let (addr, name) = take_token(rest);
@@ -594,7 +603,7 @@ pub fn parse_directive(spec: &str) -> Result<Directive, String> {
         other => {
             return Err(format!(
                 "--assert {raw:?}: unknown directive {other:?} (want one of \
-                 function, typedef, prototype, callproto, data, data-name, import, entry-register, param, return, comment, flow, \
+                 function, typedef, prototype, callproto, data, data-name, import, entry-register, keeps, param, return, comment, flow, \
                  jumptable, callee, name, type, format, isolate, readonly, volatile, mmio-mask, bytes)"
             ))
         }

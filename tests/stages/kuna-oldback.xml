@@ -1,0 +1,59 @@
+<decompilertest>
+<!--
+A local gets back the value that it had before a call changed it. Nothing reads what the call left,
+so the store went into the marker at the next call, and the C went on with the call's value.
+`kept` puts nothing back.
+clang -target x86_64-linux-gnu -O2 -fwrapv -ffreestanding -fomit-frame-pointer of:
+u64 back(u64 a) { u32 y; fill(&y, 4); u32 o = y; if (a & 1) inc(&y, 4); y = o; see(&y, 4); return a; }
+u64 again(u64 a, u64 b) { u32 z; fill(&z, 4); u32 o = z; inc(&z, 4); if (b & 1) { z = o; inc(&z, 4); } see(&z, 4); return a; }
+u64 kept(u64 a) { u32 y; fill(&y, 4); if (a & 1) inc(&y, 4); see(&y, 4); return a; }
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48897c24f8897424f48b4424f4488b4c24f88901c3662e0f1f84000000000090
+48897c24f8897424f48b4424f4488b4c24f88b1101c28911c30f1f8000000000
+48897c24f0897424fc488b4424f08b00c3662e0f1f8400000000000f1f440000
+5553504889fb488d7c2404be04000000e88bffffff8b6c2404f6c301740f488d
+7c2404be04000000e893ffffff896c2404488d7c2404be04000000e8a0ffffff
+4889d84883c4085b5dc3660f1f440000554157415653504989f64889fb4c8d7c
+24044c89ffbe04000000e831ffffff8b6c24044c89ffbe04000000e840ffffff
+41f6c6017413896c2404488d7c2404be04000000e827ffffff488d7c2404be04
+000000e838ffffff4889d84883c4085b415e415f5dc3662e0f1f840000000000
+534883ec104889fb488d7c240cbe04000000e8c9fefffff6c301740f488d7c24
+0cbe04000000e8d5feffff488d7c240cbe04000000e8e6feffff4889d84883c4
+105bc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="inc"/>
+<symbol space="ram" offset="0x100040" name="see"/>
+<symbol space="ram" offset="0x100060" name="back"/>
+<symbol space="ram" offset="0x1000b0" name="again"/>
+<symbol space="ram" offset="0x100120" name="kept"/>
+</binaryimage>
+<script>
+  <com>lo fu back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu again</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="OLDBACK #1: back puts the old value back" min="1" max="1">v[0-9]+ = v[0-9]+(\[0\])?;
+if \(a0 &amp; 1\)
+inc\(&amp;?v[0-9]+,4\);
+v[0-9]+(\[0\])? = v[0-9]+;
+see\(&amp;?v[0-9]+,4\);</stringmatch>
+<stringmatch name="OLDBACK #2: again puts it back in front of the second call" min="1" max="1">v[0-9]+ = v[0-9]+(\[0\])?;
+inc\(&amp;?v[0-9]+,4\);
+if \(a1 &amp; 1\) \{
+v[0-9]+(\[0\])? = v[0-9]+;
+inc\(&amp;?v[0-9]+,4\);</stringmatch>
+<stringmatch name="OLDBACK #3: kept puts nothing back" min="1" max="1">fill\(&amp;?v[0-9]+,4\);
+if \(a0 &amp; 1\)
+inc\(&amp;?v[0-9]+,4\);
+see\(&amp;?v[0-9]+,4\);</stringmatch>
+</decompilertest>

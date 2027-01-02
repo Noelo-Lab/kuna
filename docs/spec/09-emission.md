@@ -1037,6 +1037,23 @@ warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
 
+**Locals read and never set (P9/`warning-style`, `option unsetreads on|off`).**
+A register or stack slot whose value the analysis lost prints as an ordinary
+local with no assignment, in a body that otherwise looks complete. One header
+warning names them all, `Read but never set: v3 (r0), v9 (stack - 0x20)`
+(`kuna_unsetreads.rs (warning)`), written by `printc.rs
+(PrintC::emit_comment_func_header)` after the warnings the analysis recorded.
+A local counts as set when a printed operation defines any of its instances
+(the statements of a `for` header and a `p++` included), or
+when the C prints its address, since its writer can then be anywhere; phi nodes
+and call side effects set nothing. Pieces of one variable are taken together by
+name. Parameters and globals are not named, nor is the word that holds the
+return address (a program's entry point pops `argc` there), nor an environment
+register: one the calling convention neither passes an argument in nor lets a call destroy,
+when the function only adds a constant to it or loads through it, as with a GOT
+or TOC base or a thread pointer (`kuna_unsetreads.rs (is_environment)`).
+Pinned by `tests/stages/kuna-unsetreads.xml`.
+
 **Compact C (P9/`compact-c`, `option compactc off|comments|on`).** For a
 consumer that pays per token, `comments` leaves out the text that says how
 the code was printed rather than what it does
@@ -2014,8 +2031,16 @@ a1` wraps the sum at 32 bits as the binary's `add $1,%eax` does.
 callee's whole return, typed as the callee states it, into a fresh implied
 unique, and the output a CAST of it, so `(int)z32m(a0) == a1` prints where
 `a1 == z32m(a0)` compared a sign-extended `a1` with the zero-extended result
-that the binary compares in 32 bits. A result tested for zero, or assigned to a
-variable that the assignment converts, keeps the plain call. Over the decbench
+that the binary compares in 32 bits. An equality with any other constant, zero
+included, is cut too, unless every value the callee returns is the zero- or
+sign-extension of what the caller compares (`kuna_voidret/extension.rs`, which
+follows copies, merges and the results of other callees, and has a caller
+decompiled again when its callee no longer allows that): `if (!load(a0))` would test all 64 bits where the binary tests `eax`.
+A call through a GOT slot has no target yet when the callees' results are looked up, so it
+gets the cut in that second decompile. A caller whose C still uses too much of a result ends
+with a warning.
+A result assigned to a variable that the assignment converts keeps the plain
+call. Over the decbench
 binaries most of these are `(int)f(..) == -1` beside a callee recovered
 returning 8 bytes.
 
@@ -4721,7 +4746,7 @@ records ride `FuncResult::warnings` across the `--jobs` wire and the result
 store, and each address is mapped to the target's address units as
 `line_mappings` is. `kind` is the kind of an engine stem the slugs leave whole
 (`STEMS`: decode failures, flow truncation, out-of-bounds and unmapped flow,
-unrecovered jump tables, declined structuring), else the slug
+unrecovered jump tables, declined structuring, locals read and never set), else the slug
 `printc.rs (warning_slug)` gives the text, less its ` xN` count, so a slug added
 there is a kind at once; else a kuna warning's producer tag, else `other`.
 `message` is the stored text less its `WARNING: ` marker. Both warning styles

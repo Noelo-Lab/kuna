@@ -159,6 +159,11 @@ pub(super) fn build_script_for_input(
     for form in forms(crate::assertdecl::Slot::Jump) {
         lines.push(form.line);
     }
+    // A signature stated for another function counts only if there is one of that name,
+    // which any directive above can give it.
+    let callees: std::collections::BTreeSet<&str> =
+        assertions.iter().filter_map(|d| crate::assertdecl::callee_of(d, selected)).collect();
+    lines.extend(callees.into_iter().map(crate::assertdecl::named_line));
     if options.iter().any(|(name, value)| name == "callwide" && value == "on") {
         lines.push("callwide prepare".into());
     }

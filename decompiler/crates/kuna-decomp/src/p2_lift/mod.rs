@@ -25,6 +25,7 @@ pub mod kuna_bytemaprows; // (kuna) where a two-stage table's byte map begins wh
 pub mod kuna_constselectjump; // (kuna) recover a BRANCHIND whose destination is selected between constants
 pub mod kuna_sparcstructret;
 pub mod kuna_stackprobeloop;
+pub mod kuna_fastcall; // (kuna) TriCore FCALL runs its callee on the caller's registers
 pub mod kuna_stackprobecall; // (kuna) a run-time sized _alloca keeps its probe call instead of taking the call-fixup
 pub mod kuna_loweredswitch;
 pub mod kuna_loweredswitchlabels;
@@ -88,6 +89,7 @@ pub mod kuna_ppcpcread;
 pub mod kuna_pcread; // (kuna) a call of its own return address that only reads the PC
 
 pub mod kuna_indirectreturn;
+pub(crate) mod kuna_thumbreturn;
 
 pub mod kuna_nullable_reloc;
 

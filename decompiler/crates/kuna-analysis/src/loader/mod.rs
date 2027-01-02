@@ -34,6 +34,7 @@ pub mod arm_markers;
 pub(crate) mod kuna_ppcaputarget;
 pub(crate) mod kuna_ppc64elfv2target;
 pub(crate) mod kuna_tricoretarget;
+pub(crate) mod kuna_xtensatarget;
 #[cfg(test)]
 mod powerpc_apu_tests;
 pub(crate) mod kuna_mipstarget;
@@ -57,6 +58,7 @@ pub use kuna_ppc32picimports::{ImportProofMemo, ImportProofScope};
 // (kuna) ELF section-table tolerance: an image whose section headers are
 // unreadable still has program headers describing every loadable byte.
 pub mod elf_shdr;
+pub mod nso;
 pub mod ieee695;
 // (kuna) PE data-directory tolerance: a `NumberOfRvaAndSizes` larger than its own
 // optional header is clamped to the directories that are really present.

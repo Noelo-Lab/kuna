@@ -70,6 +70,10 @@ mod assert_callee;
 mod varhomes_copied_back;
 #[path = "assert_entry_register.rs"]
 mod assert_entry_register;
+#[path = "assert_keeps.rs"]
+mod assert_keeps;
+#[path = "assert_function_names.rs"]
+mod assert_function_names;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -315,6 +319,8 @@ mod raw_arm_discovery;
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 
+#[path = "decompile_asm_cli.rs"]
+mod decompile_asm_cli;
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
 
@@ -779,6 +785,8 @@ mod switch_default_pointer;
 #[path = "switch_return_paths.rs"]
 mod switch_return_paths;
 
+#[path = "nso_homebrew.rs"]
+mod nso_homebrew;
 #[path = "syscall_memory_cli.rs"]
 mod syscall_memory_cli;
 

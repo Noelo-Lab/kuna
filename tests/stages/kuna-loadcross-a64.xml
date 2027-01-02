@@ -1,0 +1,52 @@
+<decompilertest>
+<!--
+The program loads a word through an index or a chosen pointer, writes a slot that the pointer may be at,
+and uses the word. The load printed at its use, behind the write. In `apart` the write is to another local,
+and the load stays where the word is used.
+clang -target aarch64-linux-gnu -O2 -fwrapv -ffreestanding -fomit-frame-pointer of:
+u64 word(u64 i, u64 j) { u32 v[4]; fill(v, 16); u32 t = v[i & 3]; v[2] = 9; v[j & 3] = t; see(v, 16); return i; }
+u64 chosen(u64 i, u32 *o) { u32 x, z; fill(&x, 4); fill(&z, 4); u32 *q = i & 1 ? &x : &z; u32 t = *q; x = 3; *o = t; see(&x, 4); see(&z, 4); return i; }
+u64 apart(u64 i, u32 *o) { u32 v[4], w; fill(v, 16); fill(&w, 4); u32 t = v[i & 3]; w = 9; *o = t; see(v, 16); see(&w, 4); return i; }
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff4300d1e00700f9e10700b9e80740b9e90740f9280100b9ff430091c0035fd6
+ff4300d1e00700f9e10700b9e80740f9080140b9ff430091c0035fd6ffc300d1
+f44f02a9f30301aaf40300aae003009101028052fe5701a9f5030091e9ffff97
+8806409229018052e0030091a87a68b8e90b00b96906409201028052a87a29b8
+e8ffff97e00314aaf44f42a9fe5741a9ffc30091c0035fd6fe0f1df8f44f02a9
+f30301aaf40300aae033009181008052f65701a9f5330091d2ffff97e0230091
+81008052f6230091ceffff979f0240f269008052e0330091c802959a81008052
+080140b9e90f00b9680200b9cdffff97e023009181008052caffff97e00314aa
+f44f42a9f65741a9fe0743f8c0035fd6ff0301d1f44f03a9f30301aaf40300aa
+e043009101028052fe5702a9f5430091b4ffff97e033009181008052b1ffff97
+8806409229018052e0430091a87a68b801028052e90f00b9680200b9b1ffff97
+e033009181008052aeffff97e00314aaf44f43a9fe5742a9ff030191c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fill"/>
+<symbol space="ram" offset="0x100020" name="see"/>
+<symbol space="ram" offset="0x10003c" name="word"/>
+<symbol space="ram" offset="0x100098" name="chosen"/>
+<symbol space="ram" offset="0x100110" name="apart"/>
+</binaryimage>
+<script>
+  <com>lo fu word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu chosen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu apart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOADCROSS-A64 #1: word reads before it writes" min="1" max="1">v[0-9]+ = v[0-9]+\[.*3\];
+v[0-9]+\[2\] = 9;
+v[0-9]+\[.*3\] = v[0-9]+;</stringmatch>
+<stringmatch name="LOADCROSS-A64 #2: chosen reads before it writes" min="1" max="1">v[0-9]+ = \*v[0-9]+;
+v[0-9]+ = 3;
+\*a1 = v[0-9]+;</stringmatch>
+<stringmatch name="LOADCROSS-A64 #3: apart keeps the load at its use" min="1" max="1">v[0-9]+ = 9;
+\*a1 = v[0-9]+\[.*3\];</stringmatch>
+</decompilertest>

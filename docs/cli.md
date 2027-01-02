@@ -376,6 +376,36 @@ selection: `--no-vars`, `--omit aliases,ranges,line_mappings,variables,types` an
 behave as they do there. Without `--json` each is refused, since the C text carries none of
 those collections.
 
+`--asm` puts the instructions beside the C, for reading the two together:
+
+```text
+$ printf '\205\377\164\003\211\360\303\061\300\303' > choice.bin
+$ kuna decompile choice.bin 0x1000 --asm --raw-image --target x86:LE:64:default:gcc --base 0x1000
+unsigned int sub_1000(int a0,unsigned int a1)
+{
+  // 1000   TEST EDI,EDI
+  // 1002   JZ 0x1007
+  if (a0)
+    // 1004   MOV EAX,ESI
+    // 1006   RET
+    // 1007 - XOR EAX,EAX
+    return a1;
+  // 1009   RET
+  return 0;
+}
+// 6 instructions, 1 without a line of C of their own
+```
+
+Every instruction that the function's flow decoded stands once, as `kuna disassemble` spells
+it, above the first line of C that it is behind. A later line that it is also behind ends in
+`// also` and its address. A `-` marks an instruction that is behind no line of C: it stands
+after the instruction before it in the listing, so nothing is left out. That is common for a
+saved register, a jump between blocks and padding, but it is also where a missing statement shows. The last
+line counts them. The C does not change: without the comment rows and the `// also` ends it is the
+text of the run without `--asm`. `decompile-all --asm` does the same for each function. The JSON
+output has both parts already (`line_mappings` and `kuna disassemble --json`), so `--asm` with
+`--json` is refused, and so is `--jobs`.
+
 An option **name** is checked before anything is loaded, on every surface that takes
 `--option`, and an unrecognized one exits 2 rather than running as if it had not been
 given. Names are case- and separator-sensitive, so the message names the nearest
@@ -864,6 +894,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | directive | what it states |
 |---|---|
 | `prototype <func> <C declaration>` | the signature of `<func>` — a name or an entry address (parameter names and calling convention included) |
+| `keeps <func> <register>...` | `<func>` returns with these registers as they were at the call, for a callee whose code does not show it: one that calls through a pointer, or lies outside the image |
 | `param [<func>::]<i> <storage> <C typedecl>` | the storage and type of one input |
 | `return [<func>::]<storage> <C typedecl>` | the storage and type of the return value |
 | `name [<func>::]<symbol> <newname>` | rename a local |
@@ -874,7 +905,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `data <addr\|[space,addr]> <C typedeclaration>` | a named, typed global, optionally in a named processor space |
 | `data-name <addr> <name>` | the name of the data at `<addr>`, and no type |
 | `import <slot> <name>` | the pointer word at `<slot>` holds the address of the external function `<name>` |
-| `entry-register <func> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered |
+| `entry-register <func\|*> <register> <value>` | what the register holds each time `<func>`, a name or an entry address, is entered; `*` is every function |
 | `comment [<func>::]<addr> <text>` | a comment rendered into the C at that instruction, once however often the program decompiles the function |
 | `flow [<func>::]<addr> branch\|call\|callreturn\|return` | the flow out of this instruction is not what kuna decided |
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
@@ -912,6 +943,26 @@ says so; a global that starts inside a `data` object keeps its name. A later `da
 `import` or `function` that gives something else the name is rejected, and so is a C
 declaration that gives it to a type or an enumeration's constant.
 
+A `keeps` directive is for a routine with a convention of its own: its callers go on with
+a value in a register that the calling convention lets any function change. kuna sees this
+where it can read the whole routine. Where it cannot, the caller prints a local that is
+read and never assigned, and the directive gives it the value from before the call:
+
+```text
+$ kuna decompile fw.bin caller --assert 'keeps helper rdx'
+```
+
+It says nothing about the arguments of the routine or its result; state those with
+`prototype`, which has no way to say what a call leaves alone. The comment that opens the C
+lists the directive. It is rejected for a function or register that does not exist, the stack
+pointer, a volatile register and one of more than 8 bytes.
+
+For a call through a pointer, `keeps @0x1003 rdx` says that every destination
+of the indirect call at `0x1003` preserves `rdx`. The destination stays indirect.
+The instruction must decode to one indirect call, not a jump or a direct call.
+This does not apply to other calls through the same pointer. Combine it with
+`callproto 0x1003 void hook(void)` to state the argument and result contract too.
+
 An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
 that function alone: its callers, its callees and every other function are decompiled as
 without it. It replaces a value the processor specification or the loader gives the same
@@ -928,6 +979,26 @@ declared (`prototype`), since the function would lose a parameter its callers pa
 of several functions the named one is decompiled a second time, without the value, for what
 the others learn of it. If the signature recovered under the value then takes or returns
 something else, the directive has a warning; declare the prototype.
+
+With `*` for `<func>` the value holds at the entry of every function, which suits a register
+that the whole program keeps at one value: a small-data base, or a mode register that only
+one routine changes and puts back. Only the value at the entry is stated: what the function
+writes to the register, or a call may leave in it, is as without the directive. A call
+leaves the register alone if kuna can read all the code it runs and none of it writes the
+register; an indirect call or an import may change it.
+
+```text
+$ kuna decompile-all fw.bin ... --assert 'entry-register * mode 0' --assert 'entry-register 0x1200 mode 4'
+/* Stated by --assert, not found in the program:
+   at the entry of every function: mode = 0
+   over the above, mode = 4 at the entry of 0x1200
+*/
+```
+
+A value stated for one function is the one used there, whichever directive comes first, and
+what others learn of that function then holds without either. The comment stands before the
+first function, and in `<name>.h` of a project; JSON has the directives in `assertions[]`.
+A register that can pass an argument is rejected for `*`.
 
 The bare address retains the default mapping. To select another processor space,
 use `[space,addr]` as one token with the exact, case-sensitive space name. The
@@ -1562,7 +1633,7 @@ $ kuna decompile ./bm3.exe 0x401757 --addr --assert 'flow 0x40176f call'
 
 **Every directive's fate is reported.** `--json` grows an `assertions` array — one
 row per directive, in the order you gave them, carrying the directive text, its
-phase and sub-phase, `applied` or `rejected`, and a reason:
+phase and sub-phase, `applied`, `skipped` or `rejected`, and a reason:
 
 ```json
 {"directive": "name v9 credbuf", "kind": "name", "phase": "P9",
@@ -1573,6 +1644,12 @@ phase and sub-phase, `applied` or `rejected`, and a reason:
 `warnings` lists evidence against a directive that did not stop it applying,
 such as a caller that fills a declared function's argument registers otherwise
 than its `prototype` says.
+
+A directive qualified with a function (`<func>::`) that the program does not have is
+rejected. `prototype 0x1124 void send(int n)` does not name that function `send`, so
+`param send::0 …` needs `function 0x1124=send` as well. A directive about the inside of a
+function that exists, but that this run does not decompile, is `skipped`. That is no
+rejection, and `--assert-strict` accepts it.
 
 A rejection is also printed on stderr, on both surfaces. It is **not** fatal by
 default — a batch of forty renames against a re-decompiled binary must not lose the
@@ -1941,6 +2018,30 @@ With no mode evidence, decoding uses the selected language's default context; us
 `--isa` to select another mode. `--isa` is refused where it could not apply —
 `strings --no-xrefs` decodes nothing, so the pair is a usage error rather than a
 silently dropped flag.
+
+### Nintendo Switch NSO modules
+
+Open a standalone AArch64 `NSO0` module directly, even if its name is `main`
+without an extension. Use `kuna functions main` to list discovered addresses.
+The analysis base is `0x7100000000`; add the module-relative offset to that
+base. Raw and LZ4 segments can coexist. Object views use a synthetic ELF
+layout, not offsets into the original NSO.
+
+Kuna reads MOD0 relocations and dynamic symbols, demangles SDK names and
+names import stubs without loading other modules. It applies module-local
+RELA and packed RELR fixups, leaving external pointers unresolved. Stripped SDK routines
+without symbol or import evidence still need a matching FID or BSim library.
+
+Horizon SVC wrapper names and known prototypes apply automatically to NSO
+modules. For a known Switch 2 module, use
+`KUNA_HORIZON_PROFILE=switch2 kuna functions main --filter '^svc'`.
+NSO0 does not identify the console generation, so the default covers only
+the shared ABI. Unknown services keep their original names.
+
+Inside a recognized wrapper, `CallSupervisor` takes the service number
+and kernel inputs. `svc_result(status, 1)` denotes the value returned in
+`x1` by that call, not a second system call. Use `--option syscallregs off`
+to inspect the original instruction model.
 
 ### UEFI TE images
 
@@ -2860,7 +2961,9 @@ for an indirect jump left unresolved or a jump table only partly recovered;
 `out-of-bounds`, `unmapped-flow` and `funcboundflow` for flow that left the
 function's extent or the mapped image; `weak-relocation` for a reference to an
 undefined weak symbol in a relocatable object whose null check could not be
-modeled; `structuring-declined` for a body the printer could not structure; the slug
+modeled; `structuring-declined` for a body the printer could not structure;
+`unset-read` for locals the body reads and never sets, named with their
+registers or stack slots (option `unsetreads`); the slug
 `warnstyle inline` prints for any other warning it abbreviates (`no-return`,
 `tail-call`, `branch-flip`, `return-dupe`, `inlined`, ...), less its ` xN`
 count; the producer tag of a kuna warning (`calltrampoline`, `overlapbranch`,
@@ -2885,7 +2988,8 @@ lines in `code` to sorted, unique machine-instruction VMAs, as numbers only (see
 come from the printer's `varref` tokens; variable `addresses` are the union of the
 mapped instruction addresses on those lines. Both are empty when no backed use is
 emitted. The references are captured from Kuna's markup emitter and resolved against
-the live p-code IR, rather than inferred from the rendered text. The ordinary
+the live p-code IR, rather than inferred from the rendered text. A conditional branch
+belongs to the line of the condition it tests. The ordinary
 plain-text renderer still produces `code`, so its bytes are unchanged.
 Reported variables are joined to native varrefs by ABI or stack storage and recovered
 high-variable identity; a `register` row by the high-variables its declaration covers. Multiple high-variable fragments are combined only when they

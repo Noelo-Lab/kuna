@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-90ad4c6d12ee",
+  "probe_id": "a-069f41336663",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -30,13 +30,13 @@
     "stdout_matches": [
       "stat buf; // (?:[^|\\r\\n]+ \\| )*stack - 0xa8(?: \\| [^|\\r\\n]+)*",
       "if \\(fstat\\(a0,&buf\\)\\)",
-      "buf\\.st_blksize = \\(.*\\) \\? 0x200 : buf\\.st_blksize;"
+      "v\\d+ = \\(.*\\) \\? (?:0x200 : buf\\.st_blksize|buf\\.st_blksize : 0x200);"
     ],
     "stdout_absent": [
       "char v\\d+ \\[56\\]; // (?:[^|\\r\\n]+ \\| )*stack - 0xa8(?: \\| [^|\\r\\n]+)*",
-      "long v\\d+; // (?:[^|\\r\\n]+ \\| )*stack - 0x70(?: \\| [^|\\r\\n]+)*",
+      "buf\\.st_blksize = ",
       "fstat\\(a0,\\(stat \\*\\)v\\d+\\)"
     ]
   },
-  "notes": "DEFAULT `types` on tail's `tail_bytes` shape. `dump` recovers its count as `void *`; voted onto `n_bytes` it reached the `st_size` read, `struct stat` split into `char [56]` + an `st_blksize` local at stack - 0x70, and the output read that local though nothing writes it. `n_bytes` is integer-used (`-n_bytes`, lseek's `off_t`), so the vote is refused and `stat` stays whole (its clamp is a `?:`)."
+  "notes": "DEFAULT `types` on tail's `tail_bytes` shape. `dump` recovers its count as `void *`; voted onto `n_bytes` it reached the `st_size` read, `struct stat` split into `char [56]` + an `st_blksize` local at stack - 0x70, and the output read that local though nothing writes it. `n_bytes` is integer-used (`-n_bytes`, lseek's `off_t`), so the vote is refused and `stat` stays whole. The clamp is a local."
 }

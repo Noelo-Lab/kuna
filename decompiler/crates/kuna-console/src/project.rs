@@ -762,12 +762,7 @@ pub fn decompile_pulled(
     // function, so a function of the export named like one of its macros makes
     // every fold refuse; the inventory is the export's superset.
     let clash = (prog.arch().vararg_save && prog.arch().archid.starts_with("AARCH64:"))
-        .then(|| {
-            prog.function_entries()
-                .map(|(name, _)| name)
-                .find(|name| kuna_decomp::kuna_varargsave::STDARG_NAMES.contains(name))
-                .map(str::to_owned)
-        })
+        .then(|| prog.stdarg_clash().map(str::to_owned))
         .flatten();
     prog.arch_mut().kuna_stdarg_clash = clash;
     let android = prog.arch().android_calls.clone();
@@ -1002,16 +997,11 @@ pub fn decompile_pulled(
             )
         };
         // What other functions learn of this one is what holds without the register
-        // values stated for its entry, so with other functions in the run it is
+        // values stated for its entry alone, so with other functions in the run it is
         // decompiled without them first.
         let unstated = (!single_target)
-            .then(|| prog.arch_mut().stated_entry_registers.remove(&entry))
-            .flatten()
-            .map(|stated| {
-                let plain = drive(prog).result.ok();
-                prog.arch_mut().stated_entry_registers.insert(entry.clone(), stated);
-                plain
-            });
+            .then(|| crate::kuna_entryregister::without_own(prog, &entry, |prog| drive(prog).result.ok()))
+            .flatten();
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
         let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));

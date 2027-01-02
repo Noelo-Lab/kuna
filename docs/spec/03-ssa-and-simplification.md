@@ -183,6 +183,12 @@ truncations through the normal dead-code rule, retaining live and protected
 values. Off leaves both the nested truncations and the unused ones, as upstream
 does.
 
+The double-subpiece rule also joins two cuts of a constant (kuna). Upstream declines every
+value that has no definition, so a part of a zeroed vector register stayed a variable of 14
+bytes, `v5 = SUB1614(0,2)`, and a sign was `v4 < SUB142(v5,10)`. It does so only after `ActionLaneDivide`
+(`Funcdata::lanes_divided`): before that, the cuts of `vmov.i32 q8,#1` still say that the
+constant has four lanes.
+
 **Preferred register splits.** Heritage pass 0 also runs the compiler spec's
 `<prefersplit>` table (`PreferSplitManager`, ported from `prefersplit.cc`): each
 listed whole register is rewritten into two independent pieces, and a free or
@@ -600,6 +606,21 @@ between them. The mark is carried onto each partition cell,
 which claims nothing new — a piece of a store is a store — and the copy prints
 in full.
 
+**A marker that takes its value from another place is a store as well**
+(`decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
+(stores_marker)`, always on). `fill(&x); o = x; if (a) inc(&x); y = b ? x : o;
+see(&y);` merges both values of `x` in a register. `RulePropagateCopy` gives the
+result to the `INDIRECT` of `see` or to the slot's own `MULTIEQUAL`, and the store
+goes without a reader. Nothing then marked the slot as written, so dead-code
+elimination took the marker too, and `see` got a local that nothing sets.
+
+**A store that puts an older value back stays** (`kuna_tiedstorekeep.rs (puts_back)`, always on).
+`fill(&y); o = y; inc(&y); y = o; see(&y);` stores the value that `y` had before `inc`. A marker may
+read an older value of its own slot in place of the store, so the `INDIRECT` of `see` read what `fill`
+left, and the store had no reader. It stays now unless no other code can have the slot's address.
+The marker can also be offered the register that carried the old value, which has no slot to compare.
+`(declines)` keeps a store of a call's value there, and it follows that value through copies.
+
 **Call and return guards.** For ranges with new addresses, data-flow across
 call sites is made explicit before renaming
 (`heritage.rs (Heritage::guard_calls)`). Each call spec is asked what effect the
@@ -614,6 +635,9 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
 - *killed by call* → an INDIRECT *creation* (a definition from nothing) whose
   output is the potential return value, registered as an output trial when the
   call's output recovery is active;
+- (kuna) the lookup takes one record, so a range that spans two registers needs a record of
+  its own: `tricore.cspec` lists E8, E10, E12 and E14 after D8 to D15, which `CALL` saves.
+  `FCALL` saves none of them. Its separate call model does not preserve those pairs;
 - input-active call → a fresh varnode at the range is appended to the CALL as a
   tentative argument and an input trial registered — this is where register and
   stack arguments physically join the call op (chapter 04 judges the trials);
@@ -866,7 +890,13 @@ flows across (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepreserves.r
 (callee_preserves_range)`). The output-active arm is skipped for the same range:
 a register the callee provably never writes cannot be carrying its return value
 either, so registering an output trial for it would put the clobber straight
-back.
+back. Where the walk ends early, at a call through a pointer for one, a `keeps`
+directive can state the registers instead (`kuna_calleepreserves.rs
+(is_stated)`); every byte of the range has to be in one of them, and no other
+condition is asked (`tests/stages/kuna-keeps.xml`).
+For an indirect call, `keeps @0x1003 rdx` supplies the same evidence at the
+instruction address instead of a callee entry. It does not resolve the pointer
+or apply at any other call that reads it.
 
 Absence of a recorded write is not on its own enough to act on, and the second
 half of the test is what keeps the rule off a body that is not really a body. A
@@ -2041,16 +2071,21 @@ already held (`kuna_mergedframestore.rs (resolve_partial)`). In other spaces,
 where that would print a wider write than the program makes, and for a write that
 passes the top of the space, the `INDIRECT` stays.
 
-The stack store guard's second family guards a slot the function writes with any value,
-against indexed STOREs of any width. A stack range whose writes include one
-that is not an `INDIRECT` or `MULTIEQUAL` (`kuna_stackstoreguard.rs
+The stack store guard's second family guards a slot of the function's own frame, against
+indexed STOREs of any width. So a read of `y[1]` behind the loop that fills `y` is a
+read of what the loop wrote, though nothing else writes the slot. A range above the
+frame (a stack parameter) is guarded only where its writes include one that is not an
+`INDIRECT` or `MULTIEQUAL`, and so is every range once no layout held the guard on all
+of them (`Funcdata::guards_every_slot`, chapter 06). A guarded range (`kuna_stackstoreguard.rs
 (indexed_enabled)`) gets an `indirect_store` `INDIRECT` at each STORE that
 indexed stack-pointer discovery recorded, is not already guarded, and may
 write a byte of the range (`kuna_stackstoreguard.rs (indexed_stores)`, called
 from `heritage.rs (Heritage::guard_indexed_stores)`). Whether it may is read
 from the STORE's guard window (`kuna_stackstoreguard.rs (window_overlaps)`):
 an unanalyzed STORE may write anywhere, one whose value-set range is locked
-writes its window plus the store's width. Without a locked window or an
+writes from its first pointer to the end of what it stores at its last. The range
+itself ends a whole step after that pointer (`last_pointer`), at the slot behind an
+array that a loop fills, which may be the loop's counter. Without a locked window or an
 independent pointer bound, the fallback covers the provisional window from the
 greater of the pointer's base and the provisional minimum to the provisional
 maximum plus the store width. If that entire byte range precedes the base,
@@ -2064,11 +2099,19 @@ extensions, pieces, pointer arithmetic, `MULTIEQUAL`s and LOADs from a constant
 frame address): an unoptimized loop counter `i` of `a[i]` is not an element of
 the array it indexes. The cut never ends the window before four elements from
 its start, since an index read from an element (`a[a[2]]`) does not bound the
-array. Within any of these windows, the STORE
-writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
-base plus constants plus indices bounded by their known-bits masks, by the
-divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+array. Within any of these windows, the STORE writes no byte outside its pointer's own bound
+(`kuna_storereach.rs (store_window)`, taken once before a pass renames and once after,
+since an index that `-O0` code keeps in the frame has its value only then): the stack
+base plus constants plus indices bounded by their known-bits masks, by the divisor of an
+unsigned remainder, and by any constant they are multiplied or shifted by (`b[(i >> 4) %
+12]` with `int b[12]` writes 48 bytes).
+A bound that passes the entry stack pointer wraps to offset 0 of the space and is compared in two
+parts: in the first pass `h[i & 3]` in two-byte elements at `sp - 8` can count as eight
+bytes and one more, and taken as one range from there to 0 it held no slot at all.
+Code without optimization adds a constant to the index first: `h[n + 4] = c` at `-O0` stores at
+`sp + ((n & 3) - 12)`. That constant belongs to the address, negative or not, both for this bound
+(`pieces_step`) and for the base of the guard (`store_base`); read as a part of the index, it left the
+store without a bound at offset 0, and no slot of `h` got an `INDIRECT`. A right shift
 by a constant (an arithmetic one only while the index stays below its sign bit),
 a mask by a constant, the addition of a constant that cannot wrap, and the low
 piece of an index that fits it keep its bound, and a counted loop's counter is
@@ -3535,6 +3578,14 @@ In particular, a zero-extended 16- or 32-bit value shifted by a count masked
 to 63 must keep the 64-bit operation, while a byte rotate's `x >> (n & 31)`
 still prints narrow in C. Rust, which shifts at the operand's own width, keeps
 the `V`-width bound. This is a correctness requirement, with no option.
+
+`RuleSubCommute` in the same file holds a left shift to the same bound. It turns
+the low bytes of `zext(V) << n` or `concat(U, V) << n` into a shift at the width of
+those bytes only when a variable `n` is proven below that width, with the same
+promotion to 32 bits in C. Where promotion makes both shifts 32 bits wide, as for a
+byte of a 4-byte shift, the narrow form loses nothing and is kept. The low 4 bytes of a 64-bit `x << (n & 63)` are zero from
+count 32 on, so they stay a cast of the 64-bit shift. A constant count still
+commutes: one at or past the narrow width folds to zero and is never printed.
 
 **Lowering a non-least-significant truncation.** A SUBPIECE carries a byte
 offset, and only the offset-0 form has a C spelling: it is a cast. Every other
@@ -5550,6 +5601,20 @@ stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
 
+**entryacrosscall** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(RuleEntryAcrossCall)`, oppool1, fires on INDIRECT and MULTIEQUAL, and only for a
+register that an `entry-register` directive names. A read of the register behind a
+call gets the constant that the register had before it if every path gives the same
+one and each call on the way leaves the register alone. That needs the code of all
+that the call runs: a direct call to a local body, followed to its returns, with
+the direct calls in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(read_register_tree)`, at most 16 bodies). A body met again adds nothing, so recursion
+ends. An indirect call or jump, an import, a user operation or a longer tree proves
+nothing, and the read stays. The INDIRECT stays too: the callee may read what
+this function wrote to the register, so that write is live. A register the convention
+kills gets an INDIRECT that carries its value, not a creation, on the same proof.
+
 **trivialshift** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleTrivialShift)`, oppool1. A constant shift by zero is its operand, and a
@@ -6303,6 +6368,12 @@ later reservations to retain the current backing. A proved restoration with a
 later frame observer can instead delimit a nested, aligned VLA. Both structurers
 preserve its explicit basic-block boundaries; values used afterward are captured
 at their existing definitions, not recomputed from the expired array.
+Nested reservations can end at a shared restore. A final array load may
+follow the stack adjustment, even in the next packet. Keep the scope open
+through those reads but not across a call, store or new reservation. A recovered
+switch or hardware-loop edge must stay within the same single-entry region
+or reach its exit. On TriCore and Hexagon, stacked variadic arguments below
+the array are call inputs, not part of the source array.
 Unrepresentable regions and missing lifetime proofs decline recovery rather than
 retaining loop-local storage as function-lifetime alloca.
 Lifetime graph and SSA walks are bounded. A cumulative four-million-operation

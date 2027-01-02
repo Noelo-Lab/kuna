@@ -1,0 +1,63 @@
+<decompilertest>
+<!--
+A local whose address went out, and a value in a register that starts from it (clang -O1).
+In `loop` and `passed` the program never stores the value back, so `use` reads what `get` left
+in the local; the value took the local's variable, and `use` got the value of the loop.
+`stored` and `counted` store the value right after its definition: there the two are one.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+50488d7c2404e8450100008b4424049089c7e84901000083f8647cf4488d7c24
+04e84a01000031c059c3660f1f44000050488d7c2404e8150100008b44240490
+89c7e81901000083f8647cf4488d7c2404e81a0100008b44240459c30f1f4000
+534883ec1089fb488d7c240ce8df0000008b44240c85db740789c7e8e0000000
+83f8067c0a488d7c240ce8e100000031c04883c4105bc3660f1f840000000000
+50e8ba00000089442404488d7c2404e8bc0000008b44240459c3660f1f440000
+534883ec10488d7c240ce8810000008b7c240c83ff637f22488d5c240c0f1f00
+e87b0000008944240c4889dfe87f0000008b7c240c83ff647ce689f84883c410
+5bc366666666662e0f1f840000000000554156534883ec1089fb4c8d74240c4c
+89f7e82900000031ed85db75048b6c240c4c89f7e83700000089efe820000000
+01d84883c4105b415e5dc3ccccccccccc70707000000c3660f1f840000000000
+8d047fffc0c3662e0f1f840000000000ff07c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="loop"/>
+<symbol space="ram" offset="0x100060" name="passed"/>
+<symbol space="ram" offset="0x1000a0" name="stored"/>
+<symbol space="ram" offset="0x1000c0" name="counted"/>
+<symbol space="ram" offset="0x100150" name="get"/>
+<symbol space="ram" offset="0x100160" name="step"/>
+<symbol space="ram" offset="0x100170" name="use"/>
+</binaryimage>
+<script>
+  <com>lo fu loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LATEREAD #1: use in loop reads the slot that get filled" min="1" max="1">^\s*get\(&amp;v[23]\);$
+^\s*v1 = v[23];$
+^\s*do \{$
+^\s*v1 = step\(v1\);$
+^\s*\} while \(v1 &lt; 100\);$
+^\s*use\(&amp;v[23]\);$</stringmatch>
+<stringmatch name="LATEREAD #2: use in passed reads the slot that get filled" min="1" max="1">^\s*get\(&amp;v2\);$
+^\s*v1 = v2;$
+^\s*if \(a0\)$
+^\s*v1 = step\(v2\);$
+^\s*if \((6 &lt;= v1|v1 &gt; 5)\)$
+^\s*use\(&amp;v2\);$</stringmatch>
+<stringmatch name="LATEREAD #3: stored has the result of step in the slot" min="1" max="1">^\s*v1 = step\(a0\);$
+^\s*use\(&amp;v1\);$
+^\s*return v1;$</stringmatch>
+<stringmatch name="LATEREAD #4: counted writes the slot ahead of use" min="1" max="1">^\s*v1 = step\(v2\);$
+^\s*use\(&amp;v1\);$</stringmatch>
+</decompilertest>

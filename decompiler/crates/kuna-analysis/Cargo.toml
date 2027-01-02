@@ -24,6 +24,8 @@ smallvec.workspace = true
 flate2.workspace = true
 flirt-sig.workspace = true
 memmap2 = "0.9"
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
+sha2 = "0.11"
 
 [dev-dependencies]
 object = { workspace = true, features = ["write"] }

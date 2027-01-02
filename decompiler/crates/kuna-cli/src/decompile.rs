@@ -456,6 +456,10 @@ fn assertion_outcomes(
         .iter()
         .map(|directive| {
             let (kind, phase, subphase) = directive.body.coords();
+            let missing = |func: &str| {
+                let found = failures.get(crate::assertdecl::named_line(func).as_str()).cloned().flatten();
+                found.map(|reason| format!("{reason}{}", kuna_console::assertions::naming_hint(directives, func)))
+            };
             let (detail, fatal) = match crate::assertdecl::console_form(directive, selected) {
                 Ok(form) => match failures
                     .get(form.line.as_str())
@@ -466,15 +470,23 @@ fn assertion_outcomes(
                     Some(_) if applied_late(&form.line) => (None, false),
                     Some(reason) => match pipeline_refusal(out, &form.line) {
                         Some(last) => (Some(last), true),
-                        None => (Some(reason), false),
+                        None => (Some(form.elsewhere.as_deref().and_then(missing).unwrap_or(reason)), false),
                     },
+                    None if form.elsewhere.is_some() => {
+                        let func = form.elsewhere.unwrap_or_default();
+                        // A run that selected by address may have selected this function.
+                        if selected.is_some() {
+                            return directive.skipped(&func);
+                        }
+                        (Some(crate::assertdecl::unbindable(&func)), false)
+                    }
                     // The console line itself ran clean, which for a DEFERRED
                     // directive says only that it was taken: an `override flow`
                     // answers "Successfully added override" and is applied later,
                     // at flow time, where it can still be refused.
                     None => match pipeline_refusal(out, &form.line) {
                         Some(reason) => (Some(reason), true),
-                        None => (None, false),
+                        None => (crate::assertdecl::callee_of(directive, selected).and_then(missing), false),
                     },
                 },
                 // Nothing was emitted for it: the directive names a function this
@@ -513,7 +525,9 @@ fn assertion_outcomes(
         }
     }
     let applied: Vec<bool> = outcomes.iter().map(|o| o.status == "applied").collect();
-    let binds = |d: &kuna_console::assertions::Directive| crate::assertdecl::console_form(d, selected).is_ok();
+    let binds = |d: &kuna_console::assertions::Directive| {
+        crate::assertdecl::console_form(d, selected).is_ok_and(|form| form.elsewhere.is_none())
+    };
     for i in kuna_console::assertions::restated_callees(directives, |i| applied[i], binds) {
         outcomes[i] = kuna_console::assertions::restated_callee(&directives[i]);
     }
@@ -939,14 +953,15 @@ fn trim_newlines(s: &str) -> String {
 pub fn run(args: &DecompileArgs) -> i32 {
     match decompile(args) {
         Ok(out) => {
+            let stated = kuna_console::kuna_entryregister::file_comment(&args.assertions, &out.assertions);
             let text = if args.regions {
                 format!(
-                    "{}\n\n// ==== kuna regions (S7) ====\n{}\n",
+                    "{stated}{}\n\n// ==== kuna regions (S7) ====\n{}\n",
                     out.c,
                     out.regions.unwrap_or_default()
                 )
             } else {
-                format!("{}\n", out.c)
+                format!("{stated}{}\n", out.c)
             };
             // The pipeline verdict is reported and returned whether or not stdout
             // survived (DIV-45): a closed reader is not evidence the decompile
@@ -1011,6 +1026,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     let mut addr = false;
     let mut rva: Option<u64> = None;
     let mut json = false;
+    let mut asm = false;
     let mut apply_rust_signatures: Option<String> = None;
     let mut bfd_target: Option<String> = None;
     let mut raw = false;
@@ -1054,6 +1070,10 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 }
             }
             "--json" => json = true,
+            "--asm" => {
+                asm = true;
+                forwarded.push(a.into());
+            }
             "--apply-rust-signatures" => {
                 let value = take_value(argv, &mut i, "--apply-rust-signatures")?;
                 if apply_rust_signatures.replace(value).is_some() {
@@ -1239,7 +1259,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .find(|(name, _)| name == "calleereginputs")
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
-    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
+    if json || asm || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
         if let Some(flag) = record_flag.filter(|_| !json) {
             return Err(format!("{flag} selects --json record keys; add --json"));
         }
@@ -1256,6 +1276,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 let request = match custom {
                     _ if apply_rust_signatures.is_some() => "--apply-rust-signatures".to_string(),
                     _ if json => "--json".to_string(),
+                    _ if asm => "--asm".to_string(),
                     _ if has_regions => "--raw-region".to_string(),
                     Some(value) => format!("--option calleereginputs {value}"),
                     None => "--json".to_string(),
@@ -1328,7 +1349,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
 
 fn usage() {
     eprintln!(
-        "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--raw] [--regions] \\\n\
+        "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--asm] [--raw] [--regions] \\\n\
          \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] [--mba] \\\n\
@@ -1345,7 +1366,9 @@ fn usage() {
          decompiled as asked, with a note naming that function.  --json emits the\n\
          decompile-all record for that one function\n\
          ({{binary,count,functions:[{{name,address,code,error,warnings,variables,..}}]}});\n\
-         without it, the C text alone.  With --json, --omit KEY[,KEY].. leaves those\n\
+         without it, the C text alone.  --asm puts each instruction beside that text,\n\
+         as a comment above the first line of C it is behind, with a `-` if it is\n\
+         behind none.  With --json, --omit KEY[,KEY].. leaves those\n\
          record collections out (aliases, ranges, line_mappings, variables -- with\n\
          stack_objects -- and types) and lists them in a top-level `omitted` array;\n\
          name and address always stay.  --no-vars skips the variable extraction\n\
@@ -1392,16 +1415,19 @@ fn usage() {
          \n\
          --assert <directive | @file> (repeatable) states a fact the engine could not\n\
          derive.  The vocabulary is function, typedef, prototype, data, data-name,\n\
-         import, entry-register, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
+         import, entry-register, keeps, param, return, name, type, format, isolate, comment, flow, jumptable, callee, callproto,\n\
          readonly, volatile, mmio-mask, bytes -- for instance `prototype login int login(char *user,char *pw)`,\n\
          `type v2 char[16]`,\n\
          `name v2 credbuf`, `readonly 0x404028+8`, `flow 0x1405 return`.\n\
+         `keeps <func> <register>...` says that <func> returns with these registers as\n\
+         they were, for a callee whose code does not show it.\n\
          `format <addr> hex|dec|oct|bin|char [<value>]` sets the form the constant\n\
          read at <addr> is printed in; `isolate <symbol>` keeps a local from being\n\
          merged with another.\n\
          `data-name <addr> <name>` names the data at <addr> and states no type for it.\n\
          `entry-register <func> <register> <value>` says what the register holds each\n\
-         time <func> is entered; no other function is told.\n\
+         time <func> is entered; no other function is told. With * for <func> it\n\
+         holds for every function that has no such value of its own.\n\
          `import <slot> <name>` says the pointer word at <slot> holds the address of\n\
          the external function <name>, so a call through it is a call to <name>.\n\
          `bytes <addr> <hex|@FILE>` overlays recovered plaintext -- what a packer\n\
@@ -1573,7 +1599,7 @@ fn decompile_one(
         return Err((message, declared));
     }
 
-    let funcs = decompile_all::decompile_selected(&mut prog, args, targets, false, true);
+    let mut funcs = decompile_all::decompile_selected(&mut prog, args, targets, false, true);
     let assertions = prog.assertion_outcomes();
     let mut failure = funcs.iter().find_map(|f| {
         f.error.as_ref().map(|reason| {
@@ -1581,6 +1607,9 @@ fn decompile_one(
         })
     });
     decompile_all::report_unstructured_gotos(&funcs);
+    if args.asm {
+        crate::decompile_asm::beside(&prog, &mut funcs);
+    }
     // A rejected assertion is reported and the run continues; `--assert-strict`
     // makes it the run's verdict (see `report_rejected_assertions`).
     let rejected = decompile_all::report_rejected_assertions(&assertions);
@@ -1601,7 +1630,8 @@ fn decompile_one(
         &declared,
         args.omit,
     ) } else {
-        funcs.iter().filter_map(|function| function.code.as_deref()).map(|code| {
+        let stated = kuna_console::kuna_entryregister::program_comment(&prog);
+        stated + &funcs.iter().filter_map(|function| function.code.as_deref()).map(|code| {
             if code.ends_with('\n') { code.to_string() } else { format!("{code}\n") }
         }).collect::<String>()
     };

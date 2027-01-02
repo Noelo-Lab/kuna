@@ -1177,6 +1177,17 @@ impl ScopeLocal {
             && !self.alias.iter().any(|&offset| gap(offset))
     }
 
+    /// (kuna) Is `[offset, offset + size)` a stack parameter that no address handed out
+    /// reaches? The parameters lie above the frame, and a pointer reaches upwards. A
+    /// recovered parameter has no Symbol for [`Self::mark_unaliased`] to mark: it gets one
+    /// only when the pipeline ends.
+    pub fn keeps_parameter(&self, offset: uintb, size: int4) -> bool {
+        let end = offset.wrapping_add(size as uintb);
+        self.stack_grows_negative
+            && offset <= self.space.get_highest() / 2
+            && !self.alias.iter().any(|&handed| handed < end)
+    }
+
     /// C++ `ScopeLocal::isUnaffectedStorage` (`varmap.hh:244`): is `vn` stored in
     /// this scope's (stack) address space?  Used by `ActionRestrictLocal` to test
     /// whether a saved-register COPY's destination is a stack slot that should be

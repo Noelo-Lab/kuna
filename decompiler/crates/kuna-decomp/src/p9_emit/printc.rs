@@ -3582,11 +3582,8 @@ impl PrintC {
         // there.  Header comments are informational, never inline-slugged.
         let plates: Vec<String> = arch
             .commentdb
-            .comments()
-            .iter()
-            .filter(|c| {
-                c.tp == crate::comment::comment_type::HEADER && &c.func_addr == func_addr
-            })
+            .for_function(func_addr)
+            .filter(|c| c.tp == crate::comment::comment_type::HEADER)
             .map(|c| c.text.clone())
             .collect();
         for text in plates {
@@ -3602,12 +3599,10 @@ impl PrintC {
         // released before the `&mut self.emit` writes).
         let headers: Vec<String> = arch
             .commentdb
-            .comments()
-            .iter()
-            .filter(|c| {
-                c.tp == comment_type::warningheader && &c.func_addr == func_addr
-            })
+            .for_function(func_addr)
+            .filter(|c| c.tp == comment_type::warningheader)
             .map(|c| c.text.clone())
+            .chain(arch.unset_reads.then(|| crate::kuna_unsetreads::warning(fd, arch)).flatten())
             .collect();
         for text in headers {
             // (kuna compactc) A structuring note is left out in either style.
@@ -5114,7 +5109,7 @@ impl PrintC {
         let tp = ct::HEADER | ct::WARNINGHEADER | ct::USER2 | ct::WARNING;
         let mut db = CommentDatabaseInternal::new();
         let fad = fd.get_address();
-        for w in arch.commentdb.comments().iter().filter(|w| &w.func_addr == fad) {
+        for w in arch.commentdb.for_function(fad) {
             db.add_comment(w.tp, &w.func_addr, &w.addr, w.text.as_bytes());
         }
         // option_unplaced is off by default (C++ resetDefaultsPrintC).
@@ -15307,7 +15302,7 @@ type DeclTypeOverride = (String, String, Option<(String, int4)>, Option<std::rc:
 /// (mapped, in-scope) storage member - the C++ symbol's `getFirstWholeMap()`
 /// storage - else instance 0.  Shared by the type-name/comment path and the
 /// array-declarator fallback (GH-9184) so both anchor on the same Varnode.
-fn decl_rep_varnode(
+pub(crate) fn decl_rep_varnode(
     fd: &Funcdata,
     high: crate::context::HighVariableId,
 ) -> Option<crate::context::VarnodeId> {

@@ -43,6 +43,11 @@ reaches the architecture only through the
 live implementation is
 `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (ArchFlowEnv)`.
 
+For large single-root acyclic graphs with long joins,
+`substrate/block/kuna_dag_dominators.rs` processes predecessors in topological
+order. A binary ancestor table finds the common dominator at each join.
+Small graphs, cycles, multiple roots and cheap joins use the iterative solver.
+
 Instruction and byte queries over a headerless raw image use the caller's
 SLEIGH language and file mapping without adding function entry points. Their
 walks and mapping checks use byte offsets; input and reported CODE addresses
@@ -624,6 +629,13 @@ stores would make every argument register a parameter. `SVLCX` and `BISR` take t
 a free list, and `RSLCX` returns one to it, so those areas have no address in the
 function: `restoreLowerContext()` stands for the released area, and each register
 is a load at its place in it. A load that nothing reads disappears.
+
+Unlike `CALL`, TriCore `FCALL`, `FCALLA` and `FCALLI` push only A11. The callee
+can change D8–D15. A short direct block that returns through `FRET` is lifted
+at its call site so that the caller sees those changes. Two calls of the same
+block have separate branch destinations and fall-throughs. When the block
+cannot be followed, the `__fcall` convention does not assume that the data
+registers survive (`kuna_fastcall.rs`).
 
 The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
 which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
@@ -2706,6 +2718,18 @@ arguments into `r0`/`r1` returns them as a register pair, a MIPS wrapper returns
 the syscall number it loaded into `v0`, and a test of the result tests the
 argument instead.
 
+On AArch64 NSO images `auto` uses the selected Horizon service table.
+The SVC immediate selects the service; there is no Linux `x8` input.
+A recognized call reads its declared register slots, excluding output
+pointers saved by the wrapper. A non-void call defines `x0`. Each additional
+result, `svc_result(status, register_index)`, defines a fresh register value
+from that same call before any wrapper stores. It is not a second trap.
+The kernel clears every other register in `x0`..`x17` on return. That zero is
+visible to a later read, but it is a clobber to argument and return recovery:
+it is neither an argument of a later call nor half of a returned pair.
+Unknown immediates retain the opaque instruction rather than acquiring
+Linux argument registers. `off` disables this rewrite.
+
 Not every handler returns a result. A bare-metal RTOS uses the same instruction
 for a context switch or a privilege change and preserves every register, and its
 compiler keeps live values in the result register across it: FreeRTOS's Cortex-M
@@ -2942,6 +2966,8 @@ a two-input stack-pointer `MULTIEQUAL` whose back edge subtracts the page
 constant and whose loop exit compares against a stack-relative limit — and
 rewrites the phi to the value the exit comparison pins:
 `INT_ADD(SP_in, limit_const - page)`. Inert on functions without a probe loop.
+The rule checks the output register and width before looking up the stack
+input. Both must match the architecture's spacebase register exactly.
 
 **(kuna) V850 indirect branch — `option v850indirectbranch`, default on, V850-gated,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_v850indbranch.rs
@@ -3235,6 +3261,24 @@ never emulate -- but its only failing arm (the uninjected-CALLOTHER
 classification) is a stubbed loss, so in live kuna the check always passes, and `funcdata_block.rs (Funcdata::test_for_return_address)`
 recognizes a BRANCHIND whose input chains back to the saved return address —
 that is a return, not a switch (`RecoveryMode::FailReturn`).
+
+On 32-bit ARM without declared return storage, `kuna_thumbreturn.rs`
+also checks a 16-bit indirect transfer with the Thumb interworking mask.
+A bounded walk of the partial SSA must reach the incoming `lr` through
+word copies or merges whose inputs all agree. A private partial checks
+the full source register again before alignment to catch changes to the
+instruction-set bit. A call can carry an aligned, private saved word under
+the ordinary ABI. In functions with calls, the original lift must keep
+stack addresses local to stack updates and memory accesses, since the
+reduced pipeline can drop an address passed to a callee. Escapes across
+calls, unknown definitions and mixed targets leave dispatch recovery in
+charge. Direct returns, indirect calls and explicit table overrides bypass
+this additional check.
+
+When every live exit returns through the same proven carrier, return
+recovery excludes that word from inferred result candidates. This matters
+when the compiler restores the link into the normal result register.
+Locked outputs and other result registers retain their usual handling.
 
 Failure demotes: `flow.rs (FlowInfo::truncate_indirect_jump)` rewrites the
 BRANCHIND to a RETURN (`fail_return`, warning `"Treating indirect jump as

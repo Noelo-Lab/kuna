@@ -31,6 +31,8 @@ use kuna_base::types::{int4, uintb};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 
+pub mod extension;
+
 /// What a function's last decompile recovered it returns, when it has no
 /// declared prototype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +76,7 @@ fn held(data: &Funcdata, outvn: crate::context::VarnodeId) -> Option<Held> {
         pointer: meta == crate::dtype::type_metatype::TYPE_PTR,
         float: meta == crate::dtype::type_metatype::TYPE_FLOAT,
         arithmetic,
-        signed: signed_use(data, outvn, false).is_some(),
+        signed: signed_use(data, outvn, false, true).is_some(),
     })
 }
 
@@ -83,16 +85,24 @@ fn held(data: &Funcdata, outvn: crate::context::VarnodeId) -> Option<Held> {
 /// conversion to a float, or an equality with a variable or with a constant
 /// whose sign bit is set, after copies, joins and pieces? After arithmetic,
 /// which C would carry past the narrow value, any equality or zero-extension
-/// does. With
+/// does. So does an equality with any other constant, zero included, unless the callee's result
+/// is `clean`, the zero- or sign-extension of the narrow value: C compares the whole result. With
 /// `inline`, only within the expression the result is printed in: a value
 /// assigned to a variable is converted by the assignment. The answer says
 /// whether the use is a zero-extension, which wants the word unsigned.
-fn signed_use(data: &Funcdata, outvn: crate::context::VarnodeId, inline: bool) -> Option<bool> {
+fn signed_use(data: &Funcdata, outvn: crate::context::VarnodeId, inline: bool, clean: bool) -> Option<bool> {
     use kuna_num::opcodes::OpCode::*;
     let mut work = vec![(outvn, false)];
     let mut seen = BTreeSet::new();
     while let Some((v, carried)) = work.pop() {
-        if !seen.insert((v, carried)) || seen.len() > 64 {
+        if !seen.insert((v, carried)) {
+            continue;
+        }
+        if seen.len() > 64 {
+            // Too long to follow: an expression can still need the narrow value.
+            if inline {
+                return Some(false);
+            }
             continue;
         }
         let Some(node) = data.vbank().get(v) else { continue };
@@ -112,7 +122,7 @@ fn signed_use(data: &Funcdata, outvn: crate::context::VarnodeId, inline: bool) -
                         .filter_map(|k| o.get_in(k))
                         .filter(|&k| k != v)
                         .filter_map(|k| data.vbank().get(k))
-                        .any(|k| carried || !k.is_constant() || k.get_offset() & sign != 0);
+                        .any(|k| carried || !clean || !k.is_constant() || k.get_offset() & sign != 0);
                     if widened {
                         return Some(false);
                     }
@@ -143,6 +153,8 @@ pub struct Ledger {
     pub returns: BTreeMap<(int4, uintb), Returns>,
     /// Per function recovered returning a value, the storage it returns it in.
     pub storage: BTreeMap<(int4, uintb), (Address, int4)>,
+    /// What each such function returns above the part its callers test.
+    pub extension: extension::Ledger,
     /// Per reader and callee, how the reader's last decompile holds the call's
     /// result ([`Held`]).
     pub held: BTreeMap<((int4, uintb), (int4, uintb)), Held>,
@@ -249,6 +261,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         });
         (noted == addr && width == *size).then(|| (addr.clone(), *size, sign && signed))
     });
+    extension::record(arch, own, data, stored.as_ref());
     match stored {
         Some(s) => {
             arch.kuna_voidret.storage.insert(own, s);
@@ -1288,9 +1301,11 @@ pub fn stale_readers(
 /// narrow value needs its truncation spelled where the expression it is printed
 /// in uses its sign or width ([`signed_use`]). Beside `unsigned long z32m(..)`,
 /// `a1 == z32m(a0)` compares a sign-extended `a1` with the zero-extended
-/// result where the binary compares `eax`. A value tested for zero, or assigned
-/// to a variable, which the assignment converts, keeps the call as it is. The
-/// flag asks for the word unsigned: a sum C must wrap at 32 bits before it is
+/// result where the binary compares `eax`, and `!load(a0)` tests all 64 bits of
+/// what `load` returns where the binary tests `eax`. A test against a constant
+/// keeps the call as it is only if the callee returns the narrow value zero- or
+/// sign-extended. So does a value assigned to a variable, which the assignment
+/// converts. The flag asks for the word unsigned: a sum C must wrap at 32 bits before it is
 /// zero-extended, `(unsigned int)z32m(a0) + 1 == a1`.
 pub fn narrowed_call_result(
     data: &Funcdata,
@@ -1309,15 +1324,19 @@ pub fn narrowed_call_result(
         return None;
     }
     let k = key(fc.get_entry_address())?;
-    if data.kuna_callee_returns(k) != Some(Returns::Other) {
-        return None;
-    }
-    let (addr, size) = data.kuna_callee_return_storage(k)?.clone();
-    let register = addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_PROCESSOR);
-    if !register || size > 8 || !crate::kuna_zextreturn::wider_over(&addr, size, out.get_addr(), out.get_size()) {
-        return None;
-    }
-    let unsigned = signed_use(data, o.get_out()?, true)?;
+    let returns = data.kuna_callee_returns(k);
+    let wider = data.kuna_callee_return_storage(k).filter(|(addr, size)| {
+        let register = addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_PROCESSOR);
+        returns == Some(Returns::Other)
+            && register
+            && *size <= 8
+            && crate::kuna_zextreturn::wider_over(addr, *size, out.get_addr(), out.get_size())
+    });
+    // One that returned more in an earlier decompile can do so again.
+    let before = data.kuna_callee_always_cut(k).filter(|n| *n > out.get_size() && returns != Some(Returns::Float));
+    let size = wider.map(|(_, size)| *size).or(before)?;
+    let clean = data.kuna_callee_extended(k).is_some_and(|n| n <= out.get_size());
+    let unsigned = signed_use(data, o.get_out()?, true, clean)?;
     let stated = data.kuna_callret_stated(k).filter(|s| s.size == size && s.ct.get_size() == size);
     let wide = match stated {
         Some(s) => std::rc::Rc::clone(&s.ct),
@@ -1414,6 +1433,7 @@ pub struct OwnRows {
     pub returns: Option<Returns>,
     /// The storage it returned a value in.
     pub storage: Option<(Address, int4)>,
+    extension: extension::Rows,
     params: Option<Vec<Option<bool>>>,
     float_sources: Option<BTreeSet<(int4, uintb)>>,
     float_bits: bool,
@@ -1435,6 +1455,7 @@ pub(crate) fn own_rows(arch: &Architecture, k: (int4, uintb)) -> OwnRows {
     OwnRows {
         returns: v.returns.get(&k).copied(),
         storage: v.storage.get(&k).cloned(),
+        extension: extension::rows(arch, k),
         params: v.params.get(&k).cloned(),
         float_sources: v.float_sources.get(&k).cloned(),
         float_bits: v.float_bits.contains(&k),
@@ -1460,6 +1481,7 @@ pub(crate) fn restore_rows(arch: &mut Architecture, k: (int4, uintb), was: &OwnR
         }
     }
     restore(arch, k, was.returns, was.storage.clone());
+    extension::restore(arch, k, was.extension.clone());
     let v = &mut arch.kuna_voidret;
     row(&mut v.params, k, was.params.clone());
     row(&mut v.float_sources, k, was.float_sources.clone());
@@ -1500,6 +1522,17 @@ pub fn seed(arch: &Architecture, data: &mut Funcdata) {
         .filter_map(|k| Some((k, arch.kuna_voidret.storage.get(&k)?.clone())))
         .collect();
     data.kuna_set_callee_return_storage(storage);
+    let extended = (0..data.num_calls())
+        .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
+        .filter_map(|k| Some((k, extension::trusted(arch, k)?)))
+        .collect();
+    data.kuna_set_callee_extended(extended);
+    let always_cut = (0..data.num_calls())
+        .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
+        .chain(key(data.get_address()).into_iter().flat_map(|own| extension::named_for(arch, own)))
+        .filter_map(|k| Some((k, extension::always_cut(arch, k)?)))
+        .collect();
+    data.kuna_set_callee_always_cut(always_cut);
     let float_bits = (0..data.num_calls())
         .filter_map(|i| key(data.get_call_specs(i).get_entry_address()))
         .filter(|k| arch.kuna_voidret.float_bits.contains(k))

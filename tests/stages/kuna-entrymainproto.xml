@@ -112,12 +112,14 @@ bump\(v\d+\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #8: argv is a vector of strings" min="1" max="1">return \*argv\[1\];</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's" min="1" max="1">_WinMain\(dat_402004,NULL,\(LPSTR\)dat_402004,10\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #10: the startup's call of _main passes the declared three, one pushed ahead of another call" min="1" max="1">  envp = dat_402004;
-  dat_402008 = _main\(dat_402000,\(char \*\*\)_fetch\(\),envp\);</stringmatch>
+  argv = \(char \*\*\)_fetch\(\);
+  dat_402008 = _main\(dat_402000,argv,envp\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #11: a program's own call of _main takes nothing from the call before" min="1" max="1">  _say\(s_40200c,0x402008,9\);
   dat_402008 = _main\(\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #12: a thunk takes its target's convention with the declaration" min="1" max="1">  v1 = j_half\(1,2,3\);
   dat_402008 = j_mix\(v1,4,5,6\);</stringmatch>
-<stringmatch name="KUNA-ENTRYMAINPROTO #13: a function that jumps to main returns its result" min="1" max="1">  v1 = main\(dat_140002000,dat_140002008,\(char \*\*\)fetch\(\)\); // tail-call
+<stringmatch name="KUNA-ENTRYMAINPROTO #13: a function that jumps to main returns its result" min="1" max="1">  envp = \(char \*\*\)fetch\(\);
+  v1 = main\(dat_140002000,dat_140002008,envp\); // tail-call
   return v1;</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #14: the register argc arrives in, passed on whole, is argc" min="1" max="1">v1 = say\(argc,argv\);</stringmatch>
 </decompilertest>

@@ -4665,6 +4665,13 @@ reached by iteration **3**. The reason for the two-stage schedule: one cheap
 guess (the landmark) is usually exactly the loop bound, and if it is not, more
 iteration is wasted work.
 
+A boundary counts as stable when a phi's last iteration left it in place. (kuna)
+That also asks the phi's inputs from in front of the loop (`starts_stable`), which
+have their values on the first visit: in `while (n--) i--; for (q = v + i; …; q++)`
+the first loop is frozen after three values, so `q` starts at a place that stands
+still and is no lower bound. The pointer's base is then the guard's minimum, or the
+writes of the array's lower elements would count as unread.
+
 The solver is bound to the live IR. `decompiler/crates/kuna-decomp/src/p5_types/rangeutil.rs
 (ValueSetSolver::establish_value_sets)` seeds the system from a set of sink
 Varnodes (walking each sink's def chain and stopping at ops whose integer

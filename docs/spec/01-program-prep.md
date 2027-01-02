@@ -213,6 +213,45 @@ overlay requested after publication fails closed.
 
 ## 1.2 Load image
 
+`decompiler/crates/kuna-analysis/src/loader/nso.rs (decode)` maps standalone
+NSO0 modules as little-endian AArch64 at `0x7100000000`. It expands each
+flagged LZ4 block to its exact declared size and checks enabled SHA-256
+digests over decoded bytes. The in-memory ELF view gives code, constants and
+data separate RX, R and RW segments, extends data with zero-filled BSS and
+uses the start of text as entry. Segment gaps do not allocate storage.
+The decoded payload is limited to 512 MiB, and a block that claims more
+than 255 bytes per stored byte is refused before any allocation.
+When the second word points to a mapped MOD0 header and the first
+instruction is a direct `B` over that word into text, discovery also
+seeds the branch destination. The target may be runtime startup rather
+than `nnMain`, so this evidence supplies no name.
+
+MOD0 supplies the relative dynamic-table address. The loader checks table
+extents against decoded segments and reconciles the NSO header's rodata
+descriptors with dynamic tags. It exposes rebased copies of dynamic symbols
+and AArch64 RELA records to the ELF analyzers without rewriting the original
+tables. Packed RELR entries use the original slot contents as addends.
+At most 4 Mi relocations are exposed for a module. A table that would
+exceed that is left out.
+RELATIVE, ABS64, GLOB_DAT and JUMP_SLOT writes require a locally
+known value. An external SDK call receives a name when its AArch64
+ADRP/LDR/ADD/BR veneer references a named relocation slot and both low
+offsets agree. Existing C++ demangling applies. No other module is loaded.
+
+The MOD0 exception range is an unwind index, not `.eh_frame`. For a version
+1 header with encodings `1b 03 3b`, the loader follows the PC-relative
+pointer and checks each frame against its index entry and preceding CIE.
+Only the validated record span is exposed to the ELF function-start scanner.
+Missing or invalid optional tables do not prevent segment loading.
+
+Only NSO text is eligible for Horizon SVC wrapper recognition. Existing
+symbol names win. A sequence that a conditional branch in the text targets
+is one arm of a function with an inline SVC, not a wrapper. Recognized wrappers with known declarations supply
+address-bound prototypes before user assertions. The default ABI is shared;
+`KUNA_HORIZON_PROFILE=switch2` additionally enables Switch 2 mappings.
+[NSO flag bit 6](https://switchbrew.org/wiki/NSO0#Flags) indicates execute-only
+memory, not a console generation.
+
 The Intel HEX reader (`decompiler/crates/kuna-analysis/src/loader/ihex.rs (read)`)
 validates record lengths, checksums, and EOF. A segment or linear extension
 replaces the base for later data addresses. Start records carry either CS:IP
@@ -291,6 +330,10 @@ program loads without `--target`. A little-endian ELF32 with `EM_TRICORE` (44) t
 the header does not name, so they need `--target`.
 A little-endian `EM_HEXAGON` (164) ELF takes
 `Hexagon:LE:32:default`, as `Hexagon.opinion` declares.
+A linked ELF32 (`ET_EXEC` or `ET_DYN`) with `EM_XTENSA` (94) takes `Xtensa:LE:32:default` or
+`Xtensa:BE:32:default` by its byte order
+(`decompiler/crates/kuna-analysis/src/loader/kuna_xtensatarget.rs`). Any other
+ELF type still needs `--target`; kuna applies no relocations to a relocatable object.
 
 (kuna) ELF target selection also reads declared instruction and ABI requirements
 (`decompiler/crates/kuna-analysis/src/loader/kuna_mipstarget.rs`). MIPS ELF32 can
@@ -8650,6 +8693,13 @@ every other binary's pass list is byte-identical to before the pass existed):
 
 ## 1.5 Entry discovery
 
+When many dynamic callbacks need names, the collector searches the sorted
+list of retained entries by address. It also accepts unsorted input. When
+publishing merged results, the first name at an address wins. Only the
+first source for that same address and spelling supplies its origin. The
+relocatable object loader likewise preserves the first symbol record at
+each address when indexing aliases.
+
 Function discovery decides what exists at all, so it is deliberately layered from
 free-and-exact to speculative:
 
@@ -14697,6 +14747,14 @@ threshold; `call abort` followed by padding, invisible to the evidence predicate
 which unconditionally cannot return. Without it, every caller grows a spurious
 fall-through edge into the cold path that structures into an invalid
 `while(true)`+`goto`.
+
+The first two sweeps need no reverse index. If a third is needed, it records
+the addresses each unresolved judgment consulted but did not yet know to be
+terminal. A new fact wakes those judgments in the original address order.
+Higher addresses can use the fact in the same sweep. Lower addresses wait
+until the next sweep. This includes dependencies through jumps, fall-through
+and exception landing pads. The final withdrawal of catchable loops still
+runs after propagation.
 
 In a Go image, `pclntab/kuna_gomcall.rs` independently identifies the
 unique `runtime.mcall` name and entry address in pclntab and verifies that

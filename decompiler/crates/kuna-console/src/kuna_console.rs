@@ -1552,6 +1552,22 @@ impl IfaceCommandAction for IfcKunaFunctionSymbol {
     }
 }
 
+/// `function named <name>`: fail unless the program has a function of this name. The
+/// `kuna` binary asks it for the function a directive is qualified with.
+pub struct IfcKunaFunctionNamed;
+
+impl IfaceCommandAction for IfcKunaFunctionNamed {
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let name = s.read_token();
+        let prog = dcp_mut(status)?.conf.as_ref().ok_or_else(|| IfaceError::execution("No load image present"))?;
+        crate::assertions::find_function(prog, &name).map(|_| ()).map_err(IfaceError::execution)
+    }
+
+    fn module(&self) -> String {
+        DECOMPILE_MODULE.to_string()
+    }
+}
+
 /// `function containing <selector>`: name the inventory entry whose extent
 /// holds the function `selector` resolves to, when that is not itself an
 /// entry and (kuna #2122) the entry's own flow may reach it
@@ -1693,6 +1709,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(IfcKunaFunctionBounds), &["function", "bounds"]);
     status.register_com(Box::new(IfcKunaFunctionSymbol), &["function", "symbol"]);
     status.register_com(Box::new(IfcKunaFunctionContaining), &["function", "containing"]);
+    status.register_com(Box::new(IfcKunaFunctionNamed), &["function", "named"]);
     // (kuna) Not a C++ command either: `parse line extern` binds a prototype by
     // the name in the declaration, which is the wrong key for an override that
     // exists because the function has no name worth keeping.
@@ -1712,6 +1729,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMapDataName), &["map", "data-name"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMapEntryRegister), &["map", "entry-register"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMapKeeps), &["map", "keeps"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 

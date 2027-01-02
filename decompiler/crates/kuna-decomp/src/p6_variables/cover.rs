@@ -772,6 +772,26 @@ impl Cover {
         block
     }
 
+    /// A strictly increasing sequence of ordinary reads in the defining block
+    /// only advances the stop in `add_ref_point`. Keep the same two endpoints.
+    pub(crate) fn local_interval(bl: int4, start: CoverPoint, stop: CoverPoint) -> Self {
+        debug_assert!(matches!(start, CoverPoint::Op { multiequal: false, .. }));
+        debug_assert!(matches!(stop, CoverPoint::Op { multiequal: false, .. }));
+        debug_assert!(start.get_uindex() < stop.get_uindex());
+        let mut cb = Self::def_block(start);
+        cb.set_end(Some(stop));
+        Self { runs: vec![Run { lo: bl, hi: bl, cb }] }
+    }
+
+    /// The exact end of a one-block cover beginning at this definition.
+    pub(crate) fn local_stop(&self, bl: int4, start: CoverPoint) -> Option<CoverPoint> {
+        let [run] = self.runs.as_slice() else { return None };
+        if run.lo != bl || run.hi != bl || run.cb.get_start() != Some(start) {
+            return None;
+        }
+        run.cb.get_stop()
+    }
+
     /// Add a single read of `vn` by op `ref_op` to \b this Cover (C++
     /// `Cover::addRefPoint(const PcodeOp *ref,const Varnode *vn)`, `cover.cc:489`).
     ///
@@ -1213,6 +1233,13 @@ impl PcodeOpSet {
     /// caller must follow with [`finalize_pub`](Self::finalize_pub).
     pub fn add_op_entry(&mut self, entry: PcodeOpSetEntry) {
         self.op_list.push(entry);
+    }
+
+    /// (kuna) The ops of the set in block `block` past the order `after`, in order.
+    pub(crate) fn ops_after(&self, block: int4, after: Option<uintm>) -> impl Iterator<Item = (OpId, uintm)> + '_ {
+        let first = (block, after.map_or(0, |order| order.saturating_add(1)));
+        let from = self.op_list.partition_point(|e| (e.block_index, e.order) < first);
+        self.op_list[from..].iter().take_while(move |e| e.block_index == block).map(|e| (e.id, e.order))
     }
 
     /// Install the secondary `affectsTest` (C++ pure-virtual override) — used by
@@ -2455,6 +2482,8 @@ mod tests {
         assert_eq!(set.op_list[1].order, 20);
         assert_eq!(set.op_list[2].block_index, 2);
         assert_eq!(set.block_start, vec![0, 2]);
+        assert!(set.ops_after(0, Some(10)).map(|(_, order)| order).eq([20]));
+        assert!(set.ops_after(0, None).map(|(_, order)| order).eq([10, 20]));
 
         // affectsTest on the bound closure: a CALL (op #10) always affects;
         // the guarded STORE (op #20) only affects an address inside its range.

@@ -815,6 +815,8 @@ pub struct ArchContext {
     /// `Funcdata::test_for_return_address` to detect a BRANCHIND that is really a
     /// tail return through the return-address register.
     pub default_return_addr: Option<kuna_num::pcoderaw::VarnodeData>,
+    /// (kuna) The prototype of a call that saves no context. See `kuna_fastcall`.
+    pub fast_call_fp: Option<Rc<crate::fspec::ProtoModel>>,
     /// Entry return-address storage for a bounded indirect-transfer proof.
     /// Falls back to a register the language names `ra` when the cspec names
     /// none, which only ever withholds entry facts from the proof.
@@ -1482,6 +1484,8 @@ pub struct ArchContext {
     /// its setup registers and write its result?  Read by
     /// [`ActionSyscallRegs`](crate::p2_lift::kuna_syscallregs::ActionSyscallRegs).
     pub syscall_regs: bool,
+    /// Horizon service lookup for an AArch64 NSO, keyed by the SVC immediate.
+    pub horizon_svc: Option<crate::kuna_syscallregs::HorizonLookup>,
     /// (kuna) The processor family of the loaded language, when `syscallregs`
     /// models it.
     pub syscall_regs_family: Option<crate::p2_lift::kuna_syscallregs::SyscallFamily>,
@@ -1882,6 +1886,10 @@ pub struct ArchContext {
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The entries of an ELF image's imports (`Architecture::loader_call_imports`).
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// `Architecture::stated_kept_registers`.
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// `Architecture::kept_at_calls`.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -1973,6 +1981,7 @@ impl ArchContext {
             defaultfp: None,
             evalfp_current: None,
             default_return_addr: None,
+            fast_call_fp: None,
             indirect_return_addr: None,
             // C++ Architecture default: trim_recurse_max = 5 (resetDefaults).
             trim_recurse_max: 5,
@@ -2198,6 +2207,7 @@ impl ArchContext {
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
             syscall_regs: false,
+            horizon_svc: None,
             syscall_regs_family: None,
             syscall_regs_userops: Vec::new(),
             peb_names: false,
@@ -2313,6 +2323,8 @@ impl ArchContext {
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
             loader_call_imports: Rc::default(),
+            stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),

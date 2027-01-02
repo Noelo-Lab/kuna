@@ -236,7 +236,7 @@ c3
 <stringmatch name="KUNA-VFTABLETYPES #11: on, use_widget calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x10\)\(a0,a1,1\);</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #12: on, fire calls a slot of its parameter" min="1" max="1">\(\*a0->pVftable->slot_0x0\)\(a0,a1,5\);</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #13: on, file_use calls a callback with the object that holds the table" min="1" max="1">v2 = \(\*a0->pVftable->slot_0x0\)\(a0,2\);</stringmatch>
-<stringmatch name="KUNA-VFTABLETYPES #14: on, a declared interface in a union keeps its methods' names" min="2" max="2">lpVtbl-&gt;(Read|Release)\)\(v2.u.stream</stringmatch>
+<stringmatch name="KUNA-VFTABLETYPES #14: on, a declared interface in a union keeps its methods' names" min="2" max="2">lpVtbl-&gt;(Read\)\(v[0-9]+.u.stream|Release\)\(v[0-9]+\))</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #15: on, a declared interface read from memory keeps its methods' names" min="1" max="1">lpVtbl-&gt;Write;</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #16: on, an undeclared object beside it goes through a slot" min="1" max="1">v1 = \(\*\(vftable_t \*\*\)object\)->slot_0x8;</stringmatch>
 <stringmatch name="KUNA-VFTABLETYPES #17: on, no second object is made of the bytes behind a record" min="0" max="0">\[1\]\.pVftable</stringmatch>

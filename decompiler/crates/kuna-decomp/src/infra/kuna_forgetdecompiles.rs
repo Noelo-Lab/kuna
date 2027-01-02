@@ -160,12 +160,12 @@ mod tests {
         (
             "the load, an option or a directive states it, and no decompile writes it",
             &[
-                "arm_inventory_modes", "arm_pool_extents", "blob_entries", "cfstring_entries", "coretypes_xml",
-                "cspec_char_unsigned", "cspec_xml", "cstring_ranges", "data_import_slots", "declared_proto_models",
+                "arm_inventory_modes", "arm_pool_extents", "assumed_entry_registers", "blob_entries",
+                "cfstring_entries", "coretypes_xml", "cspec_char_unsigned", "cspec_xml", "cstring_ranges", "data_import_slots", "declared_proto_models",
                 "declared_proto_models_at", "dos_exit_sites", "dynreloc_const", "eh_sections", "error_noreturn_callsites",
                 "explicit_proto_models_at", "format_call_overrides", "format_stack_args", "func_sizes", "function_import_slots",
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
-                "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
+                "kept_at_calls", "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
                 "kuna_ppc32_pc_bodies", "kuna_ppc32_pc_calls",
                 "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
@@ -176,7 +176,7 @@ mod tests {
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "slot_barrier", "split_records",
-                "stated_data_names", "stated_entries", "stated_entry_registers", "stated_jump_targets",
+                "stated_data_names", "stated_entries", "stated_entry_registers", "stated_jump_targets", "stated_kept_registers",
             ],
         ),
         (

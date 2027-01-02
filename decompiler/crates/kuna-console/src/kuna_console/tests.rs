@@ -60,22 +60,21 @@ fn run_one(line: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn registers_all_twenty_nine_kuna_commands() {
+fn registers_all_thirty_one_kuna_commands() {
     // register_decomp_commands registers 107 (see ifacedecomp/tests.rs); the
-    // kuna capability adds 29: phase list/map/status/catalog (plus the four
+    // kuna capability adds 31: phase list/map/status/catalog (plus the four
     // deprecated `stage ...` alias registrations), kassert, restarts,
     // pipeline, mode, quality, functions, region tree/blocks/walk,
-    // `function bounds`/`function symbol`/`function containing`, `map prototype`
+    // `function bounds`/`function symbol`/`function containing`/`function named`, `map prototype`
     // `override bytes`, `override indirect`, `map import`, `callwide prepare`, `registers decide`,
-    // `map mmio-mask`,
-    // `map data-name` and `map entry-register`.
+    // `map mmio-mask`, `map data-name`, `map entry-register` and `map keeps`.
     let only_kuna = {
         let mut st = ConsoleCommands::into_status(vec![]);
         register_kuna_commands(&mut st);
         st.num_commands()
     };
-    assert_eq!(only_kuna, 29);
-    assert_eq!(console(&[]).num_commands(), 107 + 29);
+    assert_eq!(only_kuna, 31);
+    assert_eq!(console(&[]).num_commands(), 107 + 31);
 }
 
 #[test]

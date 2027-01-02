@@ -7334,6 +7334,8 @@ pub struct FuncCallSpecs {
     /// object's function. See [`crate::p4_calls::kuna_passthrough`]'s
     /// `interposable`.
     through_slot: bool,
+    /// (kuna) The call saves no context for its callee. See [`crate::kuna_fastcall`].
+    fast_call: bool,
     /// (kuna `gottailcall`) This is a PLT stub's own jump to the export the
     /// image binds the stub to, taken as a tail call: `ActionDefaultParams`
     /// gives it the export's whole prototype where that is proven
@@ -7421,6 +7423,7 @@ impl FuncCallSpecs {
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
             through_slot: false,             // (kuna) passthrough
+            fast_call: false,
             bound_tail: false,               // (kuna) gottailcall
             bound_tail_doubt: None,          // (kuna) gottailcall
             callee_reg_model: None,
@@ -7470,6 +7473,7 @@ impl FuncCallSpecs {
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
         res.through_slot = self.through_slot;
+        res.fast_call = self.fast_call;
         res.bound_tail = self.bound_tail;
         res.bound_tail_doubt = self.bound_tail_doubt.clone();
         res.callee_reg_model = self.callee_reg_model.clone();
@@ -7486,6 +7490,15 @@ impl FuncCallSpecs {
         res.callee_return_pop = self.callee_return_pop;
         res.callind_cleanup = self.callind_cleanup;
         res.register_call_backing = self.register_call_backing.clone();
+        res
+    }
+
+    /// Splitting a shared tail substitutes the incoming values but keeps the
+    /// argument slots. Unlike a partial flow clone, it won't recover them again.
+    pub(crate) fn clone_for_split_call(&self, newop: OpId) -> FuncCallSpecs {
+        let mut res = self.clone_for_op(newop);
+        res.final_input_storage = self.final_input_storage.clone();
+        res.zext_trimmed = self.zext_trimmed.clone();
         res
     }
 
@@ -7883,6 +7896,15 @@ impl FuncCallSpecs {
     /// decompile turned direct, its target read at run time.
     pub fn set_through_slot(&mut self) {
         self.through_slot = true;
+    }
+
+    /// (kuna) Whether the callee runs on the caller's registers: [`crate::kuna_fastcall`].
+    pub fn is_fast_call(&self) -> bool {
+        self.fast_call
+    }
+
+    pub fn set_fast_call(&mut self) {
+        self.fast_call = true;
     }
 
     /// The model the direct callee's register inputs select, if read.

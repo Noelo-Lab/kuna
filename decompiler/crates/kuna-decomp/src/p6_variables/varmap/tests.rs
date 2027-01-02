@@ -814,6 +814,18 @@ fn a_locked_local_is_aliased_once_an_address_reaches_it() {
 }
 
 #[test]
+fn a_parameter_is_kept_until_an_address_at_or_below_it_is_handed_out() {
+    let mut sl = scope_local();
+    sl.mark_unaliased(&[-0x14i64 as u64], 2);
+    assert!(sl.keeps_parameter(8, 4), "the address of a local reaches no parameter");
+    assert!(!sl.keeps_parameter(-8i64 as u64, 4), "a slot of the frame is no parameter");
+    sl.mark_unaliased(&[8], 2);
+    assert!(sl.keeps_parameter(4, 4), "a pointer reaches upwards only");
+    assert!(!sl.keeps_parameter(8, 4), "the parameter whose address is handed out");
+    assert!(!sl.keeps_parameter(0xc, 4), "the one above it");
+}
+
+#[test]
 fn scope_local_query_properties_marks_mapped_range_addrtied() {
     use crate::varnode::varnode_flags;
     // C++ `Scope::queryProperties` (database.cc:1268): a storage range covered by
