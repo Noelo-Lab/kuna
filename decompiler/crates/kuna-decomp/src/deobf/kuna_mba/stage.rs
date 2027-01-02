@@ -17,7 +17,7 @@ const MUCH_SHORTER: usize = 3;
 const WIDE_MASK: u64 = 0xffff;
 const MAX_CASTS: usize = 4;
 pub(super) const MAX_WORK: u64 = 1 << 22;
-pub(super) const MAX_EFFORT: u64 = 20_000_000;
+pub(super) const MAX_EFFORT: u64 = 40_000_000;
 
 pub(super) fn unchanged_low_bytes(data: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
     for _ in 0..MAX_CASTS {

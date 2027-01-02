@@ -1826,27 +1826,20 @@ that machinery.
   with only their two operands on the x87 stack, spilling anything else first,
   so no value the caller keeps there sits below the popped slot.
   (kuna `calleereginputs`, default `auto`) What `auto` is depends on the image
-  and on the run, never on the function. On a whole-binary run (`decompile-all`,
-  `decompile-project`) of an x86-32 PE with the Rich header Microsoft's linker
-  writes, it is `usercall` (below)
+  and on the run, never on the function. On an x86-32 PE with the Rich header
+  Microsoft's linker writes it is `usercall` (below) for a whole-binary
+  callee-first run (`decompile-all`, `decompile-project`) and for a run that
+  selects its functions (`kuna decompile`, `--addr`, `--functions`)
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleereginputs.rs
   (resolve_auto)`). Everywhere else it is `on`: an image without that header
-  (MinGW, Delphi and Borland, clang-cl with lld), a raw image, and every run
-  that does not decompile the whole image callee first (`kuna decompile`,
-  `--addr`, `--functions`, a triage filter that drops any, `--jobs N`, `--stream`,
-  `decompile-graph`, `protoorder off`, Ghidra, the browser build). So
-  `kuna decompile f` can print fewer arguments for `f` and its calls than
-  `decompile-all` does on the same image. A selection is left on `on` because
-  deciding one needs the image's full function discovery and its callees'
-  decompiles, which multiplies the run's time (about twice the CPU
-  over 398 functions a whole run changes, up to 21 times the wall time on one); naming
-  `usercall` there asks for it. The load records the header as an image fact
-  (`Architecture::image_rich_header`), beside the one `pebnames auto` tests, and
-  `decompile_all/callee_first.rs (decompile_callee_first)` resolves the value
-  for a run whose targets are the whole inventory, before its first decompile.
-  A value the user names, `on` and `off` included, is taken as written, and only
-  a named value makes a run that cannot decide refuse or warn: `auto` is `on`
-  there and says nothing.
+  (MinGW, Delphi and Borland, clang-cl with lld), a raw image, and a run that
+  neither sees the whole image callee first nor decides a selection (`--jobs N`,
+  `--stream`, `decompile-graph`, `protoorder off`, `kuna decompile` with
+  `--kassert`, Ghidra, the browser build). The load records
+  the header as an image fact (`Architecture::image_rich_header`), beside the
+  one `pebnames auto` tests. A value the user names, `on` and `off` included, is
+  taken as written, and only a named value makes a run that cannot decide refuse
+  or warn: `auto` is `on` there and says nothing.
 
   (kuna `calleereginputs on`) On x86-32 Windows, under a compiler spec
   whose default model leaves extrapop unknown (`x86win.cspec`), a direct call with no
@@ -1887,8 +1880,9 @@ that machinery.
 
   (kuna `calleereginputs custom`) The `custom` value adds the callee-saved
   registers EBX, ESI and EDI as custom arguments where a two-sided rule holds,
-  and it acts only in a whole-binary callee-first run (`decompile-all`,
-  `decompile-project`), the only run that holds both halves. The callee half is
+  and it acts in a whole-binary callee-first run (`decompile-all`,
+  `decompile-project`), which holds both halves, and for a selection, which
+  looks its half of the callers up (below). The callee half is
   the register's entry value being genuinely read before it is written: the
   post-heritage entry reads `passthrough` records (`kuna_entryreads.rs`), filed
   per function after each decompile (`kuna_calleereginputs.rs (record)`) together
@@ -1982,31 +1976,103 @@ that machinery.
 
   (kuna `calleereginputs custom`, selection) A run that selects its functions
   (`kuna decompile`, `--addr` or `--functions` on `decompile-all` or
-  `decompile-project`) decides them and their direct callees from the image's
-  call graph (`decompile_all.rs (decide_selected)`). After the selection's
-  first decompile, each direct callee the plan lists (at most 64) is
-  decompiled once so its reads are known; the selection's functions are
-  decided as callees against every site the call graph lists, and so are those
-  callees (`custom_reg_callers.rs (decide_selection)`); one that costs a selected
-  function's call an argument is undone here too. A call to a function
-  the run did not decompile may change every custom register (`Kills::of` with
-  the run's known set), so its caller half is stricter than the whole-binary
-  run's, and its callees' reads can differ, as they are decompiled outside the
-  callee-first order. There is no redo budget, so a selection also decides a
-  group the whole-binary run's budget drops: a function's prototype and calls
-  under a selection can differ from the whole-binary run's in either direction.
-  When more than 64 direct callees qualify, the 64 lowest by address are taken,
-  so the same selection decides the same way on every run. Under `usercall` the
-  selection and those callees are decompiled again under the first decision and
-  decided once more (`SELECTION_ROUNDS`), and the selection is then decompiled
-  again under the decision. On an image the value can act on (an x86-32 Windows
-  language, else a 32-bit x86 PE or COFF image:
-  `decompile_all.rs (custom_may_apply)`), `kuna decompile` runs in process when
-  either value is named, and an address selection keeps the preset's function
-  discovery so the call graph lists every caller; elsewhere naming the value
-  changes nothing. A narrowed callee-first run (`--option
-  protoorder` named) limits the plan the same way. A whole-binary run outside
-  the callee-first order says on stderr that it decides nothing.
+  `decompile-project`) decides them and their direct callees after the
+  selection's first decompile (`decompile_all.rs (decide_selected)`). Most
+  selections have nothing to decide, so the plan asks the cheapest question
+  first (`custom_reg_selection.rs (plan_selection)`). A direct callee is a
+  candidate only where its code shows that it reads a custom register every site
+  inside the selection sets (`kuna_mayread.rs (reads_on_entry)`, a bounded walk
+  that errs towards no read and looks through one level of calls), and where
+  those sites set all it uses; a selected function is one where its own
+  decompile recorded a read, or where its code may read a register and one of
+  its callees is a candidate. With no candidate the first decompile stands and
+  nothing else of the image is read.
+
+  Either way a function is decided only on registers its code may read
+  (`kuna_mayread.rs (may_read)`, the same walk erring towards a read), on a
+  whole-binary run too, since a finished body can show a read the code never
+  makes. A local placed in the slot a saved register was pushed to is one; code
+  past a call that does not return is another. The walk ends a path at such a
+  call: one whose callee is known not to return, or one of a callee that has
+  `int3` padding right after another of its calls in the same function, where
+  the compiler left out the code a return would need. `mov edi,edi`, a register
+  only saved and restored, and `and r,0` or `or r,-1` read nothing.
+
+  For the candidates the image's call graph is not built: one pass over the
+  sections lists every byte pattern that spells a call, a jump or the address of
+  one (`custom_reg_selection.rs (References)`). An image with no object file to
+  scan uses the call graph. The list of sites is therefore complete however few
+  functions the run discovered (`fast_funcdisc off`, as `reliable` and an address
+  selection have it): a function the inventory lacks is never a caller that goes
+  unseen, only a site whose caller is still to be found. What the caller wrote
+  is a question of the paths from its entry, so a site counts only with an
+  entry whose code reaches it. That is the inventory's function where it does,
+  and else the nearest start below the site that the bytes show (`Starts`): a
+  call's target past a return, a jump or padding, an aligned address past
+  `int3` padding, or a `push ebp; mov ebp,esp` past a return, a jump or a jump table. Without one the callee is barred, as is one whose address is
+  stored anywhere, and one a jump may reach from a function that is not its own.
+  A caller that leaves a register unset bars the callee as well, unless nothing
+  in the image refers to that caller: MSVC keeps the unused copy of a function
+  it inlined everywhere, and what never runs decides nothing.
+
+  Each selected function has a decision of its own, and it is the one the
+  function gets when it is selected alone: what else is selected, and in which
+  order, changes nothing in it. Its work is fixed (`custom_reg_callers.rs
+  (Work)`), counted in instructions the function's flow reaches
+  (`kuna_mayread.rs (code_size)`) and never in time, so the output does not
+  depend on the machine: 1,000 instructions for everything decompiled besides
+  the run's own first pass. Printing the function again is paid for first, so a
+  selected function larger than that keeps its first output. The callees that
+  remain are decompiled once for their reads, the smallest first and each only
+  while it can be paid for; a larger one, or one that jumps where the count
+  cannot follow, is left undecided. Reading callers has a bound of its own
+  (`SCANNED_MAX`), and does not ask at first whether a call in between changes
+  more than its model says, which takes a walk through the callee's own callees:
+  that only ever takes a register away, so it is asked where the rest holds. A
+  call may change every custom register the code of the function it reaches may
+  read, whether or not the run decompiled that function.
+
+  Then the function and those callees are decided (`custom_reg_callers.rs
+  (decide_selection)`). Under `usercall` a function that calls one the first
+  decision named is decompiled again under it, where the work lasts, and decided
+  once more (`SELECTION_ROUNDS`). Two selected functions share what was read for
+  either: the pass over the sections, what each caller writes, the decompile of a
+  callee, and its decision where both list the same sites for it (`Verdicts`).
+  Each still pays for it in full, or the bound would depend on the list.
+
+  Only the functions something was decided for are decompiled again, each with
+  its own decision in place (`kuna_calleereginputs.rs (enter)`), since one of two
+  callers of a callee may have been unable to pay for it. A decision that costs
+  such a function's call an argument is undone here too, for which that function
+  may be decompiled up to twice more. What a list still prints otherwise than a
+  run of one function is what it did before: an array global is typed only in a
+  run of one function or a whole callee-first one (`elemptr`), an argument is
+  cast to the parameter type another function of the list prints, and `struct_N`
+  counts over the run.
+
+  A selection can differ from the whole-binary run in either direction: it
+  decides a group that run's budget drops, or one a caller that never runs bars
+  there, and it misses a large callee and a register a callee hands on through
+  more than one undecided call.
+
+  `kuna decompile` takes its default decision inside the console it drives, so
+  that run keeps its own light function discovery: the script prints the
+  function, asks `registers decide` (`kuna-console/src/kuna_registerargs.rs`),
+  and decompiles and prints it again only where something was decided
+  (`decompile_all.rs (decide_printed)`). A directive (`--assert`, and the
+  declarations of `--types` or `--svd`) that the drive after it consumes, or that
+  names a local of it, is stated again after the function is loaded again, and
+  its outcome is read off the drive whose text is printed
+  (`decompile/script.rs (decide_registers)`), so a name taken from the output
+  without directives is one a directive can use. A `--kassert` counts events of
+  one drive, so a run that states any keeps its first. Naming
+  `custom` or `usercall` runs in process instead, on an image the value can act
+  on (an x86-32 Windows language, else a 32-bit x86 PE or COFF image:
+  `decompile_all.rs (custom_may_apply)`), and an address selection then keeps the
+  preset's function discovery, which costs more than the decision does. A
+  narrowed callee-first run (`--option protoorder` named) limits the plan the
+  same way. A whole-binary run outside the callee-first order says on stderr
+  that it decides nothing.
 
   (kuna `calleereginputs usercall`) The `usercall` value adds the scratch
   registers EAX, ECX and EDX to the same two-sided rule: the further inputs an
@@ -2014,10 +2080,11 @@ that machinery.
   ECX and EDX). A scratch register's entry value is often junk the code never
   meant to read, so the callee half follows it more strictly
   (`kuna_calleereginputs.rs (reaches_use)`): a call reads the input only as its
-  target or a register parameter, and a callee that hands one only to a call's
-  stack arguments is left to `custom` (`SCRATCH_STACK_ARGUMENT`), since copy
+  target or a register parameter, and one that reaches a call only as a stack
+  argument is not counted here (`SCRATCH_STACK_ARGUMENT`), since copy
   propagation folds the slot a prologue `push ecx` reserves into a later
-  call's stack arguments just as it folds a register pushed for the call; a
+  call's stack arguments just as it folds a register pushed for the call (the
+  instructions decide that one, below); a
   value merged into a stack local (`mov byte [ebp-1],al` over that slot) is
   followed through the local, which is not followed past a call that may
   write it through its address; the bytes a partial write leaves above it
@@ -2065,6 +2132,23 @@ that machinery.
   (`callee_first.rs (custom_reg_round)`) decides a callee that only hands its
   EAX, ECX or EDX on to a callee the first round decided, once its redo shows
   the call taking the register.
+
+  A register the callee only pushes for a call (`push eax; call f`) is the one
+  the finished body cannot place: it prints the same as a reserved slot, or is
+  dropped from the call as unset. The instructions tell them apart
+  (`kuna_pushedentry.rs (pushed_arguments)`). A walk over every path from the
+  entry tracks the stack pointer and the slots that still hold an entry value,
+  and a pushed register is an argument only where a call takes that very word:
+  the callee's own code loads it before writing it (`words_read`), or the import
+  it reaches declares a parameter there. A slot that is written first, lies at or
+  above an address the code forms (`lea eax,[ebp-4]`, `mov ecx,esp`), is popped by a
+  callee that never reads it, or that no call takes, is none; and where the walk
+  loses the stack pointer it claims nothing further. A call to a callee that pops
+  nothing takes at most the words an `add esp,N` right after it removes
+  (`words_removed`), so a slot below the caller's own arguments is not one of them. Such a register still needs
+  every call site to set it. Two more rounds decide these after the two above,
+  on a budget of their own (`PUSHED_ARGS_BUDGET_PCT`), so they never take a redo
+  from a decision the run makes without them.
 
   A register the callee reads is an argument whatever the caller's own data
   flow says, and the trial scoring that would let it veto the stack slots
@@ -3661,6 +3745,10 @@ classified:
   the `va_arg` still in the register that it has just saved, and its recovered
   list states that register although a call need not pass it. A use of a register
   the list lacks is no parameter: PowerPC's `subfe r10,r10,r10` reads no value.
+  A callee that stated no list answers when its walk finished and uses the
+  register, and the caller passes the same value in an earlier register too
+  (`passed_twice`): `mix(ctx,16,buf,buf)` sets `r9` and copies it to `r8`, and
+  the trial of `r9` is refused only for that other argument.
   This weighs only the entry walk's own reads: a list
   `protoorder` states for a padded callee is the callee's own recovery,
   which takes the pushed `r3` as a parameter (cleanflight's two-argument
@@ -3883,9 +3971,125 @@ classified:
   bytes of an `xmm0` the caller zeroed whole with `pxor`, and the call prints
   `setf((float4)a0)`. A register the caller never touches gets no trial to
   score; forwarding one untouched is `passthrough`'s.
+- **Register of a shared slot** (kuna,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_sharedslot.rs (settle)`,
+  always on): Windows x64 passes its first argument in `rcx` or `xmm0`, by its
+  type, the second in `rdx` or `xmm1`, and so on; the MIPS 64-bit conventions
+  pair their registers the same way. The model states such a slot as one group,
+  and upstream's `ParamListStandard::forceExclusionGroup` keeps one trial of it
+  by what the caller does with each value: an active trial over an inactive one,
+  and a value the caller computed over one it was itself entered with. MSVC
+  copies a structure through `xmm0`, so `void struct_copy(Obj *o, Quad *q)`
+  printed `notify(v1,3)`, `v1` being the first word copied, though nothing
+  writes `rcx` and `notify` reads it; raylib's `GetCameraMatrix` passed
+  `MatrixLookAt` a local for the result pointer it forwards. A slot holds one
+  parameter, so where the callee's body reads exactly one of the two registers
+  before writing it (its entry walk, or its own calls' recovered arguments), the
+  trial in the other is marked no-use before `fillinMap` chooses. A read that
+  only stores the register answers where no other read does. A push alone is no
+  read (`reads`): `push rcx` makes room on the stack or aligns it, whatever
+  `rcx` holds. Neither is an operand whose value reaches nothing outside its
+  instruction: no register the instruction leaves written, no memory and no
+  branch (`kuna_calleedeadarg.rs (ops_that_need_values)`, a backward walk over
+  the instruction's ops and its internal branches). So an AVX-512 instruction
+  reads its old destination with a merging mask `{k1}`, and not with `{z}`,
+  which overwrites the copy set aside for the mask with zero. Without a mask it
+  does not either, where its p-code drops the old value or multiplies it with a
+  zero computed from constants: EVEX `vmovsd`, `vcvtss2sd` and `vcvtps2ph`
+  select their lanes with a constant mask of all ones. The engine's evaluator
+  folds the ops whose inputs are all constants (`zero_products`), except float
+  ops, arithmetic wider than 8 bytes, and any instruction that branches inside
+  itself. So some instructions still count as reading a register they
+  overwrite: unmasked `vcompresspd` and `vpcompress*` between registers, and
+  `vinsertf128` or `vinserti128` from memory into their own source register.
+  The target of an indirect call or branch is needed, except in `jmp *reg`,
+  which branches to the register itself. A register combined with itself so
+  that the result is fixed reaches nothing either (`result_is_fixed`), also
+  through a temporary: `vxorps xmm1,xmm1,xmm1` copies `xmm1` aside and then
+  xors each lane with the copy. An operand of a user op, such as `vpcmpeqd
+  ymm0,ymm0,ymm0`, may not be needed and does not count. Nor is a register x86
+  `bsf` or `bsr` has written behind the loop in its p-code. If the trial that
+  loses was active, or the one that wins is a float register whose value the
+  caller wrote and the callee's recovered list holds (its body computes with,
+  where it stated none), the winner becomes active: the slot is filled, and the
+  arguments behind it are counted. A callee known to be variadic is left alone,
+  and so is a slot its prologue may save for a `va_list`, the run of general
+  registers it stores on entry up to the last (`saved_tail`), because a caller
+  passes a variadic `double` in both registers. A callee whose own list is a
+  sound claim of arity saves none. `passthrough` claims no register for a
+  callee that reads all four, since such a run is no claim of arity, so an
+  untouched `rcx` had no trial to choose there. Where the caller writes the
+  float register of the slot and the callee's body reads the general one,
+  `kuna_passthrough.rs (claim_shared_slots)` claims it, at a call no other call
+  precedes: `ImageDrawLineV(dst,start,end,color)` hands its `dst` to the
+  six-parameter `ImageDrawLine`. It claims none behind a slot that has no trial
+  and no claim: in `take4(3,x,p,m)` with `x` still in `xmm1`, where
+  `passthrough` claims nothing because the caller overwrote its own `rcx`, the
+  `p` in `r8` would print as the second argument, so the call keeps `take4(3)`.
+  A function that zeroes `eax` in its entry block still claims nothing, as
+  `passthrough` takes it for variadic.
 - A definitely-unused trial has its dataflow **freed immediately** — the CALL
   input is replaced with constant 0 so dead-code elimination can reap the
   producer. This is why P4 must iterate with DCE inside mainloop.
+- **Unset argument slot** (kuna,
+  `decompiler/crates/kuna-decomp/src/p4_calls/kuna_unsetarg.rs (keeps_place)`,
+  always on): a compiler that sees a callee ignore a parameter need not load its
+  register. `mix(ctx, n, src, dst)` reads `edx`, `r8` and `r9`, and `if (flag)
+  touch(buf); mix(ctx,16,buf+16,buf)` leaves `rcx` as `touch` left it.
+  `AncestorRealistic` refuses that value, since the earlier call may have
+  overwritten it, and `forceNoUse` took the slot for the end of the list, so the
+  call printed `mix()` on Windows x64 and System V alike. Where the callee's
+  entry walk finished and proves this register unread (and no other register of
+  a shared slot read), and the callee demonstrably uses a register of a later
+  slot (`uses`), the trial is scored inactive and marked unset instead of
+  no-use. Reading the later register is not enough, or a call that prints what
+  the callee takes would gain arguments: gcc aligns the stack with `push rdx` in
+  front of `__assert_fail`, a path to a variadic function stores every argument
+  register, and an instruction may name one whose value reaches nothing outside
+  it: no register it leaves written, no memory and no branch
+  (`kuna_calleedeadarg.rs (ops_that_need_values)`, a backward walk over the
+  instruction's ops and its internal branches). So an AVX-512 instruction uses
+  its old destination with a merging mask `{k1}`, and not with `{z}`, which
+  overwrites the copy set aside for the mask with zero. Without a mask it does
+  not either, where its p-code drops the old value or multiplies it with a zero
+  computed from constants: EVEX `vmovsd`, `vcvtss2sd` and `vcvtps2ph` select
+  their lanes with a constant mask of all ones. The engine's evaluator folds
+  the ops whose inputs are all constants (`zero_products`), except float ops,
+  arithmetic wider than 8 bytes, and any instruction that branches inside
+  itself. So some instructions still count as using a register they overwrite:
+  unmasked `vcompresspd` and `vpcompress*` between registers, and `vinsertf128`
+  or `vinserti128` from memory into their own source register. The target of an
+  indirect call or branch is needed, except in `jmp *reg`, which branches to
+  the register itself. An operand of a user op, such as `vpcmpeqd
+  ymm2,ymm2,ymm2`, may not be needed and does not count. One that combines a
+  register with itself so that the result is fixed does not use it
+  (`result_is_fixed`), also through a temporary: `vxorps xmm2,xmm2,xmm2` copies
+  `xmm2` aside and then xors each lane with the copy. A register x86 `bsf` or
+  `bsr` has written behind the loop in its p-code, which the walk credits to no
+  path, is not read either. A callee that stated its list has to hold the later
+  register there and compute with it once decompiled (`RecoveredTypes::used`);
+  one that stated none has to compute with it in its body
+  (`CalleeEntryDead::uses_low_byte`) and store it nowhere. It is then a hole
+  the arguments behind it fill, and no link of the chain `forceInactiveChain`
+  counts. Where `forceNoUse` leaves no filled slot behind it, it is given up
+  again (`release_unfollowed`). A locked or variadic prototype, an indirect
+  call and the hidden-return register are left alone. No value of the caller's
+  is in the register, so the call passes one that nothing defines, an
+  `INDIRECT` creation in front of it (`value`), and prints a local with no
+  assignment: `mix(v1,0x10,buf + 0x10,buf)` with `unsigned long long v1; //
+  rcx`. The constant 0 would read as a null pointer the source passes, and the
+  register's incoming value would give the caller a parameter for the path that
+  makes no earlier call. A Windows x64 slot is one of two registers. Its
+  general one is kept, and `xmm0` in its place where the call has no trial for
+  that one and `xmm0` holds no argument (`keep_shared`); the value passed lies
+  in the general register either way. What `xmm0` holds is not passed either
+  where another slot of the call is unset too and the value is an earlier
+  call's result or one the caller uses elsewhere (`holds_nothing`). A register
+  of the same call that the function never touches and the callee ignores too
+  holds nothing either (`holds_nothing`): MSVC's
+  `basic_string::_Reallocate_grow_by` leaves one or two such slots at most of
+  its calls. A callee that ignores its last parameters says nothing of them, so
+  those stay unprinted.
 
 Conditional-execution-affected actives set a *final-check* flag; when the
 container freezes, `funcdata_callsite.rs (final_input_check)` re-runs realism
@@ -5325,7 +5529,9 @@ a directive states for it is no longer a size alone, and stays. A
 parameter inference learned nothing about keeps the undefined type.
 **`ActionOutputPrototype`**
 (`coreaction_protos.rs (ActionOutputPrototype)`) sets the return storage and
-type from the first RETURN's recovered value. Earlier, inside mainloop
+type from the first RETURN's recovered value. (kuna `signedness`) A four-byte
+integer result whose returned values are negative numbers is made signed there
+(09 §9.3). Earlier, inside mainloop
 between return recovery and dead-code elimination, **`ActionRestrictLocal`**
 (`coreaction_protos.rs (ActionRestrictLocal)`, transcribed on the IR side as
 `Funcdata::restrict_local`) marks locked callee argument stack ranges and
@@ -8917,7 +9123,7 @@ forwarder `ldr x8,[x3]; cbz x8,L; b target` the selected function printed
 `target(); // tail-call` while `kuna decompile` printed
 `target(a0,a1,a2,a3,a4); // tail-call`. Such a batch now runs the same
 bootstrap for each of its functions (`Architecture::kuna_tail_callee_batch`,
-set around the loop by `decompile_entries`, and around a selection's export by
+set around the loop by `decompile_selected`, and around a selection's export by
 `decompile_project.rs (decompile_project)`), under the same two bounds, and a
 callee stated for one function of the batch is not decompiled again for the
 next. A whole-program run, callee-first or not, does not run it. Over the first

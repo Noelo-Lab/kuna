@@ -1184,7 +1184,7 @@ impl<'a> Explorer<'a> {
                     }
                 }
                 // A difference inside a location already recorded is that location.
-                let cover = self.to_symbolize.get(&key).and_then(|set| set.keys().find(|l| covers(l, &d.loc)).copied());
+                let cover = self.to_symbolize.get(&key).and_then(|set| near(set, &d.loc).find(|l| covers(l, &d.loc)).copied());
                 let (mut d, mut a, mut b) = (d, a, b);
                 if let Some(loc) = cover.filter(|l| *l != d.loc) {
                     a = read_loc(&mut entry, &mut self.arena, self.target, &loc);
@@ -1192,7 +1192,7 @@ impl<'a> Explorer<'a> {
                     let ((za, oa), (zb, ob)) = (self.arena.known_bits(a), self.arena.known_bits(b));
                     d = Diff { loc, known: (za & zb, oa & ob), ..d };
                 }
-                let recorded = self.to_symbolize.get(&key).into_iter().flat_map(BTreeMap::keys);
+                let recorded = self.to_symbolize.get(&key).into_iter().flat_map(|set| near(set, &d.loc));
                 let overlapping: Vec<SymLoc> = recorded.filter(|l| **l != d.loc && overlap(l, &d.loc)).copied().collect();
                 self.record_values(key, d.loc, d.known, &[a, b]);
                 for loc in overlapping {
@@ -3143,6 +3143,16 @@ fn starts_in_one_space(a: &SymLoc, b: &SymLoc) -> Option<(i128, i128)> {
         (Loc::Mem { base: in_a, off: a }, Loc::Mem { base: in_b, off: b }) if in_a == in_b => Some((a, b)),
         _ => None,
     }
+}
+
+/// Locations are ordered by space, base, offset and size. No location
+/// starting more than one maximum width earlier can reach this one.
+fn near<'a, V>(recorded: &'a BTreeMap<SymLoc, V>, at: &SymLoc) -> impl Iterator<Item = &'a SymLoc> {
+    let (first, last) = match at.loc {
+        Loc::Reg { off } => (Loc::Reg { off: off.saturating_sub(u8::MAX.into()) }, Loc::Reg { off: off.saturating_add(at.size.into()) }),
+        Loc::Mem { base, off } => (Loc::Mem { base, off: off.saturating_sub(u8::MAX.into()) }, Loc::Mem { base, off: off.saturating_add(at.size.into()) }),
+    };
+    recorded.range(SymLoc { loc: first, size: 0 }..=SymLoc { loc: last, size: u8::MAX }).map(|(l, _)| l)
 }
 
 /// Does `outer` contain every byte of `inner`?

@@ -138,17 +138,19 @@ impl Code {
         let stub = word(i) == SAVE && loads && jumps && slots.iter().any(|&(lo, hi)| lo <= to && to < hi);
         stub.then_some(at + 3)
     }
+}
 
-    /// Does an entry pair that computes `base` start at `i`?
-    fn pair(&self, i: usize, vma: u64, base: u64) -> bool {
-        let (high, next) = (self.words[i], self.words.get(i + 1).copied().unwrap_or(0));
-        let from = match high >> 16 {
-            0x3c4c => vma,
-            0x3c40 => 0,
-            _ => return false,
-        };
-        next >> 16 == 0x3842 && from.wrapping_add(low(high) << 16).wrapping_add(low(next)) == base
-    }
+/// The low immediate of a global entry that forms the module's TOC base,
+/// and whether it relies on the incoming r12 holding the entry address.
+pub(super) fn entry_offset(high: u32, next: u32, vma: u64, base: u64) -> Option<(u64, bool)> {
+    let (from, relative) = match high >> 16 {
+        0x3c4c => (vma, true),
+        0x3c40 => (0, false),
+        _ => return None,
+    };
+    let lo = low(next);
+    (next >> 16 == 0x3842 && from.wrapping_add(low(high) << 16).wrapping_add(lo) == base)
+        .then_some((lo, relative))
 }
 
 impl Reach {
@@ -177,7 +179,8 @@ impl Reach {
         for &(start, first, len) in &code.sections {
             for i in first..first + len {
                 let vma = start.wrapping_add(4 * (i - first) as u64);
-                if code.pair(i, vma, base) {
+                let next = code.words.get(i + 1).copied().unwrap_or(0);
+                if entry_offset(code.words[i], next, vma, base).is_some() {
                     work.push(i + 2);
                 }
                 let Some((to, call)) = branch(code.words[i], vma) else { continue };

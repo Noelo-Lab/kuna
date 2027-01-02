@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/sharedslot_gap_pe_x86_64.obj",
+    "binary_sha256": "7b7781dc8af573fba81c47db21a0af90c291354b0ccdc041f19fedd71ba06d63",
+    "binary_size": 872,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/sharedslot_gap_pe_x86_64.obj",
+    "selector": "gapped",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void take4\\(int a0,double a1,int \\*a2,int a3\\)",
+      "take4\\(a0,a1,a2,a3\\);"
+    ],
+    "stdout_absent": [
+      "take4\\(3,a2"
+    ]
+  },
+  "notes": "gapped calls take4(3, x, p, m) with x left in xmm1, where it arrived, while it computes in xmm0 and xmm2. passthrough claims no trial for xmm1, since gapped overwrites its own rcx, so the r8 behind it is claimed by no other rule either (kuna_sharedslot.rs): the pointer would print in the double's place. whole sets nothing in front of xmm1 and passes all four."
+}

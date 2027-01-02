@@ -267,6 +267,28 @@ fn doublesub_combines_offsets() {
     assert_eq!(const_val(&fd, off), 3); // 1 + 2
 }
 
+/// A constant has no definition either, and its cuts combine once the lanes are divided.
+#[test]
+fn doublesub_combines_the_cuts_of_a_constant() {
+    let mut fd = build_fd();
+    let bl = mk_block(&mut fd);
+    let zero = mk_const(&mut fd, 16, 0);
+    let two = mk_const(&mut fd, 4, 2);
+    let (part, _) = mk_written(&mut fd, bl, 0x10, 14, OpCode::CPUI_SUBPIECE, &[zero, two]);
+    let outer = mk_op(&mut fd, 2, 0x20, OpCode::CPUI_SUBPIECE);
+    fd.op_set_input(outer, part, 0).unwrap();
+    let ten = mk_const(&mut fd, 4, 10);
+    fd.op_set_input(outer, ten, 1).unwrap();
+    fd.op_insert(outer, bl, None);
+
+    assert_eq!(RuleDoubleSub.apply_op(outer, &mut fd), 0);
+    fd.set_laned_reg_generated();
+    assert_eq!(RuleDoubleSub.apply_op(outer, &mut fd), 1);
+    let (constant, offset) = (in_of(&fd, outer, 0).unwrap(), in_of(&fd, outer, 1).unwrap());
+    assert!(is_const(&fd, constant) && const_val(&fd, constant) == 0);
+    assert_eq!(const_val(&fd, offset), 12);
+}
+
 #[test]
 fn doublesub_declines_non_subpiece_inner() {
     let mut fd = build_fd();

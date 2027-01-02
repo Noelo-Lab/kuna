@@ -55,6 +55,7 @@ fn exact_cookie_literal_return_rewrite_keeps_call_and_line_slots() {
     let provenance = resolve_markup_provenance_with_addresses(
         &markup,
         &BTreeMap::from([(5, 0x401000), (7, 0x401004), (9, 0x401008)]),
+        &BTreeMap::new(),
     );
     assert_eq!(
         provenance.line_mappings,
@@ -199,7 +200,7 @@ fn provenance_merges_sorted_line_and_variable_evidence() {
         ],
     };
     let addresses = BTreeMap::from([(1, 0x401004), (2, 0x401008), (3, 0x401004)]);
-    let provenance = resolve_markup_provenance_with_addresses(&markup, &addresses);
+    let provenance = resolve_markup_provenance_with_addresses(&markup, &addresses, &BTreeMap::new());
 
     assert_eq!(
         provenance.line_mappings,

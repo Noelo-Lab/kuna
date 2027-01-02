@@ -99,6 +99,17 @@ fn make_sp_in(fd: &mut Funcdata) -> VarnodeId {
     fd.set_input_varnode(vn).unwrap()
 }
 
+#[test]
+fn stack_input_requires_the_exact_output_register_and_width() {
+    let mut fd = build_fd();
+    let sp = make_sp_in(&mut fd);
+    let other = fd.new_varnode(SP_SIZE, &reg_addr(&fd, SP_OFF + 8), None);
+    let narrow = fd.new_varnode(SP_SIZE / 2, &reg_addr(&fd, SP_OFF), None);
+    assert_eq!(super::stack_input_for_output(&fd, sp), Some(sp));
+    assert_eq!(super::stack_input_for_output(&fd, other), None);
+    assert_eq!(super::stack_input_for_output(&fd, narrow), None);
+}
+
 /// Build the canonical probe-loop shape into `bl`.  Returns the `MULTIEQUAL` op
 /// and the `SP_in` input.  `limitconst` is `SP_in + limitconst == limit`.
 fn build_probe_loop(fd: &mut Funcdata, bl: BlockId, limitconst: u64) -> (OpId, VarnodeId) {
