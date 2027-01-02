@@ -304,7 +304,7 @@ fn a_unified_memory_is_unchanged() {
     let code = b"\x02\x80\x02\x00\x02\xc0\x02\x08\x02\x40\x02\x01\x02\xaf";
     let t = target("CP1600:BE:16:default:default", 0x100, code, "ram", 0x200);
     let got = export(dir.path(), &t, &[("ram:0x200:rw".into(), &[0x12, 0x34, 0x56, 0x78])], WRITABLE);
-    assert!(got.data.contains("dat_400:  ; 0x200\n  00000200: 12 34 "), "{}", got.data);
+    assert!(got.data.contains("dat_200:  ; 0x200\n  00000200: 12 34 "), "{}", got.data);
 }
 
 /// The processor spec names every CSR in a memory of its own. The file holds none.

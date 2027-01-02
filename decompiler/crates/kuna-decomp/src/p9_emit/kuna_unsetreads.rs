@@ -25,6 +25,7 @@ use crate::printc::high_is_global;
 
 /// The header line, `None` when every local that is read is set.
 pub(crate) fn warning(fd: &Funcdata, arch: &Architecture) -> Option<String> {
+    let headers = for_headers(fd);
     let mut seen: BTreeSet<HighVariableId> = BTreeSet::new();
     let mut unset: BTreeMap<&str, HighVariableId> = BTreeMap::new();
     for vn in fd.vbank().iter_loc() {
@@ -36,7 +37,7 @@ pub(crate) fn warning(fd: &Funcdata, arch: &Architecture) -> Option<String> {
             continue;
         }
         let Some(name) = fd.high_bank().get(high).and_then(|h| h.kuna_name()) else { continue };
-        if !settles(fd, high) && is_read(fd, high) && !is_environment(fd, high) {
+        if !settles(fd, &headers, high) && is_read(fd, high) && !is_environment(fd, high) {
             unset.entry(name).or_insert(high);
         }
     }
@@ -58,7 +59,7 @@ pub(crate) fn warning(fd: &Funcdata, arch: &Architecture) -> Option<String> {
     for vn in fd.vbank().iter_loc() {
         let Some(high) = fd.vbank().get(vn).and_then(|v| v.get_high()) else { continue };
         let Some(name) = fd.high_bank().get(high).and_then(|h| h.kuna_name()) else { continue };
-        if unset.get(name).is_some_and(|&found| found != high) && settles(fd, high) {
+        if unset.get(name).is_some_and(|&found| found != high) && settles(fd, &headers, high) {
             unset.remove(name);
         }
     }
@@ -82,11 +83,32 @@ pub(crate) fn warning(fd: &Funcdata, arch: &Architecture) -> Option<String> {
 pub(crate) const STEM: &str = "Read but never set";
 
 /// An instance is assigned by a printed operation, or is the constant offset
-/// of a printed `&name`.
-fn settles(fd: &Funcdata, high: HighVariableId) -> bool {
+/// of a printed `&name`. The statements of `for` headers and a step printed as
+/// `p++` are marked as not printed, but their text is in the C.
+fn settles(fd: &Funcdata, headers: &BTreeSet<OpId>, high: HighVariableId) -> bool {
     instances(fd, high).any(|v| {
-        v.is_constant() || v.get_def().and_then(|op| fd.obank().get(op)).is_some_and(|op| !op.not_printed())
+        v.is_constant()
+            || v.get_def().is_some_and(|id| {
+                headers.contains(&id)
+                    || fd.obank().get(id).is_some_and(|op| {
+                        !op.not_printed()
+                            || !op.is_marker() && matches!(op.code(), OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRADD)
+                    })
+            })
     })
+}
+
+/// The operations that `for` headers print.
+fn for_headers(fd: &Funcdata) -> BTreeSet<OpId> {
+    let graph = fd.sblocks_ref();
+    let mut found = BTreeSet::new();
+    let mut stack: Vec<_> = graph.root.into_iter().collect();
+    while let Some(id) = stack.pop() {
+        let block = graph.block(id);
+        stack.extend((0..block.get_size()).map(|i| block.get_block(i)));
+        found.extend([block.get_initialize_op(), block.get_iterate_op()].into_iter().flatten());
+    }
+    found
 }
 
 fn is_read(fd: &Funcdata, high: HighVariableId) -> bool {

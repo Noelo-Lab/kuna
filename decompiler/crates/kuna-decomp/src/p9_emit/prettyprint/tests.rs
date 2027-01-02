@@ -670,6 +670,30 @@ mod markup {
     }
 
     #[test]
+    fn a_number_inside_a_type_is_syntax() {
+        // Ghidra cleans a type token as an identifier: `16` would become `_6`.
+        // A type whose name only begins with a digit is still a type.
+        let ty = |e: &mut EmitMarkup, text: &str| {
+            e.tag_type_single(text, SyntaxHighlight::TypeColor, &MarkupRef::none())
+        };
+        let syntax = |e: &mut EmitMarkup, text: &str| e.print(text, SyntaxHighlight::NoColor);
+        for (name, parts) in [
+            ("int4 (*)[16]", &[(true, "int4"), (false, " (*)["), (false, "16"), (false, "]")][..]),
+            ("(long){0}", &[(false, "("), (true, "long"), (false, "){"), (false, "0"), (false, "}")]),
+            ("3d *", &[(true, "3d"), (false, " *")]),
+            ("vec<16> *", &[(true, "vec<16>"), (false, " *")]),
+            ("16", &[(true, "16")]),
+        ] {
+            let (mut got, mut want) = (EmitMarkup::new(), EmitMarkup::new());
+            got.tag_type(name, SyntaxHighlight::TypeColor, &MarkupRef::none());
+            for (is_type, text) in parts {
+                if *is_type { ty(&mut want, text) } else { syntax(&mut want, text) }
+            }
+            assert_eq!(got.take_output(), want.take_output(), "{name}");
+        }
+    }
+
+    #[test]
     fn begin_end_block_bracket_with_start_then_end_markers() {
         // A begin/end pair appends an ELEMENT_START then a later ELEMENT_END
         // marker — the stateless-PackedEncode property the port relies on.

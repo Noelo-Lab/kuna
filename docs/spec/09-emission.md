@@ -1043,7 +1043,8 @@ local with no assignment, in a body that otherwise looks complete. One header
 warning names them all, `Read but never set: v3 (r0), v9 (stack - 0x20)`
 (`kuna_unsetreads.rs (warning)`), written by `printc.rs
 (PrintC::emit_comment_func_header)` after the warnings the analysis recorded.
-A local counts as set when a printed operation defines any of its instances, or
+A local counts as set when a printed operation defines any of its instances
+(the statements of a `for` header and a `p++` included), or
 when the C prints its address, since its writer can then be anywhere; phi nodes
 and call side effects set nothing. Pieces of one variable are taken together by
 name. Parameters and globals are not named, nor is the word that holds the
@@ -1063,7 +1064,9 @@ those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
 and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
 a P8 structuring rewrite (`kuna_compactc.rs (RESTRUCTURE_SLUGS)`:
 `branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`,
-`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`)
+`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`;
+the `iteboolean` and `paramcopyhoist` notes have no slug and are known by the
+pass name that opens them)
 under either `warnstyle`, marking it emitted, and the brace-elision probe
 does not count it. Engine warnings (`no-return`, `jump-as-call`,
 `tail-call`, `int3-pad`, `outlined`, `warn:` texts) still print. A skipped
@@ -1135,6 +1138,11 @@ mutually cast-free unless the operator *cares* about signedness (the
 peeled in parallel first — different word sizes or different address spaces
 force a cast, `void *` never does, and once inside a pointer the signedness
 care is always on.
+
+When C truncates a value directly into a declared integer, the cast uses
+that integer type even if a pointer temporary shares its storage. This
+applies to a whole scalar write, not a field or a pointer expression used
+inside another expression.
 
 An unknown scalar destination prints as integer storage, so assignments from
 pointers still require a conversion when `care_ptr_uint` is set. The unknown
@@ -1240,6 +1248,11 @@ size (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_signedread.rs (cast)`),
 and the read prints `(unsigned long)(int)(a1 - 1U) >> 6`. The suffix stays: an
 unsigned reader of the same expression (`4 < a4 + 2U`) still needs it. This is
 a correctness fix with no option.
+
+*(kuna)* Two arithmetic right shifts by the same count that only meet in `==` or `!=`
+are equal exactly when the logical shifts are. Over unsigned values they are printed
+without a cast: `a->width >> 2 == b->width >> 2`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_shiftequal.rs`).
 
 **An unsigned read of an expression C evaluates as signed (kuna).** The
 mirror case: C promotes an operand narrower than `int` to `int`, so
@@ -3167,6 +3180,12 @@ an op reference and has neither a statement nor the prototype around it into a
 statement of its own with the call's op reference. Plain text, the token
 source map and line provenance do not change (kuna).
 
+The client's `getC()` cleans every `<type>` token as an identifier, turning
+each character an identifier cannot hold into `_`. `prettyprint.rs
+(EmitMarkup::tag_type)` therefore splits a declarator: its words stay `<type>`
+tokens, and the punctuation and numbers between them (`(*)[16]`, `(long){0}`)
+are `<syntax>` tokens, which the client leaves alone (kuna).
+
 **Token source map** (kuna). A front-end that links the C to the machine code
 needs every token of the *plain* text with its place in it, and the plain
 emitter keeps no references. `EmitMarkup` therefore optionally records each
@@ -3716,8 +3735,24 @@ at all — an extension describes the operand it widened, not the widened value,
 so `int v = *p;` off an `unsigned char *` and `uintmax_t max = (long)(int)n;`
 off a `movslq` are both ordinary C. Nothing else changes: no Varnode type, no
 inference pass, no cast decision, and no prototype or symbol type — so the
-`variables` JSON surface and every recovered signature are byte-identical, and
-so is the whole output under `upstream`.
+`variables` JSON surface is byte-identical, as is every recovered signature but
+for the function's own result (next paragraph), and so is the whole output under
+`upstream`.
+
+**(kuna) signedness — a function that returns a negative number returns a signed
+one.** The declaration walk ends at a `return`, which is neutral, so a function
+that only moves constants (`if (!p) return -1; … return 0;`) has no demand at all:
+it was declared `unsigned int`, returned `0xffffffff`, and every caller testing the
+sign cast the call. The result is decided earlier, in `ActionOutputPrototype`
+(chapter 04), before the casts are set and before callers take the type
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_resultsign.rs (result_type)`).
+It follows the values the RETURNs hand back through copies and merges. A constant
+from -4096 to -2, a -1 beside a returned 0, or a signed comparison of a returned
+value makes the result signed. An unsigned comparison, division, right shift or
+extension refuses, as does any other constant with the top bit set: UEFI's
+`0x8000000e` belongs to an unsigned type. A lone -1 is not enough, because it is
+often the largest unsigned value (`uid_t`, "no such index"). Only a four-byte
+integer that inference left unsigned or unknown changes, and only its sign.
 
 Which arm ships. `auto` is the default: it moves a declaration only when every
 signedness-sensitive reader of the value agrees and nothing vetoes it, so the

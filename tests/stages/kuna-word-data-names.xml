@@ -1,0 +1,17 @@
+<decompilertest>
+<binaryimage arch="CP1600:BE:16:default:default">
+<!-- Memory is addressed in words here, so a data name counts words as the
+     operand does: MVI 0x351,R0; MVO R0,0x352; MOVR R5,R7. The names carried the
+     byte offsets, 6a2 and 6a4. -->
+<bytechunk space="ram" offset="0x200">0280 0351 0240 0352 00af</bytechunk>
+<symbol space="ram" offset="0x200" name="move_word"/>
+</binaryimage>
+<script>
+  <com>lo fu move_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="word data names #1: both names carry the address of the operand" min="1" max="1">dat_352 = .*dat_351;</stringmatch>
+<stringmatch name="word data names #2: and not the byte offset" min="0" max="0">dat_6a</stringmatch>
+</decompilertest>

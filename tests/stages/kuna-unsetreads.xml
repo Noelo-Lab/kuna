@@ -9,6 +9,8 @@
     thread (0x100010): mov rax,fs:[0x28]; ret. The base of thread storage is an
                        environment register and is not named.
     given  (0x100020): lea eax,[rdi+1]; ret. Nothing is missing.
+    stepped (0x100030): for (; r10 >= 5; r10 -= 5) n += r10. The step in the
+                       for header sets r10.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 4489d04401d8c3
@@ -19,9 +21,13 @@
 <bytechunk space="ram" offset="0x100020" readonly="true">
 8d4701c3
 </bytechunk>
+<bytechunk space="ram" offset="0x100030" readonly="true">
+31c04983fa0572094401d04983ea05ebf1c3
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="lost"/>
 <symbol space="ram" offset="0x100010" name="thread"/>
 <symbol space="ram" offset="0x100020" name="given"/>
+<symbol space="ram" offset="0x100030" name="stepped"/>
 </binaryimage>
 <script>
   <com>option warnstyle banner</com>
@@ -34,6 +40,9 @@
   <com>lo fu given</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu stepped</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option unsetreads off</com>
   <com>lo fu lost</com>
   <com>decompile</com>
@@ -42,5 +51,5 @@
 </script>
 <stringmatch name="UNSETREADS #1: the default names both locals with their registers, off prints nothing" min="1" max="1">/\* WARNING: Read but never set: v\d+ \(r1[01]d?\), v\d+ \(r1[01]d?\) \*/</stringmatch>
 <stringmatch name="UNSETREADS #2: a thread base, a parameter and the off pass get no line" min="1" max="1">Read but never set</stringmatch>
-<stringmatch name="UNSETREADS #3: every function still prints" min="4" max="4">return </stringmatch>
+<stringmatch name="UNSETREADS #3: every function still prints" min="5" max="5">return </stringmatch>
 </decompilertest>
