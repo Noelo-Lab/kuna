@@ -189,6 +189,11 @@ fn capability_error(engine: &dyn Engine, sub: &str, input: &str, kind: &Kind) ->
 /// The first argument that is neither a flag nor a flag's value; `fid`'s
 /// `build` verb is skipped.
 pub(crate) fn input_operand<'a>(sub: &str, rest: &'a [String]) -> Option<&'a str> {
+    input_operand_index(sub, rest).map(|i| rest[i].as_str())
+}
+
+/// Location of the same input for archive member substitution.
+pub(crate) fn input_operand_index(sub: &str, rest: &[String]) -> Option<usize> {
     let mut verb_pending = sub == "fid";
     let mut i = 0;
     while i < rest.len() {
@@ -203,7 +208,7 @@ pub(crate) fn input_operand<'a>(sub: &str, rest: &'a [String]) -> Option<&'a str
             verb_pending = false;
             i += 1;
         } else {
-            return Some(a);
+            return Some(i);
         }
     }
     None

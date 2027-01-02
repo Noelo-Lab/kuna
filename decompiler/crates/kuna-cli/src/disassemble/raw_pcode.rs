@@ -14,6 +14,7 @@
 //! ([`ConsoleProgram::with_thumb_pointer`]). `--follow` walks direct flow
 //! instead of the straight line ([`flow`]).
 
+mod batch;
 mod flow;
 
 use super::*;
@@ -32,6 +33,16 @@ pub fn run(argv: &[String]) -> i32 {
     if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
         usage();
         return 0;
+    }
+    if let Some(split) = argv.iter().position(|arg| arg == "--batch") {
+        return match batch::run(&argv[..split], &argv[split + 1..]) {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("error: {message}");
+                usage();
+                2
+            }
+        };
     }
     let args = match parse_args_for(argv, "raw-pcode") {
         Ok(args) if args.view.is_some() => {
@@ -78,20 +89,29 @@ fn with_target<R>(
 ) -> Result<R, String> {
     let (mut prog, region) = load_target(args, ViewRequest::Code, bounded)?;
     kuna_decomp::kuna_mipsunaligned::paint(prog.arch_mut());
+    with_region(&prog, args, region, walk)
+}
+
+fn with_region<R>(
+    prog: &ConsoleProgram,
+    args: &DisArgs,
+    region: Region,
+    walk: impl FnOnce(&ConsoleProgram, &DisArgs, Region) -> Result<R, String>,
+) -> Result<R, String> {
     if args.raw_base.is_some() {
         // The raw loader requires a single ARM32 mode and resolve_region has
         // already normalized a Thumb pointer in that mode.
-        return walk(&prog, args, region);
+        return walk(prog, args, region);
     }
-    let Some(vma) = thumb_pointer(&prog, args)? else {
-        return walk(&prog, args, region);
+    let Some(vma) = thumb_pointer(prog, args)? else {
+        return walk(prog, args, region);
     };
     let args = DisArgs {
         spec: format!("0x{vma:x}"),
         ..args.clone()
     };
-    let region = resolve_region(&prog, &args)?;
-    prog.with_thumb_pointer(vma, || walk(&prog, &args, region))
+    let region = resolve_region(prog, &args)?;
+    prog.with_thumb_pointer(vma, || walk(prog, &args, region))
         .map_err(|e| e.to_string())?
 }
 
@@ -402,6 +422,11 @@ fn usage() {
          --noreturn assumes the direct call at SITE to mapped TARGET never returns.\n\
          Both are hex code addresses. Only that call loses its return edge.\n\
          Applied contracts appear in the JSON assumptions array.\n\
+         \n\
+         For multiple walks, put the image and shared options before --batch:\n\
+         kuna raw-pcode FILE --follow --json --batch --walk main --count 5 --walk 0x1000\n\
+         Each --walk takes its own entry, --bytes, --count, --addr and --noreturn.\n\
+         The results array keeps request order, including failures (exit 1).\n\
          \n\
          --json emits {{binary,kind,target,start,end,count,bytes,truncated,notes,\n\
          stop_reason,error}} plus instructions:[{{address,address_hex,size,bytes,\n\

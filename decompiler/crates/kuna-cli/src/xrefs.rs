@@ -44,6 +44,7 @@
 
 mod java;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_analysis::listing::kuna_unflaggedcode::{
@@ -82,6 +83,7 @@ struct XrefArgs {
     binary: String,
     /// The `--to` / `--from` operand: a symbol name or an address.
     spec: String,
+    batch: Option<Vec<String>>,
     direction: Direction,
     json: bool,
     /// `--kind call,data`: restrict to these kinds; empty means every kind.
@@ -217,7 +219,7 @@ pub fn run(argv: &[String]) -> i32 {
         }
     };
     match query(&args) {
-        Ok(text) => crate::output::emit_with_status(&text, 0),
+        Ok(status) => status,
         Err(e) => {
             eprintln!("error: {e}");
             1
@@ -229,7 +231,7 @@ pub fn run(argv: &[String]) -> i32 {
 pub(crate) const DEFAULT_MODE: &str = "reliable";
 
 /// Load, index, resolve, and render — the whole command in one pass.
-fn query(args: &XrefArgs) -> Result<String, String> {
+fn query(args: &XrefArgs) -> Result<i32, String> {
     // A reference query is not a decompile, so `--mode` is NOT resolved through
     // `auto` here: `auto` picks `aggressive` under 500 KiB, and `aggressive` is a
     // preset for the QUALITY of emitted C. Two of the passes it turns on cost a
@@ -273,7 +275,11 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         kuna_analysis::loader::macho_fat::slice_pref(args.slice.as_deref(), args.target.as_deref()),
     )?;
     if kuna_analysis::loader::ihex::recognizes(&bytes) {
-        return mapped_query(args, &load_program(&load, DriverDefaults::Query)?);
+        if args.batch.is_some() {
+            return Err("xrefs --batch requires an object image, not Intel HEX".into());
+        }
+        let text = mapped_query(args, &load_program(&load, DriverDefaults::Query)?)?;
+        return Ok(crate::output::emit_with_status(&text, 0));
     }
     let file = kuna_analysis::loadimage_object::parse_object(&bytes)
         .map_err(|e| format!("could not parse {}: {e}", args.binary))?;
@@ -286,24 +292,22 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         arm: prog.description().starts_with("ARM"),
         unflagged: unflagged.iter().map(|s| (s.start, s.end)).collect(),
     };
-    let java_only = !args.instructions && !args.pointers;
-    if args.direction == Direction::To
-        && (prog.arch().android_jni || java_only)
-        && java::is_method(&args.spec)
-    {
-        let calls = if args.java { java::to(&prog.arch().android_calls.java, &args.spec) } else { Vec::new() };
-        let target = Json::Object(vec![
-            ("kind".into(), Json::Str("java-method".into())),
-            ("key".into(), Json::Str(args.spec.clone())),
-        ]);
-        return Ok(java::report(args, prog.arch(), &names, target, &calls));
+    if args.batch.is_none() {
+        if let Some(text) = method_query(args, &prog, &names, &args.spec) {
+            return Ok(crate::output::emit_with_status(&text, 0));
+        }
     }
-    let inventory: Vec<u64> = entries.iter().map(|e| e.addr.get_offset()).collect();
-    let seeds = kuna_analysis::listing::xrefs::discovery_seeds(
-        &file,
-        &inventory,
-        prog.arch().analysis_funcstart_patterns,
-    );
+    let image = ImageQuery {
+        args, bytes: &bytes, file: &file, fileset: fileset.as_ref(), names, unflagged,
+        seeds: OnceCell::new(), shared: OnceCell::new(), pointers: OnceCell::new(),
+    };
+    if let Some(requests) = &args.batch {
+        return Ok(crate::batch::emit(requests.iter().map(|spec| {
+            let answer = image.lookup(&prog, spec).map(|text| (text, None));
+            (spec.as_str(), answer)
+        })));
+    }
+
     // The operand resolves to an address BEFORE the walk so the walk can be
     // pointed at it: a function whose only inbound edge is an indirect call
     // through a table is in no seed set, and a query about it must not answer
@@ -311,7 +315,7 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     // entries carry points the walk at all of them and is settled afterwards,
     // because whether they are one callable is the walk's own finding.
     let resolution = target_address(&prog, Some(&file), &args.spec)?;
-    let source = unflagged_source(&file, &unflagged, args.direction, &resolution);
+    let source = unflagged_source(&file, &image.unflagged, args.direction, &resolution);
     let declared: Vec<u64> = match &resolution {
         Resolution::Settled(spec) if !source.is_empty() && declared_function(&file, spec.addr).is_some() => {
             vec![spec.addr]
@@ -322,72 +326,162 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         &file,
         prog.arch(),
         prog.arch().translate(),
-        &seeds,
+        image.seeds(&prog),
         &resolution.focus(),
         &source,
         &declared,
     );
 
-    let target = resolve_target(&prog, &file, &index, &names, resolution.settle(&index)?, args.direction == Direction::To);
-    let android_calls = std::rc::Rc::clone(&prog.arch().android_calls);
-    let java_calls = if args.java && args.direction == Direction::From {
-        java::from(&android_calls, target.addr, index.is_function_entry(target.addr) || names.at(target.addr).is_some())
-    } else { Vec::new() };
-    if java_only {
-        let target = function_json(target.name.as_deref().unwrap_or(&args.spec), target.addr);
-        return Ok(java::report(args, prog.arch(), &names, target, &java_calls));
-    }
-    let proof_note = add_scoped_calls(args, &mut prog, &mut index, &entries, &target);
-    warn_other_entries(&index, &names, &target);
-    let unwalked = unwalked_code(&file, &index, &unflagged);
-    let mut coverage =
-        coverage_of(&prog, &file, &index, &names, &target, args.direction, unwalked, fileset.as_ref());
-    coverage.notes.extend(proof_note);
-    let function = index.is_function_entry(target.addr) || names.at(target.addr).is_some();
-    let rows = instruction_rows(args, &index, &target, function);
-    if args.instructions {
-        coverage.unread = unread_tables(&prog, &file, &index, &target, (args.direction, function, rows.is_empty()));
-        let scope = (args.direction, function);
-        coverage.notes.extend(unread_tables_note(&prog, &index, &names, &target, scope, &coverage.unread));
-    }
-    if rows.is_empty() && target.name.is_none() {
-        let hint = prog.decimal_address_hint(target.addr);
-        coverage.notes.extend(hint.map(|hint| format!("0x{:x} is not mapped in this image{hint}", target.addr)));
-    }
-    for note in &coverage.notes {
-        eprintln!("note: {note}");
-    }
-    let data = kuna_analysis::loader::kuna_dataptrs::data_pointers(&file, &bytes);
-    let operands = matches!(
-        object::Object::architecture(&file),
-        object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
-    );
-    let (pointers, undecided) = if args.pointers {
-        data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands)
-    } else {
-        (Vec::new(), 0)
-    };
-    if undecided > 0 {
-        let (noun, holds) = if undecided == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
-        eprintln!(
-            "note: {undecided} data-held {noun} listed as stored: {holds} an odd address in code where the walk neither \
-             decoded an instruction nor knows a function entry at the even address below, so it may name Thumb \
-             code there or the byte at the odd address"
-        );
-    }
-    let data = DataRefs { coverage: data.coverage, reason: data.reason, rows: pointers };
+    let target = resolve_target(&prog, &file, &index, &image.names, resolution.settle(&index)?, args.direction == Direction::To);
+    let proof = add_scoped_calls(args, &mut prog, &mut index, &entries, &target);
+    let text = image.render(&prog, &index, target, &args.spec, proof);
+    Ok(crate::output::emit_with_status(&text, 0))
+}
 
-    Ok(if args.json {
-        let mut doc = result_json(args, &prog, &index, &names, &target, &rows, &data, &coverage);
-        if let Json::Object(fields) = &mut doc {
-            if !java_calls.is_empty() { fields.extend(java::fields(&java_calls, &names)); }
+fn method_query(args: &XrefArgs, prog: &ConsoleProgram, names: &EntryNames, spec: &str) -> Option<String> {
+    let java_only = !args.instructions && !args.pointers;
+    if args.direction == Direction::To
+        && (prog.arch().android_jni || java_only)
+        && java::is_method(spec)
+    {
+        let calls = if args.java { java::to(&prog.arch().android_calls.java, spec) } else { Vec::new() };
+        let target = Json::Object(vec![
+            ("kind".into(), Json::Str("java-method".into())),
+            ("key".into(), Json::Str(spec.to_string())),
+        ]);
+        return Some(java::report(args, prog.arch(), names, target, &calls));
+    }
+    None
+}
+
+struct ImageQuery<'a, 'data> {
+    args: &'a XrefArgs,
+    bytes: &'a [u8],
+    file: &'a object::File<'data>,
+    fileset: Option<&'a FilesetMap>,
+    names: EntryNames,
+    unflagged: Vec<UnflaggedSection>,
+    seeds: OnceCell<Vec<u64>>,
+    shared: OnceCell<XrefIndex>,
+    pointers: OnceCell<kuna_analysis::loader::kuna_dataptrs::DataPointers>,
+}
+
+impl ImageQuery<'_, '_> {
+    // Method keys are answered from the Java inventory. Only a native
+    // lookup should scan executable sections for additional entry points.
+    fn seeds(&self, prog: &ConsoleProgram) -> &[u64] {
+        self.seeds.get_or_init(|| {
+            let inventory: Vec<u64> = self.names.entries.keys().copied().collect();
+            kuna_analysis::listing::xrefs::discovery_seeds(
+                self.file, &inventory, prog.arch().analysis_funcstart_patterns,
+            )
+        })
+    }
+
+    fn lookup(&self, prog: &ConsoleProgram, spec: &str) -> Result<String, String> {
+        if let Some(text) = method_query(self.args, prog, &self.names, spec) {
+            return Ok(text);
         }
-        format!("{}\n", dumps_indent2(&doc))
-    } else {
-        let mut text = render_text(args, &prog, &index, &names, &target, &rows, &data);
-        if !java_calls.is_empty() { text.push_str(&java::text_rows(&java_calls, &names)); }
-        text
-    })
+        let _query = crate::batch::Query::new(prog)?;
+        let resolution = target_address(prog, Some(self.file), spec)?;
+        let focus = resolution.focus();
+        let seeds = self.seeds(prog);
+        let build = |addresses: &[u64]| {
+            let arch = prog.arch();
+            // Full ARM frame recovery can commit a replacement context
+            // database. Keep that replacement inside the index build so
+            // dropping the query can roll back its original decode journal.
+            let _frames = (arch.analysis_armframes && arch.analysis_armframes_full)
+                .then(|| arch.translate().context_scope());
+            kuna_analysis::listing::xrefs::build_with_unflagged_focus(
+                self.file, arch, arch.translate(), seeds, addresses, &[], &[],
+            )
+        };
+        // Executable seeds never enter the pending focus queue, even
+        // when undecodable. A seed outside code can add stopped-call
+        // evidence, so it still needs a private focused walk.
+        let covered = focus.iter().all(|&a| {
+            seeds.binary_search(&a).is_ok()
+                && matches!(placement(self.file, a), Placement::Code { .. })
+        });
+        let focused;
+        let index = if covered {
+            self.shared.get_or_init(|| build(&[]))
+        } else {
+            focused = build(&focus);
+            &focused
+        };
+        let target = resolve_target(prog, self.file, index, &self.names, resolution.settle(index)?, true);
+        if needs_scoped_calls(self.args, prog, &target) {
+            return Err(format!("{spec}: query this target separately for scoped PPC32 PIC import proofs"));
+        }
+        Ok(self.render(prog, index, target, spec, None))
+    }
+
+    fn render(
+        &self, prog: &ConsoleProgram, index: &XrefIndex, target: Target,
+        spec: &str, proof_note: Option<String>,
+    ) -> String {
+        let (args, names, file, unflagged) = (self.args, &self.names, self.file, &self.unflagged);
+        let android_calls = std::rc::Rc::clone(&prog.arch().android_calls);
+        let java_calls = if args.java && args.direction == Direction::From {
+            java::from(&android_calls, target.addr, index.is_function_entry(target.addr) || names.at(target.addr).is_some())
+        } else { Vec::new() };
+        if !args.instructions && !args.pointers {
+            let target = function_json(target.name.as_deref().unwrap_or(spec), target.addr);
+            return java::report(args, prog.arch(), names, target, &java_calls);
+        }
+        warn_other_entries(index, names, &target);
+        let unwalked = unwalked_code(file, index, unflagged);
+        let mut coverage =
+            coverage_of(prog, file, index, names, &target, args.direction, unwalked, self.fileset);
+        coverage.notes.extend(proof_note);
+        let function = index.is_function_entry(target.addr) || names.at(target.addr).is_some();
+        let rows = instruction_rows(args, index, &target, function);
+        if args.instructions {
+            coverage.unread = unread_tables(prog, file, index, &target, (args.direction, function, rows.is_empty()));
+            let scope = (args.direction, function);
+            coverage.notes.extend(unread_tables_note(prog, index, names, &target, scope, &coverage.unread));
+        }
+        if rows.is_empty() && target.name.is_none() {
+            let hint = prog.decimal_address_hint(target.addr);
+            coverage.notes.extend(hint.map(|hint| format!("0x{:x} is not mapped in this image{hint}", target.addr)));
+        }
+        for note in &coverage.notes {
+            eprintln!("note: {note}");
+        }
+        let data = self.pointers.get_or_init(|| kuna_analysis::loader::kuna_dataptrs::data_pointers(file, self.bytes));
+        let operands = matches!(
+            object::Object::architecture(file),
+            object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
+        );
+        let (pointers, undecided) = if args.pointers {
+            data_rows(prog, index, names, &target, args.direction, &data.pointers, operands)
+        } else {
+            (Vec::new(), 0)
+        };
+        if undecided > 0 {
+            let (noun, holds) = if undecided == 1 { ("pointer", "it holds") } else { ("pointers", "each holds") };
+            eprintln!(
+                "note: {undecided} data-held {noun} listed as stored: {holds} an odd address in code where the walk neither \
+                 decoded an instruction nor knows a function entry at the even address below, so it may name Thumb \
+                 code there or the byte at the odd address"
+            );
+        }
+        let data = DataRefs { coverage: data.coverage, reason: data.reason.clone(), rows: pointers };
+
+        if args.json {
+            let mut doc = result_json(args, prog, index, names, &target, &rows, &data, &coverage);
+            if let Json::Object(fields) = &mut doc {
+                if !java_calls.is_empty() { fields.extend(java::fields(&java_calls, names)); }
+            }
+            format!("{}\n", dumps_indent2(&doc))
+        } else {
+            let mut text = render_text(args, prog, index, names, &target, &rows, &data);
+            if !java_calls.is_empty() { text.push_str(&java::text_rows(&java_calls, names)); }
+            text
+        }
+    }
 }
 
 fn instruction_rows<'a>(args: &XrefArgs, index: &'a XrefIndex, target: &Target, function: bool) -> Vec<&'a Xref> {
@@ -472,6 +566,18 @@ fn mapped_query(args: &XrefArgs, prog: &ConsoleProgram) -> Result<String, String
     })
 }
 
+/// Scoped proofs mutate the program and the index. Keep them out of a
+/// shared walk without excluding ordinary requests on the same image.
+fn needs_scoped_calls(args: &XrefArgs, prog: &ConsoleProgram, target: &Target) -> bool {
+    let arch = prog.arch();
+    arch.analysis_ppc32picimports.scoped()
+        && !arch.ppc32_pic_imports.is_empty()
+        && args.instructions
+        && (args.kinds.is_empty() || args.kinds.contains(&XrefKind::Call))
+        && (args.direction == Direction::From
+            || target.class.iter().any(|a| arch.ppc32_pic_imports.contains_key(a)))
+}
+
 /// Add the `ppc32picimports on` call edges this query can report. Alias classes
 /// do not depend on them, so the target is settled first and only the entries
 /// whose proofs can produce a row are flowed: every entry for an import slot
@@ -485,19 +591,11 @@ fn add_scoped_calls(
     entries: &[kuna_console::engine::FunctionEntry],
     target: &Target,
 ) -> Option<String> {
-    let arch = prog.arch();
-    if !arch.analysis_ppc32picimports.scoped()
-        || arch.ppc32_pic_imports.is_empty()
-        || !args.instructions
-        || !(args.kinds.is_empty() || args.kinds.contains(&XrefKind::Call))
-    {
+    if !needs_scoped_calls(args, prog, target) {
         return None;
     }
     let selected: Vec<_> = match args.direction {
-        Direction::To if target.class.iter().any(|a| arch.ppc32_pic_imports.contains_key(a)) => {
-            entries.iter().collect()
-        }
-        Direction::To => Vec::new(),
+        Direction::To => entries.iter().collect(),
         Direction::From => {
             let own: Vec<_> =
                 entries.iter().filter(|e| e.addr.get_offset() == target.addr).collect();
@@ -1559,7 +1657,8 @@ fn site_label(vma: u64, owner: Option<(u64, String)>) -> String {
 
 fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
     let mut binary: Option<String> = None;
-    let mut spec: Option<(Direction, String)> = None;
+    let mut specs = Vec::new();
+    let mut batch = false;
     let mut json = false;
     let mut kinds: Vec<XrefKind> = Vec::new();
     let mut pointer_kind = false;
@@ -1576,13 +1675,10 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
         let a = argv[i].as_str();
         match a {
             "--json" => json = true,
+            "--batch" => batch = true,
             "--to" | "--from" => {
                 let dir = if a == "--to" { Direction::To } else { Direction::From };
-                let v = take(argv, &mut i, a)?;
-                if spec.is_some() {
-                    return Err("--to and --from are mutually exclusive".into());
-                }
-                spec = Some((dir, v));
+                specs.push((dir, take(argv, &mut i, a)?));
             }
             "--kind" => {
                 let v = take(argv, &mut i, "--kind")?;
@@ -1619,7 +1715,14 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
     }
 
     let binary = binary.ok_or("xrefs requires <binary>")?;
-    let (direction, spec) = spec.ok_or("xrefs requires --to <target> or --from <target>")?;
+    if batch && (!json || specs.iter().any(|(dir, _)| *dir != Direction::To)) {
+        return Err("xrefs --batch requires --json and only --to requests".into());
+    }
+    if !batch && specs.len() > 1 {
+        return Err("--to and --from are mutually exclusive".into());
+    }
+    let (direction, spec) = specs.first().cloned().ok_or("xrefs requires --to <target> or --from <target>")?;
+    let batch = batch.then(|| specs.into_iter().map(|(_, target)| target).collect());
     let all = !pointer_kind && !java_kind && kinds.is_empty();
     let pointers = pointer_kind || all;
     let instructions = !kinds.is_empty() || all;
@@ -1627,6 +1730,7 @@ fn parse_args(argv: &[String]) -> Result<XrefArgs, String> {
     Ok(XrefArgs {
         binary,
         spec,
+        batch,
         direction,
         json,
         kinds,
@@ -1658,6 +1762,10 @@ fn usage() {
         "usage: kuna xrefs <binary> (--to <name|0xaddr> | --from <name|0xaddr>) [--json] \\\n\
          \x20                  [--kind call,jump,data,read,write,pointer,java-call] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                  [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
+         \n\
+         --batch --json accepts repeated --to on one object image. Each results item\n\
+         gives index, request, status, error and the single-query result. Failures\n\
+         leave later requests intact and make the command exit 1.\n\
          \n\
          --to    everything that references the target (call sites, branches, data references).\n\
          \x20       An import is one callable under two addresses -- a forwarding veneer and the\n\

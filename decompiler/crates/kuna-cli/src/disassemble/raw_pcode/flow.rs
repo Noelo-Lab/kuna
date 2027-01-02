@@ -212,12 +212,15 @@ fn relative_target(index: usize, dest: &RawPcodeVarnode) -> Option<usize> {
 
 /// Walk direct flow from the start and render the blocks it reached.
 pub(super) fn render(args: &DisArgs) -> Result<Output, String> {
-    // A count limits work, not the window, so only a byte bound is the caller's.
-    let bounded = args.bytes.is_some() || split_range(args.spec.trim()).is_some();
-    with_target(args, bounded, |prog, args, region| walk(args, prog, region))
+    with_target(args, bounded(args), walk)
 }
 
-fn walk(args: &DisArgs, prog: &ConsoleProgram, mut region: Region) -> Result<Output, String> {
+/// A count limits work. Only a byte bound sets the walk window.
+pub(super) fn bounded(args: &DisArgs) -> bool {
+    args.bytes.is_some() || split_range(args.spec.trim()).is_some()
+}
+
+pub(super) fn walk(prog: &ConsoleProgram, args: &DisArgs, mut region: Region) -> Result<Output, String> {
     require_mapped(args, prog, &region)?;
     let notes = data_notes(prog, &region);
     if region.end.is_none() {
