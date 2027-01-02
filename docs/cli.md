@@ -864,6 +864,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | directive | what it states |
 |---|---|
 | `prototype <func> <C declaration>` | the signature of `<func>` — a name or an entry address (parameter names and calling convention included) |
+| `keeps <func> <register>...` | `<func>` returns with these registers as they were at the call, for a callee whose code does not show it: one that calls through a pointer, or lies outside the image |
 | `param [<func>::]<i> <storage> <C typedecl>` | the storage and type of one input |
 | `return [<func>::]<storage> <C typedecl>` | the storage and type of the return value |
 | `name [<func>::]<symbol> <newname>` | rename a local |
@@ -911,6 +912,20 @@ enumeration's constant, is a macro of the exported C's header (`NULL`), or is so
 says so; a global that starts inside a `data` object keeps its name. A later `data`,
 `import` or `function` that gives something else the name is rejected, and so is a C
 declaration that gives it to a type or an enumeration's constant.
+
+A `keeps` directive is for a routine with a convention of its own: its callers go on with
+a value in a register that the calling convention lets any function change. kuna sees this
+where it can read the whole routine. Where it cannot, the caller prints a local that is
+read and never assigned, and the directive gives it the value from before the call:
+
+```text
+$ kuna decompile fw.bin caller --assert 'keeps helper rdx'
+```
+
+It says nothing about the arguments of the routine or its result; state those with
+`prototype`, which has no way to say what a call leaves alone. The comment that opens the C
+lists the directive. It is rejected for a function or register that does not exist, the stack
+pointer, a volatile register and one of more than 8 bytes.
 
 An `entry-register` value is decimal, or hexadecimal with `0x`, and is for the decompile of
 that function alone: its callers, its callees and every other function are decompiled as

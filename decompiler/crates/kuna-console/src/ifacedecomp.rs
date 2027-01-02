@@ -4184,6 +4184,15 @@ decomp_command!(
     }
 );
 
+decomp_command!(
+    /// (kuna) `map keeps <func> <register>...`: registers `<func>` returns with as they
+    /// were ([`crate::kuna_keeps`]). Not a C++ command.
+    IfcMapKeeps,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        apply_directive(status, s, "keeps")
+    }
+);
+
 // --- volatile / readonly (ifacedecomp.cc) ----------------------------------
 
 decomp_command!(
