@@ -2694,6 +2694,27 @@ while `relay`@`0x401440` and `relay2`@`0x401450` push ECX below their frame for 
 callee that reads it, or that pops nothing and may be variadic. Used by
 `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
+`calleeregstack_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`d87553a0623457b7858bf694a8e4012fa856bd2e80cabd0905d4c20102acea74`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregstack_pe_i386.exe calleeregstack_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `handed`@`0x401070`, `cleaned`@`0x401090`,
+`imported`@`0x4010a0` and `again`@`0x4010b0` take EAX and only push it, for a stdcall
+callee, a cdecl one, `Sleep`, and a stdcall one before a call of itself;
+`pair`@`0x401210` takes ECX and EDX so.
+`reserved`@`0x4010e0`, `tagged`@`0x401100`, `floated`@`0x401110`, `built`@`0x401130`,
+`zeroed`@`0x401150` and `unset`@`0x401170` push a register that is no argument of
+theirs. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
+`calleeregbound_pe_i386.exe` (7,680 bytes, PE32/i386, SHA-256
+`c2b403f07afdafe0721848cd4a137e2396218249daf70a38aa4f6375b30b1eec`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregbound_pe_i386.exe calleeregbound_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `small`@`0x4010b0` and `huge`@`0x401130` take EAX;
+`huge` has about 1,200 instructions. `saves`@`0x4010d0` saves ESI and EDI and reads
+them past a call of `fail`@`0x4010c0`, which does not return: another of its calls
+has padding after it. `inlined`@`0x401110`, which nothing refers to, calls
+`lone`@`0x401120` without setting the EAX it takes. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256

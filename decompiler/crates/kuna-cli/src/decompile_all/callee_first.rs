@@ -110,7 +110,9 @@ pub(crate) fn decompile_callee_first(
     // (kuna `calleereginputs custom`) Each eligible callee's call sites, listed
     // while the graph is alive; decided after the first pass.
     let mut custom_plan = match &graph {
-        Ok(graph) => super::custom_reg_callers::analyze(prog, graph, args),
+        Ok(graph) => super::custom_reg_callers::analyze(
+            prog, graph, &args.binary, args.slice_pref(), &args.entry_seeds,
+        ),
         _ => super::custom_reg_callers::CustomRegPlan::empty(),
     };
     // A selection knows the reads of its own functions only.
@@ -389,12 +391,24 @@ fn custom_reg_round(
     let mut refused = BTreeSet::new();
     // (`usercall`) A second round decides a callee that only hands its EAX, ECX
     // or EDX on to a callee the first round gave that register.
-    let rounds = if custom_plan.usercall() { CUSTOM_REG_ROUNDS } else { 1 };
-    for _ in 0..rounds {
-        let decision = super::custom_reg_callers::decide(prog, custom_plan);
-        if decision.is_empty() {
-            return;
+    // The registers a callee's code only pushes for a call come after those, in
+    // rounds of their own on a budget of their own, so they never take a redo
+    // from a decision the run makes without them.
+    let rounds: &[bool] = if custom_plan.usercall() { &[false, false, true, true] } else { &[false] };
+    let mut offered = BTreeSet::new();
+    let (mut pushes, mut settled) = (false, false);
+    for &late in rounds {
+        if late && !pushes {
+            if !super::custom_reg_callers::any_pushed(prog) {
+                return;
+            }
+            (pushes, settled) = (true, false);
+            budget += slots.printed() * PUSHED_ARGS_BUDGET_PCT / 100;
         }
+        if settled {
+            continue;
+        }
+        let decision = super::custom_reg_callers::decide(prog, custom_plan, pushes, &mut Default::default());
         let lines: BTreeMap<u64, usize> = plan
             .iter()
             .filter_map(|&(index, _)| vote_key(&targets[index]).map(|k| (k.1, slots.lines(index))))
@@ -412,10 +426,19 @@ fn custom_reg_round(
         // (`usercall`) The callees `custom` alone decides go first, in its order.
         let mut groups: Vec<(bool, bool, usize, u64, BTreeSet<u64>)> = decision
             .groups()
-            .filter(|(callee, _, _, _)| !keys.contains_key(callee) && !refused.contains(callee))
+            .filter(|&(callee, ..)| {
+                !refused.contains(&callee)
+                    && match keys.get(&callee) {
+                        Some(&held) => decision.pushed(callee) && decision.key(callee) != Some(held),
+                        None => decision.pushed(callee) || !late || !offered.contains(&callee),
+                    }
+            })
             .map(|(callee, members, near, first)| (!first, !near, charge(&members, &BTreeSet::new()), callee, members))
             .collect();
         groups.sort_unstable();
+        if !late {
+            offered.extend(groups.iter().map(|g| g.3));
+        }
         let mut admitted = BTreeSet::new();
         let mut fresh: BTreeMap<u64, u16> = BTreeMap::new();
         for (_, _, _, callee, members) in groups {
@@ -426,8 +449,9 @@ fn custom_reg_round(
                 fresh.insert(callee, key);
             }
         }
-        if fresh.is_empty() {
-            return;
+        settled = fresh.is_empty();
+        if settled {
+            continue;
         }
         let before = super::custom_reg_callers::printed_calls(prog, &admitted);
         let mut undecided = BTreeMap::new();
@@ -457,7 +481,9 @@ fn custom_reg_round(
                 }
             }
             let failed = lost.clone();
-            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &fresh, &installed));
+            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &keys, &installed, &|c| {
+                prog.arch().kuna_custom_reg_args.params(c)
+            }));
             // A function no decision stands for can lose one in the redo itself,
             // which sees more than its first decompile did: it keeps that one.
             let decided: BTreeSet<u64> =
@@ -482,9 +508,11 @@ fn custom_reg_round(
     }
 }
 
-/// (`usercall`) Decision rounds: the second takes the callees the first
-/// round's redos show handing a register on.
-const CUSTOM_REG_ROUNDS: usize = 2;
+/// (`usercall`) What the redo of the functions whose decision rests on a
+/// register a callee only pushes for a call may reprint, as a share of what the
+/// first pass printed, beside what the rounds before it left of
+/// [`CALLER_ARGS_BUDGET_PCT`].
+const PUSHED_ARGS_BUDGET_PCT: usize = 2;
 
 /// (kuna `calleevote`) How many times the callers' statements are decided and
 /// the functions they name decompiled again: a forwarding wrapper passes on the

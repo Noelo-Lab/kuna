@@ -1129,7 +1129,7 @@ impl ConsoleProgram {
     }
 
     /// The loaded image's file name, as the loader reports it.
-    fn image_path(&self) -> String {
+    pub fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
     }
 

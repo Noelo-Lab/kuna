@@ -2470,18 +2470,24 @@ its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
 ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
-Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
-Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
-can print fewer arguments than `decompile-all` does until `usercall` is named.
-Only a named value is refused or warned about: each is refused alongside
-`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
-has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+Microsoft's linker wrote (it has a Rich header) `usercall` is the default of that
+run and of a selection (below); every other run and image defaults to `on`. Only a
+named value is refused or warned about: each is refused alongside `--jobs N`, and
+`decompile-project --stream` and `decompile-graph` warn that it has no effect. A
+selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call graph, so `kuna decompile` runs in process
-when either value is named (`--raw`, `--regions`, `--kassert` and
-`--decomp-dbg` are refused with it), and an address selection keeps the
-preset's function discovery. A whole-binary run outside the callee-first order
-(`--option protoorder off`) says on stderr that it decides nothing.
+direct callees from the image's call sites. Each selected function is decided by
+itself, with the result it has when it is selected alone, and may spend 1,000
+instructions on it, its second decompile and its callees' counted: a larger
+function or callee keeps the output of `on`, so `kuna decompile f` can print
+fewer arguments than `decompile-all` does. Only the functions something is
+decided for are decompiled again. `kuna decompile` decides by default in every `--mode`, in
+text and in `--json`, with `--assert` and `--types` too; `--kassert` alone keeps
+`on`. When either value is named it runs in process (`--raw`, `--regions`,
+`--kassert` and `--decomp-dbg` are refused with it), and an address selection
+keeps the preset's function discovery, which costs more. A whole-binary run
+outside the callee-first order (`--option protoorder off`) says on stderr that it
+decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order
