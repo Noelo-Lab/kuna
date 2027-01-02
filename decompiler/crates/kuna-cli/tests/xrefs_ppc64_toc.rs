@@ -403,6 +403,148 @@ fn toc_switch_votes_for_calls_to_known_function_entries() {
     assert_eq!(vote(true)["count"], 0);
 }
 
+/// A linked, fixed executable with its TOC at 0x23000. Both possible
+/// low halves land in .rodata. The original entry reads value.
+fn fixed_entry(change: impl FnOnce(&mut [u8]), args: &[&str]) -> Value {
+    patched_switch("toc_offset_ppc64le", |b| change(b), args)
+}
+
+fn local_entry(b: &mut [u8], other: u8) {
+    b[0x32a0 + 20 * 24 + 5] = other; // read_far's st_other in .symtab
+}
+
+#[test]
+fn a_global_entry_low_half_is_no_address() {
+    let from = &["--from", "read_far"];
+    for (first, lo) in [
+        (0x3c40_0002, 0x3000), // lis r2,2
+        (0x3c4c_0002, 0x2d80), // addis r2,r12,2
+    ] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x280, first);
+            word(b, 0x284, 0x3842_0000 | lo);
+            word(b, 0x28c, 0x3880_0000 | lo); // li r4,lo
+        }, from);
+        assert_eq!(doc["count"], 2, "{doc}");
+        let rows = doc["xrefs"].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["from_address"] == 0x28c && r["kind"] == "data" && r["to_address"] == lo));
+        assert!(rows.iter().any(|r| r["kind"] == "read" && r["to_address"] == 0x22000));
+    }
+    let to = &["--to", "0x3000", "--kind", "data"];
+    for (first, last, count) in [
+        (0x3c40_0002, 0x4e80_0020, 0), // complete pair
+        (0x3c40_0001, 0x4e80_0020, 1), // wrong high half
+        (0x6000_0000, 0x4e80_0020, 1), // no high half
+        (0x3c40_0002, 0x4bff_fff8, 1), // branch into the pair
+    ] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x280, first);
+            word(b, 0x28c, last);
+        }, to);
+        assert_eq!(doc["count"], count, "{doc}");
+    }
+}
+
+#[test]
+fn an_unproven_entry_keeps_the_scalar_reference() {
+    let from = &["--from", "read_far", "--kind", "data"];
+    let interior = fixed_entry(|b| {
+        // The arithmetic would give the TOC if r12 held 0x284. It
+        // actually cancels the high half and r2 holds 0x2d7c.
+        word(b, 0x280, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x284, 0x3c4c_0002); // addis r2,r12,2
+        word(b, 0x288, 0x3842_2d7c); // addi r2,r2,0x2d7c
+    }, from);
+    let writable = fixed_entry(|b| word(b, 64 + 2 * 56 + 4, 7), from); // PF_R | PF_W | PF_X
+    let alternate = fixed_entry(|b| local_entry(b, 2 << 5), from); // local entry at the addi
+    // e_entry bypasses the lis, so the addi is owned by a different function.
+    let process = fixed_entry(|b| word(b, 24, 0x284), &["--to", "0x3000", "--kind", "data"]);
+    let unflagged = fixed_entry(|b| {
+        // Only read_far is walked. The skipped write_far can bypass the lis.
+        word(b, 24, 0x2d00);
+        word(b, 0x3590 + 64 + 8, 2); // .text: SHF_ALLOC
+        word(b, 0x3590 + 2 * 64 + 8, 6); // .rodata: add SHF_EXECINSTR
+        word(b, 0xd00, 0x4e80_0020);
+        word(b, 0x2a0, 0x3840_0000); // li r2,0
+        word(b, 0x2a4, 0x4bff_ffe0); // b 0x284
+    }, from);
+    assert_eq!(interior["xrefs"][0]["from_address"], 0x288, "{interior}");
+    for doc in [writable, alternate, process, unflagged] {
+        assert_eq!(doc["xrefs"][0]["from_address"], 0x284, "{doc}");
+    }
+}
+
+#[test]
+fn the_relative_form_needs_an_incoming_entry_address() {
+    let local = fixed_entry(|b| {
+        local_entry(b, 0); // read_far has no distinct local entry
+        word(b, 0x280, 0x3c4c_0002);
+        word(b, 0x284, 0x3842_2d80);
+        word(b, 0x2a0, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x2a4, 0x4bff_ffdd); // bl read_far
+    }, &["--from", "read_far", "--kind", "data"]);
+    let back = fixed_entry(|b| {
+        word(b, 0x280, 0x3c4c_0002); // addis r2,r12,2
+        word(b, 0x284, 0x3842_2d80);
+        word(b, 0x288, 0x3d80_fffe); // lis r12,-2
+        word(b, 0x28c, 0x4bff_fff4); // b read_far
+    }, &["--from", "read_far", "--kind", "data"]);
+    let fall = fixed_entry(|b| {
+        for at in (0x280..0x29c).step_by(4) { word(b, at, 0x6000_0000); }
+        word(b, 0x29c, 0x3d80_fffe); // lis r12,-2, then fall into write_far
+        word(b, 0x2a0, 0x3c4c_0002);
+        word(b, 0x2a4, 0x3842_2d60);
+        word(b, 0x2a8, 0x4e80_0020);
+    }, &["--from", "write_far", "--kind", "data"]);
+    let focus = fixed_entry(|b| {
+        word(b, 0x280, 0x4e80_0020); // only the query starts a walk at 0x290
+        word(b, 0x290, 0x3c4c_0002);
+        word(b, 0x294, 0x3842_2d70);
+        word(b, 0x298, 0x4e80_0020);
+    }, &["--from", "0x290", "--kind", "data"]);
+    for (doc, at) in [(local, 0x284), (back, 0x284), (fall, 0x2a4), (focus, 0x294)] {
+        assert_eq!(doc["xrefs"][0]["from_address"], at, "{doc}");
+    }
+}
+
+#[test]
+fn an_absolute_entry_overwrites_an_unknown_r2() {
+    let doc = fixed_entry(|b| {
+        local_entry(b, 0);
+        word(b, 0x280, 0x7c62_1b78); // mr r2,r3
+        word(b, 0x284, 0x3c40_0002); // lis r2,2
+        word(b, 0x288, 0x3842_3000);
+    }, &["--from", "read_far", "--kind", "data"]);
+    assert_eq!(doc["count"], 0, "{doc}");
+}
+
+/// The other function clears r2, then executes a prefixed instruction
+/// the default decoder cannot lift. Its branch bypasses the lis.
+#[test]
+fn an_unwalked_branch_can_enter_the_low_half() {
+    let doc = fixed_entry(|b| {
+        word(b, 0x2a0, 0x3840_0000); // li r2,0
+        word(b, 0x2a4, 0x0410_0000); // pld r3,0(0),1
+        word(b, 0x2a8, 0xe460_0000);
+        word(b, 0x2ac, 0x4bff_ffd8); // b 0x284
+    }, &["--to", "0x3000", "--kind", "data"]);
+    assert_eq!(doc["count"], 1, "{doc}");
+}
+
+/// Leave just the pair and a return. No TOC read can trigger the
+/// reachability pass. A dynamic write to either instruction invalidates
+/// the pair even when the file bytes compute the right value.
+#[test]
+fn an_entry_offset_needs_stable_code_but_no_later_load() {
+    for (relocation, count) in [(0x22008, 0), (0x280, 1), (0x284, 1)] {
+        let doc = fixed_entry(|b| {
+            word(b, 0x3288, relocation); // R_PPC64_ADDR64
+            word(b, 0x288, 0x4e80_0020); // blr
+        }, &["--from", "read_far", "--kind", "data"]);
+        assert_eq!(doc["count"], count, "{doc}");
+    }
+}
+
 /// The last is a position-dependent executable, whose global entries the
 /// linker rewrote to `lis r2,hi; addi r2,r2,lo`.
 #[test]

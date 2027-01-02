@@ -200,7 +200,7 @@ pub(super) fn local_entries(file: &object::File) -> BTreeSet<u64> {
     }).collect()
 }
 
-/// Index the possible writes once, only for images with a dispatch.
+/// Index possible writes once, on the first dispatch or mapped entry offset.
 pub(super) struct Image {
     relocs: elfv1::WordRelocations,
     relro: Option<(u64, u64)>,
