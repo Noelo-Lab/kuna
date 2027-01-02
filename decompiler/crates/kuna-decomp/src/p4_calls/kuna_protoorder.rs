@@ -2439,7 +2439,7 @@ pub struct Statements {
     flows: Option<crate::kuna_structflow::Summary>,
     uses: Option<crate::kuna_structflow::Uses>,
     callbacks: Option<crate::kuna_callbacktype::CallerFacts>,
-    custom_reads: Option<u8>,
+    custom_reads: Option<u16>,
 }
 
 /// What a function had stated before a redo, for a round that compares the

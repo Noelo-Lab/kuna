@@ -159,6 +159,11 @@ pub(super) fn build_script_for_input(
     for form in forms(crate::assertdecl::Slot::Jump) {
         lines.push(form.line);
     }
+    // A signature stated for another function counts only if there is one of that name,
+    // which any directive above can give it.
+    let callees: std::collections::BTreeSet<&str> =
+        assertions.iter().filter_map(|d| crate::assertdecl::callee_of(d, selected)).collect();
+    lines.extend(callees.into_iter().map(crate::assertdecl::named_line));
     if options.iter().any(|(name, value)| name == "callwide" && value == "on") {
         lines.push("callwide prepare".into());
     }
@@ -199,4 +204,49 @@ pub(super) fn build_script_for_input(
     }
     lines.push("quit".into());
     lines.join("\n") + "\n"
+}
+
+/// (kuna `calleereginputs`) The redos a register decision gets: one under it, and
+/// one for each round of decisions taken back.
+const REGISTER_REDOS: usize = 3;
+
+/// (kuna `calleereginputs`) Have `script` decide which registers the printed
+/// function and its callees take, once it has printed it: `registers decide`
+/// ends the script where that changes nothing, and else the function is
+/// decompiled and printed again. A directive between the `load` and the
+/// printing is consumed by the drive it precedes, or names a local of it, so
+/// where there is one the function is loaded again and every one restated.
+pub(super) fn decide_registers(script: &str) -> String {
+    let Some(body) = script.strip_suffix("quit\n") else { return script.to_string() };
+    let loads = ["\nload addr ", "\nload function "];
+    let Some(load) = loads.iter().filter_map(|verb| body.rfind(verb)).max() else { return script.to_string() };
+    let (selection, drive) = body[load + 1..].split_once('\n').unwrap_or_default();
+    let again = match drive.strip_prefix("decompile\n") {
+        Some(print) if !print.contains("\ndecompile\n") && !print.starts_with("decompile\n") => drive.to_string(),
+        _ => format!("{selection}\n{drive}"),
+    };
+    if !drive.contains("decompile\n") {
+        return script.to_string();
+    }
+    let mut out = body.to_string();
+    for left in (1..=REGISTER_REDOS).rev() {
+        out += &format!("registers decide {left}\n{again}");
+    }
+    out + "quit\n"
+}
+
+/// The part of a [`decide_registers`] transcript that speaks of the text
+/// printed last: what came before the selection was first loaded, and what
+/// followed its last load.
+pub(super) fn last_drive_transcript(out: &str) -> Cow<'_, str> {
+    let loads = |out: &str, from_end: bool| {
+        let found = ["[decomp]> load addr ", "[decomp]> load function "]
+            .into_iter()
+            .filter_map(|echo| if from_end { out.rfind(echo) } else { out.find(echo) });
+        if from_end { found.max() } else { found.min() }
+    };
+    match (loads(out, false), loads(out, true)) {
+        (Some(first), Some(last)) if first < last => Cow::Owned(format!("{}{}", &out[..first], &out[last..])),
+        _ => Cow::Borrowed(out),
+    }
 }

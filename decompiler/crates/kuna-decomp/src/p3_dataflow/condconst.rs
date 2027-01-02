@@ -1,4 +1,4 @@
-//! Port of `ActionConditionalConst` (`decompiler/cpp/coreaction.cc:4292-4780`) вЂ”
+//! Port of `ActionConditionalConst` (`decompiler/cpp/coreaction.cc:4292-4780`) —
 //! constant propagation down conditional branches and through MULTIEQUAL (phi)
 //! edges.
 //!
@@ -353,7 +353,7 @@ fn push_constant(data: &mut Funcdata, points: &mut VecDeque<ConstPoint>, op: OpI
     // C++ `Varnode *outvn = op->getOut();` then immediately reads
     // `outvn->getSize()`.  An op with no output (a void CPUI_CALL, a STORE, a
     // branch) can never have a constant pushed *to* its result, so there is
-    // nothing to do вЂ” return.  (In C++ `op->getOut()` is null here and the next
+    // nothing to do — return.  (In C++ `op->getOut()` is null here and the next
     // `outvn->getSize()` reads past a null pointer; the practical effect is the
     // size compares `> sizeof(uintb)` and the function returns.  The defined
     // transcription reaches that same "no constant pushed" outcome directly.)

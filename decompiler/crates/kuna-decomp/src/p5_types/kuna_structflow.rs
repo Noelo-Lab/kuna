@@ -696,6 +696,7 @@ fn strength(k: &FieldKey) -> Option<u8> {
         return Some(2);
     }
     match k.ty.split(':').next().unwrap_or("") {
+        "TYPE_PTR" => Some(3), // a vftable pointer, which is no evidence of one record
         "TYPE_INT" | "TYPE_UINT" | "TYPE_BOOL" => Some(1),
         "TYPE_UNKNOWN" => Some(0),
         _ => None,

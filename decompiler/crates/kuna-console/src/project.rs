@@ -445,18 +445,8 @@ pub fn decompile_export_targets(
     prog: &mut ConsoleProgram,
     targets: Vec<FunctionEntry>,
 ) -> Vec<FuncResult> {
-    decompile_export_targets_watched(prog, targets, &mut |_| {})
-}
-
-/// [`decompile_export_targets`], handing `landed` each target's first result as
-/// it finishes — before a convergence sweep may decide it again.
-pub fn decompile_export_targets_watched(
-    prog: &mut ConsoleProgram,
-    targets: Vec<FunctionEntry>,
-    landed: &mut dyn FnMut(&FuncResult),
-) -> Vec<FuncResult> {
     let opts = export_options(targets.len() == 1);
-    decompile_batch(prog, targets, &opts, landed)
+    decompile_batch(prog, targets, &opts, &mut |_| {})
 }
 
 /// The options [`decompile_export_targets`] runs with, for a driver that owns
@@ -481,6 +471,29 @@ fn decompile_batch(
     opts: &DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    let mut out = decompile_unreconciled(prog, targets, opts, landed);
+    reconcile_batch(opts, &mut out);
+    out
+}
+
+/// The reconciliation `opts` asks for, once over a batch's final results.
+pub fn reconcile_batch(opts: &DecompileOptions, results: &mut [FuncResult]) {
+    if opts.want_pointer_arguments && opts.header_carries_types {
+        reconcile_export(results);
+    } else if opts.want_pointer_arguments {
+        reconcile_document(results);
+    }
+}
+
+/// A batch whose results are not final: [`reconcile_batch`] is the caller's to
+/// run once they are. `opts.single_target` says whether the batch is all the run
+/// decompiles, and not how many of its functions this pass does again.
+pub fn decompile_unreconciled(
+    prog: &mut ConsoleProgram,
+    targets: Vec<FunctionEntry>,
+    opts: &DecompileOptions,
+    landed: &mut dyn FnMut(&FuncResult),
+) -> Vec<FuncResult> {
     let mut out = Vec::with_capacity(targets.len());
     // Only the surfaces that can decide a function again pay for the replay list.
     let replay = if prog.arch().struct_synth.fires() || prog.arch().elem_ptr {
@@ -488,7 +501,7 @@ fn decompile_batch(
     } else {
         Vec::new()
     };
-    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), targets.len() <= 1);
+    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), opts.single_target && targets.len() <= 1);
     let mut pending = targets.into_iter();
     decompile_pulled(prog, opts, &mut || pending.next(), &mut |r| {
         landed(&r);
@@ -497,11 +510,6 @@ fn decompile_batch(
     converge_synthesized_structs(prog, opts, &replay, &mut out, &mut |_| {});
     converge_element_globals(prog, opts, &replay, &mut out);
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
-    if opts.want_pointer_arguments && opts.header_carries_types {
-        reconcile_export(&mut out);
-    } else if opts.want_pointer_arguments {
-        reconcile_document(&mut out);
-    }
     out
 }
 
@@ -567,6 +575,31 @@ pub fn converge_synthesized_structs(
     starting: &mut dyn FnMut(usize),
 ) {
     let stale = superseded_struct_names(prog);
+    converge_structs(prog, opts, targets, out, starting, stale);
+}
+
+/// [`converge_synthesized_structs`] after some of `out` were decompiled again,
+/// for the structures superseded since `settled` was read.
+pub fn converge_newer_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    settled: &[String],
+) {
+    let mut stale = superseded_struct_names(prog);
+    stale.retain(|name| !settled.contains(name));
+    converge_structs(prog, opts, targets, out, &mut |_| {}, stale);
+}
+
+fn converge_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    starting: &mut dyn FnMut(usize),
+    stale: Vec<String>,
+) {
     if stale.is_empty() {
         return;
     }
@@ -917,6 +950,8 @@ pub fn decompile_pulled(
             });
             continue;
         }
+        // (kuna `calleereginputs`) A selection decides for each function alone.
+        kuna_decomp::kuna_calleereginputs::enter(prog.arch_mut(), byte_address);
         // Mirror IfcDecompile: re-seed this function's DWARF stack locals (so a
         // `-g` binary renders DWARF names/types) and decompile.  The drive itself
         // catches un-ported-seam panics and returns Err, so a single bad function
@@ -967,16 +1002,11 @@ pub fn decompile_pulled(
             )
         };
         // What other functions learn of this one is what holds without the register
-        // values stated for its entry, so with other functions in the run it is
+        // values stated for its entry alone, so with other functions in the run it is
         // decompiled without them first.
         let unstated = (!single_target)
-            .then(|| prog.arch_mut().stated_entry_registers.remove(&entry))
-            .flatten()
-            .map(|stated| {
-                let plain = drive(prog).result.ok();
-                prog.arch_mut().stated_entry_registers.insert(entry.clone(), stated);
-                plain
-            });
+            .then(|| crate::kuna_entryregister::without_own(prog, &entry, |prog| drive(prog).result.ok()))
+            .flatten();
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
         let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));
@@ -2612,11 +2642,8 @@ pub fn build_data(
 
 // --- dat_ collection ------------------------------------------------------
 
-/// The generated data names a text spells: the qualifier of the memory each is
-/// in, `None` for the default data space, and its byte offset there
-/// ([`kuna_dataspace::parse`]). The offset is the engine's even on a target
-/// whose assembly uses word addresses.
-pub type DatNames = BTreeSet<(Option<String>, u64)>;
+/// The generated data names a text spells ([`kuna_dataspace::parse`]).
+pub type DatNames = BTreeSet<kuna_dataspace::Named>;
 
 /// Scan every decompiled function's C for `dat_<hex>` and `dat_<SPACE>_<hex>`
 /// tokens — the names the printer generates on the fly
@@ -2638,9 +2665,7 @@ pub fn collect_dat_addrs(results: &[FuncResult]) -> DatNames {
             let start = i + pos;
             let end = start + b[start..].iter().take_while(|&&b| is_ident(b)).count();
             if start == 0 || !is_ident(b[start - 1]) {
-                if let Some((space, offset)) = kuna_dataspace::parse(&code[start..end]) {
-                    out.insert((space.map(str::to_string), offset));
-                }
+                out.extend(kuna_dataspace::parse(&code[start..end]));
             }
             i = end;
         }
@@ -4857,11 +4882,12 @@ pub(crate) fn emit_data_tail(
     let shown = |space: &std::rc::Rc<kuna_base::space::AddrSpace>, byte: u64| {
         prog.output_address_offset(&Address::new(space.clone(), byte))
     };
-    let tokens: BTreeMap<(u64, i32), &Option<String>> = dat_addrs
+    let tokens: BTreeMap<(u64, i32), String> = dat_addrs
         .iter()
-        .filter_map(|(space, byte)| {
-            let found = kuna_dataspace::qualified(manage, space.as_deref())?;
-            Some(((*byte, found.get_index()), space))
+        .filter_map(|named| {
+            let (space, byte) = named.resolve(manage)?;
+            let qualifier = named.space.as_ref().map(|name| format!("{name}_")).unwrap_or_default();
+            Some(((byte, space.get_index()), format!("dat_{qualifier}{}", kuna_dataspace::spell(space, byte))))
         })
         .collect();
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
@@ -4899,18 +4925,14 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    let dat_name = |space: &Option<String>, byte: u64| match space {
-        Some(space) => format!("dat_{space}_{byte:x}"),
-        None => format!("dat_{byte:x}"),
-    };
-    for (&key, &space) in &tokens {
+    for (&key, name) in &tokens {
         data.entry(key)
             .and_modify(|l| {
                 l.dat_alias = true;
                 l.kept = 2;
             })
             .or_insert_with(|| DataLabel {
-                name: dat_name(space, key.0),
+                name: name.clone(),
                 type_size: None,
                 dat_alias: false,
                 kept: 2,
@@ -4968,7 +4990,7 @@ pub(crate) fn emit_data_tail(
             false => format!("0x{display_vma:x}"),
         };
         let _ = match tokens.get(&(byte_vma, space_index)).filter(|_| label.dat_alias) {
-            Some(token) => writeln!(out, "\n{}:  ; {place} = {}", label.name, dat_name(token, byte_vma)),
+            Some(token) => writeln!(out, "\n{}:  ; {place} = {}", label.name, token),
             None => writeln!(out, "\n{}:  ; {place}", label.name),
         };
         for run in prog.byte_runs(&Address::new(space.clone(), byte_vma), size as usize, false) {

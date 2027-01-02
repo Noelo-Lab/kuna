@@ -2265,6 +2265,12 @@ impl Heritage {
                 && (effecttype == effect_type::KILLEDBYCALL
                     || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
                 && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
+            // (kuna) The register whose entry value was stated also stays, if nothing the call runs
+            // writes it. See [`crate::kuna_entryregister::crosses`].
+            let kept = kept
+                || (!preserved
+                    && effecttype == effect_type::KILLEDBYCALL
+                    && crate::kuna_entryregister::crosses(fd, fc, &trans_addr, size));
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
             } else if kept {
