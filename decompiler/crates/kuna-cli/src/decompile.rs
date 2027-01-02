@@ -456,6 +456,10 @@ fn assertion_outcomes(
         .iter()
         .map(|directive| {
             let (kind, phase, subphase) = directive.body.coords();
+            let missing = |func: &str| {
+                let found = failures.get(crate::assertdecl::named_line(func).as_str()).cloned().flatten();
+                found.map(|reason| format!("{reason}{}", kuna_console::assertions::naming_hint(directives, func)))
+            };
             let (detail, fatal) = match crate::assertdecl::console_form(directive, selected) {
                 Ok(form) => match failures
                     .get(form.line.as_str())
@@ -466,15 +470,23 @@ fn assertion_outcomes(
                     Some(_) if applied_late(&form.line) => (None, false),
                     Some(reason) => match pipeline_refusal(out, &form.line) {
                         Some(last) => (Some(last), true),
-                        None => (Some(reason), false),
+                        None => (Some(form.elsewhere.as_deref().and_then(missing).unwrap_or(reason)), false),
                     },
+                    None if form.elsewhere.is_some() => {
+                        let func = form.elsewhere.unwrap_or_default();
+                        // A run that selected by address may have selected this function.
+                        if selected.is_some() {
+                            return directive.skipped(&func);
+                        }
+                        (Some(crate::assertdecl::unbindable(&func)), false)
+                    }
                     // The console line itself ran clean, which for a DEFERRED
                     // directive says only that it was taken: an `override flow`
                     // answers "Successfully added override" and is applied later,
                     // at flow time, where it can still be refused.
                     None => match pipeline_refusal(out, &form.line) {
                         Some(reason) => (Some(reason), true),
-                        None => (None, false),
+                        None => (crate::assertdecl::callee_of(directive, selected).and_then(missing), false),
                     },
                 },
                 // Nothing was emitted for it: the directive names a function this
@@ -513,7 +525,9 @@ fn assertion_outcomes(
         }
     }
     let applied: Vec<bool> = outcomes.iter().map(|o| o.status == "applied").collect();
-    let binds = |d: &kuna_console::assertions::Directive| crate::assertdecl::console_form(d, selected).is_ok();
+    let binds = |d: &kuna_console::assertions::Directive| {
+        crate::assertdecl::console_form(d, selected).is_ok_and(|form| form.elsewhere.is_none())
+    };
     for i in kuna_console::assertions::restated_callees(directives, |i| applied[i], binds) {
         outcomes[i] = kuna_console::assertions::restated_callee(&directives[i]);
     }
