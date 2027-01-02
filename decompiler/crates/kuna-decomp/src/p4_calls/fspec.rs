@@ -1028,9 +1028,17 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) The caller leaves this register unset and the callee ignores it.
+    pub const UNSET: uint4 = 0x40000;
     /// (kuna) One half of a value the call took whole, split because the callee
     /// states the two registers apart.
     pub const VALUE_HALF: uint4 = 0x80000;
+    /// (kuna) `spillargtrial sibling`: only a store of the value into the
+    /// caller's frame refused the trial.
+    pub const SPILLED: uint4 = 0x100000;
+    /// (kuna) `spillargtrial sibling`: the caller saves the value before this call
+    /// and loads it back after.
+    pub const SAVED_AROUND: uint4 = 0x200000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1121,7 +1129,7 @@ impl ParamTrial {
     }
     /// Mark trial as definitely not a parameter (C++ `markNoUse`).
     pub fn mark_no_use(&mut self) {
-        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED);
+        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED | param_trial_flags::UNSET);
         self.flags |= param_trial_flags::CHECKED | param_trial_flags::DEFNOUSE;
     }
     /// Mark that this trial has no Varnode representative (C++ `markUnref`).
@@ -1205,6 +1213,11 @@ impl ParamTrial {
     pub fn set_stack_address(&mut self) { self.flags |= param_trial_flags::STACK_ADDRESS; }
     pub fn has_stack_address(&self) -> bool { self.flags & param_trial_flags::STACK_ADDRESS != 0 }
     pub fn set_frame_reload(&mut self) { self.flags |= param_trial_flags::FRAME_RELOAD; }
+    /// (kuna) `spillargtrial sibling`: only the caller's own spill refused it.
+    pub fn set_spilled(&mut self) { self.flags |= param_trial_flags::SPILLED; }
+    pub fn is_spilled(&self) -> bool { self.flags & param_trial_flags::SPILLED != 0 }
+    pub fn set_saved_around(&mut self) { self.flags |= param_trial_flags::SAVED_AROUND; }
+    pub fn is_saved_around(&self) -> bool { self.flags & param_trial_flags::SAVED_AROUND != 0 }
     pub fn has_frame_reload(&self) -> bool { self.flags & param_trial_flags::FRAME_RELOAD != 0 }
     /// (kuna) `calleefilledarg`: the callee writes this register before it
     /// could read it, and the caller put nothing in it.
@@ -1223,6 +1236,13 @@ impl ParamTrial {
     pub fn is_value_half(&self) -> bool { self.flags & param_trial_flags::VALUE_HALF != 0 }
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
+    /// (kuna) The caller leaves this register unset and the callee ignores it, so
+    /// the slot is no end of the list ([`crate::p4_calls::kuna_unsetarg`]) even where
+    /// the value found in it was refused.
+    pub fn set_unset(&mut self) {
+        self.flags = self.flags & !(param_trial_flags::ACTIVE | param_trial_flags::DEFNOUSE) | param_trial_flags::CHECKED | param_trial_flags::UNSET;
+    }
+    pub fn is_unset(&self) -> bool { self.flags & param_trial_flags::UNSET != 0 }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
     /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
     pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
@@ -3530,7 +3550,9 @@ impl ParamListStandard {
                     active.is_forwarded_untaken(trial.get_address()),
                 )
             };
-            if defnouse {
+            // (kuna) A slot the callee is seen to ignore is no link of a chain
+            // ([`crate::p4_calls::kuna_unsetarg`]).
+            if defnouse || (!is_act && active.get_trial(i).is_unset()) {
                 continue;
             }
             // (kuna) `passthrough`: a run of inactive slots that holds a
@@ -3697,6 +3719,7 @@ impl ParamListStandard {
         let num_section = trial_start.len() - 1;
         for i in 0..num_section {
             self.force_no_use(active, trial_start[i], trial_start[i + 1]);
+            crate::p4_calls::kuna_unsetarg::release_unfollowed(active, trial_start[i], trial_start[i + 1]);
         }
         for i in 0..num_section {
             self.force_inactive_chain(active, 2, trial_start[i], trial_start[i + 1], group_start[i]);
@@ -7311,6 +7334,8 @@ pub struct FuncCallSpecs {
     /// object's function. See [`crate::p4_calls::kuna_passthrough`]'s
     /// `interposable`.
     through_slot: bool,
+    /// (kuna) The call saves no context for its callee. See [`crate::kuna_fastcall`].
+    fast_call: bool,
     /// (kuna `gottailcall`) This is a PLT stub's own jump to the export the
     /// image binds the stub to, taken as a tail call: `ActionDefaultParams`
     /// gives it the export's whole prototype where that is proven
@@ -7398,6 +7423,7 @@ impl FuncCallSpecs {
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
             through_slot: false,             // (kuna) passthrough
+            fast_call: false,
             bound_tail: false,               // (kuna) gottailcall
             bound_tail_doubt: None,          // (kuna) gottailcall
             callee_reg_model: None,
@@ -7447,6 +7473,7 @@ impl FuncCallSpecs {
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
         res.through_slot = self.through_slot;
+        res.fast_call = self.fast_call;
         res.bound_tail = self.bound_tail;
         res.bound_tail_doubt = self.bound_tail_doubt.clone();
         res.callee_reg_model = self.callee_reg_model.clone();
@@ -7463,6 +7490,15 @@ impl FuncCallSpecs {
         res.callee_return_pop = self.callee_return_pop;
         res.callind_cleanup = self.callind_cleanup;
         res.register_call_backing = self.register_call_backing.clone();
+        res
+    }
+
+    /// Splitting a shared tail substitutes the incoming values but keeps the
+    /// argument slots. Unlike a partial flow clone, it won't recover them again.
+    pub(crate) fn clone_for_split_call(&self, newop: OpId) -> FuncCallSpecs {
+        let mut res = self.clone_for_op(newop);
+        res.final_input_storage = self.final_input_storage.clone();
+        res.zext_trimmed = self.zext_trimmed.clone();
         res
     }
 
@@ -7860,6 +7896,15 @@ impl FuncCallSpecs {
     /// decompile turned direct, its target read at run time.
     pub fn set_through_slot(&mut self) {
         self.through_slot = true;
+    }
+
+    /// (kuna) Whether the callee runs on the caller's registers: [`crate::kuna_fastcall`].
+    pub fn is_fast_call(&self) -> bool {
+        self.fast_call
+    }
+
+    pub fn set_fast_call(&mut self) {
+        self.fast_call = true;
     }
 
     /// The model the direct callee's register inputs select, if read.

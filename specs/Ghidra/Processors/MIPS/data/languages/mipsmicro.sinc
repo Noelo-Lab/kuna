@@ -426,6 +426,22 @@ SA32: val						is micb_sa [ val = micb_sa+32; ] { export *[const]:1 val; }
 COP2CC:							is mic_cc=0 {}
 COP2CC: val", "					is mic_cc [ val = mic_cc << 0; ] {}
 
+# The fcsr bit of a condition code, as in mipsfloat.sinc: 23 for 0 and 24+n for 1-7
+FPbit_mic: bit					is mic_cc [ bit = 1 << (24 + mic_cc); ] { export *[const]:4 bit; }
+FPbitb: bit						is micb_cc [ bit = 1 << (24 + micb_cc); ] { export *[const]:4 bit; }
+FPbitb1: bit					is micb_cc [ bit = 1 << (25 + micb_cc); ] { export *[const]:4 bit; }
+FPcc_mic:						is mic_cc=0 { flag:1 = fcsr[23,1]; export flag; }
+FPcc_mic:						is mic_cc & FPbit_mic { flag:1 = (fcsr & FPbit_mic) != 0; export flag; }
+FPccb:							is micb_cc=0 { flag:1 = fcsr[23,1]; export flag; }
+FPccb:							is micb_cc & FPbitb { flag:1 = (fcsr & FPbitb) != 0; export flag; }
+FPccb1:							is micb_cc & FPbitb1 { flag:1 = (fcsr & FPbitb1) != 0; export flag; }
+CCbitb: pos						is micb_cc=0 [ pos = 23; ] { export *[const]:1 pos; }
+CCbitb: pos						is micb_cc [ pos = 24 + micb_cc; ] { export *[const]:1 pos; }
+CCbitb1: pos					is micb_cc [ pos = 25 + micb_cc; ] { export *[const]:1 pos; }
+CCmaskb: mask					is micb_cc=0 [ mask = ~(1 << 23); ] { export *[const]:4 mask; }
+CCmaskb: mask					is micb_cc [ mask = ~(1 << (24 + micb_cc)); ] { export *[const]:4 mask; }
+CCmaskb1: mask					is micb_cc [ mask = ~(1 << (25 + micb_cc)); ] { export *[const]:4 mask; }
+
 LOAD_S8:						is ext_t4=8 {}
 LOAD_S8:						is ext_t4 { MemSrcCast(s8,tsp); tsp = tsp+$(REGSIZE); }
 
@@ -1945,17 +1961,15 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     call Rel16_mic;
 }
 
-:bc1f COP2CC^Rel16_mic					is ISA_MODE=1 & RELP=0 & mic_op=0b010000 & REL6=0 & mic_sub2=0b11100 & mic_cp2z=0 & COP2CC ; Rel16_mic {
-    # tmp:1 = getFpCondition(cc:1);  # Note that other cc conditions are not implemented
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1f COP2CC^Rel16_mic					is ISA_MODE=1 & RELP=0 & mic_op=0b010000 & REL6=0 & mic_sub2=0b11100 & mic_cp2z=0 & COP2CC & FPcc_mic ; Rel16_mic {
+    tmp:1 = FPcc_mic;
     delayslot(1);
     if (tmp != 0) goto inst_next;
     goto Rel16_mic;
 }
 
-:bc1t COP2CC^Rel16_mic					is ISA_MODE=1 & RELP=0 & mic_op=0b010000 & REL6=0 & mic_sub2=0b11101 & mic_cp2z=0 & COP2CC ; Rel16_mic {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1t COP2CC^Rel16_mic					is ISA_MODE=1 & RELP=0 & mic_op=0b010000 & REL6=0 & mic_sub2=0b11101 & mic_cp2z=0 & COP2CC & FPcc_mic ; Rel16_mic {
+    tmp:1 = FPcc_mic;
     delayslot(1);
     if (tmp == 0) goto inst_next;
     goto Rel16_mic;
@@ -2059,226 +2073,254 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     if (mic_rs32_0 != 0) goto Rel16_mic;
 }
 
-:c.f.S  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=0 & micb_poolfx=0b111100 {
+:c.f.S  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=0 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = 0; # Always false, no trap
+    fcsr = fcsr & CCmaskb; # Always false, no trap
 }
-:c.f.D  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=0 & micb_poolfx=0b111100 {
+:c.f.D  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=0 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = 0; # Always false, no trap
+    fcsr = fcsr & CCmaskb; # Always false, no trap
 }
-:c.f.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=0 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.f.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCmaskb & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=0 & micb_poolfx=0b111100 {
+    fcsr = fcsr & CCmaskb & CCmaskb1;
 }
 
-:c.un.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=1 & micb_poolfx=0b111100 {
+:c.un.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=1 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = nan(mic_fs:4) || nan(mic_ft_5:4); # True if an operand is NaN, no trap
+    fcsr = (fcsr & CCmaskb) | (zext(nan(mic_fs:4) || nan(mic_ft_5:4)) << CCbitb); # True if an operand is NaN, no trap
 }
 
-:c.un.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=1 & micb_poolfx=0b111100 {
+:c.un.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=1 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = nan(mic_fsD) || nan(mic_ftD_5); # True if an operand is NaN, no trap
+    fcsr = (fcsr & CCmaskb) | (zext(nan(mic_fsD) || nan(mic_ftD_5)) << CCbitb); # True if an operand is NaN, no trap
 }
 
-:c.un.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=1 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.un.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=1 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(nan(fs_lo) || nan(ft_lo)) << CCbitb) | (zext(nan(fs_hi) || nan(ft_hi)) << CCbitb1);
 }
 
-:c.eq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=2 & micb_poolfx=0b111100 {
+:c.eq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=2 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f== mic_ft_5:4); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f== mic_ft_5:4) << CCbitb); # No trap
 }
 
-:c.eq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=2 & micb_poolfx=0b111100 {
+:c.eq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=2 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f== mic_ftD_5);
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f== mic_ftD_5) << CCbitb);
 }
 
-:c.eq.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=2 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.eq.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=2 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f== ft_lo) << CCbitb) | (zext(fs_hi f== ft_hi) << CCbitb1);
 }
 
-:c.ueq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=3 & micb_poolfx=0b111100 {
+:c.ueq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=3 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f== mic_ft_5:4); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4))) << CCbitb); # No trap
 }
 
-:c.ueq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=3 & micb_poolfx=0b111100 {
+:c.ueq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=3 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f== mic_ftD_5); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD))) << CCbitb); # No trap
 }
 
-:c.ueq.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=3 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ueq.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=3 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!((fs_lo f< ft_lo) || (ft_lo f< fs_lo))) << CCbitb) | (zext(!((fs_hi f< ft_hi) || (ft_hi f< fs_hi))) << CCbitb1);
 }
 
-:c.olt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=4 & micb_poolfx=0b111100 {
+:c.olt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=4 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f< mic_ft_5:4); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f< mic_ft_5:4) << CCbitb); # No trap
 }
 
-:c.olt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=4 & micb_poolfx=0b111100 {
+:c.olt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=4 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f< mic_ftD_5); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f< mic_ftD_5) << CCbitb); # No trap
 }
 
-:c.olt.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=4 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.olt.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=4 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f< ft_lo) << CCbitb) | (zext(fs_hi f< ft_hi) << CCbitb1);
 }
 
-:c.ult.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=5 & micb_poolfx=0b111100 {
+:c.ult.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=5 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f< mic_ft_5:4) || nan(mic_fs:4) || nan(mic_ft_5:4); # Less than or NaN No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ft_5:4 f<= mic_fs:4)) << CCbitb); # Less than or NaN No trap
 }
 
-:c.ult.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=5 & micb_poolfx=0b111100 {
+:c.ult.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=5 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f< mic_ftD_5) || nan(mic_fsD) || nan(mic_ftD_5); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ftD_5 f<= mic_fsD)) << CCbitb); # No trap
 }
 
-:c.ult.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=5 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ult.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=5 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!(ft_lo f<= fs_lo)) << CCbitb) | (zext(!(ft_hi f<= fs_hi)) << CCbitb1);
 }
 
-:c.ole.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=6 & micb_poolfx=0b111100 {
+:c.ole.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=6 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f<= mic_ft_5:4); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f<= mic_ft_5:4) << CCbitb); # No trap
 }
 
-:c.ole.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=6 & micb_poolfx=0b111100 {
+:c.ole.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=6 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f<= mic_ftD_5); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f<= mic_ftD_5) << CCbitb); # No trap
 }
 
-:c.ole.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=6 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ole.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=6 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f<= ft_lo) << CCbitb) | (zext(fs_hi f<= ft_hi) << CCbitb1);
 }
 
-:c.ule.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=7 & micb_poolfx=0b111100 {
+:c.ule.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=7 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = (mic_fs:4 f<= mic_ft_5:4) || nan(mic_fs:4) || nan(mic_ft_5:4); # Less than or equal or NaN No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ft_5:4 f< mic_fs:4)) << CCbitb); # Less than or equal or NaN No trap
 }
 
-:c.ule.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=7 & micb_poolfx=0b111100 {
+:c.ule.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=7 & micb_poolfx=0b111100 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f<= mic_ftD_5) || nan(mic_fsD) || nan(mic_ftD_5); # No trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ftD_5 f< mic_fsD)) << CCbitb); # No trap
 }
 
-:c.ule.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=7 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ule.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=7 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!(ft_lo f< fs_lo)) << CCbitb) | (zext(!(ft_hi f< fs_hi)) << CCbitb1);
 }
 
-:c.sf.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=8 & micb_poolfx=0b111100 {
+:c.sf.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=8 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = 0; # Always false, trap if either operand is NaN
+    fcsr = fcsr & CCmaskb; # Always false, trap if either operand is NaN
 }
 
-:c.sf.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=8 & micb_poolfx=0b111100 {
+:c.sf.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=8 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = 0; # Always false, trap
+    fcsr = fcsr & CCmaskb; # Always false, trap
 }
 
-:c.sf.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=8 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.sf.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCmaskb & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=8 & micb_poolfx=0b111100 {
+    fcsr = fcsr & CCmaskb & CCmaskb1;
 }
 
-:c.ngle.S  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=9 & micb_poolfx=0b111100 {
+:c.ngle.S  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=9 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = nan(mic_fs:4) || nan(mic_ft_5:4); # True if an operand is NaN, trap
+    fcsr = (fcsr & CCmaskb) | (zext(nan(mic_fs:4) || nan(mic_ft_5:4)) << CCbitb); # True if an operand is NaN, trap
 }
 
-:c.ngle.D  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=9 & micb_poolfx=0b111100 {
+:c.ngle.D  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=9 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = nan(mic_fsD) || nan(mic_ftD_5); # True if an operand is NaN, trap
+    fcsr = (fcsr & CCmaskb) | (zext(nan(mic_fsD) || nan(mic_ftD_5)) << CCbitb); # True if an operand is NaN, trap
 }
 
-:c.ngle.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=9 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ngle.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=9 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(nan(fs_lo) || nan(ft_lo)) << CCbitb) | (zext(nan(fs_hi) || nan(ft_hi)) << CCbitb1);
 }
 
-:c.seq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=10 & micb_poolfx=0b111100 {
+:c.seq.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=10 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f== mic_ft_5:4); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f== mic_ft_5:4) << CCbitb); # trap
 }
 
-:c.seq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=10 & micb_poolfx=0b111100 {
+:c.seq.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=10 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f== mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f== mic_ftD_5) << CCbitb); # trap
 }
 
-:c.seq.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=10 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.seq.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=10 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f== ft_lo) << CCbitb) | (zext(fs_hi f== ft_hi) << CCbitb1);
 }
 
-:c.ngl.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=11 & micb_poolfx=0b111100 {
+:c.ngl.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=11 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f== mic_ft_5:4) || nan(mic_fs:4) || nan(mic_ft_5:4); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(!((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4))) << CCbitb); # trap
 }
 
-:c.ngl.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=11 & micb_poolfx=0b111100 {
+:c.ngl.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=11 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f== mic_ftD_5) || nan(mic_fsD) || nan(mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(!((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD))) << CCbitb); # trap
 }
 
-:c.ngl.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=11 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ngl.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=11 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!((fs_lo f< ft_lo) || (ft_lo f< fs_lo))) << CCbitb) | (zext(!((fs_hi f< ft_hi) || (ft_hi f< fs_hi))) << CCbitb1);
 }
 
-:c.lt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=12 & micb_poolfx=0b111100 {
+:c.lt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=12 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f< mic_ft_5:4); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f< mic_ft_5:4) << CCbitb); # trap
 }
 
-:c.lt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=12 & micb_poolfx=0b111100 {
+:c.lt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=12 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f< mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f< mic_ftD_5) << CCbitb); # trap
 }
 
-:c.lt.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=12 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.lt.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=12 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f< ft_lo) << CCbitb) | (zext(fs_hi f< ft_hi) << CCbitb1);
 }
 
-:c.nge.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=13 & micb_poolfx=0b111100 {
+:c.nge.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=13 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f< mic_ft_5:4) || nan(mic_fs:4) || nan(mic_ft_5:4); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ft_5:4 f<= mic_fs:4)) << CCbitb); # trap
 }
 
-:c.nge.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=13 & micb_poolfx=0b111100 {
+:c.nge.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=13 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f< mic_ftD_5) || nan(mic_fsD) || nan(mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ftD_5 f<= mic_fsD)) << CCbitb); # trap
 }
 
-:c.nge.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=13 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.nge.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=13 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!(ft_lo f<= fs_lo)) << CCbitb) | (zext(!(ft_hi f<= fs_hi)) << CCbitb1);
 }
 
-:c.le.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=14 & micb_poolfx=0b111100 {
+:c.le.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=14 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f<= mic_ft_5:4); # Less than or equal trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fs:4 f<= mic_ft_5:4) << CCbitb); # Less than or equal trap
 }
 
-:c.le.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=14 & micb_poolfx=0b111100 {
+:c.le.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=14 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f<= mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(mic_fsD f<= mic_ftD_5) << CCbitb); # trap
 }
 
-:c.le.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=14 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.le.PS  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=14 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(fs_lo f<= ft_lo) << CCbitb) | (zext(fs_hi f<= ft_hi) << CCbitb1);
 }
 
-:c.ngt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & micb_bit12=0 & micb_fmt10=0 & micb_cond=15 & micb_poolfx=0b111100 {
+:c.ngt.S  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=0 & micb_cond=15 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fs:4, mic_ft_5:4);
-    fcsr[23,1] = (mic_fs:4 f<= mic_ft_5:4) || nan(mic_fs:4) || nan(mic_ft_5:4); # Less than or equal or NaN trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ft_5:4 f< mic_fs:4)) << CCbitb); # Less than or equal or NaN trap
 }
 
-:c.ngt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=1 & micb_cond=15 & micb_poolfx=0b111100 {
+:c.ngt.D  micb_cc, mic_fs, mic_ft_5			is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & micb_bit12=0 & micb_fmt10=1 & micb_cond=15 & micb_poolfx=0b111100 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    fcsr[23,1] = (mic_fsD f<= mic_ftD_5) || nan(mic_fsD) || nan(mic_ftD_5); # trap
+    fcsr = (fcsr & CCmaskb) | (zext(!(mic_ftD_5 f< mic_fsD)) << CCbitb); # trap
 }
 
-:c.ngt.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & micb_bit12=0 & micb_fmt10=2 & micb_cond=15 & micb_poolfx=0b111100 {
-    fcsr[23,1] = mipsFloatPS(mic_fsD, mic_ftD_5);
+:c.ngt.PS  micb_cc, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_cc & CCbitb & CCmaskb & CCbitb1 & CCmaskb1 & micb_bit12=0 & micb_fmt10=2 & micb_cond=15 & micb_poolfx=0b111100 {
+    fs_lo:4 = mic_fsD[0,32]; ft_lo:4 = mic_ftD_5[0,32];
+    fs_hi:4 = mic_fsD[32,32]; ft_hi:4 = mic_ftD_5[32,32];
+    fcsr = (fcsr & CCmaskb & CCmaskb1) | (zext(!(ft_lo f< fs_lo)) << CCbitb) | (zext(!(ft_hi f< fs_hi)) << CCbitb1);
 }
 
 :cache mic_cop5, EXT_CODE12(mic_base0)	is ISA_MODE=1 & RELP=0 & mic_op=0b001000 & REL6=0 & mic_cop5 & mic_base0 ; micb_func12=0b0110 & EXT_CODE12 {
@@ -2611,30 +2653,36 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     mic_ftD_5 = mipsFloatPS(mic_fsD);
 }
 
-:movf mic_rt32_5, mic_rs32_0, micb_cc	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rs32_0 & mic_rt32_5 ; micb_cc & micb_poolfx=0b111011 & micb_flt6=0b0000101 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movf mic_rt32_5, mic_rs32_0, micb_cc	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rs32_0 & mic_rt32_5 ; micb_cc & FPccb & micb_poolfx=0b111011 & micb_flt6=0b0000101 {
+    tmp:1 = FPccb;
     if (tmp != 0) goto <done>;
     mic_rt32_5 = mic_rs32_0;
     <done>
 }
 
-:movf.S mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 ; micb_cc & micb_fmt9=0 & micb_z11=0 & micb_fxf5=0b000100000 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movf.S mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 ; micb_cc & FPccb & micb_fmt9=0 & micb_z11=0 & micb_fxf5=0b000100000 {
+    tmp:1 = FPccb;
     if (tmp != 0) goto <done>;
     fs_tmp:4 = mic_fs:4;
     mic_ft_5 = zext(fs_tmp);
     <done>
 }
 
-:movf.D mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_cc & micb_fmt9=1 & micb_z11=0 & micb_fxf5=0b000100000 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movf.D mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_cc & FPccb & micb_fmt9=1 & micb_z11=0 & micb_fxf5=0b000100000 {
+    tmp:1 = FPccb;
     if (tmp != 0) goto <done>;
     mic_ftD_5 = mic_fsD;
     <done>
 }
 
-:movf.PS mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_ftD_5 & mic_fsD ; micb_cc & micb_fmt9=2 & micb_z11=0 & micb_fxf5=0b000100000 {
-    mic_ftD_5 = mipsFloatPS(mic_fsD);
+:movf.PS mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_ftD_5 & mic_fsD ; micb_cc & FPccb & FPccb1 & micb_fmt9=2 & micb_z11=0 & micb_fxf5=0b000100000 {
+    # The lower half moves on condition code cc, the upper half on cc+1
+    if (FPccb != 0) goto <upper>;
+    mic_ftD_5[0,32] = mic_fsD[0,32];
+    <upper>
+    if (FPccb1 != 0) goto <done>;
+    mic_ftD_5[32,32] = mic_fsD[32,32];
+    <done>
 }
 
 
@@ -2657,34 +2705,42 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     <done>
 }
 
-:movn.PS micb_fd, mic_fs, mic_rt32_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rt32_5 & mic_fs & mic_fsD & mic_ftD_5; micb_fd & micb_fdD & micb_bit10=0 & micb_fmt8=2 & micb_fxf3=0b00111000 {
-    micb_fdD = mipsFloatPS(mic_fsD, mic_ftD_5);
+:movn.PS micb_fd, mic_fs, mic_rt32_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rt32_5 & mic_fs & mic_fsD ; micb_fd & micb_fdD & micb_bit10=0 & micb_fmt8=2 & micb_fxf3=0b00111000 {
+    if (mic_rt32_5 == 0) goto <done>;
+    micb_fdD = mic_fsD;
+    <done>
 }
 
-:movt mic_rt32_5, mic_rs32_0, micb_cc	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rs32_0 & mic_rt32_5 ; micb_cc & micb_poolfx=0b111011 & micb_flt6=0b0100101 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movt mic_rt32_5, mic_rs32_0, micb_cc	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rs32_0 & mic_rt32_5 ; micb_cc & FPccb & micb_poolfx=0b111011 & micb_flt6=0b0100101 {
+    tmp:1 = FPccb;
     if (tmp == 0) goto <done>;
     mic_rt32_5 = mic_rs32_0;
     <done>
 }
 
-:movt.S mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 ; micb_cc & micb_fmt9=0 & micb_z11=0 & micb_fxf5=0b001100000 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movt.S mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 ; micb_cc & FPccb & micb_fmt9=0 & micb_z11=0 & micb_fxf5=0b001100000 {
+    tmp:1 = FPccb;
     if (tmp == 0) goto <done>;
     fs_tmp:4 = mic_fs:4;
     mic_ft_5 = zext(fs_tmp);
     <done>
 }
 
-:movt.D mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5; micb_cc & micb_fmt9=1 & micb_z11=0 & micb_fxf5=0b001100000 {
-    tmp:1 = fcsr[23,1]; # was getFpCondition(cc:1);
+:movt.D mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5; micb_cc & FPccb & micb_fmt9=1 & micb_z11=0 & micb_fxf5=0b001100000 {
+    tmp:1 = FPccb;
     if (tmp == 0) goto <done>;
     mic_ftD_5 = mic_fsD;
     <done>
 }
 
-:movt.PS mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_ftD_5 & mic_fsD ; micb_cc & micb_fmt9=2 & micb_z11=0 & micb_fxf5=0b001100000 {
-    mic_ftD_5 = mipsFloatPS(mic_fsD);
+:movt.PS mic_ft_5, mic_fs, micb_cc		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_fs & mic_ft_5 & mic_ftD_5 & mic_fsD ; micb_cc & FPccb & FPccb1 & micb_fmt9=2 & micb_z11=0 & micb_fxf5=0b001100000 {
+    # The lower half moves on condition code cc, the upper half on cc+1
+    if (FPccb == 0) goto <upper>;
+    mic_ftD_5[0,32] = mic_fsD[0,32];
+    <upper>
+    if (FPccb1 == 0) goto <done>;
+    mic_ftD_5[32,32] = mic_fsD[32,32];
+    <done>
 }
 
 :movz micb_rd32, mic_rs32_0, mic_rt32_5	is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & REL6=0 & mic_rs32_0 & mic_rt32_5 ; micb_axf2=0b0001011000 & micb_bit10=0 & micb_rd32 {
@@ -2706,8 +2762,10 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     <done>
 }
 
-:movz.PS micb_fd, mic_fs, mic_rt32_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rt32_5 & mic_fs & mic_fsD & mic_ftD_5; micb_fd & micb_fdD & micb_bit10=0 & micb_fmt8=2 & micb_fxf3=0b01111000 {
-    micb_fdD = mipsFloatPS(mic_fsD, mic_ftD_5);
+:movz.PS micb_fd, mic_fs, mic_rt32_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=0 & mic_rt32_5 & mic_fs & mic_fsD ; micb_fd & micb_fdD & micb_bit10=0 & micb_fmt8=2 & micb_fxf3=0b01111000 {
+    if (mic_rt32_5 != 0) goto <done>;
+    micb_fdD = mic_fsD;
+    <done>
 }
 
 :msub RS0L, RT5L   						is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & REL6=0 & RT5L & RS0L ; micb_poolax=0b111100 & micb_axf=0b1110101100 {
@@ -3300,12 +3358,12 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 
 :cmp.ueq.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x03 & micb_poolfx=0b000101 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4); # Trap if either operand is a Signaling NaN
-    micb_fd = sext( ( nan(mic_fs:4) || nan(mic_ft_5:4) || (mic_fs:4 f== mic_ft_5:4) ) * 0xff);
+    micb_fd = sext( (!((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4))) * 0xff);
 }
 
 :cmp.ueq.D micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_fd & micb_fdD & micb_cond2=0x03 & micb_poolfx=0b010101 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    micb_fdD = sext( ( nan(mic_fsD) || nan(mic_ftD_5) || (mic_fsD f== mic_ftD_5) ) * 0xff);
+    micb_fdD = sext( (!((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD))) * 0xff);
 }
 
 :cmp.lt.S micb_fd, mic_fs, mic_ft_5		is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x04 & micb_poolfx=0b000101 {
@@ -3380,12 +3438,12 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 
 :cmp.sueq.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x0B & micb_poolfx=0b000101 {
     trapIfSNaN(mic_fs:4, mic_ft_5:4);
-    micb_fd = sext( ( nan(mic_fs:4) || nan(mic_ft_5:4) || (mic_fs:4 f== mic_ft_5:4) ) * 0xff);
+    micb_fd = sext( (!((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4))) * 0xff);
 }
 
 :cmp.sueq.D micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_fd & micb_fdD & micb_cond2=0x0B & micb_poolfx=0b010101 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    micb_fdD = sext( ( nan(mic_fsD) || nan(mic_ftD_5) || (mic_fsD f== mic_ftD_5) ) * 0xff);
+    micb_fdD = sext( (!((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD))) * 0xff);
 }
 
 :cmp.slt.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x0C & micb_poolfx=0b000101 {
@@ -3452,12 +3510,12 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 :cmp.ne.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x13 & micb_poolfx=0b000101 {
     # The negated predicate of cmp.ueq
     trapIfSNaN(mic_fs:4, mic_ft_5:4);
-    micb_fd = sext( (!( ( nan(mic_fs:4) || nan(mic_ft_5:4) || (mic_fs:4 f== mic_ft_5:4) ))) * 0xff);
+    micb_fd = sext( ((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4)) * 0xff);
 }
 
 :cmp.ne.D micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_fd & micb_fdD & micb_cond2=0x13 & micb_poolfx=0b010101 {
     trapIfSNaN(mic_fsD, mic_ftD_5);
-    micb_fdD = sext( (!( ( nan(mic_fsD) || nan(mic_ftD_5) || (mic_fsD f== mic_ftD_5) ))) * 0xff);
+    micb_fdD = sext( ((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD)) * 0xff);
 }
 
 :cmp.sor.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x19 & micb_poolfx=0b000101 {
@@ -3482,12 +3540,12 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 
 :cmp.sne.S micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 ; micb_fd & micb_cond2=0x1B & micb_poolfx=0b000101 {
     trapIfNaN(mic_fs:4, mic_ft_5:4); # negate of cmp.sueq
-    micb_fd = sext( (! ( nan(mic_fs:4) || nan(mic_ft_5:4) || (mic_fs:4 f== mic_ft_5:4) )) * 0xff);
+    micb_fd = sext( ((mic_fs:4 f< mic_ft_5:4) || (mic_ft_5:4 f< mic_fs:4)) * 0xff);
 }
 
 :cmp.sne.D micb_fd, mic_fs, mic_ft_5	is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs & mic_ft_5 & mic_fsD & mic_ftD_5 ; micb_fd & micb_fdD & micb_cond2=0x1B & micb_poolfx=0b010101 {
     trapIfNaN(mic_fsD, mic_ftD_5);
-    micb_fdD = sext( (! ( nan(mic_fsD) || nan(mic_ftD_5) || (mic_fsD f== mic_ftD_5) )) * 0xff);
+    micb_fdD = sext( ((mic_fsD f< mic_ftD_5) || (mic_ftD_5 f< mic_fsD)) * 0xff);
 }
 
 :div micb_rd32, RS0L, RT5L 				is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & REL6=1 & RS0L & RT5L ; micb_axf2=0b0100011000 & micb_bit10=0 & micb_rd32 {

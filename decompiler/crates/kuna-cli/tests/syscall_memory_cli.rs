@@ -299,6 +299,29 @@ fn horizon_return_clears_non_output_registers_before_the_next_trap() {
 }
 
 #[test]
+fn horizon_cleared_registers_are_not_arguments_or_returned_halves() {
+    // svc SleepThread, then `blr` of a loaded pointer: nothing set an argument.
+    let image = nso(&[
+        0xa9bf7bfd, 0xd2800020, 0xd4000161, 0x90000008, 0xf9400508, 0xd63f0100, 0xa8c17bfd, 0xd65f03c0,
+    ]);
+    let text = decompile_image("0x7100000000", image, None);
+    assert!(text.contains("CallSupervisor(0xb,1);") && text.contains(")();"), "{text}");
+
+    // cbz w0, arm; ret; arm: svc CloseHandle; ret. The cleared x1 is not half of a pair.
+    let image = nso(&[0x14000001, 0x34000040, 0xd65f03c0, 0xd40002c1, 0xd65f03c0]);
+    let text = decompile_image("0x7100000004", image, None);
+    assert!(text.contains("CallSupervisor(0x16,0)") && !text.contains("int128"), "{text}");
+}
+
+#[test]
+fn horizon_status_is_returned_beside_a_secondary_result() {
+    // libnx's svcGetProcessInfo stores w1, so the wrapper matcher leaves it unnamed.
+    let image = nso(&[0xf81f0fe0, 0xd4000f81, 0xf84107e2, 0xb9000041, 0xd65f03c0]);
+    let text = decompile_image("0x7100000000", image, None);
+    assert!(text.contains("svc_result(") && text.contains("return "), "{text}");
+}
+
+#[test]
 fn system_call_reloads_the_memory_it_may_replace() {
     for text in [
         decompile("rd_into_global", true, None),

@@ -211,7 +211,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // `sub_<addr>` inside a body it cannot see — `eh_frame_full`'s landing pads,
         // `aif`'s gap starts and the prologue patterns all do it on ordinary C++
         // output. Registered always (the facts are computed + stashed at load).
-        // Inert on any image without `.eh_frame` FDEs. LAST of the entry passes: it
+        // PPC32 ELF symbol bounds inform only the PC-read check. LAST of the entry passes: it
         // constrains what the others emit, and the suppression is applied to the
         // fully merged entry set (the deferred Listing consumers included).
         Box::new(crate::entry::kuna_fdeinterior::FdeInteriorPass),
@@ -1752,6 +1752,19 @@ pub fn run_operand_refs(
 /// operand targets and table uses the facts weigh, without that pass's own facts.
 /// Takes the same rebased view of a relocatable object.
 pub fn run_wide_strings32(bytes: &[u8], arch: &Architecture) -> AnalysisOutput {
+    run_deferred_object_pass(bytes, arch, crate::operand_refs::wide_strings32_alone)
+}
+
+/// Read the original image only after the console has applied the line option.
+pub fn run_dwarf_lines(bytes: &[u8], arch: &Architecture) -> AnalysisOutput {
+    run_deferred_object_pass(bytes, arch, |ctx| crate::dwarf::DwarfLinesPass.run(ctx))
+}
+
+fn run_deferred_object_pass(
+    bytes: &[u8],
+    arch: &Architecture,
+    run: impl FnOnce(&AnalysisCtx<'_>) -> AnalysisOutput,
+) -> AnalysisOutput {
     let Ok(raw) = crate::loadimage_object::parse_object(bytes) else {
         return AnalysisOutput::default();
     };
@@ -1765,7 +1778,7 @@ pub fn run_wide_strings32(bytes: &[u8], arch: &Architecture) -> AnalysisOutput {
         listing: None,
         image_path: None,
     };
-    let mut out = crate::operand_refs::wide_strings32_alone(&ctx);
+    let mut out = run(&ctx);
     if let Some(view) = &view {
         crate::loader::kuna_relocrebase::retain_in_image(&mut out, view);
     }
@@ -1887,6 +1900,27 @@ pub fn run_default_analyses_per_pass(
     arch: &Architecture,
     translate: &dyn Translate,
 ) -> Vec<(&'static str, AnalysisOutput)> {
+    collect_per_pass(bytes, image, arch, translate, false)
+}
+
+/// Keep the line pass's place in merge order. The console retains the image
+/// until it knows whether the user requested source comments.
+pub fn prepare_console_analyses(
+    bytes: &[u8],
+    image: &ObjectLoadImage,
+    arch: &Architecture,
+    translate: &dyn Translate,
+) -> Vec<(&'static str, AnalysisOutput)> {
+    collect_per_pass(bytes, image, arch, translate, true)
+}
+
+fn collect_per_pass(
+    bytes: &[u8],
+    image: &ObjectLoadImage,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    defer_lines: bool,
+) -> Vec<(&'static str, AnalysisOutput)> {
     let Ok(raw) = crate::loadimage_object::parse_object(bytes) else {
         return Vec::new();
     };
@@ -1920,6 +1954,9 @@ pub fn run_default_analyses_per_pass(
         .iter()
         .filter(|pass| load_pass_enabled(pass.id()))
         .map(|pass| {
+            if defer_lines && pass.id() == "dwarf_lines" {
+                return (pass.id(), AnalysisOutput::default());
+            }
             let mut out = pass.run(&ctx);
             out.exclude_ambiguous_mips_imports(&ambiguous);
             if let Some(view) = &view {

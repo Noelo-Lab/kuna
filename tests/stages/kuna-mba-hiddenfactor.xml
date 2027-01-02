@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">554889e5897dfc8975f88955f48b45fc83f0ff25fbffffff8b4df8334df421c88b4dfc83f1ff8b55f83355f421d181c9fbffffff0fafc18b4dfc8b55f83355f483f2ff09d181e1fbffffff8b55fc83f2ff8b75f83375f421f283e2040fafca01c85dc3</bytechunk>
+<symbol space="ram" offset="0x1000" name="beside_xor"/>
+<bytechunk space="ram" offset="0x1100" readonly="true">554889e5897dfc8975f88955f48b45fc83f0ff83e0058b4df80b4df48b55f82355f429d121c88b4dfc83f1ff8b55f80b55f48b75f82375f429f221d183c9050fafc18b4dfc8b55f80b55f48b75f82375f429f283f2ff09d183e1058b55fc83f2ff8b75f80b75f48b7df8237df429fe21f283e2fa0fafca01c85dc3</bytechunk>
+<symbol space="ram" offset="0x1100" name="beside_difference"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int beside_xor(unsigned int a, unsigned int b, unsigned int c);</com>
+<com>parse line extern unsigned int beside_difference(unsigned int a, unsigned int b, unsigned int c);</com>
+<com>lo fu beside_xor</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu beside_difference</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option deobfuscate mba</com>
+<com>lo fu beside_xor</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu beside_difference</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="the default keeps each product split over the constant" min="2" max="2">\| (0xfffffffb|5)\) \+ \(\(a \|</stringmatch>
+<stringmatch name="mba folds a product split over a constant beside an xor" min="1" max="1">^  return \(~a &amp; \(b \^ c\)\) \* -5;</stringmatch>
+<stringmatch name="mba folds a product split over a constant beside a respelled xor" min="1" max="1">^  return \(\(b \^ c\) &amp; ~a\) \* 5;</stringmatch>
+</decompilertest>

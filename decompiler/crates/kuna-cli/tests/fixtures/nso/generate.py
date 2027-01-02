@@ -17,7 +17,7 @@ from elftools.elf.elffile import ELFFile
 import lz4.block
 
 ROOT = Path(__file__).resolve().parent
-SOURCES = ['minimal.c', 'segments.c', 'services.S']
+SOURCES = ['minimal.c', 'segments.c', 'dynamic.cpp', 'unwind.c', 'services.S']
 
 
 def build(source, tmp, flags=('-O2',), link_flags=()):
@@ -72,6 +72,11 @@ def generate():
                 yield name + '.nso', pack(elf, False)
                 if name == 'segments':
                     yield 'compressed.nso', pack(elf, True)
+        with build('segments.c', Path(tmp), link_flags=('-z', 'pack-relative-relocs')).open('rb') as stream:
+            elf = ELFFile(stream)
+            relr = elf.get_section_by_name('.relr.dyn')
+            assert relr.data() == struct.pack('<Q', symbols['segments']['current'])
+            yield 'packed.nso', pack(elf, False)
     yield 'symbols.json', (json.dumps(symbols, indent=2, sort_keys=True) + '\n').encode()
 
 

@@ -15,7 +15,7 @@ use crate::kuna_decodehalt::{
 use crate::printc::warning_slug;
 
 /// Engine warning stems `warning_slug` keeps unabbreviated, with their kinds.
-pub const STEMS: [(&str, &str); 19] = [
+pub const STEMS: [(&str, &str); 20] = [
     (BAD_INSTRUCTION_WARNING, "bad-instruction"),
     (BAD_INSTRUCTION_HEADER, "bad-instruction"),
     (UNIMPLEMENTED_WARNING, "unimplemented-instruction"),
@@ -35,6 +35,7 @@ pub const STEMS: [(&str, &str); 19] = [
     ("Nullable weak ", "weak-relocation"),
     ("structured blocks unavailable", "structuring-declined"),
     ("decompilation failed", "decompilation-failed"),
+    (crate::kuna_unsetreads::STEM, "unset-read"),
 ];
 
 /// One warning a render wrote: the byte address it was indexed at (the entry

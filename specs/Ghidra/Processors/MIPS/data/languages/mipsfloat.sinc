@@ -464,6 +464,26 @@ define pcodeop mipsFloatPS;
 # Pre-6 semantics
 #
 ####
+# The FP condition code n is bit 23 of the fcsr for n = 0 and bit 24+n for n = 1-7. A paired-single
+# instruction uses n for the lower half and n+1 for the upper half.
+# FPcc is the flag a branch or a conditional move reads.
+FPbit: bit                      is cc [ bit = 1 << (24 + cc); ] { export *[const]:4 bit; }
+FPbit1: bit                     is cc [ bit = 1 << (25 + cc); ] { export *[const]:4 bit; }
+FPcc: "0x0"                     is cc=0 { flag:1 = fcsr[23,1]; export flag; }
+FPcc: cc                        is cc & FPbit { flag:1 = (fcsr & FPbit) != 0; export flag; }
+FPcc1: cc                       is cc & FPbit1 { flag:1 = (fcsr & FPbit1) != 0; export flag; }
+# A compare writes its flag at CMPbit after CMPmask clears it, and prints a condition code that is not 0.
+CMPbit: pos                     is fpcc=0 [ pos = 23; ] { export *[const]:1 pos; }
+CMPbit: pos                     is fpcc [ pos = 24 + fpcc; ] { export *[const]:1 pos; }
+CMPbit1: pos                    is fpcc [ pos = 25 + fpcc; ] { export *[const]:1 pos; }
+CMPmask: mask                   is fpcc=0 [ mask = ~(1 << 23); ] { export *[const]:4 mask; }
+CMPmask: mask                   is fpcc [ mask = ~(1 << (24 + fpcc)); ] { export *[const]:4 mask; }
+CMPmask1: mask                  is fpcc [ mask = ~(1 << (25 + fpcc)); ] { export *[const]:4 mask; }
+# "Unordered or less" is written !(ft <= fs) and "unordered or equal" !(fs < ft || ft < fs), which hold for a
+# NaN without a nan() test.
+CMPcc:                          is fpcc=0 { }
+CMPcc: fpcc", "                 is fpcc { }
+
 # 0100 0101 000c cc00 iiii iiii iiii iiii
 :bc1f Rel16                     is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=0 & tf=0 & Rel16 {
     tmp:1 = fcsr[23,1]; # The floating point condition bit
@@ -471,9 +491,8 @@ define pcodeop mipsFloatPS;
     if (tmp != 0) goto inst_next;
     goto Rel16;
 }
-:bc1f cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=0 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);  # Note that other cc conditions are not implemented
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1f FPcc,Rel16                is $(AMODE) & REL6=0 & prime=17 & copop=8 & FPcc & nd=0 & tf=0 & Rel16 {
+    tmp:1 = FPcc;
     delayslot(1);
     if (tmp != 0) goto inst_next;
     goto Rel16;
@@ -485,9 +504,8 @@ define pcodeop mipsFloatPS;
     delayslot(1);
     goto Rel16;
 }
-:bc1fl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=0 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1fl FPcc,Rel16               is $(AMODE) & REL6=0 & prime=17 & copop=8 & FPcc & nd=1 & tf=0 & Rel16 {
+    tmp:1 = FPcc;
     if (tmp != 0) goto inst_next;
     delayslot(1);
     goto Rel16;
@@ -500,9 +518,8 @@ define pcodeop mipsFloatPS;
     if (tmp == 0) goto inst_next;
     goto Rel16;
 }
-:bc1t cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=1 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1t FPcc,Rel16                is $(AMODE) & REL6=0 & prime=17 & copop=8 & FPcc & nd=0 & tf=1 & Rel16 {
+    tmp:1 = FPcc;
     delayslot(1);
     if (tmp == 0) goto inst_next;
     goto Rel16;
@@ -514,239 +531,272 @@ define pcodeop mipsFloatPS;
     delayslot(1);
     goto Rel16;
 }
-:bc1tl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=1 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1tl FPcc,Rel16               is $(AMODE) & REL6=0 & prime=17 & copop=8 & FPcc & nd=1 & tf=1 & Rel16 {
+    tmp:1 = FPcc;
     if (tmp == 0) goto inst_next;
     delayslot(1);
     goto Rel16;
 }
 
-# The pre-release 6 floating point compare instructions, c.condn.S or .D, set the fcsr bit 23
+# The pre-release 6 floating point compare instructions, c.condn.fmt, set the fcsr bit of their condition code
 
 macro trapIfNaN(x1, x2) { }
 macro trapIfSNaN(x1, x2) { }
 
-:c.f.S fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x10 & fs & ft {
+:c.f.S CMPcc^fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPmask {
     trapIfSNaN(fs:4, ft:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = 0; # Always false
+    fcsr = fcsr & CMPmask; # Always false
 }
-:c.f.D fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x11 & fs & ft & fsD & ftD {
+:c.f.D CMPcc^fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x11 & fs & ft & fsD & ftD & CMPcc & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = 0;
+    fcsr = fcsr & CMPmask;
 }
-:c.f.PS fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & fs & ft & format=0x16 & ftD & fsD & fdD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.f.PS CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & fs & ft & format=0x16 & ftD & fsD & fdD & CMPcc & CMPmask & CMPmask1 {
+    fcsr = fcsr & CMPmask & CMPmask1;
 }
 
-:c.un.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & format=0x10 & fs & ft {
+:c.un.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = nan(fs:4) || nan(ft:4); # True if operands are NaN
+    fcsr = (fcsr & CMPmask) | (zext(nan(fs:4) || nan(ft:4)) << CMPbit); # True if operands are NaN
 }
-:c.un.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.un.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(nan(fsD) || nan(ftD)) << CMPbit);
 }
-:c.un.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.un.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(nan(fs_lo) || nan(ft_lo)) << CMPbit) | (zext(nan(fs_hi) || nan(ft_hi)) << CMPbit1);
 }
 
-:c.eq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & format=0x10 & fs & ft {
+:c.eq.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f== ft:4) << CMPbit);
 }
-:c.eq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.eq.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f== ftD) << CMPbit);
 }
-:c.eq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.eq.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f== ft_lo) << CMPbit) | (zext(fs_hi f== ft_hi) << CMPbit1);
 }
 
-:c.ueq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & format=0x10 & fs & ft {
+:c.ueq.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(!((fs:4 f< ft:4) || (ft:4 f< fs:4))) << CMPbit);
 }
-:c.ueq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ueq.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!((fsD f< ftD) || (ftD f< fsD))) << CMPbit);
 }
-:c.ueq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ueq.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!((fs_lo f< ft_lo) || (ft_lo f< fs_lo))) << CMPbit) | (zext(!((fs_hi f< ft_hi) || (ft_hi f< fs_hi))) << CMPbit1);
 }
 
-:c.olt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & format=0x10 & fs & ft {
+:c.olt.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f< ft:4) << CMPbit);
 }
-:c.olt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.olt.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f< ftD) << CMPbit);
 }
-:c.olt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.olt.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f< ft_lo) << CMPbit) | (zext(fs_hi f< ft_hi) << CMPbit1);
 }
 
-:c.ult.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & format=0x10 & fs & ft {
+:c.ult.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4); # Less than or NaN
+    fcsr = (fcsr & CMPmask) | (zext(!(ft:4 f<= fs:4)) << CMPbit); # Less than or NaN
 }
-:c.ult.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ult.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD) || nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!(ftD f<= fsD)) << CMPbit);
 }
-:c.ult.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x16  & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ult.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x16  & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!(ft_lo f<= fs_lo)) << CMPbit) | (zext(!(ft_hi f<= fs_hi)) << CMPbit1);
 }
 
-:c.ole.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & format=0x10 & fs & ft {
+:c.ole.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f<= ft:4) << CMPbit);
 }
-:c.ole.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ole.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f<= ftD) << CMPbit);
 }
-:c.ole.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ole.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f<= ft_lo) << CMPbit) | (zext(fs_hi f<= ft_hi) << CMPbit1);
 }
 
-:c.ule.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & format=0x10 & fs & ft {
+:c.ule.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4); # Less than or equal or NaN
+    fcsr = (fcsr & CMPmask) | (zext(!(ft:4 f< fs:4)) << CMPbit); # Less than or equal or NaN
 }
-:c.ule.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ule.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD) || nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!(ftD f< fsD)) << CMPbit);
 }
-:c.ule.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ule.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!(ft_lo f< fs_lo)) << CMPbit) | (zext(!(ft_hi f< fs_hi)) << CMPbit1);
 }
 
 # The pre-release 6 floating point compare instructions that trap if either operand is NaN (either QNaN or SNaN)
 
-:c.sf.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x10 {
+:c.sf.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x10 & CMPcc & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = 0; # Always false
+    fcsr = fcsr & CMPmask; # Always false
 }
-:c.sf.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.sf.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = 0;
+    fcsr = fcsr & CMPmask;
 }
-:c.sf.PS fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.sf.PS CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPmask & CMPmask1 {
+    fcsr = fcsr & CMPmask & CMPmask1;
 }
 
-:c.ngle.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & format=0x10 & fs & ft {
+:c.ngle.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = nan(fs:4) || nan(ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(nan(fs:4) || nan(ft:4)) << CMPbit);
 }
-:c.ngle.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngle.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(nan(fsD) || nan(ftD)) << CMPbit);
 }
-:c.ngle.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ngle.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(nan(fs_lo) || nan(ft_lo)) << CMPbit) | (zext(nan(fs_hi) || nan(ft_hi)) << CMPbit1);
 }
 
-:c.seq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & format=0x10 & fs & ft {
+:c.seq.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f== ft:4) << CMPbit);
 }
-:c.seq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.seq.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f== ftD) << CMPbit);
 }
-:c.seq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.seq.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f== ft_lo) << CMPbit) | (zext(fs_hi f== ft_hi) << CMPbit1);
 }
 
-:c.ngl.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & format=0x10 & fs & ft {
+:c.ngl.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4) || nan(fs:4) || nan(ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(!((fs:4 f< ft:4) || (ft:4 f< fs:4))) << CMPbit);
 }
-:c.ngl.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngl.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD) || nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!((fsD f< ftD) || (ftD f< fsD))) << CMPbit);
 }
-:c.ngl.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ngl.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!((fs_lo f< ft_lo) || (ft_lo f< fs_lo))) << CMPbit) | (zext(!((fs_hi f< ft_hi) || (ft_hi f< fs_hi))) << CMPbit1);
 }
 
-:c.lt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & format=0x10 & fs & ft {
+:c.lt.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f< ft:4) << CMPbit);
 }
-:c.lt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.lt.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f< ftD) << CMPbit);
 }
-:c.lt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.lt.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f< ft_lo) << CMPbit) | (zext(fs_hi f< ft_hi) << CMPbit1);
 }
 
-:c.nge.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & format=0x10 & fs & ft {
+:c.nge.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(!(ft:4 f<= fs:4)) << CMPbit);
 }
-:c.nge.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.nge.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD) || nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!(ftD f<= fsD)) << CMPbit);
 }
-:c.nge.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.nge.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!(ft_lo f<= fs_lo)) << CMPbit) | (zext(!(ft_hi f<= fs_hi)) << CMPbit1);
 }
 
-:c.le.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & format=0x10 & fs & ft {
+:c.le.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4);
+    fcsr = (fcsr & CMPmask) | (zext(fs:4 f<= ft:4) << CMPbit);
 }
-:c.le.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.le.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD);
+    fcsr = (fcsr & CMPmask) | (zext(fsD f<= ftD) << CMPbit);
 }
-:c.le.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.le.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(fs_lo f<= ft_lo) << CMPbit) | (zext(fs_hi f<= ft_hi) << CMPbit1);
 }
 
-:c.ngt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & format=0x10 & fs & ft {
+:c.ngt.S CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & format=0x10 & fs & ft & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4); # Less than or equal or NaN
+    fcsr = (fcsr & CMPmask) | (zext(!(ft:4 f< fs:4)) << CMPbit); # Less than or equal or NaN
 }
-:c.ngt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngt.D CMPcc^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x11 & fsD & ftD & CMPcc & CMPbit & CMPmask {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD) || nan(fsD) || nan(ftD);
+    fcsr = (fcsr & CMPmask) | (zext(!(ftD f< fsD)) << CMPbit);
 }
-:c.ngt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
-    fcsr[23,1] = mipsFloatPS(fsD, ftD);
+:c.ngt.PS CMPcc^fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x16 & ftD & fsD & CMPcc & CMPbit & CMPmask & CMPbit1 & CMPmask1 {
+    fs_lo:4 = fsD[0,32]; ft_lo:4 = ftD[0,32];
+    fs_hi:4 = fsD[32,32]; ft_hi:4 = ftD[32,32];
+    fcsr = (fcsr & CMPmask & CMPmask1) | (zext(!(ft_lo f< fs_lo)) << CMPbit) | (zext(!(ft_hi f< fs_hi)) << CMPbit1);
 }
 
 # 0000 00ss sssc cc00 dddd d000 0000 0001
-:movf RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=0 & zero5=0 & fct=1 & RD & RSsrc & cc  {
+:movf RD, RSsrc, FPcc           is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=0 & zero5=0 & fct=1 & RD & RSsrc & FPcc {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 0) goto <done>;
     RD = RSsrc;
     <done>
 }
 
 # 0100 01ff fffc cc00 ssss sddd dd01 0001
-:movf.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x10 {
+:movf.S fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & FPcc & format=0x10 {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 0) goto <done>;
     fd[0,32] = fs:4;
     <done>
 }
-:movf.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD {
+:movf.D fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & FPcc & format=0x11 & fdD & fsD {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 0) goto <done>;
     fdD = fsD;
     <done>
 }
-:movf.PS fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x16 & fsD & fdD {
-    fdD = mipsFloatPS(fcsr[23,1], fsD);
+:movf.PS fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & FPcc & format=0x16 & fsD & fdD & FPcc1 {
+    # The lower half moves on condition code cc, the upper half on cc+1
+    if (FPcc != 0) goto <upper>;
+    fdD[0,32] = fsD[0,32];
+    <upper>
+    if (FPcc1 != 0) goto <done>;
+    fdD[32,32] = fsD[32,32];
+    <done>
 }
 
 # 0100 01ff ffft tttt ssss sddd dd01 0011
@@ -761,35 +811,43 @@ macro trapIfSNaN(x1, x2) { }
     <done>
 }
 :movn.PS fd, fs, RTsrc       is $(AMODE) & REL6=0 & prime=17 & fct=19 & fmt1 & fd & fs & RTsrc & format=0x16 & fsD & fdD {
-    fdD = mipsFloatPS(fcsr[23,1], fsD);
+    if (RTsrc == 0) goto <done>;
+    fdD = fsD;
+    <done>
 }
 
 # 0000 00ss sssc cc01 dddd d000 0000 0001
-:movt RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=1 & zero5=0 & fct=1 & RD & RSsrc & cc  {
+:movt RD, RSsrc, FPcc           is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=1 & zero5=0 & fct=1 & RD & RSsrc & FPcc {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 1) goto <done>;
     RD = RSsrc;
     <done>
 }
 
 # 0100 01ff fffc cc01 ssss sddd dd01 0001
-:movt.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x10 {
+:movt.S fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & FPcc & format=0x10 {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 1) goto <done>;
     fd[0,32] = fs:4;
     <done>
 }
-:movt.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD {
+:movt.D fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & FPcc & format=0x11 & fdD & fsD {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = FPcc;
     if (tmp != 1) goto <done>;
     fdD = fsD;
     <done>
 }
-:movt.PS fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x16 & fsD & ftD & fdD {
-    fdD = mipsFloatPS(fsD, ftD);
+:movt.PS fd, fs, FPcc        is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & FPcc & format=0x16 & fsD & fdD & FPcc1 {
+    # The lower half moves on condition code cc, the upper half on cc+1
+    if (FPcc == 0) goto <upper>;
+    fdD[0,32] = fsD[0,32];
+    <upper>
+    if (FPcc1 == 0) goto <done>;
+    fdD[32,32] = fsD[32,32];
+    <done>
 }
 
 # 0100 01ff ffft tttt ssss sddd dd01 0010
@@ -804,7 +862,9 @@ macro trapIfSNaN(x1, x2) { }
     <done>
 }
 :movz.PS fd, fs, RTsrc       is $(AMODE) & REL6=0 & prime=17 & fct=18 & fmt1 & fd & fs & RTsrc & format=0x16 & fsD & fdD {
-    fdD = mipsFloatPS(RTsrc, fsD);
+    if (RTsrc != 0) goto <done>;
+    fdD = fsD;
+    <done>
 }
 
 ####
@@ -980,21 +1040,21 @@ macro trapIfSNaN(x1, x2) { }
 :cmp.ueq.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x03 & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {
     # NaN or equal
     trapIfSNaN(fs:4, ft:4);
-    fd[0,32] = sext( ( nan(fs:4) || nan(ft:4) || (fs:4 f== ft:4) ) * 0xff);
+    fd[0,32] = sext( (!((fs:4 f< ft:4) || (ft:4 f< fs:4))) * 0xff);
 }
 :cmp.ueq.D fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x03 & bit5=0 & fmt6 & format=0x15 & fd & fdD & fs & fsD & ft & ftD {
     trapIfSNaN(fsD, ftD);
-    fdD = sext( ( nan(fsD) || nan(ftD) || (fsD f== ftD) ) * 0xff);
+    fdD = sext( (!((fsD f< ftD) || (ftD f< fsD))) * 0xff);
 }
 
 :cmp.ne.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x13 & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {
     # The negated predicate of cmp.ueq
     trapIfSNaN(fs:4, ft:4);
-    fd[0,32] = sext( (!( ( nan(fs:4) || nan(ft:4) || (fs:4 f== ft:4) ))) * 0xff);
+    fd[0,32] = sext( ((fs:4 f< ft:4) || (ft:4 f< fs:4)) * 0xff);
 }
 :cmp.ne.D fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x13 & bit5=0 & fmt6 & format=0x15 & fd & fdD & fs & fsD & ft & ftD {
     trapIfSNaN(fsD, ftD);
-    fdD = sext( (!( ( nan(fsD) || nan(ftD) || (fsD f== ftD) ))) * 0xff);
+    fdD = sext( ((fsD f< ftD) || (ftD f< fsD)) * 0xff);
 }
 
 :cmp.lt.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x04 & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {
@@ -1086,20 +1146,20 @@ macro trapIfSNaN(x1, x2) { }
 :cmp.sueq.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x0b & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {
     # NaN or equal
     trapIfNaN(fs:4, ft:4);
-    fd[0,32] = sext( ( nan(fs:4) || nan(ft:4) || (fs:4 f== ft:4) ) * 0xff);
+    fd[0,32] = sext( (!((fs:4 f< ft:4) || (ft:4 f< fs:4))) * 0xff);
 }
 :cmp.sueq.D fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x0b & bit5=0 & fmt6 & format=0x15 & fd & fdD & fs & fsD & ft & ftD {
     trapIfNaN(fsD, ftD);
-    fdD = sext( ( nan(fsD) || nan(ftD) || (fsD f== ftD) ) * 0xff);
+    fdD = sext( (!((fsD f< ftD) || (ftD f< fsD))) * 0xff);
 }
 
 :cmp.sne.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x1b & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {
     trapIfNaN(fs:4, ft:4); # negate of cmp.sueq
-    fd[0,32] = sext( (! ( nan(fs:4) || nan(ft:4) || (fs:4 f== ft:4) )) * 0xff);
+    fd[0,32] = sext( ((fs:4 f< ft:4) || (ft:4 f< fs:4)) * 0xff);
 }
 :cmp.sne.D fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x1b & bit5=0 & fmt6 & format=0x15 & fd & fdD & fs & fsD & ft & ftD {
     trapIfNaN(fsD, ftD);
-    fdD = sext( (! ( nan(fsD) || nan(ftD) || (fsD f== ftD) )) * 0xff);
+    fdD = sext( ((fsD f< ftD) || (ftD f< fsD)) * 0xff);
 }
 
 :cmp.slt.S fd, fs, ft    is $(AMODE) & REL6=1 & prime=0x11 & fct=0x0c & bit5=0 & fmt6 & format=0x14 & fd & fs & ft {

@@ -810,7 +810,12 @@ macro extract_bit(bit, result) {
 
 # MOVSP - Move to Stack Pointer (RRR), pg. 427.
 :movsp at, as is op2 = 0 & op1 = 0 & ar = 0b0001 & as & at & op0 = 0 {
-	at = (zext(WindowStart == 0) * at) + (zext(WindowStart != 0) * as);
+	# Completed move only. When WindowStart[WindowBase-3 .. WindowBase-1] are all
+	# zero, the caller's registers are not in the register file and the
+	# instruction raises AllocaCause instead. That exception, and the handler that
+	# moves the register save area below SP before running the move again, are not
+	# modeled.
+	at = as;
 }
 
 # MOVT - Move if True (RRR), pg. 428.

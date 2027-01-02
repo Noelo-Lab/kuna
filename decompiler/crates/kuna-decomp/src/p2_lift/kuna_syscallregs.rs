@@ -325,6 +325,33 @@ pub fn is_error_flag(data: &Funcdata, op: OpId) -> bool {
     is_error_flag_op(data.obank(), data.vbank(), op)
 }
 
+/// Is `op` the COPY of zero that models a register the Horizon kernel clears?
+/// It follows its trap in the same block at the same address. Such a zero is
+/// the kernel's clobber: neither a returned half nor an argument of a later call.
+pub fn is_cleared_register(data: &Funcdata, op: OpId) -> bool {
+    if data.get_arch().horizon_svc.is_none() {
+        return false;
+    }
+    let Some(copy) = data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_COPY) else {
+        return false;
+    };
+    let zero = copy.get_in(0).and_then(|v| data.vbank().get(v));
+    if !zero.is_some_and(|v| v.is_constant() && v.get_offset() == 0) {
+        return false;
+    }
+    let mut at = op;
+    while let Some(prev) = data.op_previous_op(at) {
+        if data.obank().get(prev).is_none_or(|o| o.get_addr() != copy.get_addr()) {
+            return false;
+        }
+        if is_syscall(data, prev) {
+            return true;
+        }
+        at = prev;
+    }
+    false
+}
+
 /// [`is_error_flag`] over the op and varnode banks alone.
 pub fn is_error_flag_op(obank: &PcodeOpBank, vbank: &VarnodeBank, op: OpId) -> bool {
     obank.get(op).is_some_and(|o| {

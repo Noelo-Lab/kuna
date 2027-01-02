@@ -93,6 +93,59 @@ fn decompile_saved_lr(
 }
 
 #[test]
+fn a_direct_leaf_returns_to_a_separately_called_spin_loop() {
+    // bl helper; park: b park; helper: li r3,1; blr; other: bl park
+    for order in ["BE", "LE"] {
+        let mut words = [0x48000009, 0x48000000, 0x38600001, 0x4e800020, 0x4bfffff5];
+        let result = decompile_saved_lr(&words, order, "default", "auto", &["--json"]);
+        let doc: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let caller = &doc["functions"][0];
+        let code = caller["code"].as_str().unwrap();
+        assert!(code.contains("sub_1008();") && code.contains("while( true )"), "{result}");
+        assert_eq!(caller["ranges"][0]["end"], 0x1008);
+        assert_eq!(caller["warnings"], serde_json::json!([]));
+
+        // A plain branch does not seed park. Both callers have the same flow.
+        words[4] = 0x4bfffff4;
+        let control = decompile_saved_lr(&words, order, "default", "auto", &[]);
+        assert_eq!(code.trim(), control.trim());
+    }
+}
+
+#[test]
+fn a_loop_alone_does_not_prove_a_call_returns_to_it() {
+    let bounded = |successor: &[u32], helper: &[u32], extra: &[&str]| {
+        let mut words = vec![0x48000001 + 4 * (1 + successor.len() as u32)];
+        words.extend_from_slice(successor);
+        words.extend_from_slice(helper);
+        // A separate bl back to the successor creates the inferred entry.
+        words.push(0x4c000001 - 4 * (words.len() as u32 - 1));
+        let args = [&["--json"][..], extra].concat();
+        let result = decompile_saved_lr(&words, "BE", "default", "auto", &args);
+        let doc: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let caller = &doc["functions"][0];
+        assert_eq!(caller["ranges"][0]["end"], 0x1004, "{result}");
+        assert!(
+            caller["warnings"].as_array().unwrap().iter().any(|w|
+                w["kind"] == "funcboundflow" && w["address"] == 0x1000
+            ),
+            "{result}"
+        );
+    };
+    let spin = &[0x48000000];
+    let blr = 0x4e800020;
+    let leaf = &[0x38600001, blr];
+    bounded(spin, spin, &[]);
+    bounded(spin, &[0x7c0803a6, blr], &[]); // mtlr r0
+    bounded(spin, &[0x4d820020, blr], &[]); // conditional return
+    bounded(spin, &[0x7fe00008, blr], &[]); // trap
+    bounded(spin, &[0x48000009, blr, blr], &[]); // nested call overwrites LR
+    bounded(&[0x41820000], leaf, &[]); // conditional back edge
+    bounded(&[0x38600007, blr], leaf, &[]); // a separate adjacent function
+    bounded(spin, leaf, &["--define-function", "0x1004=park"]);
+}
+
+#[test]
 fn saved_lr_loaded_through_a_stack_alias_stays_a_return() {
     for order in ["BE", "LE"] {
         for model in ["default", "e500"] {

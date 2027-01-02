@@ -69,6 +69,7 @@ real ELF parser.
 | `devirt_condwrite_x86_64` | static x86-64 ELF (1,600 bytes; source `devirt_condwrite_x86_64.c`, clang 22.1.8 with lld: `clang -target x86_64-linux-gnu -O0 -fno-pic -ffreestanding -fno-stack-protector -fuse-ld=lld -nostdlib -static -Wl,-e,pick -Wl,--build-id=none devirt_condwrite_x86_64.c -o devirt_condwrite_x86_64`; SHA-256 `8684d70bc32834b1fb8fb2d6617a29c3d06571f87097fe61f28452e8b86c9472`): one interpreter that selects a value with `cmov` | a write an instruction may skip (`deobf/kuna_devirtemit.rs`): `tests/stages/kuna-devirtualize-condwrite.xml` |
 | `devirt_alias_x86_64` | static x86-64 ELF (1,560 bytes; source `devirt_alias_x86_64.c`, clang 22.1.8 with lld: `clang -target x86_64-linux-gnu -O0 -fno-pic -ffreestanding -fno-stack-protector -fuse-ld=lld -nostdlib -static -Wl,-e,two_pointers -Wl,--build-id=none devirt_alias_x86_64.c -o devirt_alias_x86_64`; SHA-256 `e2f745b62baeb4f1db31e2fd9fe1fd5ae667a1de4bf440c9ef0b34011ac28984`): one switch-dispatched interpreter that stores through two pointer arguments and reads the first one back | stores that may alias in a devirtualized body (`deobf/kuna_devirtalias.rs`): `tests/stages/kuna-devirtualize-alias.xml` checks that the return reads `*p` again |
 | `devirt_floatcalls_x86_64.exe` | synthetic PE32+ (generator `devirt_floatcalls_x86_64.py`, regenerate with `python3 devirt_floatcalls_x86_64.py`; SHA-256 `9b2b517024cc088a8fa98fecbe811482611bc8836845e9370f5998624ec7572b`): four stubs into a second code section that keep or pass a float across a call | registers a call destroys (`deobf/kuna_devirtualize.rs`): `tests/stages/kuna-devirtualize-floatcalls.xml` |
+| `devirt_slotchoice_x86_64` | dynamically linked x86-64 ELF (4,600 bytes; source `devirt_slotchoice_x86_64.c`, built with zig 0.17.1 (clang 22.1.8): `zig cc -target x86_64-linux-gnu -O0 -g0 -fno-sanitize=undefined -fno-stack-protector -rdynamic -Wl,--build-id=none -Wl,--strip-debug devirt_slotchoice_x86_64.c -o devirt_slotchoice_x86_64`; SHA-256 `e6e6c2e5800e67c1075d1da994f09dcbfbb0d8203d061074fb7f8cecc4f319c2`): a switch-dispatched interpreter with a handler that stores to one of two stack slots, chosen by 12 comparisons | a stack address that holds for nearly every input (`deobf/kuna_symexpr/certain.rs`): `tests/stages/kuna-devirtualize-slotchoice.xml` checks that the argument chooses the slot |
 | `devirt_store_x86_64` | dynamically linked x86-64 ELF (5,784 bytes; source `devirt_store_x86_64.c`, built with zig 0.17.1 (clang 22.1.8): `zig cc -target x86_64-linux-gnu -O0 -g0 -fno-sanitize=undefined -fno-stack-protector -rdynamic -Wl,--build-id=none -Wl,--strip-debug devirt_store_x86_64.c -o devirt_store_x86_64`; SHA-256 `cfe9556f964876351c0e65aed088b53ce6be680b1d20099d0deb9c29f38009da`): two functions that are their own switch-dispatched stack-machine interpreter and overwrite a local through its address; `store_through_a_keyed_address` keeps the address XOR-ed with a key that is 0x55 or 0 and returns `a + 5`, `store_on_each_branch` encodes it as `(p ^ 0x1234567) + 0x111` or `p + 0x222`, decodes it on the same condition and returns `a + 5` or `a + 9` | stores through encoded frame addresses in a devirtualized body (`p3_dataflow/kuna_framestores.rs`): `tests/stages/kuna-devirtualize-store.xml` checks that each return reads the slot after the store |
 | `devirt_mba_x86_64` | dynamically linked x86-64 ELF (7,736 bytes; source `devirt_mba_x86_64.c`, built with zig 0.17.1 (clang 22.1.8): `zig cc -target x86_64-linux-gnu -O0 -g0 -fno-sanitize=undefined -fno-stack-protector -rdynamic -Wl,--build-id=none -Wl,--strip-debug devirt_mba_x86_64.c -o devirt_mba_x86_64`; SHA-256 `40be317a633573374658660e9f257f517d120b59bb10e7f64b710db5acaae444`): three functions that are their own switch-dispatched stack-machine interpreter; `respelled_then_virtualized` runs a program that spells `a + b` as `(a ^ b) + (a & b) * 2`, `virtualized_then_respelled` runs a plain sum through handlers whose additions are respelled, and `respelled_around_the_vm` does both around a counted loop | mixed boolean-arithmetic in a devirtualized body (`option mba`, `deobf/kuna_mba.rs`): `tests/stages/kuna-mba-devirtualize.xml` prints them with the arithmetic left as respelled (`option mba off`) and simplified |
 | `explicit_branch_assertion_pe_i386.exe` | exact unmodified 266,240-byte PE32/i386 witness from RE challenge `5ab77f5f33c5d40ad448c834` (`crkme.exe`, SHA-256 `9031b8200481747e7ddb5cd5fc2a74030cd04052770bfa23d857a0662a58bc06`) | explicit flow-override precedence at `0x40d126`: the machine instruction calls a return-address-discarding fragment, so `flow 0x40d126 branch` must follow its re-entry into the function rather than letting `tailcalljump` reinterpret the resulting branch as a call. `kuna-cli/tests/explicit_branch_assertion_cli.rs` pins the full-body and option-off controls, plus two near misses in `sub_401090` that must keep the `jmp 0x407b20` tail call at `0x401148`: a `branch` fact refused at that `jmp`, and one applied at the trampoline call `0x40109a` |
@@ -118,10 +119,12 @@ real ELF parser.
 | `splitstorekeep_x86_64` | project-authored non-PIE x86-64 ELF from `splitstorekeep_x86_64.s` (`-nostdlib -no-pie -Wl,--build-id=none -Wl,-Ttext=0x100000 -e copy31`, 4.8 KB): `copy31`@`0x100000` copies 31 bytes of stack with four 8-byte moves at offsets 0, 8, 15 and 23, so the middle two overlap on byte 15; `copy32`@`0x100042` is the same shape at 32 bytes, where the four moves tile `[0,32)` and none of them overlaps; `sink`@`0x100084` | the refinement-split store mark (`kuna_splitstorekeep`, DIV-153): without it `copy31` emits only the head store and the tail store with the fifteen bytes between them never written. It is the reduction of the crackmes.one `0xJam3z-Medium` witness whose `sub_15dc` copied a 31-byte password buffer and lost bytes 8..22. `copy32` is the control: refinement never fires on it. `tests/cli/31-byte-buffer-copy.json` is the CLI probe, `tests/stages/kuna-splitstorekeep.xml` the stage test |
 | `pe_subcommuteshift_x86_64.exe` | minimal PE32+ generated by `pe_subcommuteshift_x86_64.py`; its `.text` is the exact 9,024-byte `crackme_shroud.exe` `sub_1406fa160` bytechunk from `tests/stages/kuna-subcommuteshift.xml`, mapped at the original `0x1406fa160`, with virtual `.bss` covering `usage`@`0x1408f1c08` | the closure-grade `cancelling-byte-arithmetic-splits` acceptance. The cancellation fold joins the complete `"Usage: %s <password>\n"` initializer. The generator consumes the stage bytes rather than carrying an independent transcription, so the two regression layers cannot drift. |
 | `checker_stack_aggregate_x86_64` | project-authored non-PIE x86-64 ELF with DWARF from `checker_stack_aggregate_x86_64.c` (`cc -g -O0 -nostdlib -no-pie -fno-stack-protector -Wl,--build-id=none -Wl,-e,_start ...`, 11 KB): `stack_aggregate` writes the two 4-byte halves of one declared 8-byte local, passes its address to `sink`, then reads the low half | the P9 scalar-piece declaration fallback. The address expression creates a constant-only HighVariable with the symbol's full width; it must not masquerade as the whole storage sibling that will declare the local. Before the fix both real halves were suppressed and the body used undeclared `local`; `tests/cli/checker-uses-stack-aggregate.json` and `tests/stages/re-checker-stack-aggregate.xml` cover the reduced RE-friction witness |
+| `sharedslot_gap_pe_x86_64.obj` | 872-byte Windows x64 COFF object from `sharedslot_gap_pe_x86_64.c` (command in its header, Ubuntu clang 14.0.0), SHA-256 `7b7781dc8af573fba81c47db21a0af90c291354b0ccdc041f19fedd71ba06d63` | `gapped` leaves a `double` argument in xmm1 where it arrived and computes in xmm0 and xmm2 before a call that takes an `int`, that `double`, a pointer and an `int`; `tests/cli/a-pointer-behind-an-untouched-double-does-not-take-its-place.json` checks that the pointer does not print as the `double` |
 | `stack_struct_adjacent_a64.o` | 1 KB AArch64 relocatable object from `stack_struct_adjacent.c` (`clang --target=aarch64-linux-gnu -O2 -fomit-frame-pointer -fno-asynchronous-unwind-tables -c`): `adjacent` passes the addresses of two adjacent locals, a `{short, short}` pair and an `int`, to two calls; one 8-byte store zeroes both and one 8-byte load reloads both | the `stackstruct` rule that one access never joins two addresses that each reach a call at their own start; `kuna-cli/tests/stack_struct.rs` |
 | `constselectjump_x86_64` | project-authored non-PIE x86-64 ELF from `constselectjump_x86_64.s` (`-nostdlib -no-pie -Ttext=0x100000 -e csjmp`, 5 KB): `csjmp`@`0x100000` selects between two code addresses with `movabs`/`movabs`/`cmovz` and jumps through the register (`jmp *%r9`), the two arms at `0x100020` and `0x100030` returning `a1 + 1` and `a1 - 1` | the constant-select indirect-branch recovery (`constselectjump`, default off, carried by `--mode aggressive`; `--option constselectjump off` restores the defect, where the whole function is `(*v1)(); // jump-as-call` and neither arm is decoded). It is the reduction of the crackmes.one `5b52f6eb33c5d41c0b8ae55f` Mach-O `LOL` decoder at `0x10003c9e0`, whose entire nine-line body was the computed call over the two already-constant targets `0x10003ca26` / `0x10003cb26`. `tests/cli/conditional-indirect-branches-hide.json` is the CLI probe, `tests/stages/re-constselectjump.xml` the two-pass stage test |
 | `segmentgap_i386` | hand-assembled i386 ELF (4.3 KB; generator `segmentgap_i386.py`, regenerate with `python3 segmentgap_i386.py`): one `R E` `PT_LOAD` `[0x8048000,0x8048014)` ending mid-page, an unmapped hole, then a `RW` `PT_LOAD` at `0x804a000` | the listing's end-of-mapped-memory clip (ungated -- a query, not a decode). It is the reduction of the crackmes.one `5ee1f28c33c5d449d91ae7c0` `keygenme` witness, whose `R E` segment stops at `0x80d1904`. Unfixed, `kuna disassemble 0x8048000 --addr --count 30` runs to `0x804803f` with twenty-two `ADD byte ptr [EAX],AL` rows read out of the loader's zero fill. The last mapped byte is a lone `0x00` on purpose: the `add [eax],al` the translator reads there STRADDLES the boundary and must list as `.byte`. `tests/cli/disassembly-fabricates-zero-byte.json` is the CLI probe, `kuna-cli/tests/disassemble_cli.rs` the e2e |
 | `funcbound_cutoff_i386` | byte-identical 5,208-byte sectionless static i386 ELF from crackmes.one `trace_p` (provenance beside it): callback `0x8048820`, discovered next entry `0x80488a5`, overlapping junk branch target `0x80488de` | the `funcboundflow` effective-cutoff bookkeeping: targets at or beyond the same-space discovered boundary resolve to the missing-op halt, while in-extent missing ops keep their hard error. `kuna-console/tests/verify_funcbounds.rs` is the e2e and `tests/cli/success-report-callback-fails.json` is the promoted acceptance |
+| `unsetarg_avx_pe_x86_64.obj` | 490-byte Windows x64 COFF object from `unsetarg_avx_pe_x86_64.s` (command in its header, Ubuntu clang 14.0.0), SHA-256 `646b0664059049f1e8a9f807731143ad933853513ffb84c9ef6ccbdb368bf235` | `odd` and `even` call each other, and `even` zeroes xmm2 with `vxorpd` while `odd` leaves a product there and an unset rdx; `tests/cli/a-callee-that-zeroes-a-register-with-vxorpd-does-not-take-it.json` checks that the call passes neither |
 | `utf8prompt_x86_64` | project-authored non-PIE x86-64 ELF from `utf8prompt_x86_64.s` (`-nostdlib -no-pie -Wl,-Ttext=0x100000 -e prompt_user`, 9 KB): `prompt_user`@`0x100000` loads `prompt`@`0x101000` — `＿φ( °-°)/ so what was the magical keycombination? `, opening with U+FF3F, U+03C6 and two U+00B0 — then the ASCII-only control `plain`@`0x101038` | the UTF-8 reading of the string inventory's 1-byte width (`kuna strings --encoding utf8|all`, ungated — a report, not a decode). It is the reduction of the crackmes.one `6736b3a09b533b4c22bd2b9f` `no-standards` witness, whose prompt at `0x2000` was reported at `0x200c` with 43 of its 50 characters, `xrefs_count 0` and no functions, although `kuna xrefs --to 0x2000` found the entry routine's `LEA` all along. `plain` is the control: pure ASCII, so it must read identically under both. `tests/cli/utf-8-prompt-loses.json` is the CLI probe, `kuna-cli/tests/strings_cli.rs` the e2e |
 | `coldentry_x86_64` | project-authored non-PIE x86-64 ELF from `coldentry_x86_64.s` (`gcc -nostdlib -static -no-pie -Wl,-Ttext=0x401000 -Wl,--build-id=none`, then `strip -s`, 9 KB): a `.cold` fragment FDE `[0x401000, 0x401018)` holding two `mov $n,%edi; call die; ud2` paths, `die`@`0x401020`, and `check`@`0x401030`, which enters the first path with `je 0x401000` and the second with `je 0x40100c`, both forced to `rel32` with `{disp32}` | the multi-entry cold-fragment entry recovery (`coldentry`, default-on; e2e `kuna-console/tests/verify_coldentry.rs`). Default lists `sub_40100c`; `--option coldentry off` restores the defect, where only the FDE start `sub_401000` is found. The reduction of Ubuntu 22.04 `/bin/bash`, whose cold region ahead of `main` holds 18 such second entries. Hand-written asm so the jumps are `rel32` and the fragment layout cannot drift |
 | `codescalar_x86_64` | project-authored non-PIE x86-64 ELF from `codescalar_x86_64.s` (`-nostdlib -Wl,-Ttext=0x100000 -e codebyte`, 5 KB): `codebyte`@`0x100001` calls through `rbx` (`call *%rbx`) and stores the call's `al` back through the same register, `databyte`@`0x100016` is byte-for-byte the same function except that it calls `sink`@`0x100000` DIRECTLY | the `code`-pointee value-type guard (`codescalar`, default-on, DIV-138; `--option codescalar off` restores the defect, `void v1; // al` plus `v1 = (void)(*a0)();`). It is the reduction of the crackmes.one `5ab77f5f33c5d40ad448c834` `crkme.exe` INT3-detection stub at `0x44ac6b`. `databyte` is the control: nothing types its pointer `code *`, so it is identical in both passes. `tests/cli/decompiler-emits-void-scalar.json` is the CLI probe, `tests/stages/kuna-codescalar.xml` the two-pass stage test |
@@ -300,6 +303,7 @@ real ELF parser.
 | `gotslot_ppc64_gcc.so`, `gotslot_ppc64le_gcc.so`, `gotslot_ppc64le_clang.so`, `gotslot_ppc64le_gcc_nopie` | 4 to 6 KB PowerPC64 builds of `gotslot.c`. Shared objects: big-endian ELFv1 and little-endian ELFv2 with GCC 15.2.0 and binutils 2.46 (`powerpc64le-linux-gnu-gcc` [`-mbig-endian -mabi=elfv1`] `-O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`), and little-endian with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=powerpc64le-linux-gnu -O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`). The last is a position-dependent executable: `gotslot_provider.c` built as `libprovider.so` with the GCC flags and `-Wl,-soname,libprovider.so`, then `powerpc64le-linux-gnu-gcc -O2 -fno-pie -no-pie -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 -Wl,-e,read_shared gotslot.c -L. -lprovider` (SHA-256 `4a69cba7920af05fc238d6b965ae2d8fcc1ee998061ab88faf1ec08b784a5d78`, `84c00def3d98a6e75787e62140b99aef879601b6632928d064cbdffe51937f60`, `3cd6cd4258039eeed8dcf168ed9c1cb1ee85440abcf02c89ece12ff072339b5b`, `d9180ba8416d95481aeb1b80f2287a3db5a84a0994e2cef0157b4da5889e8c9d`) | **A TOC word read through r2** (`listing/kuna_ppc64toc.rs`; e2e `kuna-cli/tests/xrefs_ppc64_toc.rs`, CLI probes `xrefs-ppc64-toc-import-data-by-name.json` and `xrefs-ppc64-toc-section-import-data-by-name.json`). The accesses of `gotslot_arm_clang.so` as `ld r9,-0x7ff8(r2)`. `shared_count`'s entry is an `R_PPC64_ADDR64` word, at 0x1f08 in `.got` under GNU ld and at 0x20710 in `.toc` under LLD. The ELFv2 libraries open each function with the global entry `addis r2,r12,ha; addi r2,r2,lo`, which the linker rewrote to `lis r2,hi; addi r2,r2,lo` in the executable; the ELFv1 one names its functions through `.opd` |
 | `toc_switch_ppc64_small.so`, `toc_switch_ppc64_medium.so`, `toc_switch_ppc64le_small.so`, `toc_switch_ppc64le_medium.so` | Synthetic PowerPC64 ELFv1 (big-endian) and ELFv2 (little-endian) switches built from `toc_switch.c` with GCC 15.2.0 and binutils 2.46. For each `model` in `small medium`, run `powerpc64le-linux-gnu-gcc -O2 -fPIC -shared -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -Wl,--build-id=none,-z,max-page-size=0x1000 -mcmodel=$model -mbig-endian -mabi=elfv1 toc_switch.c -o toc_switch_ppc64_$model.so` and repeat with `-mlittle-endian -mabi=elfv2` and `-o toc_switch_ppc64le_$model.so`. The small model loads the table pointer from a relocated slot. The medium model forms it from r2. Each case reads a different import. |
 | `toc_access_ppc64_gcc.so`, `toc_access_ppc64le_gcc.so`, `toc_access_ppc64le_clang.so` | 3 to 6 KB PowerPC64 shared objects built from `toc_access.c`: big-endian ELFv1 and little-endian ELFv2 with the GCC commands of `gotslot_ppc64_gcc.so`, and little-endian with its Clang and LLD commands (SHA-256 `971fad7e40d2479d9fd2ab6cba8b4662f05990e9e1d07947af299d3165cd9cb0`, `f7c56e60a6e8961eae211c725c235b468a0e65f01834ec1d2ae9bd6f2e3ea706`, `d319d571965a699b9a76a92277625bf19ba2980ad87b7d4e0ad69d25422d52c1`) | **A TOC offset split over two instructions**. `far_bytes` is 128 KB of `.bss`, so its end and `near_count` after it are reached with `addis r9,r2,2` and a load, store or `addi` through r9. `through` calls a pointer and reads `near_count` after it: ELFv1 loads the callee's TOC pointer (`ld r2,8(r9)`) and reloads its own with `ld r2,40(r1)`, ELFv2 reloads with `ld r2,24(r1)`. LLD maps the constant table `primes` at 0x35c, in the first page |
+| `toc_offset_ppc64le` | PowerPC64 ELFv2 executable from `toc_offset_ppc64le.s` and the adjacent `toc_entry_ppc64le.so` (GNU binutils 2.46, commands in the source, SHA-256 `0b241e7656c92ccc21552ba8e23cc77470c91a0ae4cbfbf36926796115ab61db`) | Both global entries set the TOC to 0x23000. Their low halves fall in `.rodata`. Only `read_far` reads `value` at 0x22000. |
 | `toc_rules_ppc64le.so`, `toc_entry_ppc64le.so`, `toc_isel_ppc64le.so` | 7, 13 and 5 KB PowerPC64 ELFv2 shared objects assembled from `toc_rules_ppc64le.s`, `toc_entry_ppc64le.s` and `toc_isel_ppc64le.s` (binutils 2.46, commands in the sources; SHA-256 `34eb681556ca1e1f68a99a50c56826c9949d7326e08b9c720388a9336cdd0a8b`, `209ed17994eb953e2545e083c08c97a81543c36a05986676f345abfeeac939c5`, `1501cd71b391489c307eb70f4eca78b3d645a9f3ab41c4fe35a17dde6dced63a`) | **Where r2 is believed** (`listing/kuna_ppc64toc.rs`). Filed: a read behind a global entry that computes the TOC base, one after a reload from the save slot, one after `or r2,r2,r2` and one after `ori r2,r2,0`, both loads through one high half, the accesses past a conditional branch and a conditional return, one through a high half of zero and one through a copy of r2, an address whose low part is zero (left in the same register or another), a load through two high parts, and an update-form load as one read. Not filed: a read behind a global entry that a jump from a refused function lands on, a read behind an entry pair that computes something else, with r2 used as a scratch register, in a function that jumps away with a foreign r2 or is entered between the foreign write and the reload (not even its other reads), in the bodies such a function goes on in by a jump or by running into the next, after a reload of a scratch r2 it stored in the save slot, after a call with no reload, after a reload from the other ABI's slot, through a high half whose register was written, joined by another path, carried round a loop, carried over a call or carried past a trap into code called from elsewhere, and a copy of a half as an address. The second file's one function sits 0x10000 below the TOC base, so its entry pair ends in `addi r2,r2,0`. The third selects between r2 and another register with `isel` and loads through the result: no read, under a language that decodes it |
 | `toc_scratch_ppc64le.so` | 6 KB PowerPC64 ELFv2 shared object assembled from `toc_scratch_ppc64le.s` (binutils 2.46, commands in the source; SHA-256 `3aa17ced513330d075b5529276bd206366f047859c05b3478771cbc93abf016f`) | **Uses of r2 that refuse a function** (`listing/kuna_ppc64toc.rs`). Filed: a read after r2 is saved, loaded for a call through a register and reloaded; the read before a call through a register that no reload follows, and the one behind the entry pair such a call runs into; a read before r2 is loaded for a jump through a register; and a read in a function that follows a refused one behind words that are not code. Not filed: the read after the unreloaded call, a read after a reload of a scratch r2 that another function stored in the save slot before jumping in, behind an entry pair whose second half a jump or the function's own loop lands on, after another register or a word was stored in the save slot, after a store made while r2 was away through a copy of r1, an index or a moved r1, after r1 moved without a store, and after a conditional jump through a register with r2 loaded |
 | `toc_pcrel_ppc64le.so` | 6 KB PowerPC64 ELFv2 shared object built from `toc_pcrel.c` twice with GCC 15.2.0 and binutils 2.46: `powerpc64le-linux-gnu-gcc -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables`, once with `-mcpu=power10 -freorder-blocks-and-partition -DPCREL` added, then `powerpc64le-linux-gnu-gcc -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000` on the pc-relative object and the other (SHA-256 `048a7609ec033e9163de03949f40ef16e787bcdc88d89a5934cd5f7590880a58`) | **Pc-relative code has no TOC pointer** (`listing/kuna_tocreach.rs`). `hot` loads the address of `shared_record` into r2 with `pld`, and `hot.cold`, a part with its own symbol, reads four fields through it: none is a TOC access. `read_near` opens with an entry pair, and its read of `near_count` is filed |
@@ -372,6 +376,13 @@ real ELF parser.
 | `structsynthchain_x86_64` | 15.8 KB non-PIE x86-64 ELF built from `structsynthchain_x86_64.c` (`gcc -O2 -no-pie -fno-stack-protector -fcf-protection=none -fno-inline -fno-reorder-functions`, symbols kept, SHA-256 `6dd4ba2be931f9ee31ba0d636613aad25cf7e40646c2e2df0ade0dbb740501c7`) holding three readers of one record in address order: `fb` claims four fields, `fa` two of them, `fc` eight that include `fb`'s four | `structsynth`'s convergence sweep under `decompile-all`: `fc` supersedes `fb`'s structure and the sweep moves `fb` onto it, while `fc` is past the growth bound for `fa`, so `fa` keeps the structure it was first given (`struct_0`) and no third name is minted. `tests/cli/structsynth-sweep-mints-no-third-name.json` pins it |
 | `retypeenum_x86_64` | 16 KB dynamic x86-64 ELF built from `retypeenum_x86_64.c` (`gcc -O0`, gcc 11.4), SHA-256 `e0a5e504ca542eb9eb4327b6adc68429f7a69c076e50783377cdc469b2009419`: `step` keeps an `enum state` in an `int`, `pick` an `enum color` | a `type` directive retyping such a local to its enumeration names the constants it meets (`v1 = RUN`, not `v1 = 3`), because the retype reaches type inference. `kuna-cli/tests/stable_local_names.rs` |
 | `sharednames_x86_64` | 16 KB dynamic x86-64 ELF built from `sharednames_x86_64.c` (`gcc -O2 -fno-inline`, gcc 11.4), SHA-256 `235899af744baead72b0ac083a0606cd161314b545b62a89ed081c01c6665a0d`: `sprint_status` holds an `unsigned int` and its returned `int` length both in `eax` | two `name` directives giving both one name print `dup` and `dup_1`, but the print a later directive resolves against declares the pair once; a directive naming either is rejected rather than applied to the other. `kuna-cli/tests/stable_local_names.rs` |
+| `resizelocal_x86_64` | 5.4 KB static x86-64 ELF built from `resizelocal_x86_64.c` (`gcc -O0`, gcc 12.2; flags in the source), SHA-256 `2ffc7b369d5a6d3847788162e24841e047b21958a40f112bb51204c397eb347e`: four adjacent bytes a loop updates, one eight-byte store over a byte, a byte, a halfword and a word, two words passed by address, and a word that indexes another local's bytes | a `type` directive that gives a stack local another width, or is refused. `kuna-cli/tests/stable_local_names.rs`; `tests/stages/kuna-resizelocal-*.xml` holds the same `four` and `split` for x86-64, AArch64, ARM and big-endian MIPS |
+| `resizeindex_x86_64` | 5.7 KB static x86-64 ELF built from `resizeindex_x86_64.c` (`clang -O1`, clang 14.0; flags in the source), SHA-256 `a7676114b9c98b18e6be73bcd78db5d3cd613dc7937992bc5ff4b0714dfedf63`: two indexes whose constant is folded into the stack address of the local before the array, one from a local's own address, and a word whose low byte holds nothing | a `type` directive that resizes a local and would move an index to another one is undone, and so is one the output does not show. `kuna-cli/tests/stable_local_names.rs`; `tests/stages/kuna-resizelocal-index.xml` holds the same code |
+| `resizearray_x86_64` | 5.2 KB static x86-64 ELF built from `resizearray_x86_64.c` (`gcc -O1`, one function at `-O0`, gcc 11.4; flags in the source), SHA-256 `1dc9057730ae7664cb6fdf3146821aade1e30b9fdc250213805583f19118854d`: an array of records beside a local, indexed with and without a constant folded into its address | the array keeps its extent when a `type` directive resizes the local. `kuna-cli/tests/stable_local_names.rs`; `tests/stages/kuna-resizelocal-array.xml` holds the same code |
+| `resizewide_x86_64` | 5.2 KB static x86-64 ELF built from `resizewide_x86_64.c` (`gcc -O1`, one function at `-O0`, gcc 11.4; flags in the source), SHA-256 `106bb292f06da2fee29ce9a926ba1db47347d6a7df0b12a531a55ea6d20b2e1d`: eight bytes passed by address whose second byte or upper word is a local of its own, alone and beside eight other locals | a `type` directive reads the width of a local from its declaration, and of ten resizes only those at fault are refused. `kuna-cli/tests/stable_local_names.rs` |
+| `resizenext_x86_64` | 5.1 KB static x86-64 ELF built from `resizenext_x86_64.c` (`gcc -O0`, gcc 12.2; flags in the source), SHA-256 `bdd3cdea4081561d416e8c4ca7c06f2688647e7fb0aa8295077cbb977d9e7cf0`: two locals passed by address, the second where an array ends, eight bytes a loop indexes before another array, and a halfword that starts a structure cleared by eight-byte stores | a scalar `type` over an array whose end is only the next local's address applies, an index into it stays on it, and a type of the declared width is no resize. `kuna-cli/tests/stable_local_names.rs` |
+| `resizeparam_x86_64` | 6.0 KB static x86-64 ELF with DWARF built from `resizeparam_x86_64.c` (`gcc -O0 -g`, gcc 12.2; flags in the source), SHA-256 `dbd3fdfa8fd80fd9ed93d19f15c5518064ee15152ed383314bddb84002820dde`: `count` keeps its parameter `n` in a stack slot of the same name, before unused bytes | a `type` that widens the slot, printed `n_1`, keeps that name for its parts. `kuna-cli/tests/stable_local_names.rs` |
+| `resizewalk_i386` | 4.6 KB static i386 ELF built from `resizewalk_i386.c` (`gcc -O2`, gcc 12.2; flags in the source), SHA-256 `522c54a036ccb635522ffab285437ef87d892b151583ea1c3b430739b44b077f`: `bytesloop` walks two stack words by a byte pointer to their end | a scalar `type` over an array whose end the function names is refused, and an array of bytes applies. `kuna-cli/tests/stable_local_names.rs` |
 | `retypeoutparam_x86_64` | 16 KB dynamic x86-64 ELF built from `retypeoutparam_x86_64.c` (`clang -O2`, Ubuntu clang 14.0.0), SHA-256 `482211f32b666a84c3e4ee291e5933de18f97d3bc70d68516938c870947cf73e`: `rd` and `rdn` keep a `char` and an `int` the code only passes to `read` by address | a `type` directive retyping such a local has no instance to carry the type to, so the local's stack Symbol takes it. `kuna-cli/tests/stable_local_names.rs` |
 | `retypehalves_x86_64` | 16 KB dynamic x86-64 ELF built from `retypehalves_x86_64.c` (`gcc -O2`, gcc 11.4), SHA-256 `8598d8ad6ab4ef0bcf81ef4dfe622e0ab95fad1903e657b04d5dc797dc53d9bb`: `control` reads its variadic argument as an `int` for some commands and as a pointer for others | the argument's register save slot is read whole and by halves through the `va_list`, and is one variable with the parameter it arrived in, `unsigned long a2`; a `type` directive retyping it to `long` types the whole one, which the signature prints. `kuna-cli/tests/stable_local_names.rs` |
 | `retypeptr_x86_64` | 16 KB dynamic x86-64 ELF built from `retypeptr_x86_64.c` (`gcc -O0`, gcc 11.4; `walk` carries `optimize("O2")`), SHA-256 `5a7bbfd3fc65b4a0d2b9db5cf9b80665e4eb993b932489579b7e002d49bbbb34`: `squeeze` copies a string through two `char *` cursors, `walk` steps a `long *` | a `type` directive retyping such a pointer to a structure pointer reaches type inference, which reshapes the code around it; the variable keeps its name and number (`walk`'s cursor is found by its lock where the keys miss it, `squeeze`'s stays declared where the loop could inline it). `kuna-cli/tests/stable_local_names.rs` |
@@ -2685,6 +2696,27 @@ while `relay`@`0x401440` and `relay2`@`0x401450` push ECX below their frame for 
 callee that reads it, or that pops nothing and may be variadic. Used by
 `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
+`calleeregstack_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`d87553a0623457b7858bf694a8e4012fa856bd2e80cabd0905d4c20102acea74`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregstack_pe_i386.exe calleeregstack_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `handed`@`0x401070`, `cleaned`@`0x401090`,
+`imported`@`0x4010a0` and `again`@`0x4010b0` take EAX and only push it, for a stdcall
+callee, a cdecl one, `Sleep`, and a stdcall one before a call of itself;
+`pair`@`0x401210` takes ECX and EDX so.
+`reserved`@`0x4010e0`, `tagged`@`0x401100`, `floated`@`0x401110`, `built`@`0x401130`,
+`zeroed`@`0x401150` and `unset`@`0x401170` push a register that is no argument of
+theirs. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
+`calleeregbound_pe_i386.exe` (7,680 bytes, PE32/i386, SHA-256
+`c2b403f07afdafe0721848cd4a137e2396218249daf70a38aa4f6375b30b1eec`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregbound_pe_i386.exe calleeregbound_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `small`@`0x4010b0` and `huge`@`0x401130` take EAX;
+`huge` has about 1,200 instructions. `saves`@`0x4010d0` saves ESI and EDI and reads
+them past a call of `fail`@`0x4010c0`, which does not return: another of its calls
+has padding after it. `inlined`@`0x401110`, which nothing refers to, calls
+`lone`@`0x401120` without setting the EAX it takes. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
@@ -4251,6 +4283,179 @@ offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `re
 which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
 whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 
+## vftabletypes_pe_x64.exe
+
+`vftabletypes_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`d5adf41dcff67ad2f9b2875e570d8aa34d071d49e26380cf2edcaccea9efa3ee`) is built from
+`vftabletypes_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x160000000`:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftabletypes_pe_x64.cpp /Fovftabletypes_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x160000000 \
+  /out:vftabletypes_pe_x64.exe vftabletypes_pe_x64.obj
+```
+
+(clang 21.1.8.) The vftables are `Button`'s (`0x160002010`), `Widget`'s, which is also `Panel`'s first
+(`0x160002030`), `Panel`'s second, for `Listener` (`0x160002048`), and `Leaf`'s (`0x160002060`).
+`Button::press` is at `0x160001410`, `Panel::on_event` at `0x160001460`, `Leaf::draw` at `0x1600014a0`
+and `Widget::measure` at `0x1600013e0`. `made_here` (`0x1600010c0`) constructs
+the `Button` it calls, `on_stack` (`0x160001160`) a `Panel` in its frame, and `either` (`0x1600011f0`) a
+`Button` or a `Leaf`. `rebuilt` (`0x160001270`) calls a virtual method on its parameter, then constructs
+a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`) call through a
+parameter. `file_use` (`0x160001050`) calls through the C callback table `disk_ops` (`0x160002000`).
+Used by `tests/stages/kuna-vftabletypes.xml` and `kuna-cli/tests/vftable_types.rs`.
+
+## vftablereuse_pe_x64.exe
+
+`vftablereuse_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`30f0fb2503cd411b6075bfd14a9a3ed715baf85ca6dfc017888a61b44faf782a`) is built from
+`vftablereuse_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x170000000`. Its objects
+change class where the code around them does not show it:
+
+- `scopes` (`0x170001060`) has a `Square` (`0x170002000`) and then a `Circle` (`0x170002020`) in one stack
+  slot, and `scopes_poly` (`0x170001110`) a `Square` and a `Poly` (`0x170002030`), whose constructor
+  (`0x170001170`) branches before it stores the table.
+- `Add`'s constructor (`0x170001230`) inlines its base's: it stores `Node`'s table (`0x170002040`), then
+  after an if/else its own (`0x170002050`). `File`'s (`0x1700012e0`) has a `lock inc` between `Counted`'s
+  table (`0x170002060`) and its own (`0x170002070`). `use_add` (`0x1700011f0`) and `use_file`
+  (`0x1700012a0`) make one of each and call it.
+- `State::run` (`0x170001350`) is in one table (`0x170002090`) and calls `become_done` (`0x170001310`), which
+  builds a `Done` (`0x170002080`) in the object. `start` (`0x170001390`) calls `run` and then `name`.
+
+Used by `tests/stages/kuna-vftablereuse.xml`.
+
+## vftablecontext_pe_x64.exe, vftablecontext_od_pe_x64.exe
+
+`vftablecontext_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`b263b4262b368907cd1c177d4dd8541eaf4779a8b1286831d9c4efea682d2368`) is built from
+`vftablecontext_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x180000000`.
+`vftablecontext_od_pe_x64.exe` (4608 bytes, SHA-256
+`a249ee2476f48aa4d4d3b177ff248c20ee04ef01f7c59be011c30b9d8e672fa8`) is the same source
+built with `/Od` in place of `/O2`, at `0x190000000`. Its tables hold functions that run on an object
+which does not hold that table:
+
+- `stream_ops` (`0x180002050`): `sink_use` (`0x180001000`) calls it with the sink's context, a `Stream`.
+  `s_push` (`0x180001410`) and `s_flush` (`0x180001440`) call the stream's own virtual methods.
+- `conn_ops` (`0x180002000`): the context's first member points at plain data, which `c_avail`
+  (`0x180001290`), `c_title` (`0x1800012a0`) and `c_left` (`0x1800012c0`) read. `port_use` is at
+  `0x180001060`.
+- `filter_vtbl` (`0x180002020`) is a filter's interface, in its first word, and `rend_ops`
+  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001350`) and `r_stop` (`0x180001370`) are
+  helpers that call the interface, and `f_state` (`0x180001330`) an interface method that calls helpers.
+
+`either_word` (`0x1800010f0`) keeps the stream's vftable or the stream in one variable.
+
+In the `/Od` build `s_flush` is at `0x190001670`, `c_avail` at `0x1900013e0`, `c_title` at `0x190001400`
+and `c_left` at `0x190001450`. Used by `tests/stages/kuna-vftablecontext.xml`.
+
+## vftabledeclared_pe_x64.exe
+
+`vftabledeclared_pe_x64.exe` (14626 bytes, PE32+/x86-64, SHA-256
+`e0e8c4f11e1a494a0fe1b78b72414ff8f01c908da01195b068d2e9c6d13d3bba`) has debug info that declares a C
+interface, `Stream`, and the union that holds one. `copy_out` (`0x1a0001010`) and `put_in`
+(`0x1a0001060`) call its methods; `poke` (`0x1a0001080`) calls slot 8 of an object passed as `void *`.
+The table of `Shape`, which has no RTTI, is longer than the interface's. Built with mingw-w64 gcc 15.2
+and binutils 2.45, in the directory of the source:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -g -gdwarf-4 -gno-column-info -fdebug-prefix-map=$PWD=. \
+  -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables -ffreestanding -nostdlib \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1a0000000,--disable-dynamicbase \
+  -o vftabledeclared_pe_x64.exe vftabledeclared_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablepast_pe_x64.exe
+
+`vftablepast_pe_x64.exe` (3072 bytes, PE32+/x86-64, stripped, SHA-256
+`56095d194c30bd9b981b1ea1728d03b5c89562487edb493539b349513162ad55`): the constructor of `Packet` (`0x1b0001100`)
+stores its table and three members, then clears the 32 bytes of `body` at 0x40 with two vector stores.
+Built with mingw-w64 gcc 15.2 and binutils 2.45:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1b0000000,--disable-dynamicbase \
+  -o vftablepast_pe_x64.exe vftablepast_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablewide_pe_x64.exe, vftablewide_pe_x86.exe
+
+`vftablewide_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`883c71f5f5f1358f0d76d11afa6b1b76e1a363d3597b48dce7d194313344a0de`) and `vftablewide_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`c0714100f3987864e73648bcd911e64d0c9a44ce5fb6215480d1b3a6241e68c5`), stripped, are both built from
+`vftablewide.cpp`. The constructors of `Sized` (`0x1c0001160`, `0x1d01080`) and `Named` (`0x1c0001120`,
+`0x1d010a0`) clear two members with one store of 16 or 8 bytes and then set the first. `Blank`'s
+(`0x1c00010f0`, `0x1d010c0`) only clears them. Built with mingw-w64 gcc 15.2 and binutils 2.45, and with
+clang-cl and lld-link 21:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1c0000000,--disable-dynamicbase \
+  -o vftablewide_pe_x64.exe vftablewide.cpp -lgcc
+
+clang-cl --target=i686-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablewide.cpp \
+  /Fovftablewide_pe_x86.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /safeseh:no /Brepro \
+  /base:0x1d00000 /out:vftablewide_pe_x86.exe vftablewide_pe_x86.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablearray_pe_x64.exe, vftablearray_pe_x86.exe
+
+`vftablearray_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`b287510e37ec5013abc309020ebe2469892875e9258fa9773494fade87c73ed8`) and `vftablearray_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`f54f808d8b43ddbecb6527d6005998c4276424e87ad124f7a0c7a2a77e04a8d8`), stripped, are built from
+`vftablearray.cpp` with clang-cl and lld-link 21. `Poly::set` (`0x1e0001000`, `0x1f01000`) and
+`Poly::get` (`0x1e0001030`, `0x1f01020`) index an array member behind the vftable pointer.
+
+```bash
+# x86_64, x64, 0x1e0000000; for x86: i686, x86, 0x1f00000 and /safeseh:no
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablearray.cpp \
+  /Fovftablearray_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x1e0000000 \
+  /out:vftablearray_pe_x64.exe vftablearray_pe_x64.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablefill_pe_x64.exe, vftablefill_pe_x86.exe
+
+`vftablefill_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`1b878b0907454ec9cd3b5e627b362228374bc180a3c1df3c03bb26ce6bbc49e1`) and `vftablefill_pe_x86.exe`
+(3072 bytes, PE32/i386, SHA-256
+`b359c0b4114e9e5c3d448e6b45d59e78b48debf6592afaa6536e1a9f115087ac`), stripped, are built from
+`vftablefill.cpp` like `vftablearray_pe_x64.exe` above, but with `/Od` and at image bases `0x1f0000000` and
+`0x2000000`. `Filled::Filled` (`0x1f0001340`, `0x20012b0`) calls `Poly`'s constructor and then fills an
+array member in a loop. `carry` (`0x1f0001020`) indexes an array of plain structures and `fill`
+(`0x1f00010e0`) one of objects with a vftable pointer, as does `again` (`0x1f0001170`), which computes the
+element's address again for the call. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
+`tests/stages/kuna-vftabletypes.xml`.
+
+## ownvftable_x86_64
+
+`ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
+`f997431023a38b6233ed3f6c2c812d1044a1e25b99b62e3207ee7d3caf454c13`) is a program whose debug info
+has a `struct vftable_t` of its own. Built with Ubuntu gcc 11.4 and binutils 2.38:
+
+```bash
+F="-O2 -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables"
+gcc $F -c ownvftable_x86_64.c -o a.o
+gcc -g $F -c ownvftable_x86_64_table.c -o b.o
+gcc -static -nostdlib -no-pie -Wl,--build-id=none -Wl,-z,noseparate-code -o ownvftable_x86_64 a.o b.o
+```
+
+Only the second file has debug info, so `take` gets the type of the table from `use_table`'s prototype.
+Used by `kuna-cli/tests/vftable_types.rs`.
+
 ## structnest_x86_64
 
 `structnest_x86_64` (16152 bytes, SHA-256
@@ -4259,6 +4464,28 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 (symbols kept, no DWARF). `main` hands one owner to `owner_name` and `owner_uid`, one job to
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
+`kuna-cli/tests/structmerge_flow.rs`.
+
+## structctor_x86_64
+
+`structctor_x86_64` (16248 bytes, SHA-256
+`872804fc65b4961d355246bd9f0a4c076f32460a768ad952b5c1ab69b49c146e`) is built from `structctor_x86_64.c` with
+`gcc -O1 -fno-inline -fno-stack-protector -fcf-protection=none -o structctor_x86_64 structctor_x86_64.c`
+(symbols kept, no DWARF). `job_new` returns the job it allocated or NULL, `job_open` hands that job on, and
+`job_wait` writes a member of it `job_new` leaves alone and passes it to `job_due`. `job_code` returns an error
+code or a job, `job_inner` the address of a job's member, and `box_new` a block whose tag `put_point` and
+`put_text` read as two records. Used by `kuna-cli/tests/structmerge_flow.rs`.
+
+## structstale_x86_64, structbudget_x86_64
+
+`structstale_x86_64` (16160 bytes, SHA-256
+`6fe09a3e94402422cdf473012ef79ec1fe992a662374cb5d9ddbade3f28a1c71`) is built from `structstale_x86_64.c` with
+`gcc -O0 -fno-stack-protector -fcf-protection=none -o structstale_x86_64 structstale_x86_64.c`, and
+`structbudget_x86_64` (33256 bytes, SHA-256
+`cb6f8831aa1e7513e161b39736f6f6d837ec2588c4203994ed83c70a22468c15`) from `structbudget_x86_64.c` with
+`gcc -O2 -fno-stack-protector -fcf-protection=none -o structbudget_x86_64 structbudget_x86_64.c`, each then
+`strip --strip-debug` (symbols kept). In the first, callers index what `node_new` and `rec_ensure` return as an
+`int *`; in the second, `slab_new` has thirty callers of about a hundred lines. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
 
 ### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols
@@ -4577,3 +4804,15 @@ gcc 16.2.1; 1,136 bytes, SHA-256
 SHA-256 `6f6db374eb2d84f98bd0262296bca834b94dc1180218c9fec39ade11c5b688d4`). Its functions touch
 different members of one record, so each takes it as another type. Used by
 `kuna-cli/tests/view_casts.rs`.
+
+## `movsp_xtensa.elf`: Xtensa `MOVSP` in a linked program
+
+```
+xtensa-esp32-elf-as movsp_xtensa.s -o movsp_xtensa.o
+xtensa-esp32-elf-ld -n -Ttext=0x10000 -e to_a3 movsp_xtensa.o -o movsp_xtensa.elf
+xtensa-esp32-elf-objcopy -R .xtensa.info -R .xt.prop movsp_xtensa.elf
+```
+
+GNU binutils from crosstool-NG esp-2021r2-patch5, SHA-256
+`e2688adbeedf06dfa91430cb3b1b75e5afbb9a8c34331364ee0f8fb8f6738fb5`. Used by
+`kuna-cli/tests/target_selection_cli.rs`.
