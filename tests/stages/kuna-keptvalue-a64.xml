@@ -1,0 +1,33 @@
+<decompilertest>
+<!--
+    A register that the callee leaves alone holds a local's old value over the call
+    (P6; merge.rs outlives_its_slot, AArch64, gcc -O2, whose -fipa-ra knows what mark uses).
+
+    extern long sink;
+    void fill(long *);
+    static __attribute__((noinline)) long mark(long *p, long a) { *p = a * 3; sink += a; return a + 7; }
+    long kept(long a) { long t; fill(&t); long o = t; return mark(&t, a) + o; }
+
+    The register and the local both get a value at the call, ranges that only touch count as apart,
+    and the two shared one variable.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x101000" readonly="true">
+e20300aa2404018b030000d0201c0091440000f9620040f94100018b610000f9c0035fd6fd7bbda9fd030091f30b00f9f30300aae0a30091f6030094e51740f9
+e10313aae0a30091eeffff97f30b40f90000058bfd7bc3a8c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="mark"/>
+<symbol space="ram" offset="0x101024" name="kept"/>
+<symbol space="ram" offset="0x102010" name="fill"/>
+</binaryimage>
+<script>
+  <com>parse line extern long mark(long *p, long a);</com>
+  <com>parse line extern void fill(long *p);</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KEPTVALUE-A64 #1: the old value is copied out in front of the call" min="1" max="1">^  v\d+ = v\d+;</stringmatch>
+<stringmatch name="KEPTVALUE-A64 #2: the sum reads the copy" min="1" max="1">^  return mark\(&amp;v1,a0\) \+ v2;</stringmatch>
+</decompilertest>

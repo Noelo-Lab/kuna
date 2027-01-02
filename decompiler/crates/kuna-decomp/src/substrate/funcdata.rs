@@ -6629,7 +6629,7 @@ impl Funcdata {
                 }
             })
         });
-        let ct = Rc::clone(integer.unwrap_or_else(|| v.get_type()));
+        let ct = Rc::clone(integer.or_else(|| self.union_member_read(in_vn, readers)).unwrap_or_else(|| v.get_type()));
         let out_vn = self.new_unique(size, Some(ct));
         self.op_set_output(copy_op, out_vn)?;
         self.op_set_input(copy_op, in_vn, 0)?;
@@ -6649,6 +6649,20 @@ impl Funcdata {
             }
         }
         Ok(copy_op)
+    }
+
+    /// (kuna) The type of the one union member as which every op of `readers` reads `vn`. A
+    /// copy of `vn` for them has that type: `v1 = v2.u.stream; v1->Release();`.
+    fn union_member_read(&self, vn: VarnodeId, readers: &[OpId]) -> Option<&Rc<Datatype>> {
+        let union = self.vbank.get(vn).map(|v| v.get_type()).filter(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_UNION)?;
+        let member = |&id: &OpId| {
+            let op = self.obank.get(id)?;
+            let slot = (0..op.num_input()).find(|&slot| op.get_in(slot) == Some(vn))?;
+            self.get_union_field(union, id, slot).filter(|field| field.get_field_num() >= 0)
+        };
+        let first = member(readers.first()?)?;
+        let same = |id| member(id).is_some_and(|field| field.get_field_num() == first.get_field_num());
+        readers.iter().all(same).then(|| first.get_datatype())
     }
 
     /// C++ `Merge::trimOpOutput` (`merge.cc:656`): bump the op's output forward

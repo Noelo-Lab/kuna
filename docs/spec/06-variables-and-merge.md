@@ -535,9 +535,8 @@ repeated high only repeats a test: the op is edited only by a trim, which ends
 that input's tests, so `merge_op` tests the distinct earlier highs in
 first-input order. The cover tests of one pass over the op's highs
 (`merge.rs (Merge::merge_test)`) see no edit between them either. Each high is
-listed once, and a repeat is tested against itself alone. That pair can still
-be refused by `kuna_tiedphitrim`'s exclusion; every other repeated pair would
-return the answer its first test cached. While such a pass runs, a high with 64
+listed once, and a repeat is not tested again: every pair would return the
+answer its first test cached, and a high is one variable with itself already. While such a pass runs, a high with 64
 or more instances is indexed by block
 (`variable.rs (HighIntersectTest::begin_instance_blocks)`): each block lists
 the instances whose Cover has that block, in instance order. A block test
@@ -549,6 +548,16 @@ the pass. The required tests' storage lookups over a high's members
 (`funcdata_merge.rs (MergeContext::bank_symbol)` and `kuna_stackvalueorder`'s
 stack-view test) skip a member at the same storage as the member looked up
 before it, which can only repeat that member's miss.
+
+(kuna) A register can hold the old value of a local over a call that may change the
+local, because the callee leaves that register alone (GCC's `-fipa-ra`:
+`mov 8(%rsp),%rcx; call mark; add %rcx,%rax`). The register's value and the
+local's new one then both begin at the call, and the Cover test takes ranges
+that only touch for apart. Where nothing reads the local again, it has no new
+value to test. `merge.rs (Merge::outlives_its_slot)` trims the input of the
+register's INDIRECT at every such call, so the old value is copied out ahead of
+the call. A value that waits in the frame itself, such as an argument that is
+already pushed, needs no copy.
 
 When the first pass fails, `merge_op` trims one input at a time and re-runs the
 whole pass after each trim, so a join whose conflict sits at its 115th input
@@ -917,6 +926,21 @@ not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
 in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
 v2[3] = v2[1]; v1 = v2[v3];`, and the read took the AND for `i = 1`; kept
 apart it prints `v2 = v3[1] & v3[0]; v3[3] = v2; v1 = v3[v4];`.
+
+A call that gets a slot's address may write the slot. Once nothing reads the slot after
+the call, the call's INDIRECT is gone, and no Cover shows that a read which the program made
+first prints behind the call: `t = x; n = mark(&x); return n + t;` printed
+`return mark(&x) + x;`. `Merge::eliminateIntersect` cuts such a read off with a COPY ahead
+of the call (`kuna_slotloadorder.rs (reads_across_call)`), unless the callee's body shows that it
+leaves those bytes alone (`kuna_calleememory.rs (preserves)`). A value computed of the slot, the `r`
+of `r = b + x; inc(&x); return r;`, prints ahead of the call (`(reads_shared_slot)`). Only a slot
+whose address goes out counts. A stack parameter has no Symbol before the pipeline ends,
+so nothing marks it as private: `varmap.rs (ScopeLocal::keeps_parameter)` finds it private while
+the function hands out no address at or below it.
+There is no COPY where a STORE through an index that no Varnode shows may have filled the slot since its
+value started (`kuna_stackstoreguard.rs (unseen_store_inside)`), since the COPY goes there. A COPY of a
+union whose reads all take one member has the member's type (`Funcdata::union_member_read`), so that
+`v1 = v3.u.stream; v1->lpVtbl->Release(v1);` is C.
 
 The value that a slot held before a guarded STORE stays ahead of that STORE in the
 same way. Once nothing reads the slot after the STORE, the guard's INDIRECT is gone,
@@ -4366,8 +4390,11 @@ never merges two address-tied variables, and the loop variable used to be one.
 Without that, `buf[1] = c;` after a loop over `buf` would fold the loop variable
 into `buf[1]` through `merge_opcode`, printing the store before the loop, where
 the loop's first reload of `buf[1]` reads it back. Nothing whose Cover intersects
-the loop variable merges into its own location either. Every other merge is the
-one upstream makes, so the only change from upstream is that the loop variable's
+the loop variable merges into its own location either. The location's own values
+stay one variable: a global that is live over the loop
+(`for (p = head; p; p = p->next) if (p->next == n) { p->next = n->next; break; }`)
+would otherwise get a copy behind the loop that prints as a store of its own,
+`head = v1;`. Every other merge is the one upstream makes, so the only change from upstream is that the loop variable's
 own definitions print as that variable instead of as stores.
 
 The trim never removes an operation and refusing a merge never removes one either,

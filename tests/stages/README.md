@@ -2665,3 +2665,12 @@ the address of the other member alone, the slot stays as it was.
 the call, and that a read through the call's own result stays in the call's statement.
 
 `kuna-callorder-a64.xml` checks the same on AArch64.
+
+
+`kuna-oldvalue.xml` checks a local whose old value the function adds after a call that gets the local's
+address: the old value is copied out in front of the call.
+
+`kuna-oldvalue-a64.xml` checks the same functions on AArch64.
+
+`kuna-keptvalue-a64.xml` checks the same where GCC leaves the old value in a register that the callee
+does not use.

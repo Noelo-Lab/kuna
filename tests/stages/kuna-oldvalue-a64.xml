@@ -1,0 +1,45 @@
+<decompilertest>
+<!--
+A call gets the address of a local whose old value the function still adds (AARCH64, clang -O2, own sample):
+
+    long two(long a) { long t; fill(&t); long o = t; return mark(&t, a) + o; }
+    long one(long a) { long t; fill(&t); long o = t; t = mark(&t, a) + o; use(&t); return t; }
+    long sum(long a) { long t; fill(&t); long r = a + t; use(&t); return r; }
+
+The register with the old value and the local shared one name, so the sum read what the call had left.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x101000" readonly="true">
+ffc300d1fd7b01a9f44f02a9fd430091f30300aae0230091fe030094f40740f9e0230091e10313aaf60300940000148bf44f42a9fd7b41a9ffc30091c0035fd6
+ffc300d1fd7b01a9f44f02a9fd430091f30300aae0230091ee030094f40740f9e0230091e10313aae60300940800148be0230091e80700f9ea030094e00740f9
+f44f42a9fd7b41a9ffc30091c0035fd6ffc300d1fd7b01a9f44f02a9fd430091f30300aae0230091da030094f40740f9e0230091db0300948002138bf44f42a9
+fd7b41a9ffc30091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="two"/>
+<symbol space="ram" offset="0x101040" name="one"/>
+<symbol space="ram" offset="0x101090" name="sum"/>
+<symbol space="ram" offset="0x102000" name="mark"/>
+<symbol space="ram" offset="0x102010" name="fill"/>
+<symbol space="ram" offset="0x102020" name="use"/>
+</binaryimage>
+<script>
+  <com>parse line extern long mark(long *p, long a);</com>
+  <com>parse line extern void fill(long *p);</com>
+  <com>parse line extern void use(long *p);</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="OLDVALUE-A64 #1: the old value is copied out in front of the call" min="3" max="3">^  v1 = v2;</stringmatch>
+<stringmatch name="OLDVALUE-A64 #2: the sum reads the copy" min="1" max="1">^  return mark\(&amp;v2,a0\) \+ v1;</stringmatch>
+<stringmatch name="OLDVALUE-A64 #3: so does a sum that goes back into the local" min="1" max="1">^  v2 = mark\(&amp;v2,a0\) \+ v1;</stringmatch>
+<stringmatch name="OLDVALUE-A64 #4: a sum behind a call that returns nothing reads the copy" min="1" max="1">^  use\(&amp;v2\);
+  return v1 \+ a0;</stringmatch>
+</decompilertest>

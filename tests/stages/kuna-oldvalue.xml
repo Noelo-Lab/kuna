@@ -1,0 +1,45 @@
+<decompilertest>
+<!--
+A call gets the address of a local whose old value the function still adds (x86, clang -O2, own sample):
+
+    long two(long a) { long t; fill(&t); long o = t; return mark(&t, a) + o; }
+    long one(long a) { long t; fill(&t); long o = t; t = mark(&t, a) + o; use(&t); return t; }
+    long sum(long a) { long t; fill(&t); long r = a + t; use(&t); return r; }
+
+The register with the old value and the local shared one name, so the sum read what the call had left.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x101000" readonly="true">
+41574156534883ec104889fb4c8d7424084c89f7e8f70f00004c8b7c24084c89f74889dee8d70f00004c01f84883c4105b415e415fc3662e0f1f840000000000
+41574156534883ec104889fb4c8d7424084c89f7e8b70f00004c8b7c24084c89f74889dee8970f00004c01f848894424084c89f7e8a70f0000488b4424084883
+c4105b415e415fc30f1f840000000000415653504889fb4989e64c89f7e86e0f000048031c244c89f7e8720f00004889d84883c4085b415ec3
+</bytechunk>
+<symbol space="ram" offset="0x101000" name="two"/>
+<symbol space="ram" offset="0x101040" name="one"/>
+<symbol space="ram" offset="0x101090" name="sum"/>
+<symbol space="ram" offset="0x102000" name="mark"/>
+<symbol space="ram" offset="0x102010" name="fill"/>
+<symbol space="ram" offset="0x102020" name="use"/>
+</binaryimage>
+<script>
+  <com>parse line extern long mark(long *p, long a);</com>
+  <com>parse line extern void fill(long *p);</com>
+  <com>parse line extern void use(long *p);</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="OLDVALUE #1: the old value is copied out in front of the call" min="2" max="2">^  v1 = v2;</stringmatch>
+<stringmatch name="OLDVALUE #2: the sum reads the copy" min="1" max="1">^  return mark\(&amp;v2,a0\) \+ v1;</stringmatch>
+<stringmatch name="OLDVALUE #3: so does a sum that goes back into the local" min="1" max="1">^  v2 = mark\(&amp;v2,a0\) \+ v1;</stringmatch>
+<stringmatch name="OLDVALUE #4: a sum computed ahead of the call prints there" min="1" max="1">^  a0 \+= v2;
+  use\(&amp;v2\);
+  return a0;</stringmatch>
+</decompilertest>
