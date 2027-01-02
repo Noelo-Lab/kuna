@@ -157,6 +157,10 @@ pub trait LoadImage {
     /// loader lists no fixups.
     fn is_unresolved_fixup(&self, _addr: &Address, _size: u32) -> bool { false }
 
+    /// A protected PowerPC64 ld disp(r2) reads the inline switch base.
+    /// This does not change the image's ordinary read-only properties.
+    fn ppc64_switch_base(&self, _slot: u64, _disp: i16, _table: u64) -> bool { false }
+
     /// The PPC64 switch and its inline data occupy file-backed RX pages
     /// with no competing mapping or load-time writes to code.
     fn ppc64_switch_code(&self, _start: u64, _end: u64) -> bool { false }

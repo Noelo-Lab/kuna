@@ -3662,7 +3662,12 @@ the case targets.
    Require a single entry guard and a TOC-relative table immediately after
    the jump. Four times the input indexes a signed word added to that
    same table address. Verify the TOC-relative address calculation before
-   trusting the folded constant in a shared image. Check the RX pages, loader
+   trusting the folded constant in a shared image. A small-model switch
+   may instead load the base from a protected TOC word with one relative
+   relocation, including RELR. Require the same eight-byte input for
+   both additions and verify the displacement from r2. Supply the base
+   only while emulating this jump. Other uses still read the data word.
+   Check the RX pages, loader
    fixup coverage and every target before admitting the range. A locked
    wider input, an unrelated guard, an intervening definition or a target
    inside the table defeats this inference. The usual guarded-table limit

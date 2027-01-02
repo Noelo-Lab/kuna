@@ -967,6 +967,7 @@ pub struct ObjectLoadImage {
     /// list is complete, else why the bytes are no run-time value.
     fixups: kuna_sleigh::loadimage::FixupCoverage,
     ppc64_switch_page_mask: Option<u64>,
+    ppc64_switch_bases: Vec<(u64, i16, u64)>,
     elfv1: crate::loader::elfv1::Descriptors,
     elf_functions: ElfFunctionProvenance,
     svc_prototypes: Vec<(u64, &'static str)>,
@@ -2198,6 +2199,11 @@ impl ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
             fixups,
             ppc64_switch_page_mask,
+            ppc64_switch_bases: if ppc64_switch_page_mask.is_some() {
+                crate::loader::kuna_ppc64switch::inline_bases(&file)
+            } else {
+                Vec::new()
+            },
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
             float_arg_registers: crate::loader::kuna_floatabi::float_arg_registers(&file),
@@ -2418,6 +2424,7 @@ impl ObjectLoadImage {
         Ok(ObjectLoadImage {
             runtime_code_relocation: true,
             ppc64_switch_page_mask: None,
+            ppc64_switch_bases: Vec::new(),
             fixups: kuna_sleigh::loadimage::FixupCoverage::Unknown("a relocatable object links into other modules".into()),
             filename: filename.to_string(),
             arm_vfp_args: crate::loader::kuna_armfloatabi::vfp_args(&file),
@@ -2903,6 +2910,15 @@ impl ObjectLoadImage {
             segment.resize(stop, 0);
         }
         segment[off..stop].copy_from_slice(data);
+        // A statement about RAM supersedes the file proof. The
+        // descriptor supplies r2, so changing it can affect every slot.
+        if !self.ppc64_switch_bases.is_empty() && self.section_metadata.iter().any(|s| {
+            s.name == ".opd" && s.vma < end && vma < s.vma.saturating_add(s.size)
+        }) {
+            self.ppc64_switch_bases.clear();
+        } else {
+            self.ppc64_switch_bases.retain(|&(slot, _, _)| slot.saturating_add(8) <= vma || slot >= end);
+        }
         // The 512-byte read window may straddle what just moved; drop it.
         *self.bufoffset.borrow_mut() = !0u64;
         Ok(())
@@ -2929,6 +2945,10 @@ impl LoadImage for ObjectLoadImage {
 
     fn fixup_coverage(&self) -> kuna_sleigh::loadimage::FixupCoverage {
         self.fixups.clone()
+    }
+
+    fn ppc64_switch_base(&self, slot: u64, disp: i16, table: u64) -> bool {
+        self.ppc64_switch_bases.contains(&(slot, disp, table))
     }
 
     fn ppc64_switch_code(&self, start: u64, end: u64) -> bool {
@@ -3135,6 +3155,10 @@ impl LoadImage for ObjectLoadImage {
         }
         for (vma, _) in self.executable_segments.iter_mut().chain(&mut self.inaccessible_segments) {
             *vma = vma.wadd(badjust);
+        }
+        for (slot, _, table) in &mut self.ppc64_switch_bases {
+            *slot = slot.wadd(badjust);
+            *table = table.wadd(badjust);
         }
         self.elfv1.adjust_vma(badjust);
         self.elf_functions.definitions = self.elf_functions.definitions.drain()

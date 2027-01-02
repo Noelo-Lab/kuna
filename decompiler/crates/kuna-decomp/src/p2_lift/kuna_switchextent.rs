@@ -439,13 +439,23 @@ fn sign_extend(v: u64, size: u32) -> u64 {
 /// stride` (`stride` 1 when the index is not scaled), through the copies and
 /// extensions the lifter puts between them.
 pub(crate) fn table_read(fd: &Funcdata, load: OpId) -> Option<(u64, u64, VarnodeId)> {
+    table_read_with_base(fd, load, None)
+}
+
+pub(super) fn table_read_with_base(
+    fd: &Funcdata, load: OpId, base: Option<(VarnodeId, u64)>,
+) -> Option<(u64, u64, VarnodeId)> {
     let ptr = fd.obank().get(load)?.get_in(1)?;
     let add = fd.obank().get(fd.vbank().get(ptr)?.get_def()?)?;
     if add.code() != OpCode::CPUI_INT_ADD {
         return None;
     }
     let (a, b) = (add.get_in(0)?, add.get_in(1)?);
-    let (table, scaled) = match (constant(fd, a), constant(fd, b)) {
+    let value = |vn| match base {
+        Some((slot, table)) => (vn == slot).then_some(table),
+        None => constant(fd, vn),
+    };
+    let (table, scaled) = match (value(a), value(b)) {
         (Some(t), None) => (t, b),
         (None, Some(t)) => (t, a),
         _ => return None,

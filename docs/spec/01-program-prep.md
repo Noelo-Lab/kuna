@@ -13060,8 +13060,10 @@ A checked switch can use the loaded pointer to reach code. GCC loads the
 table address with `ld` from a read-only or RELRO-protected word in `.got`
 or `.toc`, or forms it with `addis` and `addi` from r2. A slot must be
 protected even on a 64 KiB page system if the load segments permit
-that layout. The reader applies an explicit relative relocation to the
-word and declines ambiguous, packed or unresolved writes. A shared
+that layout. The reader accepts one explicit relative relocation or an aligned
+RELR rebase whose addend comes from the mapped file word. The packed
+section and the dynamic table must agree on the address, size and entry
+width. Ambiguous, partial or unresolved writes disqualify the slot. A shared
 object needs that relocation even when the raw slot looks like a valid
 address. The load still files just the read of the slot. The table
 itself must lie in a read-only segment. A loader write to any executable
