@@ -613,6 +613,9 @@ marking (below), three passes fuse variables to reduce clutter:
   first already-accepted variable it passes the speculative rung and the
   cover test with; failures just keep it separate. This is the pass that
   turns dozens of same-typed temporaries into a handful of reused `vN`s.
+  The pass groups by type handle identity, retaining first-seen group and
+  member order. Larger heterogeneous sets use an ordered index. Each group
+  still computes its storage relationships after earlier merges have run.
   A persistent, input or address-tied high fails the speculative rung
   whatever it is paired with, and a merge never gives a high one of those
   properties, so `merge_linear` neither tests such a high nor keeps it among
@@ -762,12 +765,20 @@ return old + 1` retains the saved value instead of re-reading the field after
 the assignment; non-byte-aligned fields follow the same rule.
 
 Upstream tests every STORE of the function against each LOAD it classifies.
-Marking changes no op, so the walk lists the function's live STOREs by block
-once (`coreaction_cleanup.rs (StoreBlocks)`) and tests a LOAD only against
-the STOREs in blocks its cover reaches; one outside them is never contained
-in the cover. The STOREs are visited in block order rather than op order,
-which cannot change the answer: the test asks whether any of them crosses
-the LOAD and may alias it. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
+The search for a foldable call walks inputs in order and records visited
+values. Large expressions use a hash set. Within one marking pass, an
+increasing single-reader chain in one block can reuse its already verified
+endpoint. Dirty or unverified descendants, joins and backward reads fall
+back to the full cover walk.
+
+Marking changes no op, so the walk lists the function's live STOREs by
+block and point once (`coreaction_cleanup.rs (StoreBlocks)`). An ordinary
+interval in one block narrows the candidates to its inclusive bounds.
+Wrapped and special intervals retain the block scan. The exact cover and
+alias checks still decide whether any STORE crosses the LOAD. A separate
+per-pass index collects potential global writes in large blocks on first
+use, including merged global instances. Each load still checks its own
+address space, byte range and lifetime. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
 goes from 6.1 s to 0.8 s.
 
 Enabled system-call user ops follow the same memory fence as ordinary calls.
