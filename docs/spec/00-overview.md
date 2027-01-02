@@ -5279,6 +5279,46 @@ word. They transfer just that byte range in the address space’s byte order.
 A write keeps the bytes outside the range, including at both ends when it
 crosses a word or a page.
 
+### A32 memory effects query
+
+`decompiler/crates/kuna-cli/src/arm_effects.rs` walks the requested ELF32
+symbol and its direct A32 callees using raw SLEIGH operations. The query
+takes the relative ranges, storage overlap checks and escape distinction
+from the callee memory model. The optimization cache cannot supply partial
+paths or instruction sites, so the query keeps its own per-run evidence.
+No decompiler decision consumes it.
+
+Only a unique extent in executable file-backed code may bind a direct
+target. A branch outside the current symbol must land at such an entry
+to count as a tail transfer. Conditional branches fork even inside a lift.
+The active language names the interworking user operation on returns or
+indirect transfers. Other user operations leave the result open.
+A return must use the entry link, possibly after an exact private spill
+and reload. A write that could overlap any byte of a saved link
+invalidates that copy. A callee returning with an unbalanced SP
+invalidates the caller’s SP binding.
+The walk binds r0 through r3 and SP, invalidates volatile registers at
+calls and joins possible accesses by retaining all paths. A word stored
+outside private storage may publish a pointer. Incomplete results have no
+closed write set.
+
+After image loading and symbol indexing, a query visits at most 32 bodies,
+three nested edges, 32 forks and 256 instruction states with at most 64
+operations per lift. The image limit is 64 load segments. Displacements
+are bounded to 65536 bytes either side of the root. The query refuses
+loops, support gaps and budget cuts without discarding earlier evidence.
+
+### A32 saved word query
+
+The optional `arm-effects --slot` view records caller events in execution
+order. Each root path must have a unique four-byte save of the entry
+value in a local slot, one direct call and a matching reload. The call
+projects the callee writes onto the caller's bindings. Half-open
+intervals make an adjacent byte harmless. Any intersection, unresolved
+alias, escape or incomplete effect bound prevents preservation. The
+query assesses the final SP separately from the physical load and its
+contents. It does not consume unwind records or alter return recognition.
+
 ### Raw p-code query
 
 `kuna raw-pcode` (`decompiler/crates/kuna-cli/src/disassemble/raw_pcode.rs`) lifts

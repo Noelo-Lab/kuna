@@ -117,6 +117,7 @@ fn every_json_surface_names_its_root_in_help() {
         ("functions", "{binary,"),
         ("targets", "{format,"),
         ("disassemble", "{binary,"),
+        ("arm-effects", "{entry,"),
         ("raw-pcode", "{binary,"),
         ("read", "{binary,"),
         ("arm-unwind", "{binary,"),

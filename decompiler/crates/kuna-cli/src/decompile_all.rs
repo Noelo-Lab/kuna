@@ -2496,7 +2496,7 @@ fn apply_one_option(prog: &mut ConsoleProgram, name: &str, value: &str) -> Resul
 
 /// The SLEIGH spec roots (an explicit `--sleighpath` wins, else `SLEIGHHOME` +
 /// the repo `specs/`), matching `kuna fid`'s resolution.
-fn spec_roots(sleighpath: Option<&str>) -> Vec<String> {
+pub(crate) fn spec_roots(sleighpath: Option<&str>) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
     if let Some(p) = sleighpath.filter(|s| !s.is_empty()) {
         roots.push(p.to_string());
