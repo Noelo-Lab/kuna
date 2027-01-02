@@ -206,3 +206,44 @@ fn reachability_gives_up_past_the_visit_cap() {
     fd.bblocks_mut().add_edge(first, second);
     assert_eq!(reachable_from(&fd, first).map(|s| s.len()), Some(2));
 }
+
+/// Hexagon's `if (!p0) r0 = r1` and `if (!p0) jumpr r31`, before any rule has run: each
+/// jump masks the predicate itself, and may negate the bit.
+#[test]
+fn two_tests_of_one_lowest_bit_are_one_condition() {
+    fn test_bit(fd: &mut Funcdata, jump: OpId, off: u64, predicate: VarnodeId, negated: bool) {
+        let r = ram(fd);
+        let one = fd.new_constant(1, 1);
+        let mut steps = vec![(OpCode::CPUI_INT_AND, vec![predicate, one])];
+        if negated {
+            steps.push((OpCode::CPUI_BOOL_NEGATE, vec![]));
+        }
+        let mut bit = predicate;
+        for (k, (opc, mut ins)) in steps.into_iter().enumerate() {
+            if ins.is_empty() {
+                ins.push(bit);
+            }
+            let o = fd.new_op(ins.len() as int4, Address::new(Rc::clone(&r), off + k as u64));
+            fd.op_set_opcode(o, TypeOp::new(opc, 0, format!("{opc:?}")));
+            for (i, v) in ins.into_iter().enumerate() {
+                fd.op_set_input(o, v, i as int4).unwrap();
+            }
+            fd.op_insert_before(o, jump);
+            bit = out(fd, o, off + k as u64, 1);
+        }
+        fd.op_set_input(jump, bit, 1).unwrap();
+    }
+    let forced = |negated: bool, same: bool| {
+        let mut fd = build_fd();
+        let m = retest(&mut fd);
+        let first = fd.bblocks_ref().block(m.b).get_in(0);
+        let first = fd.bb_op_tail(first).unwrap();
+        let (p0, p1) = (input(&mut fd, 0x90, 1), input(&mut fd, 0x91, 1));
+        test_bit(&mut fd, first, 0x1000, p0, false);
+        test_bit(&mut fd, m.cbranch, 0x2000, if same { p0 } else { p1 }, negated);
+        [0, 1].map(|slot| ConditionalExecution::forced_out_block(&fd, m.c, slot).map(|b| b == m.t))
+    };
+    assert_eq!(forced(false, true), [Some(false), Some(true)]);
+    assert_eq!(forced(true, true), [Some(true), Some(false)]);
+    assert_eq!(forced(false, false), [None, None], "two predicates");
+}

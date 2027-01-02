@@ -1000,7 +1000,7 @@ fn export(
     }
     scheduler.seed(&seeds);
 
-    let prelude = print_c_recompile_prelude(prog.arch());
+    let prelude = kuna_console::kuna_entryregister::program_comment(&prog) + &print_c_recompile_prelude(prog.arch());
     // (kuna #1978) A selection's sweep covers the code its decompiles decode,
     // so it waits for them; only a whole-image sweep runs alongside.
     let mut sweep = (!layout.selection)

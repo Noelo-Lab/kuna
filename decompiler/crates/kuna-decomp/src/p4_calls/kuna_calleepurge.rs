@@ -83,7 +83,7 @@ const BUDGET: usize = 2048;
 const STEPS: usize = 8192;
 
 /// Levels of nested direct calls whose own returns are read.
-const DEPTH: u8 = 3;
+pub(crate) const DEPTH: u8 = 3;
 
 /// Instructions read after a call for the caller's cleanup of its arguments.
 const CLEANUP_SCAN: usize = 32;
@@ -96,8 +96,8 @@ const INF: i64 = 1 << 40;
 
 /// The general registers, in register-space order.
 const GPRS: [&str; 8] = ["EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"];
-const SP: usize = 4;
-const BP: usize = 5;
+pub(crate) const SP: usize = 4;
+pub(crate) const BP: usize = 5;
 const CALLER_SAVED: [usize; 3] = [0, 1, 2];
 const CALLEE_SAVED: [usize; 4] = [3, 5, 6, 7];
 
@@ -503,7 +503,7 @@ pub struct Summary {
     pub continues: bool,
 }
 
-const UNKNOWN: Summary = Summary {
+pub(crate) const UNKNOWN: Summary = Summary {
     effect: Effect::Unknown,
     writes: 0,
     arg_bytes: None,
@@ -590,6 +590,14 @@ pub struct Cache {
     /// Walks the depth limit cut short, by the depth asked; at depth [`CUT`],
     /// what a call through a pointer slot does.
     cut: HashMap<(uintb, u8), Summary>,
+    /// The stack words each callee reads as arguments
+    /// ([`crate::p4_calls::kuna_pushedentry::words_read`]).
+    pub(crate) words_read: HashMap<uintb, u32>,
+    /// The registers each callee may read on entry
+    /// ([`crate::p4_calls::kuna_mayread::may_read`]).
+    pub(crate) may_read: HashMap<(uintb, u8), u8>,
+    /// ([`crate::p4_calls::kuna_mayread::reads_on_entry`]).
+    pub(crate) reads_on_entry: HashMap<(uintb, u8, u8), u8>,
     /// (Ghidra mode) Walks taken before the last flush, by entry and depth.
     traces: HashMap<(uintb, u8), Rc<Trace>>,
     /// (Ghidra mode) The walks under way, innermost last.
@@ -605,6 +613,9 @@ impl Cache {
     pub fn forget_walks(&mut self) {
         self.whole.clear();
         self.cut.clear();
+        self.words_read.clear();
+        self.may_read.clear();
+        self.reads_on_entry.clear();
         self.pages.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -678,7 +689,7 @@ fn summary_at(arch: &Architecture, entry: &Address, depth: u8) -> (Summary, u8) 
 /// does: it does not return when the slot names a function that does not, pops
 /// what the import's declaration states ([`declared_import_pop`]), and is
 /// otherwise unknown. Cached with the walks.
-fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
+pub(crate) fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     let key = (slot.get_offset(), CUT);
     if let Some(&hit) = arch.kuna_callee_purge.borrow().cut.get(&key) {
         return hit;
@@ -694,6 +705,56 @@ fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     found
 }
 
+/// The declared pieces of the import whose address-table slot is `slot`, and
+/// the convention the declaration names, if any.
+fn import_pieces(
+    arch: &Architecture,
+    slot: &Address,
+) -> Option<(crate::fspec::PrototypePieces, Option<Rc<crate::fspec::ProtoModel>>)> {
+    if !is_import(arch, slot) {
+        return None;
+    }
+    // In Ghidra mode the host resolves the import's function at its slot.
+    match &arch.remote_scope {
+        Some(remote) => Some((remote.callee_pieces_at(slot)?, remote.callee_model_at(slot))),
+        None => {
+            let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
+            let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
+            Some((pieces.clone(), arch.declared_model_at(slot, &pieces.name).map(Rc::clone)))
+        }
+    }
+}
+
+/// Does the declaration of the import at `slot` pass a parameter in a register
+/// (`__thiscall`, `__fastcall`), or is there none to say? One that names no
+/// convention is a C or Win32 function's.
+pub(crate) fn import_takes_registers(arch: &Architecture, slot: &Address) -> bool {
+    import_pieces(arch, slot)
+        .is_none_or(|(_, model)| model.is_some_and(|m| !matches!(m.get_name(), "__stdcall" | "__cdecl")))
+}
+
+/// The stack words above the return address (bit `i`, word `i`, of the first
+/// 32) the declared parameters of the import at `slot` take.
+pub(crate) fn declared_import_words(arch: &Architecture, slot: &Address) -> u32 {
+    let words = || {
+        let (pieces, model) = import_pieces(arch, slot)?;
+        // `__cdecl` and `__stdcall` place their parameters alike.
+        let model = model.or_else(|| arch.default_fp().cloned())?;
+        let types = arch.types();
+        let mut fp = crate::fspec::FuncProto::new();
+        fp.seed_locked_from_pieces(&pieces, model, types.get_type_void().ok()?, types, arch.manage()).ok()?;
+        Some((0..fp.num_params()).filter_map(|i| fp.get_param(i)).fold(0u32, |words, p| {
+            let at = p.get_address();
+            if at.get_space().is_none_or(|s| s.get_type() != spacetype::IPTR_SPACEBASE) {
+                return words;
+            }
+            let end = at.get_offset().wrapping_add(p.get_size().max(1) as u64);
+            (at.get_offset() / 4..end.div_ceil(4)).filter(|w| (1..=32).contains(w)).fold(words, |m, w| m | 1 << (w - 1))
+        }))
+    };
+    words().unwrap_or(0)
+}
+
 /// The extrapop the declaration of the import whose address-table slot is
 /// `slot` states: what the convention it names pops (`__cdecl`, a C runtime
 /// import or an MSVC-mangled name's), or for one that leaves it to the callee
@@ -702,19 +763,8 @@ fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
 /// open tail or with a floating-point parameter the spec puts in a register
 /// (MSVC's `__fastcall` passes floats on the stack, `x86win.cspec` in ECX).
 fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
-    if !is_import(arch, slot) {
-        return None;
-    }
-    // In Ghidra mode the host resolves the import's function at its slot.
-    let (pieces, model) = match &arch.remote_scope {
-        Some(remote) => (remote.callee_pieces_at(slot)?, remote.callee_model_at(slot)?),
-        None => {
-            let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
-            let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
-            let model = Rc::clone(arch.declared_model_at(slot, &pieces.name)?);
-            (pieces.clone(), model)
-        }
-    };
+    let (pieces, model) = import_pieces(arch, slot)?;
+    let model = model?;
     let pieces = &pieces;
     let model = &model;
     if model.get_extra_pop() != EXTRAPOP_UNKNOWN {
@@ -1111,7 +1161,7 @@ impl Regs {
     }
 
     /// The general register `v` is exactly.
-    fn exact(&self, v: &VarnodeData) -> Option<usize> {
+    pub(crate) fn exact(&self, v: &VarnodeData) -> Option<usize> {
         if v.size != 4 || Self::space_of(v) != Some(self.space) {
             return None;
         }
@@ -1125,7 +1175,7 @@ impl Regs {
     /// passes `u64::MAX`. There the ranges are taken in the space's own
     /// arithmetic (`AddrSpace::ranges_overlap`), each register's 4 bytes from
     /// its own offset.
-    fn partial(&self, v: &VarnodeData) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn partial(&self, v: &VarnodeData) -> impl Iterator<Item = usize> + '_ {
         let space = v.space.clone().filter(|_| Self::space_of(v) == Some(self.space) && self.exact(v).is_none());
         let (lo, size) = (v.offset, u64::from(v.size));
         self.offs
@@ -1463,7 +1513,7 @@ pub(crate) fn step_with(
     s
 }
 
-fn registers(arch: &Architecture) -> Option<Regs> {
+pub(crate) fn registers(arch: &Architecture) -> Option<Regs> {
     let t = arch.translate();
     let mut offs = [0u64; 8];
     let mut space = None;

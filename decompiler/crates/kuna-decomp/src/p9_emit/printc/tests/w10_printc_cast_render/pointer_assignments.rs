@@ -127,3 +127,41 @@ fn integer_carriers_and_cast_results_assign_to_pointer_members() {
         }
     }
 }
+
+#[test]
+fn a_truncated_word_uses_the_declared_integer_not_a_pointer_temporary() {
+    let mut fd = build_fd();
+    let space = ram(&fd);
+    let wide = named("unsigned long long", 8, type_metatype::TYPE_UINT);
+    let input = fd.new_varnode(8, &Address::new(space.clone(), 0x400), Some(wide));
+    let input = fd.set_input_varnode(input).unwrap();
+    let mut ptr = Datatype::new_with_align(4, 4, type_metatype::TYPE_PTR);
+    ptr.kind = crate::dtype::DatatypeKind::Pointer {
+        ptrto: named("unsigned char", 1, type_metatype::TYPE_UINT),
+        spaceid: None,
+        truncate: None,
+        wordsize: 1,
+    };
+    let ptr = Rc::new(ptr);
+    let output = fd.new_varnode(4, &Address::new(space, 0x500), Some(Rc::clone(&ptr)));
+    let op = mk_op(&mut fd, 2, 0x20, OpCode::CPUI_SUBPIECE);
+    let zero = fd.new_constant(4, 0);
+    fd.op_set_input(op, input, 0).unwrap();
+    fd.op_set_input(op, zero, 1).unwrap();
+    fd.op_set_output(op, output).unwrap();
+    fd.set_high_level();
+    let high = fd.vbank().get(input).unwrap().get_high().unwrap();
+    fd.high_bank_mut().get_mut(high).unwrap().set_kuna_name("pending");
+    let high = fd.vbank().get(output).unwrap().get_high().unwrap();
+    for (decl, cast) in [(named("unsigned int", 4, type_metatype::TYPE_UINT), "unsigned int"), (ptr, "unsigned char *")] {
+        let h = fd.high_bank_mut().get_mut(high).unwrap();
+        h.set_kuna_name("current");
+        h.set_symbol_type(decl);
+        h.set_symbol_offset(0);
+        let mut printer = PrintC::new();
+        printer.set_output_stream();
+        printer.emit_statement(&fd, &bare_arch(), op);
+        let text = printer.emit_mut().output_str();
+        assert!(text.contains(&format!("current = ({cast})pending")), "{text}");
+    }
+}

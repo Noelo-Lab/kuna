@@ -1,0 +1,36 @@
+<decompilertest>
+<!-- TriCore TC1.6.2. A MOV to E12 sets D12=-3,D13=-1. step13 adds 5 to D13
+     before FRET. The ordinary CALL control uses the same addition but RET
+     restores the upper context. twice_fcall clamps D13 twice with an ADD
+     between them; the two branch targets must belong to different copies. -->
+<binaryimage arch="tricore:LE:32:default:default">
+<bytechunk space="ram" offset="0x80000000" readonly="true">
+d2dc610040000bdc00200090735468a061003c0002a2c6b20090025d6100330002d20090025961002e0002920090024d025c610035000bcd00200090024d61002800425d6100250002d20090200874a459a50400827d6100160054a219a30400a23242d20090d2dc604f2d0f10000bdc00200090d2dc02546d0018000bdc002000901b5d00d000701b9a00a000703b4006303f3d04003b2003d00070c21c61fff2ff76c242cd00701b5d00d002d20090
+</bytechunk>
+<!-- The same pair with an absolute fast call to step13 at 0x80000082. -->
+<bytechunk space="ram" offset="0x80000100" readonly="true">d2dce18041000bdc00200090</bytechunk>
+<symbol space="ram" offset="0x80000100" name="pair_fcalla"/>
+<symbol space="ram" offset="0x80000066" name="ind_fcall"/>
+<symbol space="ram" offset="0x80000000" name="pair_fcall"/>
+<symbol space="ram" offset="0x8000001a" name="single_fcall"/>
+<symbol space="ram" offset="0x8000003c" name="twice_fcall"/>
+<symbol space="ram" offset="0x80000074" name="pair_call"/>
+<symbol space="ram" offset="0x80000082" name="step13"/>
+<symbol space="ram" offset="0x8000008e" name="clamp"/>
+<symbol space="ram" offset="0x800000a8" name="step13r"/>
+</binaryimage>
+<script>
+  <com>lo fu pair_fcall</com><com>decompile</com><com>print C</com>
+  <com>lo fu single_fcall</com><com>decompile</com><com>print C</com>
+  <com>lo fu twice_fcall</com><com>decompile</com><com>print C</com>
+  <com>lo fu pair_call</com><com>decompile</com><com>print C</com>
+  <com>lo fu pair_fcalla</com><com>decompile</com><com>print C</com>
+  <com>lo fu ind_fcall</com><com>decompile</com><com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TriCore fast calls #1: D13 changes in the high half of E12" min="2" max="2">^  return 1;$</stringmatch>
+<stringmatch name="TriCore fast calls #2: the single register changes too" min="1" max="1">^  return a[01] \+ 5;$</stringmatch>
+<stringmatch name="TriCore fast calls #3: both clamps test their own input" min="2" max="2">^  if \(.*(100|99|0x64|0x63).*</stringmatch>
+<stringmatch name="TriCore fast calls #4: ordinary CALL still calls the helper" min="1" max="1">^  step13r\(.*\);$</stringmatch>
+<stringmatch name="TriCore fast calls #5: indirect effects are unknown" min="1" max="1">Fast call: register changes by the callee are unknown</stringmatch>
+</decompilertest>

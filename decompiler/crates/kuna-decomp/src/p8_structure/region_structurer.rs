@@ -273,6 +273,7 @@ pub fn run_region_structurer(
             let mut inner = RegionStructurer::new(data.sblocks_mut(), region.graph)
                 .with_complex_blocks(inner_complex)
                 .with_condfold_sets(inner_condfold)
+                .with_switch_maps(switch_blocks.clone(), switch_case_edges.clone())
                 .with_cyclic_loops(loop_refine, inner_loops, inner_addresses)
                 .with_edge_order(edge_order)
                 .with_false_clause(false_clause)
@@ -954,6 +955,15 @@ impl<'a> RegionStructurer<'a> {
             }
         }
 
+        if self.is_diamond_chain() {
+            let result = self.fold_diamond_chain(|| deadline.is_some_and(crate::decompile_drive::budget_spent));
+            self.graph.finish_deferred_folds(self.graph_id);
+            if !result? {
+                crate::decompile_drive::note_budget_site(|| "region structuring".to_string());
+                return Ok(false);
+            }
+        }
+
         let mut masks = None;
         let mut rounds: i64 = 0;
         let mut pending = Vec::<Edge>::new();
@@ -1058,6 +1068,75 @@ impl<'a> RegionStructurer<'a> {
         }
         Ok(self.size() == 1
             && crate::kuna_switchcond::misplaced_condition(self.graph, self.graph_id).is_none())
+    }
+
+    /// Full if/else diamonds with no intervening blocks, ending in one exit.
+    /// Every join has exactly the two arm predecessors, so the walk from the
+    /// entry cannot revisit a head. Counting its nodes excludes disconnected
+    /// components. Require clear marks as the usual root compaction clears them.
+    fn is_diamond_chain(&self) -> bool {
+        use crate::block::block_flags::{f_mark, f_mark2};
+        let n = self.size();
+        if n < 7 || n % 3 != 1 {
+            return false;
+        }
+        let mut entry = None;
+        for &id in self.graph.block(self.graph_id).get_list() {
+            let node = self.graph.block(id);
+            if node.get_parent() != Some(self.graph_id)
+                || node.is_switch_out()
+                || node.get_flags() & (f_mark | f_mark2) != 0
+            {
+                return false;
+            }
+            if node.size_in() == 0 && entry.replace(id).is_some() {
+                return false;
+            }
+        }
+        let Some(mut head) = entry else { return false };
+        for _ in 0..n / 3 {
+            let Some((tc, fc)) = self.if_else_arms(head) else { return false };
+            if [tc, fc].iter().any(|&arm| {
+                let arm = self.graph.block(arm);
+                arm.get_parent() != Some(self.graph_id) || !arm.is_decision_out(0)
+            }) {
+                return false;
+            }
+            head = self.graph.block(tc).get_out(0);
+            let join = self.graph.block(head);
+            if join.get_parent() != Some(self.graph_id) || join.size_in() != 2 {
+                return false;
+            }
+        }
+        self.graph.block(head).size_out() == 0
+    }
+
+    /// On a chain the first live two-way branch always wins. Its fold enables
+    /// exactly one sequence, the folded if followed by the join. That pair is
+    /// appended as a new condition (or the exit), restoring the same shape.
+    /// Scan the growing list once, skipping ids consumed by earlier folds.
+    fn fold_diamond_chain(&mut self, mut expired: impl FnMut() -> bool) -> KunaResult<bool> {
+        let root = self.graph_id;
+        let mut i = 0;
+        while i < self.size() {
+            let id = self.component(i);
+            i += 1;
+            let node = self.graph.block(id);
+            if node.get_parent() != Some(root) || node.size_out() != 2 {
+                continue;
+            }
+            if expired() {
+                return Ok(false);
+            }
+            let (tc, fc) = (node.get_true_out(), node.get_false_out());
+            let join = self.graph.block(tc).get_out(0);
+            let folded = self.graph.new_block_if_else_in_pass(root, id, tc, fc, true);
+            if expired() {
+                return Ok(false);
+            }
+            self.graph.new_block_list_in_pass(root, &[folded, join], true)?;
+        }
+        Ok(true)
     }
 
     // -----------------------------------------------------------------------
@@ -1177,40 +1256,44 @@ impl<'a> RegionStructurer<'a> {
     /// negation needed — the true/false clauses go to `new_block_if_else` in
     /// edge-true/edge-false order, exactly as Ghidra passes them.
     fn try_if_else(&mut self, bl: BlockId) -> KunaResult<bool> {
+        let Some((tc, fc)) = self.if_else_arms(bl) else { return Ok(false) };
+        self.graph.new_block_if_else(self.graph_id, bl, tc, fc);
+        Ok(true)
+    }
+
+    fn if_else_arms(&self, bl: BlockId) -> Option<(BlockId, BlockId)> {
         let b = self.graph.block(bl);
         if b.size_out() != 2 || b.is_switch_out() || !self.renders_branch(bl) {
-            return Ok(false);
+            return None;
         }
         if !b.is_decision_out(0) || !b.is_decision_out(1) {
-            return Ok(false);
+            return None;
         }
         let tc = b.get_true_out();
         let fc = b.get_false_out();
         if tc == bl || fc == bl {
-            return Ok(false); // no loops
+            return None; // no loops
         }
         let tcb = self.graph.block(tc);
         let fcb = self.graph.block(fc);
         if tcb.size_in() != 1 || fcb.size_in() != 1 {
-            return Ok(false); // nothing else may hit a clause
+            return None; // nothing else may hit a clause
         }
         if tcb.size_out() != 1 || fcb.size_out() != 1 {
-            return Ok(false); // single exit from each clause
+            return None; // single exit from each clause
         }
         if tcb.is_switch_out() || fcb.is_switch_out() {
-            return Ok(false);
+            return None;
         }
         if tcb.is_goto_out(0) || fcb.is_goto_out(0) {
-            return Ok(false); // clauses must exit structurally
+            return None; // clauses must exit structurally
         }
         let out_t = tcb.get_out(0);
         let out_f = fcb.get_out(0);
         if out_t == bl || out_t != out_f {
-            return Ok(false); // clauses must reconverge to the same block
+            return None; // clauses must reconverge to the same block
         }
-        let graph_id = self.graph_id;
-        self.graph.new_block_if_else(graph_id, bl, tc, fc);
-        Ok(true)
+        Some((tc, fc))
     }
 
     /// If-then (true-clause only): a 2-out condition where the **true** clause has
@@ -3497,6 +3580,82 @@ mod tests {
             [(src, src + 1), (src, src + 2), (src + 1, src + 2)]
         }).collect();
         graph(2 * n + 1, &edges)
+    }
+
+    fn full_diamonds(n: usize) -> (BlockGraph, BlockId, Vec<BlockId>) {
+        let edges: Vec<_> = (0..n).flat_map(|i| {
+            let a = 3 * i;
+            [(a, a + 1), (a, a + 2), (a + 1, a + 3), (a + 2, a + 3)]
+        }).collect();
+        graph(3 * n + 1, &edges)
+    }
+
+    #[test]
+    fn diamond_chain_matches_each_round_in_component_order() {
+        // Compare the entire arena, including allocation order, edge labels,
+        // reverse indices and parents. Interrupt before every possible fold.
+        let run = |n: usize, order: usize, stop: usize, batch: bool| {
+            let (mut g, root, b) = full_diamonds(n);
+            g.block_mut(root).set_index(-1);
+            for (i, &id) in b.iter().enumerate() {
+                g.block_mut(id).set_index((b.len() - i) as int4);
+                if i < 3 * n {
+                    if i % 6 == 0 {
+                        g.swap_edges(id);
+                    }
+                    g.set_out_edge_flag(id, 0, crate::block::edge_flags::f_tree_edge);
+                }
+            }
+            let mut list = b.clone();
+            if order == 1 {
+                list.reverse();
+            } else if order == 2 {
+                for i in 0..list.len() {
+                    list.swap(i, (i * 13 + 5) % b.len());
+                }
+            }
+            g.kuna_set_components(root, list);
+            let mut st = RegionStructurer::new(&mut g, root);
+            assert!(st.is_diamond_chain());
+            if !batch {
+                for _ in 0..stop {
+                    assert!(!st.has_stranded_component() && !st.cannot_converge());
+                    assert!(st.match_acyclic_sequence().unwrap() || st.match_acyclic_ite().unwrap());
+                }
+            } else if stop == 2 * n {
+                assert!(st.structure(None).unwrap());
+            } else {
+                let mut rounds = 0;
+                let ok = st.fold_diamond_chain(|| {
+                    rounds += 1;
+                    rounds > stop
+                }).unwrap();
+                st.graph.finish_deferred_folds(root);
+                assert!(!ok);
+            }
+            assert_eq!(g.side_entries, 0);
+            format!("{:?}", g.arena.iter().collect::<Vec<_>>())
+        };
+        for n in [2, 3, 8, 11] {
+            for order in 0..3 {
+                for stop in 0..=2 * n {
+                    assert_eq!(run(n, order, stop, true), run(n, order, stop, false), "{n} {order} {stop}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diamond_chain_declines_nonstructural_edges_and_shared_joins() {
+        let (mut g, root, b) = full_diamonds(3);
+        g.set_out_edge_flag(b[1], 0, crate::block::edge_flags::f_back_edge);
+        assert!(!RegionStructurer::new(&mut g, root).is_diamond_chain());
+        let (mut g, root, b) = full_diamonds(3);
+        g.add_edge(b[9], b[3]);
+        assert!(!RegionStructurer::new(&mut g, root).is_diamond_chain());
+        let (mut g, root, b) = full_diamonds(3);
+        g.block_mut(b[3]).set_flag(crate::block::block_flags::f_switch_out);
+        assert!(!RegionStructurer::new(&mut g, root).is_diamond_chain());
     }
 
     #[test]

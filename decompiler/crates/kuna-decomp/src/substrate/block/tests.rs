@@ -247,6 +247,72 @@ fn run_dominators(g: &mut BlockGraph, root: BlockId, b: &[BlockId]) -> Vec<Optio
 }
 
 #[test]
+fn dominator_deep_joins_match_iterative_solver() {
+    // Two chains with shared exits. Vary predecessor order, depth, and arity,
+    // with an extra block above the split so the LCA isn't always the root.
+    for seed in [0, 1, 7, 37] {
+        let n = 160;
+        let (mut g, root, b) = build_graph(3 * n + 2);
+        g.set_start_block(root, b[0]);
+        g.add_edge(b[0], b[1]);
+        for i in 0..n {
+            let left = 2 + i;
+            let right = left + n;
+            let exit = b[right + n];
+            g.add_edge(b[left - 1], b[left]);
+            g.add_edge(if i == 0 { b[1] } else { b[right - 1] }, b[right]);
+            let other = if seed == 0 { right } else { 2 + n + i * seed % n };
+            if i % 2 == 0 {
+                g.add_edge(b[other], exit);
+            }
+            g.add_edge(b[left], exit);
+            if i % 2 != 0 {
+                g.add_edge(b[other], exit);
+            }
+            if seed != 0 && i % 3 == 0 {
+                g.add_edge(b[2 + i / 2], exit);
+            }
+            if seed != 0 && i % 11 == 0 {
+                g.add_edge(b[0], exit);
+            }
+        }
+        let mut roots = Vec::new();
+        g.structure_loops(root, &mut roots);
+        g.calc_forward_dominator_iterative(root, &roots);
+        let expected: Vec<_> = b.iter().map(|&id| g.arena[id].immed_dom).collect();
+        for &id in &b {
+            g.arena[id].immed_dom = Some(id);
+        }
+        assert!(kuna_dag_dominators::calculate(&mut g, root, &roots));
+        for (&id, parent) in b.iter().zip(expected) {
+            assert_eq!(g.arena[id].immed_dom, parent, "seed {seed}, block {id:?}");
+        }
+
+        assert!(!kuna_dag_dominators::calculate(&mut g, root, &[b[0], b[1]]));
+        g.add_edge(b[n + 1], b[2]);
+        assert!(!kuna_dag_dominators::calculate(&mut g, root, &roots));
+        assert_eq!(g.arena[b[2]].immed_dom, Some(b[1]));
+    }
+}
+
+#[test]
+fn dominator_local_diamonds_skip_ancestor_table() {
+    let (mut g, root, b) = build_graph(301);
+    g.set_start_block(root, b[0]);
+    for i in (0..300).step_by(3) {
+        g.add_edge(b[i], b[i + 1]);
+        g.add_edge(b[i], b[i + 2]);
+        g.add_edge(b[i + 1], b[i + 3]);
+        g.add_edge(b[i + 2], b[i + 3]);
+    }
+    let mut roots = Vec::new();
+    g.structure_loops(root, &mut roots);
+    assert!(!kuna_dag_dominators::calculate(&mut g, root, &roots));
+    g.calc_forward_dominator(root, &roots);
+    assert_eq!(g.arena[b[300]].immed_dom, Some(b[297]));
+}
+
+#[test]
 fn dominator_straight_line() {
     // 0 -> 1 -> 2
     let (mut g, root, b) = build_graph(3);

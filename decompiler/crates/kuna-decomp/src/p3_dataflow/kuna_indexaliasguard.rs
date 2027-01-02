@@ -76,8 +76,9 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
-use crate::context::{OpId, VarnodeId};
+use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashMap;
 
 /// `option indexaliasguard off` — neither index-alias guard runs.
 pub const LEVEL_OFF: int4 = 0;
@@ -248,6 +249,60 @@ pub fn keeps_forced_join(data: &Funcdata, out: VarnodeId, a: VarnodeId, b: Varno
         && (forced(a) || forced(b))
 }
 
+/// Only valid during one MarkImplied walk. Marking changes covers, but
+/// neither the writes nor the membership of a HighVariable.
+#[derive(Default)]
+pub(crate) struct GlobalWrites {
+    blocks: FxHashMap<BlockId, Vec<(OpId, VarnodeId)>>,
+    persistent: FxHashMap<HighVariableId, bool>,
+}
+
+/// Outputs that could write storage. Skip the same self-copies whether or
+/// not the caller is indexing the block.
+fn writes_in(data: &Funcdata, block: BlockId) -> impl Iterator<Item = (OpId, VarnodeId)> + '_ {
+    std::iter::successors(data.bb_op_head(block), move |&op| data.bb_op_next(op)).filter_map(move |op| {
+        let o = data.obank().get(op)?;
+        if o.is_dead() || o.is_marker() || o.is_return_copy() {
+            return None;
+        }
+        let wid = o.get_out()?;
+        let w = data.vbank().get(wid)?;
+        if o.code() == OpCode::CPUI_COPY
+            && o.get_in(0).and_then(|i| data.vbank().get(i)).is_some_and(|i| {
+                (i.get_addr() == w.get_addr() && i.get_size() == w.get_size())
+                    || (!w.is_persist() && i.get_high().is_some() && i.get_high() == w.get_high())
+            })
+        {
+            return None;
+        }
+        Some((op, wid))
+    })
+}
+
+impl GlobalWrites {
+    fn candidates(&mut self, data: &Funcdata, block: BlockId) -> &[(OpId, VarnodeId)] {
+        let persistent = &mut self.persistent;
+        self.blocks.entry(block).or_insert_with(|| {
+            writes_in(data, block).filter(|&(_, wid)| {
+                let Some(w) = data.vbank().get(wid) else { return false };
+                if w.is_persist() {
+                    return true;
+                }
+                let Some(id) = w.get_high() else { return false };
+                let Some(h) = data.high_bank().get(id) else { return false };
+                if h.num_instances() == 1 && h.get_instance(0) == wid {
+                    return false;
+                }
+                *persistent.entry(id).or_insert_with(|| {
+                    (0..h.num_instances()).any(|i| {
+                        data.vbank().get(h.get_instance(i)).is_some_and(|v| v.is_persist())
+                    })
+                })
+            }).collect()
+        })
+    }
+}
+
 /// Is `vn`, a `LOAD`'s output whose Cover is current, live across a store to a
 /// global in the space the `LOAD` reads?  Such a load printed at its reader,
 /// past the store, would read the stored value.  The global LOAD guard keeps
@@ -260,6 +315,14 @@ pub fn keeps_forced_join(data: &Funcdata, out: VarnodeId, a: VarnodeId, b: Varno
 /// temporary of its input's HighVariable.  When the `LOAD`'s address is a
 /// constant, only a global overlapping the loaded bytes counts.
 pub fn load_crosses_global_store(data: &Funcdata, vn: VarnodeId) -> bool {
+    load_crosses_global_store_with(data, vn, None)
+}
+
+pub(crate) fn load_crosses_global_store_with(
+    data: &Funcdata,
+    vn: VarnodeId,
+    mut writes: Option<&mut GlobalWrites>,
+) -> bool {
     if data.get_arch().index_alias_guard < LEVEL_GLOBAL {
         return false;
     }
@@ -293,37 +356,24 @@ pub fn load_crosses_global_store(data: &Funcdata, vn: VarnodeId) -> bool {
         if blk < 0 || blk >= data.bblocks_get_size() {
             continue;
         }
-        for op in data.bb_ops(data.bblocks_get_block(blk)) {
-            let Some(o) = data.obank().get(op) else {
-                continue;
-            };
-            if o.is_dead() || o.is_marker() || o.is_return_copy() {
-                continue;
-            }
-            let Some(wid) = o.get_out() else {
-                continue;
-            };
-            let Some(w) = data.vbank().get(wid) else {
-                continue;
-            };
-            if o.code() == OpCode::CPUI_COPY
-                && o.get_in(0).and_then(|i| data.vbank().get(i)).is_some_and(|i| {
-                    (i.get_addr() == w.get_addr() && i.get_size() == w.get_size())
-                        || (!w.is_persist() && i.get_high().is_some() && i.get_high() == w.get_high())
-                })
-            {
-                continue;
-            }
+        let block = data.bblocks_get_block(blk);
+        let crosses = |(op, wid)| {
             if !cover.contain(blk, data.op_cover_point_pub(op), 2) {
-                continue;
+                return false;
             }
-            let writes = global(wid)
-                || w.get_high().and_then(|h| data.high_bank().get(h)).is_some_and(|h| {
+            global(wid)
+                || data.vbank().get(wid).and_then(|w| w.get_high()).and_then(|h| data.high_bank().get(h)).is_some_and(|h| {
                     (0..h.num_instances()).any(|i| global(h.get_instance(i)))
-                });
-            if writes {
-                return true;
-            }
+                })
+        };
+        // Avoid allocating an index for short blocks. Always test the
+        // current cover, address space and byte window for this load.
+        let hit = match writes.as_deref_mut() {
+            Some(cache) if data.bb_op_len(block) > 16 => cache.candidates(data, block).iter().copied().any(crosses),
+            _ => writes_in(data, block).any(crosses),
+        };
+        if hit {
+            return true;
         }
     }
     false
@@ -490,7 +540,7 @@ mod tests {
 
         for via_high in [false, true] {
             for global_offset in [0x8000, 0x9000] {
-                for writer_position in 0..5 {
+                for writer_position in [0, 1, 2, 3, 4, 17] {
                     let mut manager = AddrSpaceManager::new();
                     manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
                     manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
@@ -505,7 +555,8 @@ mod tests {
                     let block = fd.bblocks_mut().new_block_basic(root);
                     let mut loaded = None;
                     let mut writer = None;
-                    for position in 0..5 {
+                    // Large enough to index. Position 17 leaves the block without a global.
+                    for position in 0..17 {
                         let is_load = position == 1;
                         let op = fd.new_op(if is_load { 2 } else { 1 }, Address::new(Rc::clone(&ram), 0x1000 + position));
                         let code = if is_load { OpCode::CPUI_LOAD } else { OpCode::CPUI_COPY };
@@ -532,11 +583,11 @@ mod tests {
                         }
                         fd.op_insert_end(op, block);
                     }
-                    if via_high {
+                    if let Some(writer) = writer.filter(|_| via_high) {
                         let member = fd.new_varnode(4, &Address::new(Rc::clone(&ram), global_offset), None);
                         let member = fd.set_input_varnode(member).unwrap();
                         fd.vbank_mut().get_mut(member).unwrap().set_flags_pub(varnode_flags::persist);
-                        let target = fd.vbank().get(writer.unwrap()).unwrap().get_high().unwrap();
+                        let target = fd.vbank().get(writer).unwrap().get_high().unwrap();
                         let source = fd.vbank().get(member).unwrap().get_high().unwrap();
                         let mut updates = Vec::new();
                         fd.with_high_split(|bank, context| bank.merge_internal(target, source, false, context, &mut |vn, high, group| updates.push((vn, high, group)))).unwrap();
@@ -545,9 +596,22 @@ mod tests {
                     let loaded = loaded.unwrap();
                     let mut cover = Cover::new();
                     cover.rebuild(&FuncdataCoverCtx::new(&fd), loaded);
-                    fd.vbank_mut().get_mut(loaded).unwrap().set_cover(cover);
-                    assert_eq!(load_crosses_global_store(&fd, loaded), writer_position == 2 && global_offset == 0x8000,
+                    let mut writes = GlobalWrites::default();
+                    fd.vbank_mut().get_mut(loaded).unwrap().set_cover(cover.clone());
+                    let expected = writer_position == 2 && global_offset == 0x8000;
+                    assert_eq!(load_crosses_global_store(&fd, loaded), expected,
                         "high={via_high}, offset={global_offset:x}, position={writer_position}");
+                    assert_eq!(load_crosses_global_store_with(&fd, loaded, Some(&mut writes)), expected);
+                    assert_eq!(writes.blocks[&block].len(), usize::from(writer.is_some()));
+
+                    // Marking an implied reader can change the cover within one pass.
+                    let def = fd.vbank().get(loaded).unwrap().get_def().unwrap();
+                    let mut point = Cover::new();
+                    point.add_def_point(Some((0, fd.op_cover_point_pub(def))), false);
+                    fd.vbank_mut().get_mut(loaded).unwrap().set_cover(point);
+                    assert!(!load_crosses_global_store_with(&fd, loaded, Some(&mut writes)));
+                    fd.vbank_mut().get_mut(loaded).unwrap().set_cover(cover);
+                    assert_eq!(load_crosses_global_store_with(&fd, loaded, Some(&mut writes)), expected);
                 }
             }
         }

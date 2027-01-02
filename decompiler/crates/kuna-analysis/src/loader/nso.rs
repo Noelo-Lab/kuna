@@ -145,6 +145,10 @@ pub(crate) fn decode(input: &[u8]) -> io::Result<Vec<u8>> {
         let src = input
             .get(start..end)
             .ok_or_else(|| invalid("NSO0: truncated segment"))?;
+        // One LZ4 length byte adds at most 255 bytes, so a larger claim cannot decode.
+        if compressed && size > stored.saturating_mul(255) {
+            return Err(invalid("NSO0: invalid LZ4 block or decoded length"));
+        }
         budget = budget
             .checked_sub(size)
             .ok_or_else(|| invalid("NSO0: decoded image exceeds 512 MiB"))?;
@@ -231,6 +235,12 @@ mod tests {
             bad[at] = value;
             assert!(decode(&bad).is_err(), "{at:x}");
         }
+        // Five stored bytes cannot hold this much, so it is refused before any allocation.
+        let mut bad = input.clone();
+        put(&mut bad, 0x18, 0x0fff_ffffu32.to_le_bytes());
+        put(&mut bad, 0x24, 0x1000_0000u32.to_le_bytes());
+        put(&mut bad, 0x34, 0x1000_1000u32.to_le_bytes());
+        assert!(decode(&bad).is_err());
         input[0xa0] ^= 1;
         assert!(decode(&input).is_err());
     }

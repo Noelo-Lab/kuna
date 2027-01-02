@@ -3,6 +3,9 @@ use super::{extra, put, Segment, BASE};
 use object::elf;
 
 const ENTRY: usize = 24;
+/// Relocations exposed for one module. A small compressed file can claim far
+/// more, and each one costs the ELF analyzers about 150 bytes.
+const FIXUPS: usize = 1 << 22;
 
 fn word(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[..4].try_into().unwrap())
@@ -183,7 +186,7 @@ fn packed_slots(out: &[u8], segments: &[Segment; 3], tags: &Dynamic) -> Option<(
         return None;
     }
     let entries: Vec<_> = out[src..src + size].chunks_exact(8).map(wide).collect();
-    let limit = segments.iter().map(|s| s.size / 8).sum();
+    let limit = segments.iter().map(|s| s.size / 8).sum::<usize>().min(FIXUPS);
     let (mut slots, overflow) = crate::loader::kuna_dynrelocs::relr_decode(&entries, 8, limit);
     if overflow || slots.iter().any(|&slot| slot % 8 != 0 || mapped(segments, slot, 8).is_none()) {
         return None;
@@ -218,10 +221,17 @@ pub(super) fn project(out: &mut Vec<u8>, segments: &[Segment; 3], header: &[u8])
     let plt = tags.jmprel.filter(|_| tags.pltrel == Some(elf::DT_RELA as u64));
     let packed = packed_slots(out, segments, &tags);
     let mut has_symbols = count != 0;
+    let mut budget = FIXUPS;
     for (section, table, packed) in [
         (8, rela(tags.rela, tags.relasz), packed),
         (9, rela(plt, tags.pltrelsz), None),
     ] {
+        let wanted = table.as_ref().map_or(0, |(_, range)| range.len() / ENTRY)
+            + packed.as_ref().map_or(0, |(_, slots)| slots.len());
+        let Some(rest) = budget.checked_sub(wanted) else {
+            continue;
+        };
+        budget = rest;
         let mut dst = None;
         let mut emit = |out: &mut Vec<u8>, rva, slot: u64, info: u64, addend: u64| {
             if !has_symbols {

@@ -316,6 +316,7 @@ fn build_extension_shift_subpiece(fd: &mut Funcdata, extension: OpCode) -> (OpId
         _ => panic!("unsupported extension fixture"),
     };
     let variable_amount = mk_vn(fd, 4, 0x28);
+    fd.vbank_mut().get_mut(variable_amount).unwrap().set_nz_mask(7);
     let (shift, shifted) = mk_def(
         fd,
         bl,
@@ -353,6 +354,45 @@ fn build_divrem_subpiece(fd: &mut Funcdata, opcode: OpCode) -> (OpId, OpId, Varn
         &[wide_result, offset],
     );
     (subpiece, divrem, out)
+}
+
+#[test]
+fn subcommute_narrows_a_left_shift_only_when_the_count_fits() {
+    for (bytes, wide_bytes) in [(1, 4), (2, 4), (1, 8), (2, 8), (4, 8)] {
+        for promotion in [false, true] {
+            for constant in [false, true] {
+                let bits = bytes as u64 * 8;
+                let limit = if promotion { bits.max(32) } else { bits };
+                for bound in [0, bits - 1, bits, 31, 32, 63, u32::MAX as u64] {
+                    let mut fd = build_fd_with(|ctx| ctx.int_promotion = promotion);
+                    let bl = mk_block(&mut fd);
+                    let value = mk_vn(&mut fd, bytes, 0x10);
+                    let (_, extended) = mk_def(&mut fd, bl, OpCode::CPUI_INT_ZEXT, wide_bytes, 0x20, &[value]);
+                    let amount = if constant {
+                        fd.new_constant(4, bound)
+                    } else {
+                        let vn = mk_vn(&mut fd, 4, 0x18);
+                        fd.vbank_mut().get_mut(vn).unwrap().set_nz_mask(bound);
+                        vn
+                    };
+                    let (shift, wide) = mk_def(&mut fd, bl, OpCode::CPUI_INT_LEFT, wide_bytes, 0x30, &[extended, amount]);
+                    let zero = fd.new_constant(4, 0);
+                    let (sub, low) = mk_def(&mut fd, bl, OpCode::CPUI_SUBPIECE, bytes, 0x40, &[wide, zero]);
+                    let same_width = promotion && wide_bytes == 4;
+                    let narrows = constant || same_width || bound < limit;
+                    assert_eq!(
+                        RuleSubCommute::new().apply_op(sub, &mut fd),
+                        narrows as int4,
+                        "{bytes} of {wide_bytes} bytes, bound {bound}, constant {constant}, promotion {promotion}"
+                    );
+                    let op = fd.obank().get(shift).unwrap();
+                    assert_eq!(op.code(), OpCode::CPUI_INT_LEFT);
+                    assert_eq!(op.get_in(1), Some(amount));
+                    assert_eq!(op.get_out(), Some(if narrows { low } else { wide }));
+                }
+            }
+        }
+    }
 }
 
 fn divrem_commute_fingerprint(opcode: OpCode) -> (int4, OpCode, bool, Vec<OpCode>) {

@@ -6,7 +6,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
-
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -69,6 +68,10 @@ const FOLLOW_DECODE_SLACK: usize = 64;
 /// No instruction set aligns further than this, so a wider shared alignment is
 /// a coincidence of a short listing, not a grid.
 const MAX_RESUME_GRID: u64 = 16;
+
+/// The context variables that select an instruction set's compressed encoding
+/// when set, and its four-byte one when clear ([`instruction_grid`]).
+const STANDARD_WHEN_CLEAR: [&[u8]; 3] = [b"TMode", b"ISA_MODE", b"vle"];
 
 /// One listed instruction.
 pub struct Row {
@@ -157,7 +160,8 @@ pub fn mapped_run(segments: &[(u64, u64, u32)], vma: u64) -> Option<(u64, Option
 /// ending the listing, because the common reason for one is a listing that ran
 /// into inline data and there is usually code again after it. Where that code
 /// can resume is [`resume_grid`]: one byte later on a variable-length
-/// architecture, the next alignment boundary on a fixed-width one.
+/// architecture, the next alignment boundary on a fixed-width one, or a switch
+/// of instruction set or a function start before it ([`resume_span`]).
 ///
 /// A word the listing's OWN instructions read at a fixed address is then folded
 /// back into a data row rather than left decoded as the instruction its bytes
@@ -525,10 +529,10 @@ fn fill_between(
 ///
 /// `seed_witness` is the alignment evidence a caller already holds — the OR of
 /// the addresses and sizes of rows it decoded elsewhere in this same listing.
-/// A walk that starts on undecodable bytes has none of its own, and on a
-/// fixed-width architecture that is the difference between resuming on the
-/// instruction grid and resuming one byte in ([`resume_grid`]). `0` for a walk
-/// that is the whole listing.
+/// A walk that starts on undecodable bytes has none of its own and resumes on
+/// the least alignment an instruction there needs ([`instruction_grid`]), which
+/// can be finer than the grid the listing's rows are on ([`resume_grid`]). `0`
+/// for a walk that is the whole listing.
 fn decode_rows(
     prog: &ConsoleProgram,
     region: &Window,
@@ -538,7 +542,6 @@ fn decode_rows(
     let cap = if region.derived { Some(DERIVED_INSTRUCTION_CAP) } else { None };
     let stop = region.stop();
     let word_size = prog.code_unit_bytes();
-    let alignment = u64::try_from(prog.arch().translate().get_alignment()).unwrap_or(1);
     let mut rows: Vec<Row> = Vec::new();
     let mut evidence = FixedRefs::default();
     let mut truncated = false;
@@ -567,7 +570,8 @@ fn decode_rows(
             .filter(|&n| n > 0)
             .filter(|&n| {
                 !region.mapped_end.is_some_and(|m| addr.saturating_add(n as u64) > m)
-            });
+            })
+            .filter(|&n| !crosses_marked_switch(prog, addr, n as u64));
         // The bytes are read back separately, so a row is only reported as an
         // instruction when BOTH the decode and the read succeeded — a row can
         // never claim a length it cannot show the bytes for.
@@ -585,8 +589,9 @@ fn decode_rows(
                 addr = addr.saturating_add(len as u64);
             }
             _ => {
-                let grid = if word_size > 1 { word_size } else { resume_grid(alignment, witness) };
-                let want = recovery_span(addr, grid, stop);
+                let grid = instruction_grid(prog, addr);
+                let grid = if word_size > 1 { grid } else { resume_grid(grid, witness) };
+                let want = resume_span(prog, addr, grid, stop);
                 // A span that will not read whole falls back to the one byte
                 // that is always safe; a row never claims bytes it cannot show.
                 if !prog.read_bytes_into(addr, want as usize, &mut raw)
@@ -608,6 +613,29 @@ fn decode_rows(
     (rows, truncated, evidence)
 }
 
+/// The alignment an instruction at `addr` needs, which is where a linear sweep
+/// resumes after bytes the translator refused there: one addressable unit on a
+/// word-addressed raw image, else the architecture's declared minimum (SLEIGH
+/// `define alignment`). A language with a compressed mode declares that mode's
+/// two bytes, so where the context at `addr` selects the standard one (A32,
+/// MIPS32, PowerPC outside VLE) the answer is four.
+pub(crate) fn instruction_grid(prog: &ConsoleProgram, addr: u64) -> u64 {
+    let unit = prog.code_unit_bytes();
+    if unit > 1 {
+        return unit;
+    }
+    let alignment = u64::try_from(prog.arch().translate().get_alignment()).unwrap_or(1).max(1);
+    if alignment != 2 {
+        return alignment;
+    }
+    let Some(space) = prog.arch().manage().get_default_code_space() else { return alignment };
+    let at = Address::new(Rc::clone(space), addr);
+    let standard = prog.arch().with_context_db(|db| {
+        STANDARD_WHEN_CLEAR.iter().any(|mode| db.get_variable_value(mode, &at).is_ok_and(|v| v == 0))
+    });
+    if standard { 4 } else { alignment }
+}
+
 /// The address grid a listing resumes on after bytes the translator refused.
 ///
 /// One byte is the right answer on a variable-length architecture: any address
@@ -617,16 +645,16 @@ fn decode_rows(
 /// every row after the data off it, which is how an ARM function's five-word
 /// literal pool came back as one `.byte` and four invented instructions.
 ///
-/// `alignment` is the architecture's declared minimum (SLEIGH `define
-/// alignment`); `1` means nothing is aligned and the byte-at-a-time recovery
-/// stands. Above that the grid is the alignment the rows already decoded all
+/// `alignment` is what an instruction there needs ([`instruction_grid`]); `1`
+/// means nothing is aligned and the byte-at-a-time recovery stands. Above that
+/// the grid is the alignment the rows already decoded all
 /// share — `witness`, the OR of each decoded row's address and size — so an ARM
 /// listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a
 /// 2-byte row resumes on 2. With nothing decoded yet there is no grid to infer
-/// and the walk steps one byte.
+/// from the rows and it is `alignment`.
 fn resume_grid(alignment: u64, witness: u64) -> u64 {
     if alignment <= 1 || witness == 0 {
-        return 1;
+        return alignment.max(1);
     }
     (1u64 << witness.trailing_zeros().min(u64::BITS - 1)).min(MAX_RESUME_GRID)
 }
@@ -641,6 +669,36 @@ fn recovery_span(addr: u64, grid: u64, end: Option<u64>) -> u64 {
         Some(end) => span.min(end.saturating_sub(addr)).max(1),
         None => span,
     }
+}
+
+/// [`recovery_span`], cut where an instruction can start inside it: where the
+/// context switches the instruction set (Thumb code at 2 mod 4 behind A32
+/// data), or at a known function, whose address the rows' own grid may be too
+/// coarse for (a compressed RISC-V entry after a run of 4-byte rows).
+pub(crate) fn resume_span(prog: &ConsoleProgram, addr: u64, grid: u64, end: Option<u64>) -> u64 {
+    let span = recovery_span(addr, grid, end);
+    if span == 1 {
+        return span;
+    }
+    let here = instruction_grid(prog, addr);
+    (1..span)
+        .find(|skip| {
+            let at = addr + skip;
+            let there = instruction_grid(prog, at);
+            at.is_multiple_of(there) && (there != here || prog.function_named_at(at).is_some())
+        })
+        .unwrap_or(span)
+}
+
+/// Whether the `len` bytes at `addr` run into an instruction set that a `$a` or
+/// `$t` mapping symbol starts behind them, so that what decodes there is data.
+/// A switch the context only infers is no such proof: in a stripped image it
+/// can fall inside a real A32 instruction.
+pub(crate) fn crosses_marked_switch(prog: &ConsoleProgram, addr: u64, len: u64) -> bool {
+    prog.mode_symbols_within(addr, len).iter().any(|&at| {
+        let there = instruction_grid(prog, at);
+        at.is_multiple_of(there) && there != instruction_grid(prog, addr)
+    })
 }
 
 /// The operand of a `.byte` row: every byte it covers, comma-separated in the
