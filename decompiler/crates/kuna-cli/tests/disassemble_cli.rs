@@ -407,20 +407,65 @@ fn a_refused_byte_resumes_the_listing_on_the_instruction_grid() {
     assert_eq!(as_u64(field(&parse_doc(&doc), "bytes")), 48);
 }
 
-/// The grid is inferred from the listing's own rows, so a walk that has decoded
-/// nothing yet has none and keeps the byte-at-a-time recovery: asked for the
-/// refused word on its own, the command still shows the byte it would not decode
-/// rather than inventing a four-byte row around it.
+/// A walk that has decoded nothing yet takes the grid from the instruction set,
+/// so the refused word asked for on its own is the row it is in the listing above.
 #[test]
-fn a_walk_that_has_decoded_nothing_yet_still_recovers_one_byte_at_a_time() {
+fn a_walk_that_has_decoded_nothing_yet_resumes_on_the_instruction_grid() {
     let bin = fixture("armpoolgrid_le32");
     let alone = listing(&[&bin, "0x10020", "--addr", "--count", "1"]);
     let listed = rows(&alone);
     assert_eq!(
         columns(listed[0]),
-        ("0x10020", "b8", ".byte 0xb8".to_string()),
+        ("0x10020", "b8feffff", ".byte 0xb8,0xfe,0xff,0xff".to_string()),
         "{alone}"
     );
+}
+
+/// A refused A32 halfword in front of Thumb code at 2 mod 4 that only a `$t`
+/// symbol marks: the row stops where the mode switches, whether the listing
+/// starts there or has decoded A32 rows already.
+#[test]
+fn a_refused_row_ends_where_the_instruction_set_switches() {
+    let bin = fixture("modeswitch_arm_le32");
+    for start in ["0x10000", "0x10004"] {
+        let text = listing(&[&bin, start, "--addr", "--count", "3"]);
+        let listed = rows(&text);
+        let at = usize::from(start == "0x10000");
+        assert_eq!(columns(listed[at]), ("0x10004", "ffff", ".byte 0xff,0xff".to_string()), "{text}");
+        assert_eq!(columns(listed[at + 1]), ("0x10006", "0120", "movs r0,#0x1".to_string()), "{text}");
+    }
+    // Data that decodes as A32 together with the Thumb code behind it.
+    let text = listing(&[&bin, "0x10010", "--addr", "--count", "2"]);
+    let listed = rows(&text);
+    assert_eq!(columns(listed[0]), ("0x10010", "b8fe", ".byte 0xb8,0xfe".to_string()), "{text}");
+    assert_eq!(columns(listed[1]), ("0x10012", "0868", "ldr r0,[r1,#0x0]".to_string()), "{text}");
+}
+
+/// A stripped image has only an inferred mode, here wrong two bytes into a real
+/// A32 function's first instruction: what decodes stays an instruction.
+#[test]
+fn an_inferred_switch_does_not_split_an_instruction() {
+    let text = listing(&[&fixture("modeguess_arm_le32"), "0x1000c", "--addr", "--count", "2"]);
+    let listed = rows(&text);
+    assert_eq!(columns(listed[0]), ("0x1000c", "000051e3", "cmp r1,#0x0".to_string()), "{text}");
+    assert_eq!(columns(listed[1]), ("0x10010", "c93602e3", "movw r3,#0x26c9".to_string()), "{text}");
+}
+
+/// After only 4-byte RISC-V rows the listing's grid is four, but a compressed
+/// function can start two bytes into the refused word.
+#[test]
+fn a_refused_row_ends_where_a_known_function_starts() {
+    let image = common::scratch_file("rvc-function-in-row", "bin");
+    // addi a0,a0,1; two bytes that do not decode; c.li a0,1; ret
+    std::fs::write(&image, [0x13, 0x05, 0x15, 0x00, 0x00, 0x00, 0x05, 0x45, 0x82, 0x80]).unwrap();
+    let text = listing(&[
+        image.to_str().unwrap(), "0x10000", "--addr", "--count", "4", "--raw-image", "--base", "0x10000",
+        "--target", "RISCV:LE:64:default", "--define-function", "0x10006=compressed",
+    ]);
+    std::fs::remove_file(image).unwrap();
+    let listed = rows(&text);
+    assert_eq!(columns(listed[1]), ("0x10004", "0000", ".byte 0x00,0x00".to_string()), "{text}");
+    assert_eq!(columns(listed[2]), ("0x10006", "0545", "c.li a0,0x1".to_string()), "{text}");
 }
 
 /// x86-64 parks its constants in immediates, so nothing folds there and the

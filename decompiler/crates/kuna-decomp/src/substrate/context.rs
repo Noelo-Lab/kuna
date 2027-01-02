@@ -1259,8 +1259,9 @@ pub struct ArchContext {
     pub call_overlap: int4,
     /// (kuna) predicate strength for tolerating a caller-save spill among a
     /// trial Varnode's descendants (`spillargtrial`): `0` = upstream, every
-    /// `CPUI_STORE` rejects, `1` = tolerate a store that is one half of a
-    /// spill/reload pair, `2` = tolerate any caller-frame store of the value.
+    /// `CPUI_STORE` rejects, `1` = the same, then a call through a pointer takes
+    /// back what the others through it pass, `2` = tolerate a store that is one
+    /// half of a spill/reload pair, `3` = tolerate any caller-frame store.
     /// Read by [`Funcdata::only_op_use`](crate::funcdata::Funcdata) through
     /// [`crate::p4_calls::kuna_spillargtrial::store_is_caller_save_spill`].
     pub spill_arg_trial: int4,
@@ -1456,6 +1457,10 @@ pub struct ArchContext {
     /// left out, so a spec-declared model always wins.  Read by
     /// [`ActionX64Syscall`](crate::p2_lift::kuna_x64syscall::ActionX64Syscall).
     pub x64_syscall_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at calls.
+    pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
+    /// The barrier user operations the language declares; empty under `off`.
+    pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
     /// The Octeon atomic, reservation and ordering operations the language
@@ -1675,6 +1680,9 @@ pub struct ArchContext {
     /// drop its signaling-NaN quieting
     /// ([`crate::p3_dataflow::kuna_floatquiet`]); fixtures default to off.
     pub nan_ignore_compare: bool,
+    /// (kuna) A NaN test is an instruction of its own (MIPS `c.un`), never part of an
+    /// ordered comparison's lift, so `nanignore compare` keeps it.
+    pub nan_test_explicit: bool,
     /// The data-type factory (C++ `glb->types`), shared from the real
     /// [`crate::architecture::Architecture`] through `build_arch_handle`.
     /// `ActionInferTypes` reaches `getBase`/`getTypePointer`/`down_chain` through
@@ -1897,6 +1905,9 @@ pub struct ArchContext {
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -1951,6 +1962,7 @@ impl ArchContext {
             bound_proto_models: Rc::default(),
             stated_entries: Rc::default(),
             swift_abi: None,
+            vftables: None,
             swift_enum_cases: Rc::default(),
             delphi_register: false,
             virtual_this: None,
@@ -2174,6 +2186,8 @@ impl ArchContext {
             zext_word_writes: false,
             stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
+            slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off,
+            slot_barrier_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
@@ -2239,6 +2253,7 @@ impl ArchContext {
             // enabled state at registration, not this flag.
             nan_ignore_all: false,
             nan_ignore_compare: false,
+            nan_test_explicit: false,
             types: None,
             internal_strings: None,
             max_jumptable_size: 0,

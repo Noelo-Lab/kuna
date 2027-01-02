@@ -1,0 +1,40 @@
+<decompilertest>
+<!--
+    In the 32-bit language ldda and stda move 8 bytes through a pair of
+    registers, as ldd and std do, and std of the pair at %g0 stores 0 and %g1.
+      copy2:   ldd [%o1],%o2; std %o2,[%o0]; retl; nop
+      swap2:   ldd [%o0+8],%o2; st %o3,[%o0+8]; retl; st %o2,[%o0+12]
+      copya:   ldda [%o1] 0x80,%o2; stda %o2,[%o0] 0x80; retl; nop
+      copyasi: wr %g0,0x80,%asi; ldda [%o1+8] %asi,%o2; add %o2,%o3,%o0; retl; nop
+      twin:    ldda [%o0] 0xe2,%o2; retl; xor %o2,%o3,%o0
+      twinasi: wr %g0,0xe2,%asi; ldda [%o0+16] %asi,%o2; retl; xor %o2,%o3,%o0
+      store0:  mov %o1,%g1; retl; std %g0,[%o0]
+      load0:   ldd [%o0],%g0; retl; mov %g1,%o0
+-->
+<binaryimage arch="sparc:BE:32:default:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+d41a4000d43a000081c3e00801000000d41a2008d622200881c3e008d422200c
+d49a5000d4ba100081c3e0080100000087802080d49a60089002800b81c3e008
+01000000d49a1c4081c3e008901a800b878020e2d49a201081c3e008901a800b
+8210000981c3e008c03a0000c01a000081c3e00890100001
+</bytechunk>
+<symbol space="ram" offset="0x100020" name="copya"/>
+<symbol space="ram" offset="0x100030" name="copyasi"/>
+<symbol space="ram" offset="0x100060" name="store0"/>
+</binaryimage>
+<script>
+<com>lo fu copya</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu copyasi</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu store0</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="ldda and stda copy 8 bytes" min="1" max="1">\*\(unsigned long long \*\)\(a0 \+ segment\(0x80\)\) = \*\(unsigned long long \*\)\(a1 \+ v1\);</stringmatch>
+<stringmatch name="ldda through %asi loads both registers of the pair" min="1" max="1">return \(int4\)\(v1 &gt;&gt; 0x20\) \+ \(int4\)v1;</stringmatch>
+<stringmatch name="std of the pair at g0 stores 0 and g1" min="1" max="1">\*a0 = a1;</stringmatch>
+</decompilertest>

@@ -379,6 +379,9 @@ fn record_for_others(
     if prog.arch().kuna_structflow.recording {
         kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
     }
+    if prog.arch().kuna_structflow.watching {
+        kuna_decomp::kuna_structflow::note_uses(prog.arch_mut(), entry, fd);
+    }
     // (kuna `callbacktype`) Record every constant it hands to a
     // declared callback slot.
     if prog.arch().kuna_callbacktype.recording {
@@ -442,18 +445,8 @@ pub fn decompile_export_targets(
     prog: &mut ConsoleProgram,
     targets: Vec<FunctionEntry>,
 ) -> Vec<FuncResult> {
-    decompile_export_targets_watched(prog, targets, &mut |_| {})
-}
-
-/// [`decompile_export_targets`], handing `landed` each target's first result as
-/// it finishes — before a convergence sweep may decide it again.
-pub fn decompile_export_targets_watched(
-    prog: &mut ConsoleProgram,
-    targets: Vec<FunctionEntry>,
-    landed: &mut dyn FnMut(&FuncResult),
-) -> Vec<FuncResult> {
     let opts = export_options(targets.len() == 1);
-    decompile_batch(prog, targets, &opts, landed)
+    decompile_batch(prog, targets, &opts, &mut |_| {})
 }
 
 /// The options [`decompile_export_targets`] runs with, for a driver that owns
@@ -478,6 +471,29 @@ fn decompile_batch(
     opts: &DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    let mut out = decompile_unreconciled(prog, targets, opts, landed);
+    reconcile_batch(opts, &mut out);
+    out
+}
+
+/// The reconciliation `opts` asks for, once over a batch's final results.
+pub fn reconcile_batch(opts: &DecompileOptions, results: &mut [FuncResult]) {
+    if opts.want_pointer_arguments && opts.header_carries_types {
+        reconcile_export(results);
+    } else if opts.want_pointer_arguments {
+        reconcile_document(results);
+    }
+}
+
+/// A batch whose results are not final: [`reconcile_batch`] is the caller's to
+/// run once they are. `opts.single_target` says whether the batch is all the run
+/// decompiles, and not how many of its functions this pass does again.
+pub fn decompile_unreconciled(
+    prog: &mut ConsoleProgram,
+    targets: Vec<FunctionEntry>,
+    opts: &DecompileOptions,
+    landed: &mut dyn FnMut(&FuncResult),
+) -> Vec<FuncResult> {
     let mut out = Vec::with_capacity(targets.len());
     // Only the surfaces that can decide a function again pay for the replay list.
     let replay = if prog.arch().struct_synth.fires() || prog.arch().elem_ptr {
@@ -485,7 +501,7 @@ fn decompile_batch(
     } else {
         Vec::new()
     };
-    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), targets.len() <= 1);
+    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), opts.single_target && targets.len() <= 1);
     let mut pending = targets.into_iter();
     decompile_pulled(prog, opts, &mut || pending.next(), &mut |r| {
         landed(&r);
@@ -494,11 +510,6 @@ fn decompile_batch(
     converge_synthesized_structs(prog, opts, &replay, &mut out, &mut |_| {});
     converge_element_globals(prog, opts, &replay, &mut out);
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
-    if opts.want_pointer_arguments && opts.header_carries_types {
-        reconcile_export(&mut out);
-    } else if opts.want_pointer_arguments {
-        reconcile_document(&mut out);
-    }
     out
 }
 
@@ -564,6 +575,31 @@ pub fn converge_synthesized_structs(
     starting: &mut dyn FnMut(usize),
 ) {
     let stale = superseded_struct_names(prog);
+    converge_structs(prog, opts, targets, out, starting, stale);
+}
+
+/// [`converge_synthesized_structs`] after some of `out` were decompiled again,
+/// for the structures superseded since `settled` was read.
+pub fn converge_newer_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    settled: &[String],
+) {
+    let mut stale = superseded_struct_names(prog);
+    stale.retain(|name| !settled.contains(name));
+    converge_structs(prog, opts, targets, out, &mut |_| {}, stale);
+}
+
+fn converge_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    starting: &mut dyn FnMut(usize),
+    stale: Vec<String>,
+) {
     if stale.is_empty() {
         return;
     }
@@ -914,6 +950,8 @@ pub fn decompile_pulled(
             });
             continue;
         }
+        // (kuna `calleereginputs`) A selection decides for each function alone.
+        kuna_decomp::kuna_calleereginputs::enter(prog.arch_mut(), byte_address);
         // Mirror IfcDecompile: re-seed this function's DWARF stack locals (so a
         // `-g` binary renders DWARF names/types) and decompile.  The drive itself
         // catches un-ported-seam panics and returns Err, so a single bad function
@@ -971,6 +1009,7 @@ pub fn decompile_pulled(
             .flatten();
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));
         prog.arch_mut().kuna_record_names = replay;
         let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
@@ -983,8 +1022,34 @@ pub fn decompile_pulled(
         // invocation keeps its current cost.
         let mut replayed: Vec<crate::assertions::Expected> = Vec::new();
         let result = match step.result {
-            Ok(mut fd) if replay => {
-                if let Some(expected) = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target) {
+            Ok(fd) if replay => {
+                let mut first = Some(fd);
+                let mut result = Err(kuna_base::error::KunaError::lowlevel("no decompile"));
+                let refused = crate::kuna_resizecheck::settle(|refused| {
+                    let plain = match first.take() {
+                        Some(fd) => Ok(fd),
+                        None => {
+                            prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
+                            prog.arch_mut().kuna_record_names = true;
+                            let plain = drive(prog).result;
+                            prog.arch_mut().kuna_record_names = false;
+                            plain
+                        }
+                    };
+                    let mut fd = match plain {
+                        Ok(fd) => fd,
+                        failed => {
+                            result = failed;
+                            return None;
+                        }
+                    };
+                    let before = kuna_decomp::kuna_framelayout::Layout::of(prog.arch(), &fd);
+                    let expected = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, refused);
+                    replayed.clear();
+                    let Some(expected) = expected else {
+                        result = Ok(fd);
+                        return None;
+                    };
                     let carried = crate::assertions::carried_symbols(&fd);
                     let carried_usepoint = crate::assertions::carried_usepoint_symbols(&fd);
                     let carried_dynamic = crate::assertions::carried_dynamic_symbols(&fd);
@@ -996,7 +1061,7 @@ pub fn decompile_pulled(
                         crate::decompile_step::decompile_one_prefollowed(
                             arch,
                             &name,
-                            entry,
+                            entry.clone(),
                             declared,
                             &crate::decompile_step::DecompileSeed {
                                 purpose: kuna_decomp::decompile_drive::DrivePurpose::Batch,
@@ -1015,11 +1080,16 @@ pub fn decompile_pulled(
                         .result
                     };
                     prog.arch_mut().kuna_prior_names = Default::default();
+                    let run = second
+                        .as_ref()
+                        .ok()
+                        .map(|fd| crate::assertions::replayed_batch(prog, before, fd, &expected, refused));
                     replayed = expected;
-                    second
-                } else {
-                    Ok(fd)
-                }
+                    result = second;
+                    run
+                });
+                crate::assertions::refuse(prog, refused);
+                result
             }
             other => other,
         };

@@ -350,6 +350,10 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         let scope = (args.direction, function);
         coverage.notes.extend(unread_tables_note(&prog, &index, &names, &target, scope, &coverage.unread));
     }
+    if rows.is_empty() && target.name.is_none() {
+        let hint = prog.decimal_address_hint(target.addr);
+        coverage.notes.extend(hint.map(|hint| format!("0x{:x} is not mapped in this image{hint}", target.addr)));
+    }
     for note in &coverage.notes {
         eprintln!("note: {note}");
     }

@@ -342,6 +342,10 @@ fn pklite_json(binary: &str, out_path: &str, u: &pklite::Unpacked, packed_size: 
         ("relocations".into(), num(u.relocations as u64)),
         ("header".into(), Json::Str(header.into())),
         ("header_copy_offset".into(), copy_at.map_or(Json::Null, |at| num(at as u64))),
+        (
+            "header_copy_offset_hex".into(),
+            copy_at.map_or(Json::Null, |at| Json::Str(format!("{at:#x}"))),
+        ),
         ("entry".into(), Json::Str(format!("{:04x}:{:04x}", u.cs, u.ip))),
         ("stack".into(), Json::Str(format!("{:04x}:{:04x}", u.ss, u.sp))),
         ("min_alloc".into(), num(u64::from(u.min_alloc))),
@@ -434,6 +438,10 @@ fn neolite_json(
                 Some(rva) => num(u64::from(rva)),
                 None => Json::Null,
             },
+        ),
+        (
+            "import_directory_hex".into(),
+            u.imports.map_or(Json::Null, |rva| Json::Str(format!("{rva:#x}"))),
         ),
         ("packed_size".into(), num(packed_size as u64)),
         ("compressed_size".into(), num(u.compressed_bytes())),

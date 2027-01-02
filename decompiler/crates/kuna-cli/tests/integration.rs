@@ -460,6 +460,8 @@ mod guardfold_round_trip;
 mod errtail_round_trip;
 #[path = "voidtailloop_round_trip.rs"]
 mod voidtailloop_round_trip;
+#[path = "outline_twin_round_trip.rs"]
+mod outline_twin_round_trip;
 #[path = "looplead_round_trip.rs"]
 mod looplead_round_trip;
 
@@ -958,6 +960,8 @@ mod x87_empty_return;
 mod windows_stack_argument_alignment;
 #[path = "windows_types.rs"]
 mod windows_types;
+#[path = "vftable_types.rs"]
+mod vftable_types;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
@@ -1292,6 +1296,10 @@ mod dwarf_frame_base;
 mod aarch64_addv_cli;
 #[path = "thumb_plt_entry.rs"]
 mod thumb_plt_entry;
+#[path = "json_hex_addresses_cli.rs"]
+mod json_hex_addresses_cli;
+#[path = "project_listing_resync.rs"]
+mod project_listing_resync;
 #[path = "hexagon_conditional_jump.rs"]
 mod hexagon_conditional_jump;
 

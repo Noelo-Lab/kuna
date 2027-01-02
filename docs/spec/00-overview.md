@@ -669,7 +669,15 @@ Four front-ends drive one engine assembly:
   just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
-  `address <addr> is not mapped in this input`. A PE IAT slot
+  `address <addr> is not mapped in this input`. Address arguments are hexadecimal and
+  the numbers in `--json` output decimal, so that refusal, a name miss on such digits,
+  the one of `read`, `disassemble` and `raw-pcode`, and an empty `xrefs` answer also give
+  the decimal reading of the digits when the image maps it and not the address
+  (`decompiler/crates/kuna-console/src/kuna_decimaladdress.rs
+  (ConsoleProgram::decimal_address_hint)`). Beside each numeric address field the
+  documents carry a `0x` string under the same name with `_hex`, except in the
+  `addresses` arrays of line mappings and variables
+  (`decompiler/crates/kuna-cli/src/jsonfmt.rs (address_fields)`). A PE IAT slot
   is different:
   its pointer bytes are mapped, so body selection consults the loader's import
   ranges and returns a non-success diagnostic naming the import and slot before
@@ -1030,8 +1038,18 @@ Four front-ends drive one engine assembly:
   `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
   `__security_check_cookie`, and the result of a call to an unnamed checker
   would print as the function's return value. The preset holds `stackstruct`
-  off because Java looks a structure up by its database id: a local typed with
-  a synthesized one gets no type, and the window shows no C for the function.
+  off because Java looks a structure up by its database id, which a synthesized
+  one lacks: a symbol of such a type is sent as an unnamed type of its size
+  (`p5_types/kuna_hosttype.rs (Datatype::encode_symbol_ref)`), which the program
+  receives as undefined bytes.
+  A Ghidra user sets kuna options in the environment variable
+  `KUNA_GHIDRA_OPTIONS` (`NAME=VALUE;...`), since the wire carries only upstream
+  ones. They land on top of the preset (naming, `aggressive`, and the options it
+  holds off) at registerProgram and after every `setOptions` reset. A refused
+  setting prints as a `WARNING:` plate comment on every function, and so does one
+  that cannot act: an option that reads the file kuna would load, one that needs a
+  whole-program run, or an output language other than C
+  (`decompiler/crates/kuna-ghidra/src/kuna_user_options.rs (UserOptions)`).
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 
@@ -2516,6 +2534,22 @@ steady rate. At `--jobs 1` there is no pool thread and the main thread
 alternates decompile batches with sweep steps instead, so a serial streamed run
 starts producing C after its first function and still finishes its `.asm` early.
 
+(kuna) **Where the sweep resumes.** Bytes that do not decode print as `db` lines up to
+the next address an instruction can start at, or the next label, switch of instruction
+set or section end if that comes first (`decompiler/crates/kuna-console/src/disasm.rs
+(instruction_grid, resume_span)`): the language's `define alignment`, raised from two
+to four where the context at the address selects the uncompressed encoding (`TMode`,
+`ISA_MODE` or `vle` clear), or one word on a word-addressed raw image. Resuming one
+byte later, which is right only on x86 and other unaligned languages, put every
+AArch64 instruction after a data word off its address up to the next label. Data that
+decodes across a switch of instruction set prints as `db` up to the switch only where
+an ARM `$a` or `$t` mapping symbol marks it (`crosses_marked_switch`), because the
+switches inferred for a stripped image can fall inside a real A32 instruction. `kuna
+disassemble` uses the same step until it has decoded a row, and then the alignment its
+rows share, with the same early ends. The sweep is still linear: data that happens to
+decode prints as instructions, because the functions a run found are not proof that
+the bytes between them are data.
+
 (kuna) **A selected export's disassembly.** An export narrowed by `--functions` or
 `--addr` has a `.c` of the selected functions only, so its `.asm` sweeps only the
 code that `.c` came from, not every CODE section
@@ -3132,7 +3166,8 @@ first reading applies; the second would only undo or chain the earlier rename
 onto a name another local still prints. A second directive on a local the batch
 already mapped edits that Symbol rather than mapping another, and it keeps the
 register's width, so `type rc char *` on a 4-byte register is still `Storage is
-4 bytes, the stated type is 8`. Different-width register locals whose storage overlaps --
+4 bytes, the stated type is 8, and only a stack local with a slot of its own can
+change its width`. Different-width register locals whose storage overlaps --
 `char *s; // rax` and a later `uint4 v1; // eax` -- can receive distinct
 Symbols when their definition identities distinguish them. The second pass
 retains both values instead of folding the narrower value into `s._0_4_`.

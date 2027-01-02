@@ -90,7 +90,10 @@ fn main() -> ExitCode {
     }
     let sub = args[1].as_str();
     match sub {
-        paths::DECOMP_DBG_SUBCOMMAND => return kuna_console::consolemain::main(args[1..].to_vec()),
+        paths::DECOMP_DBG_SUBCOMMAND => {
+            kuna_console::kuna_registerargs::set_decider(decompile_all::decide_printed);
+            return kuna_console::consolemain::main(args[1..].to_vec());
+        }
         paths::SLACOMP_SUBCOMMAND => return kuna_slacomp::slacompmain::main(args[1..].to_vec()),
         _ => {}
     }
