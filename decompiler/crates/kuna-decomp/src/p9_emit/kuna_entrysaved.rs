@@ -114,6 +114,10 @@ pub(crate) fn declaration(name: &str) -> Option<String> {
              If you supply this function, it must not return. */\nextern void entryStateUnknown(void);\n".to_owned());
     }
     if let Some(number) = crate::p4_calls::kuna_callguards::BEHIND_CALL.iter().position(|guard| *guard == name) {
+        if number == crate::p4_calls::kuna_callguards::EST {
+            return Some("/* Supply EST as the preceding call left it, or stop if unknown. */\n\
+                         extern unsigned int callEst(void);\n".to_owned());
+        }
         return Some(format!(
             "/* Bits 39 to 32 of a{number} as the call in the statement before left them. The C has no way to take them.\n   \
              If you supply this function, it must know them or stop; 0 is not a default. */\n\

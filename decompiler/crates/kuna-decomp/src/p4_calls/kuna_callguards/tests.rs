@@ -30,16 +30,18 @@ fn a_result_byte_is_asked_for_once_and_lost_once() {
     let ledger = &mut arch.kuna_callguards;
     ledger.given.insert(callee, Default::default());
     ledger.callers.insert(callee, BTreeSet::from([caller]));
-    ledger.taken.insert(caller, BTreeMap::from([(callee, [false; 2])]));
-    ledger.wanted.insert(callee, [true, false]);
+    let mut wanted = Results::default();
+    wanted[0] = true;
+    ledger.taken.insert(caller, BTreeMap::from([(callee, Results::default())]));
+    ledger.wanted.insert(callee, wanted);
     ledger.changed.insert(callee);
     assert_eq!(due(&mut arch), BTreeSet::from([callee]));
     for (sets, named) in [(true, true), (true, false), (false, true), (true, false), (false, false)] {
         let ledger = &mut arch.kuna_callguards;
         if ledger.gives(callee)[0] && !sets {
-            ledger.lost.insert(callee, [true, false]);
+            ledger.lost.insert(callee, wanted);
         }
-        ledger.given.insert(callee, ([true, false], [sets, false]));
+        ledger.given.insert(callee, (wanted, if sets { wanted } else { Results::default() }));
         ledger.changed.insert(callee);
         assert_eq!(due(&mut arch), if named { BTreeSet::from([caller]) } else { BTreeSet::new() }, "{sets}");
     }

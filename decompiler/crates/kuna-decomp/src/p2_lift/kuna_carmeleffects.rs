@@ -198,7 +198,7 @@ const CONTROL: &[&str] = &[
     "rf0", "rf4", "minmax", "pstatus", "interruptMask", "insideException", "lc", "lsa", "lea",
     "lc1", "lc2", "lc3", "lc4", "lsa1", "lsa2", "lsa3", "lsa4", "lea1", "lea2", "lea3", "lea4",
     "astatus", "r0s", "r1s", "rn0s", "rn1s", "rm0s", "rl0s", "pacfgs", "ests", "ecfgs", "a2s", "a3s",
-    "entryGuard0", "entryGuard1", "entryGuard2", "resultGuard0", "resultGuard1",
+    "entryGuard0", "entryGuard1", "entryGuard2", "resultGuard0", "resultGuard1", "resultEst",
 ];
 
 // The words of est that a move to DATA can still read. Bit 15 marks one, so

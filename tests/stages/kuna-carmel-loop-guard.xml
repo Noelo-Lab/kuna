@@ -30,6 +30,14 @@ f00080 e0e6cd 07d030 27aa31 098231 17026a 621f2b 00ec2b
 005031 203431 00002b 00ec2b 00ec2b 00ec2b
 </bytechunk>
 <symbol space="CODE" offset="0x0" name="conditional_loop"/>
+<!-- Without a decompiled body for compare_word, the branch needs EST
+     from the call, not the value of a local with no definition. -->
+<bytechunk space="CODE" offset="0x4200">
+080080 0082cf 101c28 00ec2b 050090 8e60c3 00d82b 00ec2b
+00026a 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x4200" name="conditional_store"/>
+<symbol space="CODE" offset="0x4218" name="compare_word"/>
 </binaryimage>
 <script>
   <com>option carmelc tasking</com>
@@ -46,10 +54,15 @@ f00080 e0e6cd 07d030 27aa31 098231 17026a 621f2b 00ec2b
   <com>load function conditional_loop</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>parse line extern void compare_word(int x);</com>
+  <com>load function conditional_store</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Carmel loop guard: call stays in the loop" min="1" max="1">add_pair\(</stringmatch>
 <stringmatch name="Carmel loop guard: discarded padding needs no provider" min="0" max="0">callGuard0\(</stringmatch>
 <stringmatch name="Carmel loop guard: no preceding issue scratch input" min="0" max="0">rightResult</stringmatch>
 <stringmatch name="Carmel loop guard: conditional loop lifted" min="1" max="1">void conditional_loop\(</stringmatch>
+<stringmatch name="Carmel loop guard: read status after external call" min="1" max="1">callEst\(\)</stringmatch>
 </decompilertest>

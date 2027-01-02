@@ -777,6 +777,21 @@ fn each_call_sets_the_guard_bytes() {
     std::fs::remove_file(file).unwrap();
 }
 
+#[test]
+fn a_conditional_branch_consumes_the_flags_left_by_a_void_helper() {
+    // call 0x48; if (eq1) skip the store; return. The helper tests A0L.
+    let code = [&call(8)[..], &[0x281c10, N, 0x900005, 0xc3608e], &RETURN, &[0x6a0200, N], &RETURN].concat();
+    let file = write("status-result", &raw(&code));
+    let options = ["--entry", "0x48", "--assert-strict", "--assert", "prototype 0x48 void sub_48(int x)"];
+    let (c, _, _) = export(&file, &[&RAW[..], &options].concat());
+    std::fs::remove_file(file).unwrap();
+    assert!(function(&c, "sub_48").contains("resultEst = "), "{c}");
+    let caller = function(&c, "sub_40");
+    let (_, after) = caller.split_once("sub_48(").unwrap_or_else(|| panic!("{c}"));
+    assert!(after.contains("resultEst") && after.contains("if (") && !caller.contains("callEst("), "{c}");
+    assert!(!caller.contains("EST is read after this call and not known"), "{c}");
+}
+
 /// A stated long omits the carry. The next call still consumes that byte, even
 /// when the producer returns through a typed wrapper.
 #[test]
@@ -2653,6 +2668,26 @@ fn a_shift_to_the_left_asks_for_no_guard_byte_that_it_drops() {
     let (c, h, _) = export(&file, &RAW);
     std::fs::remove_file(file).unwrap();
     assert!(!c.contains("entryGuard"), "{h}\n{c}");
+}
+
+#[test]
+fn self_subtraction_to_memory_needs_no_guard_even_for_the_flags() {
+    // TASKING assumes zero ECFG. With dynamic modes the saturation
+    // expression can still contain both full operands in the emitted C.
+    let mut options = RAW.to_vec();
+    options.extend(["--option", "carmelc", "tasking"]);
+    for (store, needs_guard) in [(0x033200, false), (0x033202, true)] {
+        // *(long*)r4 = a0 - (a0 or a1) || r0 == r0+1
+        let code = [&call(8)[..], &[0x900005, 0xc36082], &RETURN, &[N, N, store, 0x2c2002], &RETURN].concat();
+        let file = write("subtract-to-memory", &raw(&code));
+        let (c, _, _) = export(&file, &options);
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(c.contains("entryGuard0"), needs_guard, "{c}");
+        assert_eq!(c.contains("entryGuard1"), needs_guard, "{c}");
+        if !needs_guard {
+            assert!(function(&c, "sub_48").contains(" = 0;"), "{c}");
+        }
+    }
 }
 
 /// A test of bit 15 reads one byte of the accumulator, so it asks for no guard byte.

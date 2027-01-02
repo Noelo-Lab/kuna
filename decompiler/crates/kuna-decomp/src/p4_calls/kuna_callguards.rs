@@ -49,14 +49,17 @@ pub(crate) type Guards = [bool; 3];
 /// The registers with the guard bytes, in the order of [`STATE`].
 pub(crate) const BYTES: [&str; 3] = ["gb0", "gb1", "gb2"];
 
-/// Which of the bytes above a result, in `a0` or in `a1` and `a0`.
-pub(crate) type Results = [bool; 2];
+/// A helper can return flags rather than a C value. Keep the whole EST word:
+/// different callers can branch on different combinations of its bits.
+pub(crate) const EST: usize = 2;
+const OUTPUT: [&str; 3] = ["gb0", "gb1", "est"];
+pub(crate) type Results = [bool; OUTPUT.len()];
+const RESULT: [&str; OUTPUT.len()] = ["resultGuard0", "resultGuard1", "resultEst"];
+pub(crate) const BEHIND_CALL: [&str; OUTPUT.len()] = ["callGuard0", "callGuard1", "callEst"];
 
-/// The variables that a function leaves the bytes above its result in.
-const RESULT: [&str; 2] = ["resultGuard0", "resultGuard1"];
-
-/// The functions that stand for such a byte where nothing gives it.
-pub(crate) const BEHIND_CALL: [&str; 2] = ["callGuard0", "callGuard1"];
+fn result_size(n: usize) -> int4 {
+    if n == EST { 2 } else { 1 }
+}
 
 /// Operations looked at to tell whether a byte is known.
 const MAX_VALUES: usize = 256;
@@ -82,7 +85,7 @@ pub struct Ledger {
 
 impl Ledger {
     fn gives(&self, callee: Key) -> Results {
-        let given = self.given.get(&callee).map_or([false; 2], |(_, given)| *given);
+        let given = self.given.get(&callee).map(|(_, given)| *given).unwrap_or_default();
         let lost = self.lost.get(&callee).copied().unwrap_or_default();
         std::array::from_fn(|n| given[n] && !lost[n])
     }
@@ -158,7 +161,11 @@ fn copy(data: &mut Funcdata, arch: &Architecture, from: &str, to: &str, next: Op
     let at = data.obank().get(next).expect("an operation of the function").get_addr().clone();
     let narrows = from.size > to.size;
     let op = data.new_op(if narrows { 2 } else { 1 }, at);
-    data.op_set_opcode_code(op, if narrows { OpCode::CPUI_SUBPIECE } else { OpCode::CPUI_INT_ZEXT });
+    data.op_set_opcode_code(op, match from.size.cmp(&to.size) {
+        std::cmp::Ordering::Less => OpCode::CPUI_INT_ZEXT,
+        std::cmp::Ordering::Equal => OpCode::CPUI_COPY,
+        std::cmp::Ordering::Greater => OpCode::CPUI_SUBPIECE,
+    });
     let input = data.new_varnode(from.size as int4, &Address::new(source, from.offset), None);
     data.op_set_input(op, input, 0)?;
     if narrows {
@@ -172,6 +179,25 @@ fn copy(data: &mut Funcdata, arch: &Architecture, from: &str, to: &str, next: Op
         data.op_insert_before(op, next);
     }
     Ok(())
+}
+
+const UNKNOWN_EST: &str = "EST is read after this call and not known";
+
+/// A previous drive can have asked for EST before the helper published it.
+pub(crate) fn clear_resolved_status(arch: &mut Architecture, data: &Funcdata) {
+    let taken = &data.kuna_result_guards.taken;
+    if !taken.values().any(|outputs| outputs[EST]) {
+        return;
+    }
+    arch.commentdb.retain_comments(|c| {
+        c.func_addr != *data.get_address()
+            || c.tp != crate::architecture::comment_type::warning
+            || c.text.strip_prefix("WARNING: ") != Some(UNKNOWN_EST)
+            || !data.call_specs().iter().any(|fc| {
+                key(fc.get_entry_address()).and_then(|k| taken.get(&k)).is_some_and(|outputs| outputs[EST])
+                    && data.obank().get(fc.get_op()).is_some_and(|op| op.get_addr() == &c.addr)
+            })
+    });
 }
 
 /// Set the bytes above the result ahead of each return, and read those that the
@@ -192,13 +218,13 @@ fn insert_results(data: &mut Funcdata, arch: &Architecture) -> KunaResult<()> {
     let mut taken = BTreeMap::new();
     for n in 0..RESULT.len() {
         for &op in returns.iter().filter(|_| asked[n]) {
-            copy(data, arch, BYTES[n], RESULT[n], op, false)?;
+            copy(data, arch, OUTPUT[n], RESULT[n], op, false)?;
         }
         for &(call, callee) in &calls {
             let gives = ledger.gives(callee);
             taken.insert(callee, gives);
             if gives[n] {
-                copy(data, arch, RESULT[n], BYTES[n], call, true)?;
+                copy(data, arch, RESULT[n], OUTPUT[n], call, true)?;
             }
         }
     }
@@ -213,9 +239,14 @@ fn result_byte(data: &Funcdata, indirect: OpId) -> Option<(OpId, usize)> {
     use kuna_base::space::spacetype;
     let op = data.obank().get(indirect).filter(|op| op.is_indirect_creation())?;
     let v = data.vbank().get(op.get_out()?)?;
-    let last = v.get_offset() + v.get_size() as u64 - 1;
-    let name = data.get_arch().translate().get_register_name(v.get_space(), last, 1);
-    let n = BYTES[..RESULT.len()].iter().position(|byte| *byte == name)?;
+    let translate = data.get_arch().translate();
+    let n = if v.get_size() == 2 && translate.get_register_name(v.get_space(), v.get_offset(), 2) == OUTPUT[EST] {
+        EST
+    } else {
+        let last = v.get_offset() + v.get_size() as u64 - 1;
+        let name = translate.get_register_name(v.get_space(), last, 1);
+        OUTPUT[..EST].iter().position(|byte| *byte == name)?
+    };
     let call = data.vbank().get(op.get_in(1)?).filter(|call| call.get_space().get_type() == spacetype::IPTR_IOP)?;
     Some((OpId::from(slotmap::KeyData::from_ffi(call.get_offset())), n))
 }
@@ -226,7 +257,7 @@ pub(crate) fn unknown_result_guard(data: &Funcdata, indirect: OpId) -> Option<us
     let (call, n) = result_byte(data, indirect).filter(|_| data.get_arch().carmel_entry_word)?;
     let size = data.vbank().get(data.obank().get(indirect)?.get_out()?)?.get_size();
     let calls = matches!(data.obank().get(call)?.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND);
-    (calls && size == 1).then_some(n)
+    (calls && size == result_size(n)).then_some(n)
 }
 
 /// Whether `op` stands for the byte above a result ([`BEHIND_CALL`]). It has to print as
@@ -250,7 +281,7 @@ fn ask(data: &mut Funcdata, indirect: OpId, call: OpId, n: usize) -> KunaResult<
     data.op_set_opcode_code(op, OpCode::CPUI_CALLOTHER);
     let id = data.new_constant(4, u64::from(id));
     data.op_set_input(op, id, 0)?;
-    let new = data.new_varnode_out(1, &place, op)?;
+    let new = data.new_varnode_out(result_size(n), &place, op)?;
     data.op_insert_after(op, call);
     data.total_replace(old, new)?;
     data.op_destroy(indirect);
@@ -440,8 +471,15 @@ fn only_moved(data: &Funcdata, vn: VarnodeId, skipped: Option<&BTreeSet<OpId>>) 
 
 /// Whether the C has a value for `vn`: nothing it is computed from is what a call
 /// left in a register that calls overwrite.
-fn known(data: &Funcdata, vn: VarnodeId) -> bool {
-    let mut seen = BTreeSet::from([vn]);
+fn known(data: &Funcdata, vn: VarnodeId, status: Option<&mut BTreeSet<VarnodeId>>) -> bool {
+    // The two dynamic condition tables alone can exceed the guard-byte
+    // budget. Walk their shared graph only once across all EST outputs.
+    let bounded = status.is_none();
+    let mut local = BTreeSet::new();
+    let seen = status.unwrap_or(&mut local);
+    if !seen.insert(vn) {
+        return true;
+    }
     let mut work = vec![vn];
     while let Some(vn) = work.pop() {
         let Some(v) = data.vbank().get(vn) else { return false };
@@ -450,14 +488,14 @@ fn known(data: &Funcdata, vn: VarnodeId) -> bool {
         }
         let Some(id) = v.get_def() else { return false };
         let Some(op) = data.obank().get(id) else { return false };
-        if seen.len() > MAX_VALUES {
+        if bounded && seen.len() > MAX_VALUES {
             return false;
         }
         if op.is_indirect_creation() {
             // An indirect call has no body to revisit. Keep the consumer so
             // ask() materializes the byte immediately after the call.
             let Some((call, n)) = result_byte(data, id) else { return false };
-            if v.get_size() != 1 || data.get_arch().carmel_call_guards[n].is_none()
+            if v.get_size() != result_size(n) || data.get_arch().carmel_call_guards[n].is_none()
                 || !data.obank().get(call).is_some_and(|op| op.code() == OpCode::CPUI_CALLIND)
             {
                 return false;
@@ -506,6 +544,7 @@ impl Action for ActionCallGuards {
         }
         let mut unknown: Vec<(OpId, Address, usize)> = Vec::new();
         let mut results: Vec<(OpId, Address, usize)> = Vec::new();
+        let mut status = BTreeSet::new();
         for i in 0..data.bblocks_get_size() {
             for id in data.bb_ops(data.bblocks_get_block(i)) {
                 let Some(op) = data.obank().get(id) else { continue };
@@ -520,7 +559,9 @@ impl Action for ActionCallGuards {
                 if result.is_some() {
                     results.push((id, op.get_addr().clone(), n));
                 }
-                if !(0..op.num_input()).filter_map(|slot| op.get_in(slot)).all(|vn| known(data, vn)) {
+                if !(0..op.num_input()).filter_map(|slot| op.get_in(slot)).all(|vn| {
+                    known(data, vn, (result == Some(EST)).then_some(&mut status))
+                }) {
                     if entry.is_some() {
                         unknown.push((id, op.get_addr().clone(), n));
                     } else {
@@ -534,13 +575,17 @@ impl Action for ActionCallGuards {
         for (op, at, n) in results.into_iter().filter(|(.., n)| lost[*n]) {
             data.op_mark_non_printing_pub(op);
             skip.insert(op);
-            data.warning(&format!("{} is not set here: bits 39 to 32 of a{n} are not known", RESULT[n]), &at);
+            if n == EST {
+                data.warning("resultEst is not set here: EST is not known", &at);
+            } else {
+                data.warning(&format!("{} is not set here: bits 39 to 32 of a{n} are not known", RESULT[n]), &at);
+            }
             self.base.count += 1;
         }
         for (indirect, call, n) in left_by_calls(data, &skip) {
             // A loop phi may carry all 40 bits while every use extracts only the low long.
             // Give the discarded padding a defined value, not a read from the environment.
-            if unknown_result_guard(data, indirect).is_some() {
+            if n != EST && unknown_result_guard(data, indirect).is_some() {
                 if let Some(byte) = data.obank().get(indirect).and_then(|op| op.get_out()) {
                     if only_moved(data, byte, Some(&skip)) {
                         let zero = data.new_constant(1, 0);
@@ -553,7 +598,11 @@ impl Action for ActionCallGuards {
                 }
             }
             let Some(at) = data.obank().get(call).map(|op| op.get_addr().clone()) else { continue };
-            data.warning(&format!("Bits 39 to 32 of a{n} are read after this call and not known"), &at);
+            if n == EST {
+                data.warning(UNKNOWN_EST, &at);
+            } else {
+                data.warning(&format!("Bits 39 to 32 of a{n} are read after this call and not known"), &at);
+            }
             if unknown_result_guard(data, indirect).is_some() {
                 if let Some(callee) = callee(data, call) {
                     data.kuna_result_guards.missed.entry(callee).or_default()[n] = true;

@@ -1265,8 +1265,15 @@ the value below it. One that is only passed on makes no parameter (`kuna_shareds
 (`kuna_callguards.rs (is_guard)`). A loop may carry a 40-bit accumulator but use
 only the low long. When every use discards the unknown byte above that long, the C
 uses zero for padding rather than calling `callGuard0` or `callGuard1`.
+Storing `a0 - a0` requires no guard byte either: the result, borrow and signed
+overflow are fixed. Subtracting a different accumulator can still require both bytes.
 A stated prototype fixes the C return type. It does not suppress a guard byte
 passed through that return to a subsequent call that reads it.
+Carmel comparison helpers can instead leave their answer in the execution status word.
+When the caller reads EST after a call, the callee writes `resultEst` before returning
+and the caller reads that word. This also applies to a `void` helper. If the word is
+unknown, the C asks for `callEst()` immediately after the call rather than branching
+on an uninitialized local.
 When what a function returns changes its size, its readers are
 decompiled again. A function that prints more than `HELD_LINES` lines waits until the smaller
 ones have settled, so all that changed for it costs one decompile (`callee_first.rs (settle)`).

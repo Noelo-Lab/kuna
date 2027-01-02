@@ -119,9 +119,9 @@ impl Follower<'_> {
     }
 
     /// Before `op`, given what is needed behind it.
-    /// `ahead` are the operations in front of it in the block, and `id` is its own.
+    /// `position` gives the block and its preceding operations; `id` is the operation's own.
     fn step(
-        &self, op: &PcodeOp, id: OpId, ahead: &[OpId], live: &mut Live, calls: &mut BTreeMap<Key, [Needed; 2]>, callee: Option<Key>,
+        &self, op: &PcodeOp, id: OpId, position: (BlockId, &[OpId]), live: &mut Live, calls: &mut BTreeMap<Key, [Needed; 2]>, callee: Option<Key>,
     ) {
         use OpCode::*;
         match op.code() {
@@ -176,9 +176,13 @@ impl Follower<'_> {
         if all == 0 {
             return;
         }
-        // `a0 ^ a0` is 0 whatever `a0` holds.
-        if matches!(op.code(), CPUI_INT_XOR | CPUI_INT_SUB)
-            && op.get_in(0).zip(op.get_in(1)).is_some_and(|(a, b)| self.same(a, b, ahead, op.get_addr(), 0))
+        // Subtracting an operand from itself also fixes the borrow and overflow flags.
+        if matches!(
+            op.code(),
+            CPUI_INT_XOR | CPUI_INT_SUB | CPUI_INT_SBORROW | CPUI_INT_LESS | CPUI_INT_LESSEQUAL
+                | CPUI_INT_SLESS | CPUI_INT_SLESSEQUAL | CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL
+        )
+            && op.get_in(0).zip(op.get_in(1)).is_some_and(|(a, b)| self.same_inputs(a, b, position, op.get_addr()))
         {
             return;
         }
@@ -200,6 +204,55 @@ impl Follower<'_> {
                 }
             }
         }
+    }
+
+    /// Address updates in the other slot can branch between sampling the operands
+    /// and using them. Follow only unchanged latches within this instruction.
+    fn same_inputs(&self, a: VarnodeId, b: VarnodeId, (bb, ahead): (BlockId, &[OpId]), at: &Address) -> bool {
+        if self.same(a, b, ahead, at, 0) {
+            return true;
+        }
+        let bank = self.data.vbank();
+        let (Some(x), Some(y)) = (bank.get(a), bank.get(b)) else { return false };
+        let reg = self.guards[0].0;
+        if x.get_size() != y.get_size() || [x, y].iter().any(|v| v.get_space().get_index() != reg || v.get_offset() < LATCHES) {
+            return false;
+        }
+        let mut pending = vec![bb];
+        let mut seen = BTreeSet::new();
+        while let Some(block) = pending.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            let ops = if block == bb { ahead } else { &self.data.bb_ops(block)[..] };
+            if block != bb && self.same(a, b, ops, at, 0) {
+                continue;
+            }
+            for id in ops {
+                let Some(op) = self.data.obank().get(*id) else { return false };
+                if op.get_addr() != at || op.is_call() || op.code() == OpCode::CPUI_CALLOTHER {
+                    return false;
+                }
+                let Some(out) = op.get_out().and_then(|vn| bank.get(vn)) else { continue };
+                if out.get_space().get_index() == reg && [x, y].iter().any(|v| {
+                    out.get_offset() < v.get_offset() + v.get_size() as uintb && v.get_offset() < out.get_offset() + out.get_size() as uintb
+                }) {
+                    return false;
+                }
+            }
+            let node = self.data.bblocks_ref().block(block);
+            if node.size_in() == 0 || block == self.data.bblocks_get_block(0) {
+                return false;
+            }
+            for i in 0..node.size_in() {
+                let pred = node.get_in(i);
+                if pred == bb {
+                    return false;
+                }
+                pending.push(pred);
+            }
+        }
+        true
     }
 
     /// Do `a` and `b`, read behind the operations `ahead`, hold the same value for sure? An
@@ -382,7 +435,7 @@ impl Flow {
             let ops = data.bb_ops(bb);
             for (i, id) in ops.iter().enumerate().rev() {
                 if let Some(op) = data.obank().get(*id) {
-                    follower.step(op, *id, &ops[..i], &mut live, &mut calls, target.get(id).copied());
+                    follower.step(op, *id, (bb, &ops[..i]), &mut live, &mut calls, target.get(id).copied());
                 }
             }
             if before.get(&bb) != Some(&live) {

@@ -1493,8 +1493,8 @@ pub struct ArchContext {
     pub(crate) carmel_entry_word: bool,
     /// (kuna) The operations that close and open Carmel's interrupt mask.
     pub carmel_mask_userops: Vec<u32>,
-    /// (kuna) `callGuard0` and `callGuard1` (`kuna_callguards.rs`).
-    pub(crate) carmel_call_guards: [Option<u32>; 2],
+    /// (kuna) Unresolved Carmel call results (`kuna_callguards.rs`).
+    pub(crate) carmel_call_guards: [Option<u32>; crate::p4_calls::kuna_callguards::BEHIND_CALL.len()],
     /// (kuna) The processor's segment operations by address-space index (C++
     /// `userops.segmentop`); empty when the spec declares none.
     pub segment_ops: Vec<Option<Rc<crate::kuna_segmentize::SegmentDef>>>,
@@ -2231,7 +2231,7 @@ impl ArchContext {
             octeon_memory_userops: Vec::new(),
             carmel_entry_word: false,
             carmel_mask_userops: Vec::new(),
-            carmel_call_guards: [None; 2],
+            carmel_call_guards: Default::default(),
             segment_ops: Vec::new(),
             syscall_regs: false,
             horizon_svc: None,

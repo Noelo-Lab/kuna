@@ -66,7 +66,8 @@ e5a431 00ec2b
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="Carmel gate behind a call: both calls stay" min="2" max="2">^  (closing|[A-Za-z_]*0x[0-9a-f]+|[a-z]+_[0-9a-f]+)\(\);$</stringmatch>
+<stringmatch name="Carmel gate behind a call: both calls stay" min="2" max="2">^  (closing|sub_200)\(\);</stringmatch>
+<stringmatch name="Carmel gate behind a call: both statuses observed" min="2" max="2">= callEst\(\);</stringmatch>
 <stringmatch name="Carmel gate behind a call: ce1 is not that of the caller" min="2" max="2">\^ \(v[0-9]+ &gt;&gt; 0xc &amp; 3 \| v[0-9]+\)\) &lt;&lt; 8;$</stringmatch>
 <stringmatch name="Carmel gate behind a call: nothing keeps the caller's bit" min="0" max="0">= 0x1000;$</stringmatch>
 </decompilertest>

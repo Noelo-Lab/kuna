@@ -1333,12 +1333,12 @@ pub fn expect_guards<'a>(arch: &mut Architecture, entries: impl Iterator<Item = 
     // seems to be read, and follow their callers again.
     let (_, wanted) = solve(&flows, &declared);
     let asked = |at: &Address| {
-        at.get_space().is_some_and(|space| wanted.get(&(space.get_index(), at.get_offset())).is_some_and(|w| *w != [false; 2]))
+        at.get_space().is_some_and(|space| wanted.get(&(space.get_index(), at.get_offset())).is_some_and(|w| w.contains(&true)))
     };
     let mut known = BTreeMap::new();
     for (key, at) in &places {
         let calls = &flows[key].calls;
-        if !calls.iter().any(|(callee, _)| wanted.get(callee).is_some_and(|w| *w != [false; 2])) {
+        if !calls.iter().any(|(callee, _)| wanted.get(callee).is_some_and(|w| w.contains(&true))) {
             continue;
         }
         let Some(data) = lift(at, arch.max_instructions) else { continue };
@@ -1717,6 +1717,7 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
             );
         }
         let pending = data.drain_pending_comments();
+        crate::p4_calls::kuna_callguards::clear_resolved_status(arch, &data);
         crate::kuna_gottailcall::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_pushedjump::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_deobf::clear_stale_warnings(arch, &func_addr, &pending);

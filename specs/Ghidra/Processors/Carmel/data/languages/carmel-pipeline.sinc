@@ -2,6 +2,7 @@
 # know it. No instruction has these.
 define pcodeop callGuard0;
 define pcodeop callGuard1;
+define pcodeop callEst;
 
 # Count DATA word reads in this issue, one nibble per zone. Locations in
 # the same bank cause a stall, not another pipeline clock. A third read in
@@ -390,6 +391,8 @@ define register offset=0x1c38 size=2 [
 define register offset=0x1c54 size=2 [ entryGuard0 entryGuard1 entryGuard2 ];
 # The same bits of a0 and a1 as a function leaves them for its caller.
 define register offset=0x1c5a size=2 [ resultGuard0 resultGuard1 ];
+# A comparison helper can leave the result in the execution status word.
+define register offset=0x1c5e size=2 [ resultEst ];
 
 @include "carmel-loop-state.sinc"
 
