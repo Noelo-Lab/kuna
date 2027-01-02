@@ -1,0 +1,35 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!-- ip = 0x50000000. late: r1 = ip[1]; r3 = *r0; ip[1] = r2; ip[0] = r1; return r3. r0 can point at ip[0]. -->
+<bytechunk space="ram" offset="0x1000">05c2a0e304109ce5003090e504208ce500108ce50300a0e11eff2fe1</bytechunk>
+<!-- early: the same, but ip[0] = r1 stands before r3 = *r0. -->
+<bytechunk space="ram" offset="0x1020">05c2a0e304109ce500108ce5003090e504208ce50300a0e11eff2fe1</bytechunk>
+<!-- called: r4 = r0; r0 = five(); r1 = *r4; ip[0] = r0; return r1 -->
+<bytechunk space="ram" offset="0x1040">10402de90040a0e105c2a0e30b0000eb001094e505c2a0e300008ce50100a0e11080bde8</bytechunk>
+<bytechunk space="ram" offset="0x1080">0500a0e31eff2fe1</bytechunk>
+<symbol space="ram" offset="0x1000" name="late"/>
+<symbol space="ram" offset="0x1020" name="early"/>
+<symbol space="ram" offset="0x1040" name="called"/>
+<symbol space="ram" offset="0x1080" name="five"/>
+</binaryimage>
+<script>
+  <com>load function late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Global store order: a load through a pointer stays ahead of the store" min="1" max="1">^  (\w+) = \*a0;$
+^  dat_50000004 = a2;$
+^  dat_50000000 = \w+;$</stringmatch>
+<stringmatch name="Global store order: a store ahead of the load needs no variable" min="1" max="1">^  dat_50000000 = dat_50000004;$
+^  \w+ = \*a0;$</stringmatch>
+<stringmatch name="Global store order: the result of a call is stored behind the next load" min="1" max="1">^  (\w+) = five\(.*\);$
+^  \w+ = \*a0;$
+^  dat_50000000 = \w+;$</stringmatch>
+</decompilertest>
