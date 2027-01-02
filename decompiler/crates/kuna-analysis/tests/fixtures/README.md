@@ -302,6 +302,7 @@ real ELF parser.
 | `gotslot_ppc64_gcc.so`, `gotslot_ppc64le_gcc.so`, `gotslot_ppc64le_clang.so`, `gotslot_ppc64le_gcc_nopie` | 4 to 6 KB PowerPC64 builds of `gotslot.c`. Shared objects: big-endian ELFv1 and little-endian ELFv2 with GCC 15.2.0 and binutils 2.46 (`powerpc64le-linux-gnu-gcc` [`-mbig-endian -mabi=elfv1`] `-O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000`), and little-endian with Clang 21.1.8 and LLD 21.1.8 (`clang-21 --target=powerpc64le-linux-gnu -O1 -fPIC -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -c`, then `ld.lld-21 -shared --build-id=none`). The last is a position-dependent executable: `gotslot_provider.c` built as `libprovider.so` with the GCC flags and `-Wl,-soname,libprovider.so`, then `powerpc64le-linux-gnu-gcc -O2 -fno-pie -no-pie -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 -Wl,-e,read_shared gotslot.c -L. -lprovider` (SHA-256 `4a69cba7920af05fc238d6b965ae2d8fcc1ee998061ab88faf1ec08b784a5d78`, `84c00def3d98a6e75787e62140b99aef879601b6632928d064cbdffe51937f60`, `3cd6cd4258039eeed8dcf168ed9c1cb1ee85440abcf02c89ece12ff072339b5b`, `d9180ba8416d95481aeb1b80f2287a3db5a84a0994e2cef0157b4da5889e8c9d`) | **A TOC word read through r2** (`listing/kuna_ppc64toc.rs`; e2e `kuna-cli/tests/xrefs_ppc64_toc.rs`, CLI probes `xrefs-ppc64-toc-import-data-by-name.json` and `xrefs-ppc64-toc-section-import-data-by-name.json`). The accesses of `gotslot_arm_clang.so` as `ld r9,-0x7ff8(r2)`. `shared_count`'s entry is an `R_PPC64_ADDR64` word, at 0x1f08 in `.got` under GNU ld and at 0x20710 in `.toc` under LLD. The ELFv2 libraries open each function with the global entry `addis r2,r12,ha; addi r2,r2,lo`, which the linker rewrote to `lis r2,hi; addi r2,r2,lo` in the executable; the ELFv1 one names its functions through `.opd` |
 | `toc_switch_ppc64_small.so`, `toc_switch_ppc64_medium.so`, `toc_switch_ppc64le_small.so`, `toc_switch_ppc64le_medium.so` | Synthetic PowerPC64 ELFv1 (big-endian) and ELFv2 (little-endian) switches built from `toc_switch.c` with GCC 15.2.0 and binutils 2.46. For each `model` in `small medium`, run `powerpc64le-linux-gnu-gcc -O2 -fPIC -shared -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -Wl,--build-id=none,-z,max-page-size=0x1000 -mcmodel=$model -mbig-endian -mabi=elfv1 toc_switch.c -o toc_switch_ppc64_$model.so` and repeat with `-mlittle-endian -mabi=elfv2` and `-o toc_switch_ppc64le_$model.so`. The small model loads the table pointer from a relocated slot. The medium model forms it from r2. Each case reads a different import. |
 | `toc_access_ppc64_gcc.so`, `toc_access_ppc64le_gcc.so`, `toc_access_ppc64le_clang.so` | 3 to 6 KB PowerPC64 shared objects built from `toc_access.c`: big-endian ELFv1 and little-endian ELFv2 with the GCC commands of `gotslot_ppc64_gcc.so`, and little-endian with its Clang and LLD commands (SHA-256 `971fad7e40d2479d9fd2ab6cba8b4662f05990e9e1d07947af299d3165cd9cb0`, `f7c56e60a6e8961eae211c725c235b468a0e65f01834ec1d2ae9bd6f2e3ea706`, `d319d571965a699b9a76a92277625bf19ba2980ad87b7d4e0ad69d25422d52c1`) | **A TOC offset split over two instructions**. `far_bytes` is 128 KB of `.bss`, so its end and `near_count` after it are reached with `addis r9,r2,2` and a load, store or `addi` through r9. `through` calls a pointer and reads `near_count` after it: ELFv1 loads the callee's TOC pointer (`ld r2,8(r9)`) and reloads its own with `ld r2,40(r1)`, ELFv2 reloads with `ld r2,24(r1)`. LLD maps the constant table `primes` at 0x35c, in the first page |
+| `toc_offset_ppc64le` | PowerPC64 ELFv2 executable from `toc_offset_ppc64le.s` and the adjacent `toc_entry_ppc64le.so` (GNU binutils 2.46, commands in the source, SHA-256 `0b241e7656c92ccc21552ba8e23cc77470c91a0ae4cbfbf36926796115ab61db`) | Both global entries set the TOC to 0x23000. Their low halves fall in `.rodata`. Only `read_far` reads `value` at 0x22000. |
 | `toc_rules_ppc64le.so`, `toc_entry_ppc64le.so`, `toc_isel_ppc64le.so` | 7, 13 and 5 KB PowerPC64 ELFv2 shared objects assembled from `toc_rules_ppc64le.s`, `toc_entry_ppc64le.s` and `toc_isel_ppc64le.s` (binutils 2.46, commands in the sources; SHA-256 `34eb681556ca1e1f68a99a50c56826c9949d7326e08b9c720388a9336cdd0a8b`, `209ed17994eb953e2545e083c08c97a81543c36a05986676f345abfeeac939c5`, `1501cd71b391489c307eb70f4eca78b3d645a9f3ab41c4fe35a17dde6dced63a`) | **Where r2 is believed** (`listing/kuna_ppc64toc.rs`). Filed: a read behind a global entry that computes the TOC base, one after a reload from the save slot, one after `or r2,r2,r2` and one after `ori r2,r2,0`, both loads through one high half, the accesses past a conditional branch and a conditional return, one through a high half of zero and one through a copy of r2, an address whose low part is zero (left in the same register or another), a load through two high parts, and an update-form load as one read. Not filed: a read behind a global entry that a jump from a refused function lands on, a read behind an entry pair that computes something else, with r2 used as a scratch register, in a function that jumps away with a foreign r2 or is entered between the foreign write and the reload (not even its other reads), in the bodies such a function goes on in by a jump or by running into the next, after a reload of a scratch r2 it stored in the save slot, after a call with no reload, after a reload from the other ABI's slot, through a high half whose register was written, joined by another path, carried round a loop, carried over a call or carried past a trap into code called from elsewhere, and a copy of a half as an address. The second file's one function sits 0x10000 below the TOC base, so its entry pair ends in `addi r2,r2,0`. The third selects between r2 and another register with `isel` and loads through the result: no read, under a language that decodes it |
 | `toc_scratch_ppc64le.so` | 6 KB PowerPC64 ELFv2 shared object assembled from `toc_scratch_ppc64le.s` (binutils 2.46, commands in the source; SHA-256 `3aa17ced513330d075b5529276bd206366f047859c05b3478771cbc93abf016f`) | **Uses of r2 that refuse a function** (`listing/kuna_ppc64toc.rs`). Filed: a read after r2 is saved, loaded for a call through a register and reloaded; the read before a call through a register that no reload follows, and the one behind the entry pair such a call runs into; a read before r2 is loaded for a jump through a register; and a read in a function that follows a refused one behind words that are not code. Not filed: the read after the unreloaded call, a read after a reload of a scratch r2 that another function stored in the save slot before jumping in, behind an entry pair whose second half a jump or the function's own loop lands on, after another register or a word was stored in the save slot, after a store made while r2 was away through a copy of r1, an index or a moved r1, after r1 moved without a store, and after a conditional jump through a register with r2 loaded |
 | `toc_pcrel_ppc64le.so` | 6 KB PowerPC64 ELFv2 shared object built from `toc_pcrel.c` twice with GCC 15.2.0 and binutils 2.46: `powerpc64le-linux-gnu-gcc -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables`, once with `-mcpu=power10 -freorder-blocks-and-partition -DPCREL` added, then `powerpc64le-linux-gnu-gcc -shared -nostdlib -Wl,--build-id=none -Wl,-z,max-page-size=0x1000` on the pc-relative object and the other (SHA-256 `048a7609ec033e9163de03949f40ef16e787bcdc88d89a5934cd5f7590880a58`) | **Pc-relative code has no TOC pointer** (`listing/kuna_tocreach.rs`). `hot` loads the address of `shared_record` into r2 with `pld`, and `hot.cold`, a part with its own symbol, reads four fields through it: none is a TOC access. `read_near` opens with an entry pair, and its read of `near_count` is filed |
@@ -2694,6 +2695,27 @@ while `relay`@`0x401440` and `relay2`@`0x401450` push ECX below their frame for 
 callee that reads it, or that pops nothing and may be variadic. Used by
 `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
+`calleeregstack_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`d87553a0623457b7858bf694a8e4012fa856bd2e80cabd0905d4c20102acea74`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregstack_pe_i386.exe calleeregstack_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `handed`@`0x401070`, `cleaned`@`0x401090`,
+`imported`@`0x4010a0` and `again`@`0x4010b0` take EAX and only push it, for a stdcall
+callee, a cdecl one, `Sleep`, and a stdcall one before a call of itself;
+`pair`@`0x401210` takes ECX and EDX so.
+`reserved`@`0x4010e0`, `tagged`@`0x401100`, `floated`@`0x401110`, `built`@`0x401130`,
+`zeroed`@`0x401150` and `unset`@`0x401170` push a register that is no argument of
+theirs. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
+`calleeregbound_pe_i386.exe` (7,680 bytes, PE32/i386, SHA-256
+`c2b403f07afdafe0721848cd4a137e2396218249daf70a38aa4f6375b30b1eec`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregbound_pe_i386.exe calleeregbound_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `small`@`0x4010b0` and `huge`@`0x401130` take EAX;
+`huge` has about 1,200 instructions. `saves`@`0x4010d0` saves ESI and EDI and reads
+them past a call of `fail`@`0x4010c0`, which does not return: another of its calls
+has padding after it. `inlined`@`0x401110`, which nothing refers to, calls
+`lone`@`0x401120` without setting the EAX it takes. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
@@ -4259,6 +4281,179 @@ offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `re
 (`0x150001170`). The vftables are `Calc`'s (`0x1500020c0`), `Machine`'s (`0x1500020d0`) and `AB`'s two,
 which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
 whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
+
+## vftabletypes_pe_x64.exe
+
+`vftabletypes_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`d5adf41dcff67ad2f9b2875e570d8aa34d071d49e26380cf2edcaccea9efa3ee`) is built from
+`vftabletypes_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x160000000`:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftabletypes_pe_x64.cpp /Fovftabletypes_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x160000000 \
+  /out:vftabletypes_pe_x64.exe vftabletypes_pe_x64.obj
+```
+
+(clang 21.1.8.) The vftables are `Button`'s (`0x160002010`), `Widget`'s, which is also `Panel`'s first
+(`0x160002030`), `Panel`'s second, for `Listener` (`0x160002048`), and `Leaf`'s (`0x160002060`).
+`Button::press` is at `0x160001410`, `Panel::on_event` at `0x160001460`, `Leaf::draw` at `0x1600014a0`
+and `Widget::measure` at `0x1600013e0`. `made_here` (`0x1600010c0`) constructs
+the `Button` it calls, `on_stack` (`0x160001160`) a `Panel` in its frame, and `either` (`0x1600011f0`) a
+`Button` or a `Leaf`. `rebuilt` (`0x160001270`) calls a virtual method on its parameter, then constructs
+a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`) call through a
+parameter. `file_use` (`0x160001050`) calls through the C callback table `disk_ops` (`0x160002000`).
+Used by `tests/stages/kuna-vftabletypes.xml` and `kuna-cli/tests/vftable_types.rs`.
+
+## vftablereuse_pe_x64.exe
+
+`vftablereuse_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`30f0fb2503cd411b6075bfd14a9a3ed715baf85ca6dfc017888a61b44faf782a`) is built from
+`vftablereuse_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x170000000`. Its objects
+change class where the code around them does not show it:
+
+- `scopes` (`0x170001060`) has a `Square` (`0x170002000`) and then a `Circle` (`0x170002020`) in one stack
+  slot, and `scopes_poly` (`0x170001110`) a `Square` and a `Poly` (`0x170002030`), whose constructor
+  (`0x170001170`) branches before it stores the table.
+- `Add`'s constructor (`0x170001230`) inlines its base's: it stores `Node`'s table (`0x170002040`), then
+  after an if/else its own (`0x170002050`). `File`'s (`0x1700012e0`) has a `lock inc` between `Counted`'s
+  table (`0x170002060`) and its own (`0x170002070`). `use_add` (`0x1700011f0`) and `use_file`
+  (`0x1700012a0`) make one of each and call it.
+- `State::run` (`0x170001350`) is in one table (`0x170002090`) and calls `become_done` (`0x170001310`), which
+  builds a `Done` (`0x170002080`) in the object. `start` (`0x170001390`) calls `run` and then `name`.
+
+Used by `tests/stages/kuna-vftablereuse.xml`.
+
+## vftablecontext_pe_x64.exe, vftablecontext_od_pe_x64.exe
+
+`vftablecontext_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`b263b4262b368907cd1c177d4dd8541eaf4779a8b1286831d9c4efea682d2368`) is built from
+`vftablecontext_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x180000000`.
+`vftablecontext_od_pe_x64.exe` (4608 bytes, SHA-256
+`a249ee2476f48aa4d4d3b177ff248c20ee04ef01f7c59be011c30b9d8e672fa8`) is the same source
+built with `/Od` in place of `/O2`, at `0x190000000`. Its tables hold functions that run on an object
+which does not hold that table:
+
+- `stream_ops` (`0x180002050`): `sink_use` (`0x180001000`) calls it with the sink's context, a `Stream`.
+  `s_push` (`0x180001410`) and `s_flush` (`0x180001440`) call the stream's own virtual methods.
+- `conn_ops` (`0x180002000`): the context's first member points at plain data, which `c_avail`
+  (`0x180001290`), `c_title` (`0x1800012a0`) and `c_left` (`0x1800012c0`) read. `port_use` is at
+  `0x180001060`.
+- `filter_vtbl` (`0x180002020`) is a filter's interface, in its first word, and `rend_ops`
+  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001350`) and `r_stop` (`0x180001370`) are
+  helpers that call the interface, and `f_state` (`0x180001330`) an interface method that calls helpers.
+
+`either_word` (`0x1800010f0`) keeps the stream's vftable or the stream in one variable.
+
+In the `/Od` build `s_flush` is at `0x190001670`, `c_avail` at `0x1900013e0`, `c_title` at `0x190001400`
+and `c_left` at `0x190001450`. Used by `tests/stages/kuna-vftablecontext.xml`.
+
+## vftabledeclared_pe_x64.exe
+
+`vftabledeclared_pe_x64.exe` (14626 bytes, PE32+/x86-64, SHA-256
+`e0e8c4f11e1a494a0fe1b78b72414ff8f01c908da01195b068d2e9c6d13d3bba`) has debug info that declares a C
+interface, `Stream`, and the union that holds one. `copy_out` (`0x1a0001010`) and `put_in`
+(`0x1a0001060`) call its methods; `poke` (`0x1a0001080`) calls slot 8 of an object passed as `void *`.
+The table of `Shape`, which has no RTTI, is longer than the interface's. Built with mingw-w64 gcc 15.2
+and binutils 2.45, in the directory of the source:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -g -gdwarf-4 -gno-column-info -fdebug-prefix-map=$PWD=. \
+  -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables -ffreestanding -nostdlib \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1a0000000,--disable-dynamicbase \
+  -o vftabledeclared_pe_x64.exe vftabledeclared_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablepast_pe_x64.exe
+
+`vftablepast_pe_x64.exe` (3072 bytes, PE32+/x86-64, stripped, SHA-256
+`56095d194c30bd9b981b1ea1728d03b5c89562487edb493539b349513162ad55`): the constructor of `Packet` (`0x1b0001100`)
+stores its table and three members, then clears the 32 bytes of `body` at 0x40 with two vector stores.
+Built with mingw-w64 gcc 15.2 and binutils 2.45:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1b0000000,--disable-dynamicbase \
+  -o vftablepast_pe_x64.exe vftablepast_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablewide_pe_x64.exe, vftablewide_pe_x86.exe
+
+`vftablewide_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`883c71f5f5f1358f0d76d11afa6b1b76e1a363d3597b48dce7d194313344a0de`) and `vftablewide_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`c0714100f3987864e73648bcd911e64d0c9a44ce5fb6215480d1b3a6241e68c5`), stripped, are both built from
+`vftablewide.cpp`. The constructors of `Sized` (`0x1c0001160`, `0x1d01080`) and `Named` (`0x1c0001120`,
+`0x1d010a0`) clear two members with one store of 16 or 8 bytes and then set the first. `Blank`'s
+(`0x1c00010f0`, `0x1d010c0`) only clears them. Built with mingw-w64 gcc 15.2 and binutils 2.45, and with
+clang-cl and lld-link 21:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1c0000000,--disable-dynamicbase \
+  -o vftablewide_pe_x64.exe vftablewide.cpp -lgcc
+
+clang-cl --target=i686-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablewide.cpp \
+  /Fovftablewide_pe_x86.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /safeseh:no /Brepro \
+  /base:0x1d00000 /out:vftablewide_pe_x86.exe vftablewide_pe_x86.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablearray_pe_x64.exe, vftablearray_pe_x86.exe
+
+`vftablearray_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`b287510e37ec5013abc309020ebe2469892875e9258fa9773494fade87c73ed8`) and `vftablearray_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`f54f808d8b43ddbecb6527d6005998c4276424e87ad124f7a0c7a2a77e04a8d8`), stripped, are built from
+`vftablearray.cpp` with clang-cl and lld-link 21. `Poly::set` (`0x1e0001000`, `0x1f01000`) and
+`Poly::get` (`0x1e0001030`, `0x1f01020`) index an array member behind the vftable pointer.
+
+```bash
+# x86_64, x64, 0x1e0000000; for x86: i686, x86, 0x1f00000 and /safeseh:no
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablearray.cpp \
+  /Fovftablearray_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x1e0000000 \
+  /out:vftablearray_pe_x64.exe vftablearray_pe_x64.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablefill_pe_x64.exe, vftablefill_pe_x86.exe
+
+`vftablefill_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`1b878b0907454ec9cd3b5e627b362228374bc180a3c1df3c03bb26ce6bbc49e1`) and `vftablefill_pe_x86.exe`
+(3072 bytes, PE32/i386, SHA-256
+`b359c0b4114e9e5c3d448e6b45d59e78b48debf6592afaa6536e1a9f115087ac`), stripped, are built from
+`vftablefill.cpp` like `vftablearray_pe_x64.exe` above, but with `/Od` and at image bases `0x1f0000000` and
+`0x2000000`. `Filled::Filled` (`0x1f0001340`, `0x20012b0`) calls `Poly`'s constructor and then fills an
+array member in a loop. `carry` (`0x1f0001020`) indexes an array of plain structures and `fill`
+(`0x1f00010e0`) one of objects with a vftable pointer, as does `again` (`0x1f0001170`), which computes the
+element's address again for the call. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
+`tests/stages/kuna-vftabletypes.xml`.
+
+## ownvftable_x86_64
+
+`ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
+`f997431023a38b6233ed3f6c2c812d1044a1e25b99b62e3207ee7d3caf454c13`) is a program whose debug info
+has a `struct vftable_t` of its own. Built with Ubuntu gcc 11.4 and binutils 2.38:
+
+```bash
+F="-O2 -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables"
+gcc $F -c ownvftable_x86_64.c -o a.o
+gcc -g $F -c ownvftable_x86_64_table.c -o b.o
+gcc -static -nostdlib -no-pie -Wl,--build-id=none -Wl,-z,noseparate-code -o ownvftable_x86_64 a.o b.o
+```
+
+Only the second file has debug info, so `take` gets the type of the table from `use_table`'s prototype.
+Used by `kuna-cli/tests/vftable_types.rs`.
 
 ## structnest_x86_64
 
