@@ -163,6 +163,14 @@ the LR write. The destination must be forward, skip at most three
 words, lie strictly inside that body and not be a known function.
 A branch to the next instruction cannot be a call.
 
+For PPC32 ELF, a sized function symbol can also bound this local
+check if no frame overlaps it. It must describe aligned, backed
+code in a single executable section. Conflicting sizes, other
+function entries and linker stubs disqualify it. The symbol does
+not suppress any entries. A placeholder discovered from the
+`bcl` itself is not independent evidence of a call. Image names,
+caller seeds and other known call sites still take precedence.
+
 On PPC32, a branch skipping data must read LR within 32 instructions
 and load from the skipped bytes through a live copy in the next 32.
 Another `mflr` can supply that copy while the same link is live.

@@ -1844,6 +1844,7 @@ decomp_command!(
             .new_funcdata(&name, addr.clone(), UNBOUNDED_SIZE)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         // Make the function loadable by `load function <name>` (the console boundary).
+        prog.note_mapped_function(addr.get_offset());
         prog.register_symbol(&name, addr, origin);
         // C++ reads an optional trailing "nocode" keyword (setNoCode on fd).
         s.skip_ws();

@@ -67,6 +67,20 @@ pub fn image_with_code(little: bool, code: &[u32]) -> Vec<u8> {
     build(little, false, true, false, false, code)
 }
 
+/// Omit the unwind section while keeping the code and function symbols.
+pub fn symbol_image(little: bool, inner: bool, size: u32, code: &[u32]) -> Vec<u8> {
+    let mut bytes = build(little, false, true, inner, false, code);
+    let read = |off: usize| {
+        let word = bytes[off..off + 4].try_into().unwrap();
+        (if little { u32::from_le_bytes(word) } else { u32::from_be_bytes(word) }) as usize
+    };
+    let sections = read(32);
+    let symtab = read(sections + 3 * 40 + 16);
+    bytes[sections + 80..sections + 120].fill(0);
+    put(&mut bytes, symtab + 16 + 8, 4, size.into(), little);
+    bytes
+}
+
 fn build(little: bool, wide: bool, pcrel: bool, inner: bool, lsda: bool, code: &[u32]) -> Vec<u8> {
     let width = if wide { 8 } else { 4 };
     let mut text = vec![0; code.len() * 4];
@@ -292,5 +306,8 @@ fn main() {
     std::fs::write(output, stage_image()).unwrap();
     if let Some(split) = std::env::args_os().nth(2) {
         std::fs::write(split, split_read_image()).unwrap();
+    }
+    if let Some(symbol) = std::env::args_os().nth(3) {
+        std::fs::write(symbol, symbol_image(false, false, 36, CODE)).unwrap();
     }
 }
