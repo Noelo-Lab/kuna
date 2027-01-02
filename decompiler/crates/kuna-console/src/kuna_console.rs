@@ -1684,6 +1684,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(IfcKunaQuality), &["quality"]);
     status.register_com(Box::new(IfcKunaFunctions), &["functions"]);
     status.register_com(Box::new(IfcCallwidePrepare), &["callwide", "prepare"]);
+    status.register_com(Box::new(crate::kuna_registerargs::IfcRegistersDecide), &["registers", "decide"]);
     status.register_com(Box::new(IfcKunaRegionTree), &["region", "tree"]);
     status.register_com(Box::new(IfcKunaRegionBlocks), &["region", "blocks"]);
     status.register_com(Box::new(IfcKunaRegionWalk), &["region", "walk"]);

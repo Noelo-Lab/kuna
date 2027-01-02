@@ -529,6 +529,23 @@ may be all that reads it. A register passes an argument where the stated prototy
 or the model of an unstated function could: DWARF puts the parameters of an i386 `regparm`
 or `fastcall` function on the stack.
 
+**A stack range cut at a resized local**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_resizedlocal.rs (cuts)`,
+only under a `type` directive that gave a stack local a scalar of another width,
+chapter [06](06-variables-and-merge.md)). An access that covers a stack range
+keeps it one value, so a local narrowed to its first byte would stay part of the
+eight-byte value stored over it. A range that a resized local starts or ends in is
+refined there. Past the end of a narrowed local it is also cut at each end of a
+narrower access that no other access crosses, and what is then left without a
+machine width at its aligned powers of two, so the seven bytes after a one-byte
+local become a byte, two bytes and four. An access that crosses the end from inside the
+local (two bytes at offset 1 of a two-byte local) is cut at that end alone: a cut at its
+start would leave the local in pieces, so its piece runs from there to the end
+(`heritage.rs (split_by_refinement)` measures it to the next cut, where upstream reads
+the width recorded at a cut) and `guard` widens it to the whole local with the bytes the
+access leaves alone (`tests/stages/kuna-resizelocal-crossing-*.xml`). The double-precision rules (`p5_types/double.rs`)
+do not join the two sides of such an end again (`separates`).
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access

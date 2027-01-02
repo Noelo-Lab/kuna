@@ -879,9 +879,11 @@ its selection under the new name, and nothing scrolls to its first use
 (`render-c.js` `diffLines` maps the old lines to the new). Deleted rows map to an
 existing row without passing the next surviving anchor, including when the end
 of the function disappears. An unchanged body skips the quadratic diff table.
-The engine refuses a retype that changes a local's storage size (`Storage
-is 8 bytes, the stated type is 4`), so the retype dialog warns before sending one, sizing
-`long` by the target's data model (4 bytes on Windows). A directive the engine cannot
+A retype can change the size of a local on the stack but not of one in a register, so the
+retype dialog says before sending one what it does (`resizeNote`): that it will not apply,
+that a wider type takes over the variables after it, or that a narrower one leaves the
+other bytes to variables of their own. It sizes `long` by the target's data model (4 bytes
+on Windows). A directive the engine cannot
 parse fails the whole request (`error: --assert "<directive>": …`, exit 1): the page
 matches that against the directives it sent, marks the record refused (✗ with the
 reason; it is no longer sent, and exported only as a comment; every record that gives
