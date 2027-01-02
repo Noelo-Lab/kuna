@@ -72,6 +72,8 @@ mod varhomes_copied_back;
 mod assert_entry_register;
 #[path = "assert_keeps.rs"]
 mod assert_keeps;
+#[path = "assert_function_names.rs"]
+mod assert_function_names;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
@@ -148,6 +150,8 @@ mod reciprocal_carry_cli;
 
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
+#[path = "arm_unwind.rs"]
+mod arm_unwind;
 
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
@@ -315,6 +319,8 @@ mod raw_arm_discovery;
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 
+#[path = "decompile_asm_cli.rs"]
+mod decompile_asm_cli;
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
 
@@ -341,6 +347,10 @@ mod avr_hex;
 
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
+#[path = "raw_noreturn.rs"]
+mod raw_noreturn;
+#[path = "batch_queries.rs"]
+mod batch_queries;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;

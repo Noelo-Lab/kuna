@@ -1041,6 +1041,9 @@ pub struct ArchContext {
     /// anything there. Read by
     /// [`retype_call_targets`](crate::kuna_calltargettype::retype_call_targets).
     pub call_target_c: bool,
+    /// (kuna `signedness`) How the sign of a result is chosen. Read by
+    /// [`result_type`](crate::kuna_resultsign::result_type).
+    pub signedness: crate::kuna_typeround::SignPolicy,
     /// (kuna `callrettype`) The output language is C, which converts a `void *`
     /// to or from a pointer to an object on assignment, so a refused call result
     /// assigned across that pair needs no cast. Read by
@@ -1463,7 +1466,10 @@ pub struct ArchContext {
     pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
-    /// The Octeon atomic, reservation and ordering operations the language
+    /// The execution hazard barrier preserves register values during bounded
+    /// return-target recovery, independently of the memory guard mode.
+    pub octeon_ehb: Option<u32>,
+    /// The Octeon atomic, system, reservation and ordering operations the language
     /// declares, resolved under [`Self::octeon_effects`]. Under `off` only a
     /// load-linked or store-conditional left without its upstream fixup (ghidra
     /// mode) remains; see `kuna_octeoneffects::userop_ids`.
@@ -1720,6 +1726,8 @@ pub struct ArchContext {
     /// its function dispatches through (`option switchextent`,
     /// `p2_lift/kuna_switchextent.rs`), shared from the real architecture.
     pub switch_extent: bool,
+    /// PPC64 SysV input registers can carry extended word arguments.
+    pub ppc64_switch: bool,
     /// (kuna `lazyfuncs`) The entry starts the commit installed as names only,
     /// sorted, so the run-on cut (`kuna_switchrunon`) sees the same functions
     /// with the option on.
@@ -2066,6 +2074,7 @@ impl ArchContext {
             frame_pointee: false,        // (kuna) option framepointee
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
+            signedness: crate::kuna_typeround::SignPolicy::Upstream, // (kuna) option signedness
             call_ret_void_c: false,      // (kuna) option callrettype, C output
             float_globals: None,         // (kuna) option floatglobals
             float_globals_pending: false,
@@ -2189,6 +2198,7 @@ impl ArchContext {
             slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off,
             slot_barrier_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
+            octeon_ehb: None,
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
             syscall_regs: false,
@@ -2261,6 +2271,7 @@ impl ArchContext {
             funcptr_align: 0,
             switch_modulo_bound: false, // (kuna) GH-9191 default off (upstream byte-identical)
             switch_extent: false, // (kuna) option switchextent; the real architecture carries the shipped default
+            ppc64_switch: false,
             lazy_entry_starts: Rc::default(),
             const_select_jump: crate::kuna_constselectjump::ConstSelectMode::Off, // (kuna) constant-select indirect branch; reset_defaults sets the shipped default
             highslice_guard: false,

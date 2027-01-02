@@ -228,7 +228,7 @@ mod shortcircuit {
     use crate::context::{ArchContext, OpId, VarnodeId};
     use crate::funcdata::Funcdata;
 
-    use super::super::chain_reaches_short_circuit_rhs;
+    use super::super::{chain_reaches_short_circuit_rhs, expression_contains_foldable_call};
 
     fn build_fd() -> Funcdata {
         let mut m = AddrSpaceManager::new();
@@ -261,6 +261,56 @@ mod shortcircuit {
         }
         let out = fd.new_unique_out(out_size, o).unwrap();
         (o, out)
+    }
+
+    #[test]
+    fn foldable_call_search_visits_only_printed_inputs_and_stops_at_explicit_values() {
+        for (code, slots, printed) in [
+            (OpCode::CPUI_LOAD, 2, 1),
+            (OpCode::CPUI_PTRADD, 3, 0),
+            (OpCode::CPUI_SEGMENTOP, 3, 2),
+        ] {
+            for slot in 0..slots {
+                let mut fd = build_fd();
+                let graph = fd.bblocks_root_pub();
+                let block = fd.bblocks_mut().new_block_basic(graph);
+                let target = fd.new_constant(8, 0x2000);
+                let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 8);
+                let mut inputs: Vec<_> = (0..slots).map(|_| fd.new_constant(8, 1)).collect();
+                inputs[slot] = result;
+                let (reader, value) = op(&mut fd, code, &inputs, 8);
+                fd.op_insert_end(call, block);
+                fd.op_insert_end(reader, block);
+                assert_eq!(expression_contains_foldable_call(&fd, value), slot == printed, "{code:?} {slot}");
+                fd.vbank_mut().get_mut(result).unwrap().set_explicit();
+                assert!(!expression_contains_foldable_call(&fd, value));
+                assert!(expression_contains_foldable_call(&fd, result));
+            }
+        }
+    }
+
+    #[test]
+    fn foldable_call_search_handles_shared_inputs_cycles_and_late_matches() {
+        let mut fd = build_fd();
+        let graph = fd.bblocks_root_pub();
+        let block = fd.bblocks_mut().new_block_basic(graph);
+        let seed = fd.new_constant(4, 1);
+        let (first, mut value) = op(&mut fd, OpCode::CPUI_COPY, &[seed], 4);
+        for _ in 0..512 {
+            value = op(&mut fd, OpCode::CPUI_INT_ADD, &[value, value], 4).1;
+        }
+        assert!(!expression_contains_foldable_call(&fd, value));
+        fd.op_set_input(first, value, 0).unwrap();
+        assert!(!expression_contains_foldable_call(&fd, value));
+
+        let target = fd.new_constant(8, 0x2000);
+        let (call, result) = op(&mut fd, OpCode::CPUI_CALL, &[target], 4);
+        let (reader, sum) = op(&mut fd, OpCode::CPUI_INT_ADD, &[value, result], 4);
+        fd.op_insert_end(call, block);
+        fd.op_insert_end(reader, block);
+        assert!(expression_contains_foldable_call(&fd, sum));
+        fd.vbank_mut().get_mut(result).unwrap().set_explicit();
+        assert!(!expression_contains_foldable_call(&fd, sum));
     }
 
     /// `r = tick(); t = (r == 0); c = other && t` (or `||`): the call reaches

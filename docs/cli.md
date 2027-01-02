@@ -376,6 +376,36 @@ selection: `--no-vars`, `--omit aliases,ranges,line_mappings,variables,types` an
 behave as they do there. Without `--json` each is refused, since the C text carries none of
 those collections.
 
+`--asm` puts the instructions beside the C, for reading the two together:
+
+```text
+$ printf '\205\377\164\003\211\360\303\061\300\303' > choice.bin
+$ kuna decompile choice.bin 0x1000 --asm --raw-image --target x86:LE:64:default:gcc --base 0x1000
+unsigned int sub_1000(int a0,unsigned int a1)
+{
+  // 1000   TEST EDI,EDI
+  // 1002   JZ 0x1007
+  if (a0)
+    // 1004   MOV EAX,ESI
+    // 1006   RET
+    // 1007 - XOR EAX,EAX
+    return a1;
+  // 1009   RET
+  return 0;
+}
+// 6 instructions, 1 without a line of C of their own
+```
+
+Every instruction that the function's flow decoded stands once, as `kuna disassemble` spells
+it, above the first line of C that it is behind. A later line that it is also behind ends in
+`// also` and its address. A `-` marks an instruction that is behind no line of C: it stands
+after the instruction before it in the listing, so nothing is left out. That is common for a
+saved register, a jump between blocks and padding, but it is also where a missing statement shows. The last
+line counts them. The C does not change: without the comment rows and the `// also` ends it is the
+text of the run without `--asm`. `decompile-all --asm` does the same for each function. The JSON
+output has both parts already (`line_mappings` and `kuna disassemble --json`), so `--asm` with
+`--json` is refused, and so is `--jobs`.
+
 An option **name** is checked before anything is loaded, on every surface that takes
 `--option`, and an unrecognized one exits 2 rather than running as if it had not been
 given. Names are case- and separator-sensitive, so the message names the nearest
@@ -1603,7 +1633,7 @@ $ kuna decompile ./bm3.exe 0x401757 --addr --assert 'flow 0x40176f call'
 
 **Every directive's fate is reported.** `--json` grows an `assertions` array — one
 row per directive, in the order you gave them, carrying the directive text, its
-phase and sub-phase, `applied` or `rejected`, and a reason:
+phase and sub-phase, `applied`, `skipped` or `rejected`, and a reason:
 
 ```json
 {"directive": "name v9 credbuf", "kind": "name", "phase": "P9",
@@ -1614,6 +1644,12 @@ phase and sub-phase, `applied` or `rejected`, and a reason:
 `warnings` lists evidence against a directive that did not stop it applying,
 such as a caller that fills a declared function's argument registers otherwise
 than its `prototype` says.
+
+A directive qualified with a function (`<func>::`) that the program does not have is
+rejected. `prototype 0x1124 void send(int n)` does not name that function `send`, so
+`param send::0 …` needs `function 0x1124=send` as well. A directive about the inside of a
+function that exists, but that this run does not decompile, is `skipped`. That is no
+rejection, and `--assert-strict` accepts it.
 
 A rejection is also printed on stderr, on both surfaces. It is **not** fatal by
 default — a batch of forty renames against a re-decompiled binary must not lose the
@@ -2901,7 +2937,9 @@ for an indirect jump left unresolved or a jump table only partly recovered;
 `out-of-bounds`, `unmapped-flow` and `funcboundflow` for flow that left the
 function's extent or the mapped image; `weak-relocation` for a reference to an
 undefined weak symbol in a relocatable object whose null check could not be
-modeled; `structuring-declined` for a body the printer could not structure; the slug
+modeled; `structuring-declined` for a body the printer could not structure;
+`unset-read` for locals the body reads and never sets, named with their
+registers or stack slots (option `unsetreads`); the slug
 `warnstyle inline` prints for any other warning it abbreviates (`no-return`,
 `tail-call`, `branch-flip`, `return-dupe`, `inlined`, ...), less its ` xN`
 count; the producer tag of a kuna warning (`calltrampoline`, `overlapbranch`,
@@ -2926,7 +2964,8 @@ lines in `code` to sorted, unique machine-instruction VMAs, as numbers only (see
 come from the printer's `varref` tokens; variable `addresses` are the union of the
 mapped instruction addresses on those lines. Both are empty when no backed use is
 emitted. The references are captured from Kuna's markup emitter and resolved against
-the live p-code IR, rather than inferred from the rendered text. The ordinary
+the live p-code IR, rather than inferred from the rendered text. A conditional branch
+belongs to the line of the condition it tests. The ordinary
 plain-text renderer still produces `code`, so its bytes are unchanged.
 Reported variables are joined to native varrefs by ABI or stack storage and recovered
 high-variable identity; a `register` row by the high-variables its declaration covers. Multiple high-variable fragments are combined only when they
@@ -3673,11 +3712,57 @@ apply to `kuna functions` — which never spawns a pool — exactly as they do t
   side and misses it on the other will move the document for reasons that have
   nothing to do with the lanes.
 
+## `kuna arm-unwind` — look up one ARM EHABI record
+
+```sh
+kuna arm-unwind program.elf 0x10004 --json
+kuna arm-unwind library.so 0x1a30
+```
+
+Use a hexadecimal link-time PC in an ARM ELF32 executable or shared
+object. This read-only query prints the covering record and its recipe, or
+with `--json` the document described here. The file is limited to 256 MiB
+and the index to 1 MiB. The query needs no compiler spec or function
+symbols. Usage errors exit 2, file and format errors exit 1. A lookup
+result exits 0, including an absent or malformed index.
+
+`table` names the source, virtual address, file offset and byte count.
+`record` includes the actual eight bytes, both field locations, the signed
+PREL31 reference and the half-open index range. The last row runs to the
+32-bit address limit. A range can cover more than one function. Check
+`relation` for an exact start or coverage by an earlier record.
+
+`mode` describes the queried PC. Function and mapping symbols may identify
+A32, Thumb or data. A mapping symbol describes the bytes at the PC
+more precisely than a function entry tag. Thumb, data, conflicting
+mappings and extended symbol section indices give an unsupported
+result. With `unknown`, a recipe describes the index alone.
+An even index address cannot confirm A32 execution.
+
+| Status | Interpretation |
+| --- | --- |
+| `compact` | Inline personality zero, with a complete supported recipe |
+| `partial` | Supported operations up to the first unknown instruction |
+| `cantunwind` | Explicit entry with descriptor 1 |
+| `missing`, `uncovered` | No index or PC before the first row |
+| `outside_code` | No executable backing for this PC, including an end marker outside code |
+| `unsupported` | Outside A32 or outside the supported personality or encoding |
+| `malformed` | Inconsistent bounds, invalid table or unreadable reference |
+
+`recipe` records positive virtual SP adjustments, core-register pops and
+Finish. Restore offsets are bytes relative to initial virtual SP. For
+example, 0x8001a8b0 places r4 at offset 8 and LR at 12, with final SP
+advance 16. External records expose a reference and header when readable.
+No personality is run. Compare the metadata with `kuna raw-pcode` separately.
+A recipe alone cannot establish which instructions have run, whether a
+saved word is intact, or where a function returns.
+
 ## `kuna xrefs` — cross-references
 
 ```bash
 kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
+kuna xrefs ./a.out --json --batch --to authenticate --to 0x1030 --to main
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
 kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
@@ -3689,6 +3774,13 @@ sites, branches, and data references — and `--from` returns what the target
 references: its callees, the functions it tail-jumps to, and the data it touches.
 The two directions and the per-row `kind` mirror the DecLib CLI's
 `xref_to`/`xref_from`, so an agent that knows one knows this.
+
+Use `--batch --json` with one or more `--to` requests on the same object
+image. The ISA, slice, target, mode, options and kind filter apply to
+every lookup. Use a fixed dyld cache selection (`--image` with all required
+images or `--follow-images 0`). This mode rejects `--from` and Intel HEX.
+A lookup that needs a scoped PPC32 PIC import proof reports an item error
+and must be run separately. See [batch results](#batch-results) below.
 
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
@@ -4243,6 +4335,46 @@ byte below it was lifted), `complete`, `instruction_count`, `notes`, `issues` an
 `message`) and `unsupported_pcode_flow` (a relative branch that leaves the
 lift); `complete` means the bounded walk met none of them, not that every
 runtime path is proven. A decode error exits `1` with the graph already built.
+
+If a direct call will never return, add `--noreturn 0xSITE 0xTARGET` to
+`--follow`. For example, `--noreturn 0x10008 0x10010` stops the path through
+the call at 0x10008 to 0x10010. Other calls to 0x10010 still fall through.
+A skipped conditional call and a separate branch can still reach the next
+instruction. The callee need only be mapped in this image, even outside
+the window. Its behavior is your assumption.
+
+Use hex code addresses in the same units as the instruction addresses.
+Repeat once per distinct site. Duplicate sites, bad syntax or omitting
+`--follow` exit 2. Each site must be reached and lifted within the budget,
+with one direct `CALL` as its last op and no competing transfer except
+conditional branches. An indirect call, unmatched site or destination, or
+unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
+appear in the text header and in a JSON `assumptions` array sorted by site
+(`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
+is absent without contracts.
+
+For several walks, put the image, `--follow --json` and shared load options
+(including ISA, slice, language, mode, definitions and raw image mapping)
+before `--batch`. Start each request with `--walk` and a name, address or
+range. Only that walk gets its `--addr`, `--count`, `--bytes` and `--noreturn`
+flags. A Thumb pointer changes the context for one walk.
+
+```bash
+kuna raw-pcode ./a.out --follow --json --batch --walk main --count 8 --walk 0x401000 --bytes 32
+```
+
+### Batch results
+
+Both commands stream a JSON object with a `results` array in request order,
+including duplicates. Choose a member explicitly with `--member NAME` for
+multi-object archives. Each item has a zero-based `index`, the original
+`request` operand, numeric `status`, an `error` string or null, and `result`
+containing the single-query JSON. A failed lookup has a null result. A
+decode error keeps its partial graph. Diagnostics also go to stderr.
+Image-wide hints appear once per load. The process exits 0 if all requests
+succeed, or 1 after reporting all items if any fail. A shared input error
+can prevent the entire batch.
+Invalid command syntax exits 2 before any answers are written.
 
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 
@@ -5393,8 +5525,9 @@ binary and attempt recompilation:
   globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
   each part the image does not hold. Data-tail addresses
   use their source address space's units, and name the space when it is apart from the
-  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
-  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is such an address in the
+  default data space, and `dat_51_byte1` is the second byte of the word at 0x51; in
+  another memory the name carries it, `dat_EXTMEM_200`. A
   `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was

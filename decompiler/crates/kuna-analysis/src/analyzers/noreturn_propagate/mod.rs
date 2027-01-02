@@ -127,13 +127,34 @@ pub(crate) enum Verdict {
 struct Ends<'a> {
     all: &'a BTreeSet<u64>,
     endless: &'a BTreeSet<u64>,
+    misses: Option<&'a std::cell::RefCell<Vec<u64>>>,
 }
 
 static NO_LOOPS: BTreeSet<u64> = BTreeSet::new();
 
 impl<'a> Ends<'a> {
     fn known(all: &'a BTreeSet<u64>) -> Self {
-        Ends { all, endless: &NO_LOOPS }
+        Ends { all, endless: &NO_LOOPS, misses: None }
+    }
+
+    // Both sets grow only when a previously nonterminal entry is promoted.
+    // Record actual misses, including jumps, fall-through and landing pads.
+    fn contains(self, addr: &u64) -> bool {
+        let hit = self.all.contains(addr);
+        if !hit {
+            if let Some(misses) = self.misses {
+                misses.borrow_mut().push(*addr);
+            }
+        }
+        hit
+    }
+
+    fn is_endless(self, addr: &u64) -> bool {
+        let hit = self.endless.contains(addr);
+        if !hit && self.misses.is_some() {
+            self.contains(addr);
+        }
+        hit
     }
 }
 
@@ -152,9 +173,9 @@ struct Paths {
 impl Paths {
     /// The path at `from` ends at the no-return function `callee`.
     fn end_at(&mut self, ends: Ends, from: u64, callee: u64) {
-        if ends.endless.contains(&callee) {
+        if ends.is_endless(&callee) {
             self.looped = true;
-        } else if ends.all.contains(&callee) {
+        } else if ends.contains(&callee) {
             self.stops.push(from);
         }
     }
@@ -738,7 +759,7 @@ fn function_is_no_return(
     resume: &Resumption,
     returns: &ReturnSites,
 ) -> Verdict {
-    let terminal = ends.all;
+    let terminal = ends;
     let next = listing.next_function_after(entry).map(|f| f.entry);
     let body = ListingInstructionBody::new(listing, entry, next);
 
@@ -798,7 +819,7 @@ fn function_is_no_return(
         if insn.flow.is_call && !calls_only_noreturn(insn, terminal) {
             assumed.push((vma, insn));
         } else if insn.flow.is_call {
-            looped |= insn.calls().iter().any(|t| ends.endless.contains(t));
+            looped |= insn.calls().iter().any(|t| ends.is_endless(t));
         }
         // Rule 3: a computed/indirect JUMP is control we cannot reason about
         // (a computed CALL is fine — calls are return-modeled).
@@ -815,7 +836,7 @@ fn function_is_no_return(
                 if !in_body && !terminal.contains(&t) {
                     return Verdict::MayReturn;
                 }
-                looped |= !in_body && ends.endless.contains(&t);
+                looped |= !in_body && ends.is_endless(&t);
             }
         }
         // Rule 7: only the reachability walk reads code the Listing has not.
@@ -857,7 +878,7 @@ fn goes_on_unread(listing: &Listing, unread: &kuna_unread::Unread, vma: u64, ins
     waits || next.any(|to| to > vma && to < last && listing.instruction_at(to).is_none())
 }
 
-fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
+fn calls_only_noreturn(insn: &Insn, terminal: Ends) -> bool {
     !insn.calls().is_empty() && insn.calls().iter().all(|t| terminal.contains(t))
 }
 
@@ -963,7 +984,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     returns: &ReturnSites,
 ) -> Verdict {
     let in_body = |vma: u64| vma >= entry && next.map_or(true, |n| vma < n);
-    let terminal = ends.all;
+    let terminal = ends;
 
     let mut visited: BTreeSet<u64> = BTreeSet::new();
     let mut todo: Vec<u64> = vec![start];
@@ -1081,7 +1102,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                                 pads.push(v);
                             }
                         }
-                        Succ::NoReturn => paths.looped |= ends.endless.contains(&pad),
+                        Succ::NoReturn => paths.looped |= ends.is_endless(&pad),
                         Succ::Escape => return Verdict::MayReturn,
                     }
                 }
@@ -1292,7 +1313,7 @@ impl Rules<'_> {
         let goes_on = |&pad: &u64| {
             let Some(from) = listing.function_containing(pad).map(|f| f.entry) else { return true };
             let next = listing.next_function_after(from).map(|f| f.entry);
-            let (body, ends) = (ListingInstructionBody::new(listing, from, next), Ends { all: terminal, endless: &endless });
+            let (body, ends) = (ListingInstructionBody::new(listing, from, next), Ends { all: terminal, endless: &endless, misses: None });
             let walk = reaches_only_noreturn_walk(
                 &body, pad, (from, next), ends, self.slot_sites, self.error_recog, self.resume, self.returns,
             );
@@ -1309,7 +1330,7 @@ impl Rules<'_> {
             for entry in endless.clone() {
                 terminal.remove(&entry);
                 endless.remove(&entry);
-                let (verdict, _) = self.judge(listing, entry, Ends { all: terminal, endless: &endless });
+                let (verdict, _) = self.judge(listing, entry, Ends { all: terminal, endless: &endless, misses: None });
                 terminal.insert(entry);
                 if verdict == Verdict::NoReturn {
                     open = true;
@@ -1337,10 +1358,16 @@ struct Propagated {
 /// (`has_no_return`), then sweep the candidate functions to a fixpoint: each
 /// newly-concluded function joins the terminal set so a caller whose last act is a
 /// call to *it* is re-evaluated next sweep (a wrapper-of-a-wrapper converges).
-/// The set only grows, so the last sweep judged every candidate against the final
+/// The set only grows, so the last judgment of each candidate reflects the final
 /// set, and its refusals are the ones reported.
 /// Keyed by entry VMA (a `BTreeMap` ⇒ address-ordered, deduped).
 fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
+    // Most listings settle in one or two passes. Only build a reverse index
+    // when the third pass is needed.
+    propagate_with_index_from(listing, rules, 3)
+}
+
+fn propagate_with_index_from(listing: &Listing, rules: &Rules, index_from: usize) -> Propagated {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
     let mut refused: BTreeMap<u64, &'static str> = BTreeMap::new();
     // The "already no-return" anchor set: the Known-seeded functions plus
@@ -1360,19 +1387,29 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
     };
     let trace = tracing();
 
-    // Fixpoint: keep sweeping while a sweep concludes a new no-return function. The
-    // `terminal` set growing each round is what lets the propagation converge.
+    let misses = std::cell::RefCell::new(Vec::new());
+    let mut waiting = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut ready = BTreeSet::new();
+    let mut later = BTreeSet::new();
     let mut changed = true;
     let mut sweeps = 0usize;
     let max_sweeps = candidates.len() + 2;
     while changed && sweeps < max_sweeps {
         changed = false;
         sweeps += 1;
-        for &entry in &candidates {
+        // The first indexed pass still visits every candidate. A later
+        // judgment can change only if one of its failed lookups became true.
+        let watch = (sweeps >= index_from).then_some(&misses);
+        let full = if sweeps <= index_from { candidates.as_slice() } else { &[] };
+        let mut entries = full.iter().copied();
+        while let Some(entry) = entries.next().or_else(|| ready.pop_first()) {
             if skip(entry, &terminal) {
                 continue;
             }
-            let ends = Ends { all: &terminal, endless: &endless };
+            if let Some(keys) = watch {
+                keys.borrow_mut().clear();
+            }
+            let ends = Ends { all: &terminal, endless: &endless, misses: watch };
             match rules.judge(listing, entry, ends) {
                 (verdict @ (Verdict::NoReturn | Verdict::Endless), rule) => {
                     if verdict == Verdict::Endless {
@@ -1389,6 +1426,18 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
                     terminal.insert(entry);
                     refused.remove(&entry);
                     changed = true;
+                    // Preserve the original address order, including which
+                    // proof wins when several verdicts become possible.
+                    if let Some(callers) = waiting.remove(&entry) {
+                        for caller in callers {
+                            if caller > entry {
+                                ready.insert(caller);
+                            } else if caller < entry {
+                                later.insert(caller);
+                            }
+                        }
+                    }
+                    continue;
                 }
                 (Verdict::Refused(reason), _) => {
                     refused.insert(entry, reason);
@@ -1397,7 +1446,15 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
                     refused.remove(&entry);
                 }
             }
+            if let Some(keys) = watch {
+                for key in keys.borrow_mut().drain(..) {
+                    if listing.function_at(key).is_some() {
+                        waiting.entry(key).or_default().insert(entry);
+                    }
+                }
+            }
         }
+        std::mem::swap(&mut ready, &mut later);
     }
 
     if trace {
@@ -1408,7 +1465,7 @@ fn propagate_noreturn(listing: &Listing, rules: &Rules) -> Propagated {
             if skip(entry, &terminal) {
                 continue;
             }
-            let ends = Ends { all: &terminal, endless: &endless };
+            let ends = Ends { all: &terminal, endless: &endless, misses: None };
             if matches!(bare.judge(listing, entry, ends).0, Verdict::NoReturn | Verdict::Endless) {
                 let reason = refused.get(&entry).copied().unwrap_or("a landing pad it walked may return");
                 eprintln!("noreturn-pads {entry:#x} propagate {reason}");
@@ -1793,6 +1850,40 @@ mod tests {
         propagate_noreturn(listing, &rules).facts.iter().map(|f| f.addr).collect()
     }
     const ABORT: u64 = 0x50;
+
+    #[test]
+    fn indexed_propagation_matches_full_sweeps_in_both_address_directions() {
+        use crate::listing::model::DiscoveredFunction;
+
+        // Alternating addresses wake callers both later in the current
+        // sweep and earlier in the next. Include jumps as well as calls.
+        let entries = [0x100, 0x300, 0x200, 0x500, 0x400, 0x600, 0x700, 0x800, ABORT];
+        let funcs = entries.iter().map(|&entry| DiscoveredFunction {
+            entry, name: None, from_symbol: true, has_no_return: entry == ABORT, call_fixup: None,
+        }).collect();
+        let mut insns = vec![rinsn(ABORT, None, vec![], false, false, true, false, false, false)];
+        for (i, pair) in entries.windows(2).enumerate() {
+            let call = i % 2 == 0;
+            insns.push(rinsn(pair[0], None, vec![pair[1]], call, !call, false, false, false, false));
+        }
+        let listing = Listing::from_model_for_test(insns, funcs, Vec::new(), vec![(0, 0x1000)]);
+        for reach in [false, true] {
+            for excluded in [BTreeSet::new(), BTreeSet::from([0x400])] {
+                let rules = Rules {
+                    error_recog: &ErrorRecognizer::disabled(), reach, excluded: &excluded,
+                    resuming_entry: None, slot_sites: &BTreeSet::new(), resume: &Resumption::none(),
+                    returns: &ReturnSites::none(),
+                };
+                let dense = propagate_with_index_from(&listing, &rules, usize::MAX);
+                assert_eq!(dense.facts.len(), if excluded.is_empty() { 8 } else { 3 });
+                for start in [1, 3] {
+                    let sparse = propagate_with_index_from(&listing, &rules, start);
+                    assert_eq!(sparse.facts, dense.facts);
+                    assert_eq!(sparse.refusals, dense.refusals);
+                }
+            }
+        }
+    }
 
     /// A `.MIPS.stubs` stub's `jalr $t9` reaches the lazy resolver, which jumps to
     /// the import and never comes back, yet the Listing gives the call a

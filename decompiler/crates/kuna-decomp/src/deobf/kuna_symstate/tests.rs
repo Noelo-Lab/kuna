@@ -113,6 +113,24 @@ fn diff_and_symbolize() {
     assert_eq!(s3.read_reg(&mut a, 0x30, 8), v);
 }
 
+#[test]
+fn separated_differences_in_a_word_are_recorded_once_in_offset_order() {
+    let mut arena = ExprArena::new();
+    let mut a = State::new(false, (0x200, 0x216));
+    let one = arena.cst(1, 1);
+    let zero = arena.cst(8, 0);
+    for i in -4..4 {
+        a.write_mem(Some(0), 8 * i, zero, 8);
+    }
+    let mut b = a.clone();
+    for offset in [30, 25, -2, -7, -32, 0, 7] {
+        b.write_mem(Some(0), offset, one, 1);
+    }
+    let diffs = a.diff_constants(&mut b, &mut arena, &NoImage, 8);
+    let actual: Vec<_> = diffs.into_iter().map(|d| d.loc).collect();
+    assert_eq!(actual, [-32, -8, 0, 24].map(|off| SymLoc { loc: Loc::Mem { base: Some(0), off }, size: 8 }));
+}
+
 /// Image bytes at 0x1000..0x2000, of which 0x1800.. is a writable data section.
 struct DataImage;
 impl SymImage for DataImage {

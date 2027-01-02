@@ -37,6 +37,7 @@ pub mod kuna_roundingops; // (kuna) a rounding user op p-code has no operator fo
 pub mod kuna_floatglobals; // (kuna) a global the program only moves through float registers is a float
 pub mod kuna_floatbits; // (kuna) a helper that only works on a float's bits keeps the float
 pub mod kuna_zextreturn; // (kuna) a return the convention zero-extends only when unsigned is unsigned
+pub(crate) mod kuna_resultsign; // (kuna) a function that returns a negative number returns a signed one
 pub mod kuna_ptrfromuse; // (kuna) type a dereferenced-only function input as a pointer
 pub mod kuna_vftabletype; // (kuna) the word an object keeps its vftable pointer in is typed with the table
 pub mod kuna_valuewitness; // (kuna) a Swift value witness table load through metadata is typed
@@ -52,6 +53,7 @@ pub mod kuna_structsynth; // (kuna) synthesize a struct type from a pointer para
 pub mod kuna_sitetypelock; // (kuna) per-call-site output type lock: a client-asserted call-result type that survives to the declaration
 pub mod kuna_swiftmetaresult; // (kuna `swifttypes`) type a Swift metadata accessor call's result
 pub mod kuna_gonewtype; // (kuna) type a runtime.newobject result from its descriptor argument (docs/multilang.md, Go pack)
+pub(crate) mod kuna_fieldpointer; // (kuna) a pointer loaded from a field keeps the type stated for it
 pub mod kuna_varargfloat; // (kuna) a variadic argument in a floating-point register is a double
 pub mod kuna_typequal; // (kuna) C type qualifiers on their own type layer
 pub mod kuna_aggregatefields; // (kuna) structured values kept whole until their fields can be named

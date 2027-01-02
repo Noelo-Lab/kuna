@@ -200,12 +200,29 @@ pub struct ArchWarning {
 #[derive(Debug, Clone, Default)]
 pub struct CommentDatabase {
     comments: Vec<ArchWarning>,
+    by_function: std::cell::OnceCell<std::collections::HashMap<Address, Vec<usize>>>,
 }
 
 impl CommentDatabase {
     /// Construct an empty comment database.
     pub fn new() -> CommentDatabase {
         CommentDatabase::default()
+    }
+
+    /// Apply the type-independent duplicate rule once for a whole source-line batch.
+    /// Borrow the strings for the index, then move the first occurrences in order.
+    pub fn extend_unique(&mut self, batch: Vec<ArchWarning>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(self.comments.len() + batch.len());
+        for c in &self.comments {
+            seen.insert((&c.func_addr, &c.addr, c.text.as_str()));
+        }
+        let keep: Vec<_> = batch.iter().map(|c| seen.insert((&c.func_addr, &c.addr, c.text.as_str()))).collect();
+        drop(seen);
+        self.by_function.take();
+        self.comments.extend(batch.into_iter().zip(keep).filter_map(|(c, keep)| keep.then_some(c)));
     }
 
     /// Store a comment unless an identical (type-agnostic on the address keys,
@@ -221,18 +238,10 @@ impl CommentDatabase {
         ad: &Address,
         txt: &str,
     ) -> bool {
-        for existing in self.comments.iter() {
-            if &existing.addr == ad && &existing.func_addr == fad && existing.text == txt {
-                // Matching text, don't store it (C++ deletes newcom, returns false).
-                return false;
-            }
+        if self.for_function(fad).any(|c| &c.addr == ad && c.text == txt) {
+            return false;
         }
-        self.comments.push(ArchWarning {
-            tp,
-            func_addr: fad.clone(),
-            addr: ad.clone(),
-            text: txt.to_string(),
-        });
+        self.add_comment(tp, fad, ad, txt);
         true
     }
 
@@ -240,6 +249,9 @@ impl CommentDatabase {
     /// console `comment instr` path which — unlike the warning sink — does not
     /// de-duplicate).
     pub fn add_comment(&mut self, tp: uint4, fad: &Address, ad: &Address, txt: &str) {
+        if let Some(index) = self.by_function.get_mut() {
+            index.entry(fad.clone()).or_default().push(self.comments.len());
+        }
         self.comments.push(ArchWarning {
             tp,
             func_addr: fad.clone(),
@@ -254,22 +266,40 @@ impl CommentDatabase {
     }
 
     pub(crate) fn retain_comments(&mut self, keep: impl FnMut(&ArchWarning) -> bool) {
+        let before = self.comments.len();
         self.comments.retain(keep);
+        if before != self.comments.len() {
+            self.by_function.take();
+        }
+    }
+
+    /// Keep emission in insertion order, including unconditional duplicates.
+    pub(crate) fn for_function(&self, function: &Address) -> impl Iterator<Item = &ArchWarning> {
+        let index = self.by_function.get_or_init(|| {
+            let mut index = std::collections::HashMap::<Address, Vec<usize>>::new();
+            for (i, c) in self.comments.iter().enumerate() {
+                index.entry(c.func_addr.clone()).or_default().push(i);
+            }
+            index
+        });
+        index.get(function).into_iter().flatten().map(|&i| &self.comments[i])
     }
 
     /// The comments of `function`.
     pub fn comments_of(&self, function: &Address) -> Vec<ArchWarning> {
-        self.comments.iter().filter(|c| &c.func_addr == function).cloned().collect()
+        self.for_function(function).cloned().collect()
     }
 
     /// Make `comments` the comments of `function`.
     pub fn replace_comments_of(&mut self, function: &Address, comments: Vec<ArchWarning>) {
         self.retain_comments(|c| &c.func_addr != function);
+        self.by_function.take();
         self.comments.extend(comments);
     }
 
     /// Clear all stored comments (C++ `CommentDatabase::clear`).
     pub fn clear(&mut self) {
+        self.by_function.take();
         self.comments.clear();
     }
 }
@@ -527,6 +557,10 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// PPC32 ELF symbol bounds that supply no entry-suppression evidence.
+    pub kuna_ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Anonymous interior targets with one observed caller, as (target, site).
+    pub kuna_ppc32_pc_calls: Vec<(u64, u64)>,
     /// Function entries a caller seeded without a context before the analysis
     /// commit, which the commit's discovery walk starts from beside its own roots.
     pub kuna_seeded_entries: Vec<u64>,
@@ -541,6 +575,8 @@ pub struct Architecture {
     pub kuna_call_returns: Vec<(u64, u64)>,
     /// Decoded raw Thumb calls and their uniquely owned caller instructions.
     pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
+    /// Flat PPC32 image bounds and explicit entries for the shared-loop check.
+    pub raw_ppc32: Option<crate::kuna_funcboundflow::RawPpc32>,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -1617,6 +1653,9 @@ pub struct Architecture {
     /// pointer-width index as neutral, when every signedness-sensitive use of the
     /// value is signed.  See [`crate::kuna_castsign`].
     pub cast_sign: bool,
+    /// (kuna `unsetreads`) Name the locals that are read and never set in one
+    /// header warning. See [`crate::kuna_unsetreads`].
+    pub unset_reads: bool,
     /// (kuna `signedchar`) On a target whose C compiler makes plain `char`
     /// unsigned, print a signed read of a `char` value (a sign extension, a
     /// signed comparison, division, remainder or right shift, an integer-to-float
@@ -2988,12 +3027,15 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_ppc32_pc_bodies: Vec::new(),
+            kuna_ppc32_pc_calls: Vec::new(),
             kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
             kuna_raw_thumb_call_returns: Default::default(),
+            raw_ppc32: None,
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default
@@ -3241,6 +3283,7 @@ impl Architecture {
             function_import_slots: std::collections::BTreeSet::new(),
             cast_implied: false, // (kuna) option castimplied; reset_defaults sets the shipped default
             cast_sign: false, // (kuna) option castsign; reset_defaults sets the shipped default
+            unset_reads: false, // (kuna) option unsetreads; reset_defaults sets the shipped default
             signed_char: false, // (kuna) option signedchar; reset_defaults sets the shipped default
             cast_ternary: false, // (kuna) option castternary; reset_defaults sets the shipped default
             null_else: false, // (kuna) option nullelse; reset_defaults sets the shipped default
@@ -3662,6 +3705,7 @@ impl Architecture {
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md
+        self.unset_reads = true; // (kuna) option unsetreads default-on: one header line, no other text changes
         self.signed_char = true; // (kuna) option signedchar default-on, unsigned-char targets only (AArch64 and 32-bit ARM except Apple and Windows, PowerPC except Mac OS X and Windows, RISC-V, a cspec <char_type signed="false"/>): print-time; 0/675 datatest assertions and 0 stage assertions moved, output off target byte-identical
         self.cast_ternary = true; // (kuna) option castternary default-on (provisional; see docs/features/castternary)
         self.null_else = true; // (kuna) option nullelse default-on: a null default set before a test in an optimized function prints as the test's else arm
@@ -4556,6 +4600,7 @@ impl Architecture {
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
+        ctx.signedness = self.signedness; // (kuna) signedness: a result
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
         if self.float_globals {
             ctx.float_globals = self.kuna_float_globals.clone(); // (kuna) floatglobals
@@ -4659,6 +4704,9 @@ impl Architecture {
         ctx.slot_barrier = self.slot_barrier; // slotbarrier
         ctx.slot_barrier_userops = crate::p3_dataflow::kuna_slotbarrier::userop_ids(&self.userops, self.slot_barrier);
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
+        ctx.octeon_ehb = self.userops.get_op_by_name(b"octeon_ehb")
+            .filter(|op| op.get_inject_id().is_none())
+            .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
@@ -4777,6 +4825,10 @@ impl Architecture {
         // (`option switchmodbound`) so `JumpBasic::recoverModel` reaches it.
         ctx.switch_modulo_bound = self.switch_modulo_bound;
         ctx.switch_extent = self.switch_extent;
+        ctx.ppc64_switch = matches!(
+            self.archid.as_str(),
+            "PowerPC:BE:64:default:default" | "PowerPC:BE:64:default:elfv2" | "PowerPC:LE:64:default:default"
+        );
         ctx.lazy_entry_starts = Rc::clone(&self.lazy_entry_starts);
         // (kuna) carry the constant-select indirect-branch gate
         // (`option constselectjump`) so `JumpTable::recoverModel` reaches it.

@@ -259,6 +259,13 @@ impl SymbolStream {
         self.slots_of(name).next()
     }
 
+    fn stdarg_clash(&self) -> Option<&str> {
+        kuna_decomp::kuna_varargsave::STDARG_NAMES.iter()
+            .filter_map(|name| self.lookup(name))
+            .min_by_key(|s| s.ordinal)
+            .map(|s| s.name.as_str())
+    }
+
     /// The first record of `name` sitting at `addr`, if any.
     fn lookup_at(&self, name: &str, addr: &Address) -> Option<&ProgramSymbol> {
         self.slots_of(name).find(|record| record.addr == *addr)
@@ -682,7 +689,7 @@ pub struct ConsoleProgram {
     /// so the rebuilt `Funcdata`'s `ScopeLocal` is re-seeded with each as a
     /// typelock|namelock stack symbol — the same path the console `map addr` directive
     /// uses. Real-ELF DWARF path only (empty on the XML datatest path).
-    dwarf_locals: Vec<(u64, String, Rc<kuna_decomp::dtype::Datatype>, i64)>,
+    dwarf_locals: HashMap<u64, Vec<crate::kuna_dwarfstack::Local>>,
     /// (kuna `libctypes glibc`) Did the load-time `libctypes` pass install the
     /// published glibc x86-64 field layouts on THIS image?
     ///
@@ -794,6 +801,9 @@ pub struct ConsoleProgram {
     /// that this address IS a function, so it outranks the section-flag test
     /// that list otherwise filters by.
     declared_entries: BTreeSet<u64>,
+    // Keep loader evidence separate from reversible caller declarations.
+    ppc32_pc_symbols: Vec<(u64, u64)>,
+    ppc32_pc_mappings: BTreeSet<u64>,
     /// (kuna, issue #1971) The `--boundaries` ranges and what they dropped
     /// (`kuna_boundaries`). Empty unless the caller listed ranges.
     exact_boundaries: kuna_boundaries::ExactBoundaries,
@@ -1297,6 +1307,11 @@ impl ConsoleProgram {
     /// raw-backend convention — the engine reports every function it found.
     pub fn function_entries(&self) -> impl Iterator<Item = (&str, &Address)> {
         self.inventory_symbols().map(|s| (s.name.as_str(), &s.addr))
+    }
+
+    /// Generated anonymous names are all `sub_<hex>` and cannot be stdarg macros.
+    pub(crate) fn stdarg_clash(&self) -> Option<&str> {
+        self.symbols.stdarg_clash()
     }
 
     /// (kuna, issue #197) The **canonical** whole-binary function enumeration:
@@ -3147,6 +3162,34 @@ impl ConsoleProgram {
         self.register_symbol_record(name, addr, true, Some(origin));
     }
 
+    /// Refresh a symbol's eligibility when a caller adds or removes an
+    /// interior function. The original bounds never suppress entries.
+    fn refresh_pc_read_bound(&mut self, vma: u64) {
+        let i = self.ppc32_pc_symbols.partition_point(|&(lo, _)| lo < vma);
+        if i == 0 {
+            return;
+        }
+        let (lo, hi) = self.ppc32_pc_symbols[i - 1];
+        if vma >= hi {
+            return;
+        }
+        let allowed = self.declared_entries.range(lo + 1..hi).next().is_none()
+            && self.ppc32_pc_mappings.range(lo + 1..hi).next().is_none();
+        let active = &mut self.arch_mut().kuna_ppc32_pc_bodies;
+        match active.binary_search(&(lo, hi)) {
+            Ok(i) if !allowed => { active.remove(i); }
+            Err(i) if allowed => active.insert(i, (lo, hi)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn note_mapped_function(&mut self, vma: u64) {
+        if self.arch().archid.starts_with("PowerPC:") {
+            self.ppc32_pc_mappings.insert(vma);
+            self.refresh_pc_read_bound(vma);
+        }
+    }
+
     /// [`Self::register_symbol`] for one member of an overload set: a record of
     /// the same name at another address stays, as the loader's funcsym stream
     /// keeps it, since every C++ overload and template instance of one
@@ -3622,6 +3665,10 @@ impl ConsoleProgram {
         self.register_symbol_record(&name, addr.clone(), true, origin);
         self.declare_extent(vma, size);
         self.declared_entries.insert(vma);
+        self.refresh_pc_read_bound(vma);
+        if let Some(raw) = &mut self.arch_mut().raw_ppc32 {
+            raw.explicit.insert(vma);
+        }
         let extent = u64::try_from(size).unwrap_or(0);
         let bytes = crate::kuna_declaredbytes::measure(self, vma, extent);
         self.declared_bytes.insert(
@@ -3808,20 +3855,17 @@ impl ConsoleProgram {
         func_addr: u64,
     ) -> Vec<(String, Rc<kuna_decomp::dtype::Datatype>, Address, kuna_base::types::uint4)> {
         use kuna_decomp::varnode::varnode_flags;
+        let Some(locals) = self.dwarf_locals.get(&func_addr) else {
+            return Vec::new();
+        };
         let Some(stack) = self.arch().manage().get_stack_space() else {
             return Vec::new();
         };
         let flags = varnode_flags::typelock | varnode_flags::namelock;
-        let locals = self
-            .dwarf_locals
-            .iter()
-            .filter(|(addr, _, _, _)| *addr == func_addr)
-            .map(|(_, name, ty, off)| (name.clone(), Rc::clone(ty), *off))
-            .collect();
         crate::kuna_dwarfstack::coalesce(
             self.arch().types(),
             func_addr,
-            locals,
+            locals.clone(),
             stack.wrap_offset(u64::MAX),
         )
             .into_iter()
@@ -3844,6 +3888,24 @@ impl ConsoleProgram {
     /// to executable mappings. Unwritten virtual tails remain outside its ranges.
     pub(crate) fn note_materialized_bytes(&mut self, addr: &Address, size: usize) {
         self.rust_profile_image_modified = true;
+        // Only proven data writes preserve caller evidence from the ELF.
+        // The overlay has already been installed when this method runs.
+        if (!self.ppc32_pc_symbols.is_empty() || self.pending_analysis.iter().any(|(_, out)| !out.ppc32_pc_bodies.is_empty()))
+            && !self.arch().translate().loader_rc().try_borrow().is_ok_and(|image| {
+                (0..size).all(|i| {
+                    image.backing_segment_flags(addr.get_offset().wrapping_add(i as u64))
+                        .is_some_and(|flags| flags & section_flags::DATA != 0 && flags & section_flags::CODE == 0)
+                })
+            })
+        {
+            self.ppc32_pc_symbols.clear();
+            self.arch_mut().kuna_ppc32_pc_bodies.clear();
+            self.arch_mut().kuna_ppc32_pc_calls.clear();
+            for (_, out) in &mut self.pending_analysis {
+                out.ppc32_pc_bodies.clear();
+                out.ppc32_pc_calls.clear();
+            }
+        }
         self.callwide_unavailable("effective byte overlays require a new complete image proof");
         if self.pending_entry_thumb.is_none()
             || !self.analysis_code_space.as_ref().zip(addr.get_space())
@@ -4276,9 +4338,18 @@ impl ConsoleProgram {
                 continue;
             }
             if analysis_pass_enabled(self.arch(), id) {
-                merged.merge(out);
+                if id == "dwarf_lines" {
+                    if let Some((_, bytes, _)) = &self.analysis_image {
+                        merged.merge(kuna_analysis::passes::run_dwarf_lines(bytes, self.arch()));
+                    }
+                } else {
+                    merged.merge(out);
+                }
             }
         }
+        // Remember which entries came from the walk of a local bcl.
+        // Earlier roots and named functions have independent evidence.
+        let mut pc_roots = Vec::new();
         // (kuna, PR6 + operand_refs) Deferred decode-driven passes, run at the
         // commit point because they decode through the engine `Translate` whose
         // program loadimage is only attached AFTER the load-time pass list
@@ -4407,11 +4478,17 @@ impl ConsoleProgram {
                             }
                             self.rust_profile_report = Some(report);
                         }
+                        if !merged.ppc32_pc_bodies.is_empty() {
+                            pc_roots.extend_from_slice(&merged.entries);
+                        }
                         for (id, mut out) in consumer_out {
                             if let Some(record) = out.arm_frames.take() {
                                 self.arm_frames = Some(record);
                             }
                             if analysis_pass_enabled(self.arch(), id) {
+                                if !merged.ppc32_pc_bodies.is_empty() && !matches!(id, "funcdisc_recursive" | "fast_funcdisc") {
+                                    pc_roots.extend_from_slice(&out.entries);
+                                }
                                 merged.merge(out);
                             }
                         }
@@ -4466,7 +4543,29 @@ impl ConsoleProgram {
             &mut merged.entries,
             &fde_bodies,
         );
+        if !merged.ppc32_pc_bodies.is_empty() {
+            pc_roots.extend(merged.entries.iter().copied().filter(|addr| {
+                merged.ppc32_pc_calls.binary_search_by_key(addr, |call| call.0).is_err()
+            }));
+            pc_roots.extend(merged.symbols.iter().filter(|sym| {
+                sym.kind == kuna_analysis::pass::SymKind::Function
+            }).map(|sym| sym.addr));
+            pc_roots.extend_from_slice(&merged.fde_interior_entries);
+            pc_roots.sort_unstable();
+            merged.ppc32_pc_bodies.retain(|&(lo, hi)| {
+                let i = pc_roots.partition_point(|&entry| entry <= lo);
+                pc_roots.get(i).is_none_or(|&entry| entry >= hi)
+            });
+            exclude_covered_symbols(&mut merged.ppc32_pc_bodies, &fde_bodies);
+        }
         self.arch_mut().kuna_function_bodies = fde_bodies;
+        self.ppc32_pc_symbols = std::mem::take(&mut merged.ppc32_pc_bodies);
+        let active = self.ppc32_pc_symbols.iter().copied().filter(|&(lo, hi)| {
+            self.declared_entries.range(lo + 1..hi).next().is_none()
+                && self.ppc32_pc_mappings.range(lo + 1..hi).next().is_none()
+        }).collect();
+        self.arch_mut().kuna_ppc32_pc_bodies = active;
+        self.arch_mut().kuna_ppc32_pc_calls = std::mem::take(&mut merged.ppc32_pc_calls);
         // (kuna, `coldentry`) The FDE-interior entries a multi-entry `.cold`
         // fragment is jumped into at, added past the suppression above.
         let cold_entries = std::mem::take(&mut merged.fde_interior_entries);
@@ -4628,6 +4727,19 @@ fn install_named_call_fixup(
         return;
     }
     arch.symboltab.set_function_inject_id(sid, injectid);
+}
+
+fn exclude_covered_symbols(symbols: &mut Vec<(u64, u64)>, fde_bodies: &[(u64, u64)]) {
+    // Several providers can supply nested extents. A shorter ELF frame
+    // cannot end an enclosing Go range. Keep the furthest end seen.
+    let mut providers = fde_bodies.iter().copied().peekable();
+    let mut covered = 0;
+    symbols.retain(|&(lo, hi)| {
+        while let Some((_, end)) = providers.next_if(|&(start, _)| start < hi) {
+            covered = covered.max(end);
+        }
+        covered <= lo
+    });
 }
 
 /// (kuna) Read a `kuna_analysis` pass's per-run enable flag off the
@@ -5630,7 +5742,7 @@ fn empty_program(
         pending_analysis: Vec::new(),
         pending_entry_thumb: None,
         analysis_code_space: None,
-        dwarf_locals: Vec::new(),
+        dwarf_locals: HashMap::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
         libctypes_lp64_portable: false,
@@ -5654,6 +5766,8 @@ fn empty_program(
         data_name_aliases: HashMap::new(),
         declared_extents: BTreeMap::new(),
         declared_entries: BTreeSet::new(),
+        ppc32_pc_symbols: Vec::new(),
+        ppc32_pc_mappings: BTreeSet::new(),
         exact_boundaries: Default::default(),
         loader_function_entries: Vec::new(),
         loader_split_parts: Vec::new(),
@@ -5828,6 +5942,16 @@ pub(crate) fn bootstrap_raw_image(
         );
     }
 
+    if matches!(
+        kuna_decomp::kuna_langfamily::language_id(&arch_id),
+        "PowerPC:BE:32:default" | "PowerPC:LE:32:default"
+    ) {
+        let arch = raw.sleigh_mut().base_mut().expect("initialized raw architecture");
+        arch.raw_ppc32 = Some(kuna_decomp::kuna_funcboundflow::RawPpc32 {
+            image: image_base..image_end,
+            explicit: normalized_entries.iter().copied().collect(),
+        });
+    }
     let pending_synthetic_entries = normalized_entries
         .into_iter()
         .map(|entry| Address::new(Rc::clone(&code_space), entry))
@@ -6693,7 +6817,7 @@ pub(crate) fn bootstrap_object(
     // XML <binaryimage> bootstrap never runs these, so the datatest parity oracle
     // is structurally untouched.
     let android_jni = crate::kuna_androidjni::load(sleigh.base().unwrap(), &bytes)?;
-    let mut pending_analysis = kuna_analysis::passes::run_default_analyses_per_pass(
+    let mut pending_analysis = kuna_analysis::passes::prepare_console_analyses(
         &bytes,
         &loader,
         sleigh.base().unwrap(),
@@ -6817,12 +6941,9 @@ pub(crate) fn bootstrap_object(
             size: section.size,
         })
         .collect();
+    let relocations = relocation_lookup(loader.reloc_symbols());
     for symbol in &mut symbols {
-        if let Some(info) = loader
-            .reloc_symbols()
-            .iter()
-            .find(|info| info.vma == symbol.addr.get_offset())
-        {
+        if let Some(info) = relocations(symbol.addr.get_offset()) {
             symbol.object_location = match (
                 info.section_index,
                 info.section_name.as_ref(),
@@ -6843,6 +6964,7 @@ pub(crate) fn bootstrap_object(
             };
         }
     }
+    drop(relocations);
     // The data half of the same symbol tables (`STT_OBJECT`), read here for the
     // same reason — the loader is about to be moved into the engine. Installed at
     // the analysis commit, after DWARF and the detected strings have claimed their
@@ -7177,6 +7299,59 @@ fn park_dwarf_prototypes(
 /// is `(request, ...)`.
 fn declares_import(pieces: &PrototypePieces) -> bool {
     pieces.kuna_library_table && pieces.name != "ptrace"
+}
+
+/// Several symbol spellings may share storage. Keep the loader's first
+/// record at each address, including its binding and undefined flag.
+fn relocation_lookup<'a>(
+    records: &'a [kuna_analysis::loader::reloc_object::RelocSymbolInfo],
+) -> impl Fn(u64) -> Option<&'a kuna_analysis::loader::reloc_object::RelocSymbolInfo> + 'a {
+    let mut by_address = HashMap::new();
+    if records.len() > 8 {
+        by_address.reserve(records.len());
+        for info in records {
+            by_address.entry(info.vma).or_insert(info);
+        }
+    }
+    move |addr| {
+        if by_address.is_empty() {
+            records.iter().find(|info| info.vma == addr)
+        } else {
+            by_address.get(&addr).copied()
+        }
+    }
+}
+
+/// Read the first name at an address and the first origin for that exact
+/// spelling. Merging analyzer outputs does not guarantee sorted addresses.
+fn entry_name_lookup<'a>(
+    names: &'a [(u64, String)],
+    sources: &'a [(u64, String, NameSource)],
+) -> impl Fn(u64) -> Option<(&'a str, NameSource)> + 'a {
+    let mut by_address = HashMap::new();
+    if !names.is_empty() && names.len() + sources.len() > 8 {
+        by_address.reserve(names.len());
+        for (addr, name) in names {
+            by_address.entry(*addr).or_insert((name.as_str(), None));
+        }
+        for (addr, name, source) in sources {
+            if let Some((chosen, origin)) = by_address.get_mut(addr) {
+                if *chosen == name.as_str() && origin.is_none() {
+                    *origin = Some(*source);
+                }
+            }
+        }
+    }
+    move |addr| {
+        if by_address.is_empty() {
+            let (_, name) = names.iter().find(|(a, _)| *a == addr)?;
+            let source = sources.iter().find(|(a, n, _)| *a == addr && n == name);
+            Some((name.as_str(), source.map_or(NameSource::Composed, |s| s.2)))
+        } else {
+            let &(name, source) = by_address.get(&addr)?;
+            Some((name, source.unwrap_or(NameSource::Composed)))
+        }
+    }
 }
 
 fn commit_analysis_output(
@@ -7624,6 +7799,7 @@ fn commit_analysis_output(
     } else {
         std::collections::HashSet::new()
     };
+    let entry_name = entry_name_lookup(&out.entry_names, &out.entry_name_sources);
     for &vma in &out.entries {
         if lazy_funcs && !eager.contains(&vma) && prog.arch().name_style_angr
             && !named_placeholders.contains(&vma) && prog.thumb_normalized(vma) == vma
@@ -7635,18 +7811,8 @@ fn commit_analysis_output(
         // An `entry_names` name is one an analysis composes (`_INIT_<n>`, `main`
         // found from the start code) unless `entry_name_sources` states its
         // source (`machomain`'s `LC_MAIN` convention); the rest are placeholders.
-        let (name, origin) = out
-            .entry_names
-            .iter()
-            .find(|(a, _)| *a == vma)
-            .map(|(_, n)| {
-                let source = out
-                    .entry_name_sources
-                    .iter()
-                    .find(|(a, named, _)| *a == vma && named == n)
-                    .map_or(NameSource::Composed, |&(_, _, source)| source);
-                (n.clone(), NameOrigin::new(source))
-            })
+        let (name, origin) = entry_name(vma)
+            .map(|(name, source)| (name.to_owned(), NameOrigin::new(source)))
             .unwrap_or_else(|| (prog.arch().name_function(&addr), NameOrigin::new(NameSource::Placeholder)));
         let type_code = prog.arch().types().get_type_code()?;
         let min_size = prog.arch().min_funcsymbol_size;
@@ -7662,6 +7828,7 @@ fn commit_analysis_output(
         prog.register_symbol(&name, addr, origin);
     }
 
+    drop(entry_name);
     prog.anonymous_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     prog.anonymous_entries.dedup_by_key(|entry| entry.0);
     prog.anonymous_symbols.take();
@@ -8605,8 +8772,8 @@ fn commit_analysis_output(
     //    coordinates (the frame base plus `fbreg`); the Address is built lazily at
     //    lookup so it binds the live stack space.
     for fact in out.locals {
-        prog.dwarf_locals
-            .push((fact.func_addr, fact.name, fact.type_, fact.stack_offset));
+        prog.dwarf_locals.entry(fact.func_addr).or_default()
+            .push((fact.name, fact.type_, fact.stack_offset));
     }
 
     // 9. Source-line comments from the DWARF and CVF trace analyzers.
@@ -8616,18 +8783,17 @@ fn commit_analysis_output(
     //    `arch.commentdb` at `print C` time and `CommentSorter` places each comment
     //    in the basic block holding its instruction. `func_addr`/`addr` build their
     //    Address in the code space; a duplicate (same fad,ad,text) is dropped by
-    //    `add_comment_no_duplicate` (the script also de-dups via `appendComment`).
+    //    `extend_unique` (the script also de-dups via `appendComment`).
     //    Produced by opt-in source-line passes; empty otherwise, so
     //    the default output is byte-identical to before this arm.
-    for fact in out.comments {
-        let fad = Address::new(Rc::clone(code_space), fact.func_addr);
-        let ad = Address::new(Rc::clone(code_space), fact.addr);
-        prog.arch_mut().commentdb.add_comment_no_duplicate(
-            kuna_decomp::comment::comment_type::USER2,
-            &fad,
-            &ad,
-            &fact.text,
-        );
+    if !out.comments.is_empty() {
+        let comments = out.comments.into_iter().map(|fact| kuna_decomp::architecture::ArchWarning {
+            tp: kuna_decomp::comment::comment_type::USER2,
+            func_addr: Address::new(Rc::clone(code_space), fact.func_addr),
+            addr: Address::new(Rc::clone(code_space), fact.addr),
+            text: fact.text,
+        });
+        prog.arch_mut().commentdb.extend_unique(comments.collect());
     }
 
     // 9a. (kuna `entrymainproto`) The declarations of a PE's `main` and `WinMain`,
@@ -8943,6 +9109,52 @@ mod te_probe_tests {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_nested_frame_cannot_end_an_enclosing_provider_range() {
+        let mut symbols = vec![(0xf80, 0x1000), (0x1040, 0x1060), (0x1100, 0x1120)];
+        super::exclude_covered_symbols(&mut symbols, &[(0x1000, 0x1100), (0x1010, 0x1020)]);
+        assert_eq!(symbols, [(0xf80, 0x1000), (0x1100, 0x1120)]);
+    }
+
+    #[test]
+    fn source_lines_are_deferred_until_the_option_is_known() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/cet_pie_x86_64").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        let (_, pending) = prog.pending_analysis.iter().find(|(id, _)| *id == "dwarf_lines").unwrap();
+        assert!(pending.comments.is_empty());
+        let (_, bytes, _) = prog.analysis_image.as_ref().unwrap();
+        let expected = kuna_analysis::passes::run_dwarf_lines(bytes, prog.arch()).comments;
+        assert!(!expected.is_empty());
+        prog.arch_mut().analysis_dwarf_lines = true;
+        prog.commit_pending_analysis().unwrap();
+        let lines = || prog.arch().commentdb.comments().iter()
+            .filter(|c| c.tp == kuna_decomp::comment::comment_type::USER2)
+            .map(|c| (c.func_addr.get_offset(), c.addr.get_offset(), c.text.as_str()));
+        assert!(lines().eq(expected.iter().map(|c| (c.func_addr, c.addr, c.text.as_str()))));
+    }
+
+    #[test]
+    fn dwarf_locals_stay_with_their_owning_function() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut prog = super::bootstrap_from_object(
+            root.join("decompiler/crates/kuna-analysis/tests/fixtures/fauxware").to_str().unwrap(), "",
+            &[root.join("specs").to_string_lossy().into_owned()],
+        ).unwrap();
+        prog.commit_pending_analysis().unwrap();
+        let at = prog.lookup_symbol("main").unwrap().get_offset();
+        let int = prog.arch().types().get_base(4, type_metatype::TYPE_INT).unwrap();
+        prog.dwarf_locals.insert(at, vec![("first".into(), int.clone(), -8)]);
+        prog.dwarf_locals.insert(at + 16, vec![("other".into(), int, -8)]);
+        assert_eq!(prog.dwarf_locals_for(at)[0].0, "first");
+        assert_eq!(prog.dwarf_locals_for(at + 16)[0].0, "other");
+        prog.remove_function(at).unwrap();
+        assert!(prog.dwarf_locals_for(at).is_empty());
+        assert_eq!(prog.dwarf_locals_for(at + 16)[0].0, "other");
+    }
+
+    #[test]
     fn function_assertion_index_shares_only_the_selected_report_slots() {
         use crate::assertsyntax::parse_directive;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -8961,6 +9173,39 @@ mod tests {
         assert!(std::rc::Rc::ptr_eq(&first.all, &next.all));
         prog.set_assertions(Vec::new());
         assert!(prog.local_directives().slots.is_empty());
+    }
+
+    #[test]
+    fn relocation_lookup_preserves_the_first_alias() {
+        use kuna_analysis::loader::reloc_object::RelocSymbolInfo;
+        let rows: Vec<_> = (0..20).map(|i| RelocSymbolInfo {
+            name: format!("fn_{i}"), vma: i % 4, section_index: None, section_name: None,
+            section_offset: None, binding: format!("binding_{i}"), undefined: i >= 4,
+        }).collect();
+        for records in [&rows[..7], &rows[..], &rows[..0]] {
+            let lookup = super::relocation_lookup(records);
+            for addr in 0..6 {
+                assert_eq!(lookup(addr), records.iter().find(|r| r.vma == addr));
+            }
+        }
+    }
+
+    #[test]
+    fn entry_name_and_origin_match_the_same_first_spelling() {
+        use super::NameSource;
+        let mut names = vec![(3, "main".to_owned()), (3, "alias".to_owned()), (1, "ctor".to_owned())];
+        let origins = [
+            (3, "alias".to_owned(), NameSource::SymbolTable),
+            (3, "main".to_owned(), NameSource::LcMainConvention),
+            (3, "main".to_owned(), NameSource::Declared),
+        ];
+        for extra in [0, 20] {
+            names.extend((0..extra).map(|i| (100 + i, format!("init_{i}"))));
+            let lookup = super::entry_name_lookup(&names, &origins);
+            assert_eq!(lookup(3), Some(("main", NameSource::LcMainConvention)));
+            assert_eq!(lookup(1), Some(("ctor", NameSource::Composed)));
+            assert_eq!(lookup(99), None);
+        }
     }
 
     /// Folded functions state their entry's prototype only where they agree:
@@ -9319,6 +9564,22 @@ mod symbolstream_tests {
 
     fn names(stream: &SymbolStream) -> Vec<&str> {
         stream.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn stdarg_clash_keeps_the_first_live_registration() {
+        let sp = space();
+        let mut stream = SymbolStream::from_loader(vec![
+            sym(&sp, "va_copy", 1), sym(&sp, "va_start", 2), sym(&sp, "va_copy", 3),
+        ]);
+        assert_eq!(stream.stdarg_clash(), Some("va_copy"));
+        stream.remove_name_at("va_copy", &Address::new(sp.clone(), 1));
+        assert_eq!(stream.stdarg_clash(), Some("va_start"));
+        register(&mut stream, &sp, "va_start", 4);
+        assert_eq!(stream.stdarg_clash(), Some("va_copy"));
+        stream.remove_name("va_start");
+        stream.remove_name("va_copy");
+        assert_eq!(stream.stdarg_clash(), None);
     }
 
     /// Registering a name drops EVERY earlier record of it and appends the new

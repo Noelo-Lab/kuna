@@ -2285,6 +2285,9 @@ pub struct JumpBasicModel {
     /// Exact BRANCHIND operand of an emulated singleton, before word scaling
     /// and alignment. Its decoded address alone can lose selector bits.
     singleton_selector: std::cell::Cell<Option<uintb>>,
+    /// The assumed extension holds at function entry only. Flow must
+    /// keep an indirect fallback if a case can bypass the check.
+    ppc64_word_guard: Option<Rc<kuna_base::address::RangeList>>,
     /// The flow-time rows a late re-recovery must account for before its
     /// labels are trusted (set only by [`JumpTable::match_model`]).
     label_rows: Option<Rc<LabelRows>>,
@@ -2332,6 +2335,7 @@ impl JumpBasicModel {
     pub fn new() -> JumpBasicModel {
         JumpBasicModel {
             singleton_selector: Default::default(),
+            ppc64_word_guard: None,
             label_rows: None,
             rows_rejected: false,
             run_on: false,
@@ -2610,6 +2614,14 @@ impl JumpBasicModel {
         indirect: OpId,
     ) -> KunaResult<()> {
         self.analyze_guards(fd, rootbl, pathout, indirect);
+        if fd.get_arch().switch_extent && fd.get_arch().ppc64_switch {
+            if let Some((guard, blocks)) =
+                super::kuna_ppc64guard::argument_guard(fd, indirect, &self.selectguards, MAX_SELECTOR_INPUTS)
+            {
+                self.ppc64_word_guard = Some(blocks);
+                self.selectguards.push(guard);
+            }
+        }
         self.find_smallest_normal(fd, matchsize, self.path_meld.num_common_varnode());
         let sz = self.jrange().get_size();
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
@@ -5435,6 +5447,7 @@ impl JumpModel for JumpBasicModel {
         let mut res = JumpBasicModel::new();
         res.is_model2 = self.is_model2;
         res.singleton_selector.set(self.singleton_selector.get());
+        res.ppc64_word_guard = self.ppc64_word_guard.clone();
         if let Some(jr) = &self.jrange {
             res.jrange = Some(jr.clone_box());
         }
@@ -5443,6 +5456,7 @@ impl JumpModel for JumpBasicModel {
 
     fn clear(&mut self) {
         self.singleton_selector.set(None);
+        self.ppc64_word_guard = None;
         self.label_rows = None;
         self.rows_rejected = false;
         self.run_on = false;
@@ -6310,6 +6324,12 @@ impl JumpTable {
             table(last).is_some_and(|row| RowLoads::covers(&rows.entries, &row))
                 && before.iter().all(|load| table(load).is_some_and(|l| RowLoads::covers(&rows.reached, &l)))
         })
+    }
+
+    pub(crate) fn kuna_ppc64_guard_blocks(&self) -> Option<Rc<kuna_base::address::RangeList>> {
+        self.jmodel.as_ref()
+            .and_then(|m| m.as_any().downcast_ref::<JumpBasicModel>())
+            .and_then(|m| m.ppc64_word_guard.clone())
     }
 
     /// Whether the recovered destinations came from entries in memory.

@@ -203,6 +203,40 @@ struct VoidReads {
     stamp: usize,
     stamp_of: BTreeMap<(i32, u64), usize>,
     owed: kuna_decomp::kuna_voidret::Owed,
+    ranks: RedoRanks,
+}
+
+#[expect(clippy::disallowed_types, reason = "Direct lookup only. Sorting by plan rank determines redo order.")]
+type RanksByKey = std::collections::HashMap<(i32, u64), Vec<usize>>;
+
+/// One callee-first run has a fixed plan. Build the reverse lookup only on
+/// the first sparse redo, retaining every rank even for aliased targets.
+#[derive(Default)]
+struct RedoRanks(std::cell::OnceCell<RanksByKey>);
+
+impl RedoRanks {
+    fn select(
+        &self,
+        plan: &[(usize, bool)],
+        keys: &BTreeSet<(i32, u64)>,
+        key_at: impl Fn(usize) -> Option<(i32, u64)>,
+    ) -> Option<Vec<usize>> {
+        if keys.len().saturating_mul(8) >= plan.len() {
+            return None;
+        }
+        let index = self.0.get_or_init(|| {
+            let mut index = RanksByKey::new();
+            for (rank, &(i, _)) in plan.iter().enumerate() {
+                if let Some(key) = key_at(i) {
+                    index.entry(key).or_default().push(rank);
+                }
+            }
+            index
+        });
+        let mut selected: Vec<_> = keys.iter().filter_map(|k| index.get(k)).flatten().copied().collect();
+        selected.sort_unstable();
+        Some(selected)
+    }
 }
 
 impl VoidReads {
@@ -257,7 +291,10 @@ impl VoidReads {
         slots: &mut ResultStore,
         keys: &BTreeSet<(i32, u64)>,
     ) {
-        for &(index, park) in plan {
+        let ranks = self.ranks.select(plan, keys, |i| vote_key(&targets[i]));
+        let count = ranks.as_ref().map_or(plan.len(), Vec::len);
+        for i in 0..count {
+            let (index, park) = plan[ranks.as_ref().map_or(i, |r| r[i])];
             let Some(k) = vote_key(&targets[index]).filter(|k| keys.contains(k)) else { continue };
             let redo = Redo::of(prog, &targets[index], park, base);
             let before = redo.before.said();
@@ -1155,6 +1192,21 @@ fn decompile_planned(
 #[cfg(test)]
 mod calleevote_stored_tests {
     use super::*;
+
+    #[test]
+    fn sparse_redos_keep_plan_order_duplicates_spaces_and_park_flags() {
+        let ranks = RedoRanks::default();
+        let plan: Vec<_> = (0..64).rev().map(|i| (i, i % 3 == 0)).collect();
+        let key = |i: usize| (i != 5).then_some(((i % 2) as i32, (i / 2 % 16) as u64));
+        let keys = BTreeSet::from([(0, 3), (1, 2), (1, 99)]);
+        let expected: Vec<_> = plan.iter().copied().filter(|&(i, _)| key(i).is_some_and(|k| keys.contains(&k))).collect();
+        let matched = ranks.select(&plan, &keys, key).unwrap();
+        assert_eq!(matched.iter().map(|&r| plan[r]).collect::<Vec<_>>(), expected);
+        let other = BTreeSet::from([(0, 2)]);
+        assert_eq!(ranks.select(&plan, &other, |_| panic!("plan was rescanned")).unwrap(), [27, 59]);
+        let all = (0..64).filter_map(key).collect();
+        assert!(ranks.select(&plan, &all, key).is_none());
+    }
 
     #[test]
     fn budget_admission_ties_use_space_then_address() {

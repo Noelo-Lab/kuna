@@ -762,12 +762,7 @@ pub fn decompile_pulled(
     // function, so a function of the export named like one of its macros makes
     // every fold refuse; the inventory is the export's superset.
     let clash = (prog.arch().vararg_save && prog.arch().archid.starts_with("AARCH64:"))
-        .then(|| {
-            prog.function_entries()
-                .map(|(name, _)| name)
-                .find(|name| kuna_decomp::kuna_varargsave::STDARG_NAMES.contains(name))
-                .map(str::to_owned)
-        })
+        .then(|| prog.stdarg_clash().map(str::to_owned))
         .flatten();
     prog.arch_mut().kuna_stdarg_clash = clash;
     let android = prog.arch().android_calls.clone();
@@ -2642,11 +2637,8 @@ pub fn build_data(
 
 // --- dat_ collection ------------------------------------------------------
 
-/// The generated data names a text spells: the qualifier of the memory each is
-/// in, `None` for the default data space, and its byte offset there
-/// ([`kuna_dataspace::parse`]). The offset is the engine's even on a target
-/// whose assembly uses word addresses.
-pub type DatNames = BTreeSet<(Option<String>, u64)>;
+/// The generated data names a text spells ([`kuna_dataspace::parse`]).
+pub type DatNames = BTreeSet<kuna_dataspace::Named>;
 
 /// Scan every decompiled function's C for `dat_<hex>` and `dat_<SPACE>_<hex>`
 /// tokens — the names the printer generates on the fly
@@ -2668,9 +2660,7 @@ pub fn collect_dat_addrs(results: &[FuncResult]) -> DatNames {
             let start = i + pos;
             let end = start + b[start..].iter().take_while(|&&b| is_ident(b)).count();
             if start == 0 || !is_ident(b[start - 1]) {
-                if let Some((space, offset)) = kuna_dataspace::parse(&code[start..end]) {
-                    out.insert((space.map(str::to_string), offset));
-                }
+                out.extend(kuna_dataspace::parse(&code[start..end]));
             }
             i = end;
         }
@@ -4887,11 +4877,12 @@ pub(crate) fn emit_data_tail(
     let shown = |space: &std::rc::Rc<kuna_base::space::AddrSpace>, byte: u64| {
         prog.output_address_offset(&Address::new(space.clone(), byte))
     };
-    let tokens: BTreeMap<(u64, i32), &Option<String>> = dat_addrs
+    let tokens: BTreeMap<(u64, i32), String> = dat_addrs
         .iter()
-        .filter_map(|(space, byte)| {
-            let found = kuna_dataspace::qualified(manage, space.as_deref())?;
-            Some(((*byte, found.get_index()), space))
+        .filter_map(|named| {
+            let (space, byte) = named.resolve(manage)?;
+            let qualifier = named.space.as_ref().map(|name| format!("{name}_")).unwrap_or_default();
+            Some(((byte, space.get_index()), format!("dat_{qualifier}{}", kuna_dataspace::spell(space, byte))))
         })
         .collect();
     let mut data: BTreeMap<(u64, i32), DataLabel> = BTreeMap::new();
@@ -4929,18 +4920,14 @@ pub(crate) fn emit_data_tail(
             }
         }
     }
-    let dat_name = |space: &Option<String>, byte: u64| match space {
-        Some(space) => format!("dat_{space}_{byte:x}"),
-        None => format!("dat_{byte:x}"),
-    };
-    for (&key, &space) in &tokens {
+    for (&key, name) in &tokens {
         data.entry(key)
             .and_modify(|l| {
                 l.dat_alias = true;
                 l.kept = 2;
             })
             .or_insert_with(|| DataLabel {
-                name: dat_name(space, key.0),
+                name: name.clone(),
                 type_size: None,
                 dat_alias: false,
                 kept: 2,
@@ -4998,7 +4985,7 @@ pub(crate) fn emit_data_tail(
             false => format!("0x{display_vma:x}"),
         };
         let _ = match tokens.get(&(byte_vma, space_index)).filter(|_| label.dat_alias) {
-            Some(token) => writeln!(out, "\n{}:  ; {place} = {}", label.name, dat_name(token, byte_vma)),
+            Some(token) => writeln!(out, "\n{}:  ; {place} = {}", label.name, token),
             None => writeln!(out, "\n{}:  ; {place}", label.name),
         };
         for run in prog.byte_runs(&Address::new(space.clone(), byte_vma), size as usize, false) {

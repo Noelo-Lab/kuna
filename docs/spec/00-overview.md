@@ -5240,6 +5240,38 @@ index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
 
+### ARM exception index lookup
+
+The `arm-unwind` CLI and exception resumption share the ELF32 PREL31 and
+row decoder in `decompiler/crates/kuna-analysis/src/loader/kuna_exidx.rs`.
+The CLI checks an allocated SHT_ARM_EXIDX section or a PT_ARM_EXIDX
+segment. When both exist, their addresses, offsets and extents must
+agree. Bytes must be file-backed by one load segment. The lookup checks
+at most 4096 program headers, 65536 section headers, 1048576 symbols
+and 131072 rows. Section names are optional. Nonzero header counts
+require table offsets. ARM attributes are limited to 1 MiB. A missing
+dynamic symbol section permits lookup via a 64 KiB dynamic segment,
+using the SysV or GNU hash table to bound the count. At most 16 MiB
+per table is read from its file-backed load.
+It checks the entire index in order, rejects duplicate or descending
+normalized starts and keeps the selected row's original Thumb bit.
+The last interval ends at 2³². A terminal cantunwind sentinel bounds the
+preceding recipe without creating a function.
+
+The lookup requires executable backing for the query, including an
+executable section when section headers exist. With only program headers,
+an executable mapping can contain non-code bytes. This is a metadata
+query, independent of instruction analysis. The PC and start must be word-aligned.
+Both the queried PC and the start of a recipe require executable
+backing. ARM attributes can exclude A32. The current mapping symbol
+takes precedence over the function tag. An extended symbol section
+index leaves the mode unsupported.
+With no mode evidence the recipe describes metadata only. Short-form instructions are read most
+significant byte first regardless of file byte order. Finish may be
+implicit. Unsupported operations stop the recipe without a final delta.
+The exception analyses retain their original source selection, coverage
+and handling of duplicate rows.
+
 ### Emulating byte ranges
 
 `MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
@@ -5275,6 +5307,26 @@ the lifts into basic blocks, and reports indirect, out-of-window, overlapping,
 over-budget and undecodable paths; its completeness flag is scoped to that
 bounded walk and does not prove all dynamic execution paths.
 
+A raw-pcode `--follow --noreturn 0xSITE 0xTARGET` contract binds only to a
+reached lift ending in one direct CALL into the image's mapped code space.
+The site and destination are in displayed code units. Any other call or
+unconditional transfer in the lift makes the binding ambiguous. Suppress
+only the implicit return edge. Keep external conditional branches and
+relative skips to the end, even when they also reach the next address.
+Report the assumption on this walk. It leaves other walks and the
+decompiler's flow unchanged.
+
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.
+
+For `xrefs --batch` and `raw-pcode --batch`, the CLI emits one ordered JSON
+result per request as it finishes. A batch owns the image and scopes decode
+context to each lookup. Raw walks share one program per load policy,
+retaining the bounded load and its full-inventory fallback. Each gets its
+own window, limits, contracts and work queue. Reference queries share the
+inventory and data-pointer map. The ordinary reference walk considers
+executable seeds before any focus request, even if they fail to decode.
+Reuse its index only when every candidate is such a seed. Otherwise build
+a private focused index so another query cannot add code, alter ownership
+or supply evidence for a call outside executable sections.

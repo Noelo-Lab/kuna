@@ -79,6 +79,9 @@ pub(crate) struct Args {
     /// record collections left out of the document. Omitting `variables` also
     /// sets `no_vars`, so the extraction is skipped too.
     pub(crate) omit: Omit,
+    /// `--asm` (`decompile-all`, `decompile`, text only): the instructions beside
+    /// the C ([`crate::decompile_asm`]).
+    pub(crate) asm: bool,
     /// (kuna `coverage`) `--coverage` (`decompile-all --json`, whole binary
     /// only): add the run-level `coverage` object.
     pub(crate) coverage: bool,
@@ -186,6 +189,7 @@ impl Args {
             entry_seeds: Vec::new(),
             no_vars: false,
             omit: Omit::default(),
+            asm: false,
             coverage: false,
             max_fn_seconds: 0,
             max_fn_memory: Some(0),
@@ -224,10 +228,10 @@ impl Args {
         kuna_analysis::loader::macho_fat::slice_pref(self.slice.as_deref(), self.target.as_deref())
     }
 
-    /// Whether the decompile runs the markup render: the `--json` line mappings
-    /// and the variables' `line_numbers`/`addresses` both come from it.
+    /// Whether the decompile runs the markup render: the line mappings of `--json`
+    /// and `--asm` and the variables' `line_numbers`/`addresses` come from it.
     pub(crate) fn wants_provenance(&self) -> bool {
-        self.json && !(self.omit.line_mappings && self.no_vars)
+        self.asm || self.json && !(self.omit.line_mappings && self.no_vars)
     }
 }
 
@@ -1138,6 +1142,10 @@ pub(crate) fn report_rejected_assertions(
             eprintln!("warning: --assert {:?}: {warning}", outcome.directive);
         }
     }
+    let skipped = outcomes.iter().filter(|o| o.status == "skipped").count();
+    if skipped > 0 {
+        eprintln!("note: {skipped} --assert directive(s) are about functions this run does not decompile");
+    }
     let mut any = false;
     for outcome in outcomes.iter().filter(|o| o.status == "rejected") {
         let reason = outcome.detail.as_deref().unwrap_or("no reason given");
@@ -1490,11 +1498,14 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
             targets.len()
         );
     }
-    let funcs = if callee_first {
+    let mut funcs = if callee_first {
         decompile_entries_callee_first(&mut prog, args, targets, explicit, whole)
     } else {
         decompile_selected(&mut prog, args, targets, /* pointer_arguments= */ true, !whole)
     };
+    if args.asm {
+        crate::decompile_asm::beside(&prog, &mut funcs);
+    }
     Ok(AllRun { funcs, discovered, assertions: prog.assertion_outcomes(), stated, interior, declared, code })
 }
 
@@ -3391,6 +3402,7 @@ pub(crate) fn parse_args_with_filters(
     let mut lists = ListReader::default();
     let mut no_vars = false;
     let mut omit = Omit::default();
+    let mut asm = false;
     let mut coverage = false;
     let mut max_fn_seconds: Option<u64> = None;
     let mut max_fn_memory: Option<u64> = None;
@@ -3449,6 +3461,7 @@ pub(crate) fn parse_args_with_filters(
             "--no-vars" => no_vars = true,
             "--omit" if matches!(cmd, "decompile-all" | "decompile") => omit.add(&take(argv, &mut i, "--omit")?)?,
             "--tokens" if matches!(cmd, "decompile-all" | "decompile") => omit.tokens = true,
+            "--asm" if matches!(cmd, "decompile-all" | "decompile") => asm = true,
             "--coverage" if cmd == "decompile-all" => coverage = true,
             "--functions" => {
                 let v = take(argv, &mut i, "--functions")?;
@@ -3660,6 +3673,17 @@ pub(crate) fn parse_args_with_filters(
     if omit.tokens && !json {
         return Err("--tokens adds keys to every --json record; add --json".into());
     }
+    if asm {
+        if json {
+            return Err("--asm annotates the C text; --json has the addresses of each line in line_mappings".into());
+        }
+        if jobs > 1 || jobs_auto {
+            return Err("--asm reads the instructions in the process that decompiles; drop --jobs".into());
+        }
+        if filters.summary {
+            return Err("--asm annotates C, which --summary has none of".into());
+        }
+    }
     if coverage {
         if !json {
             return Err("--coverage adds a key to the --json document; add --json".into());
@@ -3835,6 +3859,7 @@ pub(crate) fn parse_args_with_filters(
             entry_seeds,
             no_vars,
             omit,
+            asm,
             coverage,
             max_fn_seconds,
             max_fn_memory,
@@ -3935,7 +3960,7 @@ fn usage_decompile_all() {
         "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
          \x20                   [--rva OFFSET|@FILE].. \\\n\
          \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
-         \x20                   [--coverage] \\\n\
+         \x20                   [--coverage] [--asm] \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
@@ -3964,6 +3989,8 @@ fn usage_decompile_all() {
          `tokens_error`, why a record with code has none.\n\
          --coverage (with --json, whole binary only) adds a top-level `coverage`:\n\
          the executable bytes, the parts decoded and decompiled, and their shares.\n\
+         --asm writes each instruction as a comment above the first line of C it is\n\
+         behind (`-` marks one that is behind none); the C itself does not change.\n\
          --no-vars skips the variable extraction and leaves `variables` empty.\n\
          --max-fn-seconds N caps ONE function's decompile at N seconds (default 10\n\
          for unfiltered fast runs, 120 otherwise; 0 disables); a function over\n\
