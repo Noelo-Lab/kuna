@@ -151,3 +151,140 @@ fn an_exhausted_restart_budget_keeps_the_analyzed_body() {
         assert!(code.matches("switch(").count() >= 8, "{endian:?}: {code}");
     }
 }
+
+/// In both medium-model images the address of the compare is also
+/// its file offset. Keep the six imported values paired with their keys.
+#[test]
+fn a_word_guard_can_bound_an_extended_ppc64_argument() {
+    let path = common::scratch_file("ppc64-argument-switch", "so");
+    for (image, at, be) in [
+        ("toc_switch_ppc64_medium.so", 0x330, true),
+        ("toc_switch_ppc64le_medium.so", 0x328, false),
+    ] {
+        let original = std::fs::read(common::fixture(image)).unwrap();
+        let run = |changes: &[(usize, u32)], options: &[&str]| {
+            let mut bytes = original.clone();
+            for &(offset, word) in changes {
+                let encoding = if be { word.to_be_bytes() } else { word.to_le_bytes() };
+                bytes[offset..offset + 4].copy_from_slice(&encoding);
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let mut args = vec!["decompile", path.to_str().unwrap(), "choose"];
+            args.extend(options);
+            let (code, err, status) = common::run_kuna(&args);
+            assert_eq!(status, 0, "{image}: {err}");
+            code.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let off = ["--option", "switchextent", "off"];
+        let wide = ["--assert-strict", "--assert", "prototype choose int choose(unsigned long key)"];
+        let word = ["--assert-strict", "--assert", "prototype choose int choose(unsigned int key)"];
+        for code in [run(&[], &[]), run(&[], &word), run(&[(at, 0x2823_0005)], &off)] {
+            assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+            for i in 0..6 {
+                let body = format!("case {i}: return *dat_{:x};", 0x1f08 + 8 * i);
+                assert!(code.contains(&body), "{image}: {body} missing in {code}");
+            }
+            assert!(code.contains("default: return -1;"), "{image}: {code}");
+        }
+        if be {
+            // Turn .comment into a single packed relative relocation
+            // covering two rows, and the last program header into a
+            // second, writable mapping of the code.
+            let packed = [(0x148c, 19), (0x14ac, 8), (0x14c4, 8), (0xf38, 0), (0xf3c, 0x358)];
+            let mapping = |at, size, flags| vec![
+                (0xe8, 1), (0xec, flags), (0xf4, at), (0xfc, at), (0x104, at),
+                (0x10c, size), (0x114, size), (0x11c, 0x1000),
+            ];
+            let mut split = mapping(0x390, 0xa8, 4);
+            split.extend([(0x64, 0x390), (0x6c, 0x390)]); // case bodies outside RX
+            for changes in [
+                packed.to_vec(), mapping(0, 0x438, 6), mapping(0x438, 16, 7), split,
+                vec![(0x44, 1)], // execute only
+                // Move the descriptor entry and guard to 0x410. A backward
+                // dispatch no longer lies in the protected span.
+                vec![
+                    (0x27c, 0x410), (0xeec, 0x410), (0x410, 0x2803_0005),
+                    (0x414, 0x4081_ff24), (0x418, 0x3860_ffff), (0x41c, 0x4e80_0020),
+                    (0x360, 0xcc), (0x420, 0x3860_0001), (0x424, 0x4e80_0020),
+                ],
+            ] {
+                let code = run(&changes, &[]);
+                assert!(code.contains("jump-as-call"), "{image}: {code}");
+            }
+            // R_PPC64_NONE at offset zero does not modify the RX segment.
+            let code = run(&[(0x29c, 0), (0x2a4, 0)], &[]);
+            assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+
+            // Insert mr r11,r3 and scale the copy. Move the table by four.
+            let word_at = |pos| u32::from_be_bytes(original[pos..pos + 4].try_into().unwrap());
+            let mut copy = vec![
+                (0x338, 0x7c6b_1b78), (0x33c, word_at(0x338)),
+                (0x340, 0x7963_1764), (0x344, word_at(0x340) + 4),
+            ];
+            for pos in (0x344..0x36c).step_by(4) {
+                copy.push((pos + 4, word_at(pos) - if pos < 0x354 { 0 } else { 4 }));
+            }
+            let code = run(&copy, &[]);
+            assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+
+            // Move the dispatch forward two instructions and put the
+            // default return in the gap. Case 1 shares that return.
+            let mut shared = vec![(0x334, 0x4081_000c), (0x338, 0x3860_ffff), (0x33c, 0x4e80_0020)];
+            for pos in (0x338..0x36c).step_by(4) {
+                let word = word_at(pos);
+                let moved = match pos {
+                    0x340 => word + 8, // addi materializes the new table address
+                    0x364 => 0x34, // share the target at 0x390
+                    0x354.. => word - 8,
+                    _ => word,
+                };
+                shared.push((pos + 8, moved));
+            }
+            shared.push((0x3d0, 0x4bff_ff68));
+            let code = run(&shared, &[]);
+            assert!(code.contains("switch(a0)") && code.contains("case 1:"), "{image}: {code}");
+            let code = run(&[], &["--target", "PowerPC:BE:64:default:elfv2"]);
+            assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+        }
+        let table = at + 0x24;
+        // Six labels alternating between two destinations fit a two-target cap.
+        let rows: Vec<_> = (0..6).map(|i| {
+            let dest = if i % 2 == 0 { 0x3b0 } else { 0x3d0 };
+            (table + 4 * i, (dest - table) as u32)
+        }).collect();
+        let code = run(&rows, &["--option", "jumptablemax", "2"]);
+        assert_eq!(code.matches("case ").count(), 6, "{image}: {code}");
+        assert!(run(&[], &["--option", "jumptablemax", "2"]).contains("jump-as-call"));
+
+        // Change the low half of the first import's R_PPC64_ADDR64 offset.
+        let fixup = if be { 0x29c } else { 0x288 };
+        // Case 1 sets r3 to 6 and branches past the guard. The seventh
+        // row reaches a separate return. Keep an open indirect fallback.
+        let reenter = [
+            (0x3d8, 0x3860_0006),
+            (0x3dc, 0x4800_0000 | ((at as u32 + 8).wrapping_sub(0x3dc) & 0x03ff_fffc)),
+            (table + 24, (0x3e0 - table) as u32),
+            (0x3e0, 0x3860_0037),
+            (0x3e4, 0x4e80_0020),
+        ];
+        let code = run(&reenter, &[]);
+        assert!(code.contains("jump-as-call") && code.contains("return *dat_1f08;"), "{image}: {code}");
+        for code in [
+            // A link-time literal equal to the table does not move with the image.
+            run(&[(at + 8, 0x6000_0000), (at + 16, 0x3940_0000 | table as u32)], &[]),
+            run(&[(fixup, table as u32 + 4)], &[]),
+            run(&[(0x44, 7)], &[]), // executable PT_LOAD becomes writable
+            run(&[], &off),
+            run(&[], &wide),
+            run(&[], &["--assert-strict", "--assert", "prototype choose int choose(void)"]),
+            run(&[(at, 0x2804_0005)], &[]), // compare r4, index r3
+            run(&[(at, 0x280b_0005), (at + 12, 0x7963_1764)], &[]), // compare and scale r11
+            run(&[(at, 0x2803_0006)], &[]), // bound reaches padding
+            run(&[(at + 0x28, 8)], &[]), // second target inside the table
+            run(&[(at + 0x38, 0x7fff_ffff)], &[]), // last target outside the image
+        ] {
+            assert!(code.contains("jump-as-call"), "{image}: {code}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

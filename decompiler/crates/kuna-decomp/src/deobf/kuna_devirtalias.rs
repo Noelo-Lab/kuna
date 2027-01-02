@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::kuna_symexpr::{ExprArena, VarId, VarKind};
+use super::kuna_symexpr::{ExprArena, ExprId, ExprKind, VarId, VarKind};
 use super::kuna_symstate::{State, SymImage};
+use crate::kuna_fasthash::FxHashMap;
 
 type Base = Option<VarId>;
 
@@ -29,8 +30,55 @@ impl AliasRule<'_> {
         let written_exactly = placed == Placed::Exactly && stored.len() == 1;
         let same_names = if written_exactly { &apart | &stored } else { apart.clone() };
         let same_bytes = if written_exactly || placed == Placed::Somewhere { &apart | &stored } else { apart };
-        state.overwrite_all_but(self.image, &same_bytes, |value| arena.free_vars(value).contains(&self.frame));
+        let mut values = FrameValues::new(arena, self.frame);
+        state.overwrite_regions(self.image, &same_bytes, Some(self.frame), |e| values.contains_frame(e));
         state.region_epochs.advance(fresh_epoch(arena), &same_names);
+    }
+}
+
+/// During one overwrite, shared subexpressions answer the same frame
+/// membership question for every cell and every affected region.
+struct FrameValues<'a> {
+    arena: &'a ExprArena,
+    frame: VarId,
+    known: FxHashMap<ExprId, bool>,
+    pending: Vec<ExprId>,
+}
+
+impl<'a> FrameValues<'a> {
+    fn new(arena: &'a ExprArena, frame: VarId) -> Self {
+        Self { arena, frame, known: FxHashMap::default(), pending: Vec::new() }
+    }
+
+    fn contains_frame(&mut self, value: ExprId) -> bool {
+        if let Some(&answer) = self.known.get(&value) {
+            return answer;
+        }
+        self.pending.push(value);
+        while let Some(&node) = self.pending.last() {
+            let mut missing = None;
+            let mut check = |child| match self.known.get(&child) {
+                Some(&yes) => yes,
+                None => {
+                    missing = Some(child);
+                    false
+                }
+            };
+            let yes = match *self.arena.kind(node) {
+                ExprKind::Const(_) => false,
+                ExprKind::Var(v) => v == self.frame,
+                ExprKind::Un(_, a) | ExprKind::SubPiece(a, _) => check(a),
+                ExprKind::Bin(_, a, b) | ExprKind::Piece(a, b) => check(a) || check(b),
+                ExprKind::Ite(c, a, b) => check(c) || check(a) || check(b),
+            };
+            if let Some(child) = missing.filter(|_| !yes) {
+                self.pending.push(child);
+            } else {
+                self.known.insert(node, yes);
+                self.pending.pop();
+            }
+        }
+        self.known[&value]
     }
 }
 

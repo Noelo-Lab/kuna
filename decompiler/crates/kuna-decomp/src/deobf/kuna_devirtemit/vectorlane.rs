@@ -4,6 +4,7 @@ use std::ops::Range;
 use kuna_num::opcodes::OpCode::{CPUI_INT_SEXT, CPUI_INT_ZEXT};
 
 use super::super::kuna_symexpr::{ExprArena, ExprId, ExprKind, VarId, VarKind};
+use crate::kuna_fasthash::FxHashMap;
 
 const MAX_DEPTH: u32 = 64;
 
@@ -18,6 +19,7 @@ pub(super) struct Lane<'a> {
     sources: &'a BTreeMap<VarId, Option<BTreeSet<ExprId>>>,
     returned: &'a [(u64, u8)],
     seen: BTreeSet<(VarId, u8, u8, u64)>,
+    deepest_held: FxHashMap<(ExprId, u8, u8, u64), u32>,
     met: Origins,
 }
 
@@ -29,7 +31,7 @@ impl<'a> Lane<'a> {
         e: ExprId,
         at: u64,
     ) -> Option<Origins> {
-        let mut lane = Lane { arena, sources, returned, seen: BTreeSet::new(), met: Origins::default() };
+        let mut lane = Lane { arena, sources, returned, seen: BTreeSet::new(), deepest_held: FxHashMap::default(), met: Origins::default() };
         lane.holds_nothing(e, 0..arena.size(e), at, 0).then_some(lane.met)
     }
 
@@ -41,6 +43,24 @@ impl<'a> Lane<'a> {
         if depth > MAX_DEPTH || bytes.end > self.arena.size(e) {
             return false;
         }
+        if matches!(self.arena.kind(e), ExprKind::Var(_) | ExprKind::Const(_)) {
+            return self.check_value(e, bytes, at, depth);
+        }
+        // A successful visit has already contributed all its origins. A
+        // deeper visit has less budget left and must be checked again.
+        let key = (e, bytes.start, bytes.end, at);
+        if self.deepest_held.get(&key).is_some_and(|&held| depth <= held) {
+            return true;
+        }
+        if !self.check_value(e, bytes, at, depth) {
+            return false;
+        }
+        let held = self.deepest_held.entry(key).or_insert(depth);
+        *held = depth.max(*held);
+        true
+    }
+
+    fn check_value(&mut self, e: ExprId, bytes: Range<u8>, at: u64, depth: u32) -> bool {
         match *self.arena.kind(e) {
             ExprKind::Var(v) => match self.arena.var_info(v).kind {
                 VarKind::InitReg { offset } if offset + bytes.start as u64 == at => {
@@ -78,3 +98,6 @@ impl<'a> Lane<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -809,7 +809,7 @@ fn a_type_wider_than_the_register_is_rejected_with_both_widths() {
     assert_eq!(report[0].status, "rejected");
     assert_eq!(
         report[0].detail.as_deref(),
-        Some("Storage is 4 bytes, the stated type is 8")
+        Some("Storage is 4 bytes, the stated type is 8, and only a stack local with a slot of its own can change its width")
     );
     assert!(code.contains("int4 v1; // eax"), "a rejected directive still moved v1:\n{code}");
 }

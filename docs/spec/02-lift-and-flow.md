@@ -43,6 +43,11 @@ reaches the architecture only through the
 live implementation is
 `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (ArchFlowEnv)`.
 
+For large single-root acyclic graphs with long joins,
+`substrate/block/kuna_dag_dominators.rs` processes predecessors in topological
+order. A binary ancestor table finds the common dominator at each join.
+Small graphs, cycles, multiple roots and cheap joins use the iterative solver.
+
 Instruction and byte queries over a headerless raw image use the caller's
 SLEIGH language and file mapping without adding function entry points. Their
 walks and mapping checks use byte offsets; input and reported CODE addresses
@@ -157,35 +162,51 @@ for a MIPS language bootstrap installs their resolver sites, and the Listing and
 Off, the resolver call is decoded as an ordinary call that falls through into
 the next stub, as upstream decodes it, and the Listing keeps that fall-through.
 
-Canonical PowerPC `bcl 20,31` PC reads into the
-current function's accepted single-function body follow the taken edge while
-preserving the LR write. The inline literal after the instruction is not a
-return continuation. This avoids dropping the remaining body when its interior
-entry is suppressed. The destination must be forward, skip at most three words,
-lie strictly inside that body and not be a known function. A `bcl` to the next
-instruction cannot be a call. When it skips literal words, the fall-through path
-from the target (following direct unconditional branches inside the body, and
-past conditional ones) must read LR with `mflr` within 32 instructions, before
-any LR return, LR write, call, other unconditional transfer or trap. Within the
-next 32 instructions, a D-form load based on the register that `mflr` wrote
-must read one of the skipped words, with a displacement inside the skip, before
-any instruction that may overwrite that register and before any return, call,
-CTR jump, absolute branch or trap. Indexed floating-point loads with update
-(`lfsux` and `lfdux`) write only their base register among GPRs, so loading
-f9 can leave a captured address in r9 intact.
-A load based on r0 does not count, because
-a D-form base field of zero means address zero. In the same window the path must
-not move the `mflr` register back into LR, and must not return through LR
-before `mtlr` from another register restores it. Either of those resumes at the
-skipped words, so they were code returned to, not a literal. A forward
-`bcl 20,31` to a helper that never loads those words, whether it returns
-through LR, restores LR first or tail-jumps away, or to one that loads them and
-then returns into them, is therefore still a call. All 20,573 forward `bcl 20,31`
-sites inside FDE bodies of 135 compiler-built PPC32 images satisfy this rule;
-the 570 that skip literal words load one within 19 instructions of the `mflr`.
-Other calls retain their existing treatment. The rewrite is the same
-CALL-to-BRANCH conversion the call-trampoline rule uses. The recognition
-lives in `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppcpcread.rs (is_pc_capture)`.
+Canonical PowerPC `bcl 20,31` PC reads into the current function's
+accepted single-function body follow the taken edge while preserving
+the LR write. The destination must be forward, skip at most three
+words, lie strictly inside that body and not be a known function.
+A branch to the next instruction cannot be a call.
+
+For PPC32 ELF, a sized function symbol can also bound this local
+check if no frame overlaps it. It must describe aligned, backed
+code in a single executable section. Conflicting sizes, other
+function entries and linker stubs disqualify it. The symbol does
+not suppress any entries. A placeholder discovered from the
+`bcl` itself is not independent evidence of a call. Image names,
+caller seeds and other known call sites still take precedence.
+
+On PPC32, a branch skipping data must read LR within 32 instructions
+and load from the skipped bytes through a live copy in the next 32.
+Another `mflr` can supply that copy while the same link is live.
+It does not restart the window. A D-form load with a zero base
+field is absolute. A fixed-length `lswi` can overwrite several
+consecutive GPRs, including a partial register and wrapping at r31.
+A runtime-length `lswx` can overwrite any of them. The data source
+of an `ori` or an `add` can still supply the load. Indexed floating
+loads with update write the base register and an FPR.
+
+Direct relative branches can lead to the load. A taken conditional
+edge can join another PC read at the same destination. Each read
+uses its own link address. A full-word load at offset zero can
+read a displacement to the GOT with a reserved primary opcode or
+a branch encoding that points into the non-executable dynamic
+table. Neither word provides an executable continuation.
+
+For other literals the fall-through path usually settles it: after
+the load it calls, jumps away or restores LR from another register
+before it returns. Otherwise check possible returns on both edges,
+even when the load was the last instruction in the search. Preserve
+a call if a return could resume in the skipped bytes. A temporary
+`mtlr` can itself be replaced by the caller's saved LR before a
+return. Check the register definitions and possible spills at
+the restore. Keep the call on an unresolved exit or if the
+return check exhausts its shared budget of 4,096 steps.
+
+Wider PowerPC targets keep the linear search along fall-through
+and direct unconditional jumps. The rewrite uses the same
+CALL-to-BRANCH conversion as the call-trampoline rule.
+See `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppcpcread.rs (is_pc_capture)`.
 
 On the other processors whose calls keep the return address in a register, a call
 of the next instruction is followed as a branch when the address is only data.
@@ -225,6 +246,15 @@ bytes and its PC write preserves interworking. Other PC loads retain their
 existing branch behavior; an explicitly prepared LR retains the indirect-call
 form. This is a SLEIGH correctness repair, without an inference option.
 
+On the A32 v7 and v8 targets, including BE8, `CPS #26` names Hyp mode.
+The lift emits `requestHypMode()` and continues at the next word. The
+request is opaque because the image supplies neither the current privilege
+level nor the availability of Hyp. CPS can retain Hyp when already there,
+but cannot enter it from another mode (Arm DDI 0406, B9, restrictions on
+updates to CPSR.M). The mode operand itself changes no interrupt masks.
+`CPSIE` and `CPSID` with this operand also emit the existing operations
+for the selected A, I and F bits.
+
 The 16-bit Thumb `stmia Rn!,{list}` always writes the base back, adding four
 bytes per listed register, and disassembles with the `!`. Upstream gave it
 `ldmia`'s rule, which skips the writeback when `Rn` is in the list, so after
@@ -263,6 +293,24 @@ double destinations use the V9 encoding that maps an odd encoded field into
 the upper register bank. The rules apply in both language variants. See the
 [SPARC V9 instruction mapping](https://docs.oracle.com/cd/E19963-01/html/821-1607/sparcv9-32853.html).
 This is a SLEIGH correctness repair, without an inference option.
+
+SPARC `ldd`, `std`, `ldda` and `stda` move a pair of integer registers. The
+word at the address goes with the even register and the next word with the odd
+one. In the 64-bit language a load zero-extends each word and a store writes
+the low 32 bits of each register; upstream loaded and stored the even register
+as one 64-bit value and left the odd one alone. In the 32-bit language the pair
+is one 8-byte register, and `ldda` and `stda` move 8 bytes as `ldd` and `std`
+do. Of the pair that starts at `%g0` a load writes `%g1` only, and a store
+writes 0 and `%g1`. An odd register number is an illegal instruction and does
+not decode. A load to `%sp` also writes `%o7`, so it sets `didrestore` as every
+other write of `%o7` does. In the 64-bit language an `ldda` with a twin ASI
+(0x22-0x24, 0x26, 0x27, 0x2a-0x2c, 0x2e, 0x2f, 0x34, 0x3c, 0xe2, 0xe3, 0xea
+and 0xeb) is `ldtxa` and loads two 64-bit words. An immediate ASI is matched at
+decode; the `%asi` form tests the register in p-code, and the test folds after
+`wr %g0,0xe2,%asi`. Not modelled: the byte order of the little-endian ASIs, a
+twin load in the 32-bit language, and a twin ASI on `stda`, which the manual
+does not define. This is a SLEIGH correctness repair, without an inference
+option.
 
 The AArch64 float-to-integer conversions and round-to-integral instructions
 round in the mode they name. Upstream lifts every scalar, SIMD-scalar and
@@ -471,6 +519,20 @@ an uninitialized reservation flag. The generic constructor takes precedence
 for ordinary encodings in every PowerPC language, the ISA languages included.
 This is a SLEIGH correctness repair, without an inference option.
 
+LoongArch `ll.w` and `ll.d` set the link flag (`LLbit`). `sc.w` and `sc.d` write the
+flag to `rd` and store the value `rd` held only while it is set, so a retry loop
+decompiles to its single store and a lone `sc` returns whether it stored. This is a
+SLEIGH correctness repair, without an inference option.
+
+The other LoongArch constructors follow Volume 1 of the reference manual as well.
+`fmax`, `fmin`, `fmaxa` and `fmina` return the number when one operand is a NaN;
+their NaN test is a branch of its own behind the comparison, because
+`RuleIgnoreNan` drops a test joined to it. `fcmp.cne` and `fcmp.sne` are false for
+unordered operands. `fmadd`, `fmsub`, `fnmadd` and `fnmsub` read `fa` as a register.
+`movcf2gr` clears the bits above the flag, `amswap_db.w` sign-extends the old word,
+`ldle.d` loads eight bytes, and `bytepick.w`, `bytepick.d`, `revh.2w` and `revh.d`
+place each byte as the manual does. These are SLEIGH correctness repairs too.
+
 The generic 64-bit PowerPC constructors (the languages without the `IS_ISA`
 instruction set, including e500) decode extended opcode 21 of primary opcode
 31 as `ldx` and opcode 84 as `ldarx`, matching the ISA languages. Both lift to
@@ -567,6 +629,13 @@ stores would make every argument register a parameter. `SVLCX` and `BISR` take t
 a free list, and `RSLCX` returns one to it, so those areas have no address in the
 function: `restoreLowerContext()` stands for the released area, and each register
 is a load at its place in it. A load that nothing reads disappears.
+
+Unlike `CALL`, TriCore `FCALL`, `FCALLA` and `FCALLI` push only A11. The callee
+can change D8–D15. A short direct block that returns through `FRET` is lifted
+at its call site so that the caller sees those changes. Two calls of the same
+block have separate branch destinations and fall-throughs. When the block
+cannot be followed, the `__fcall` convention does not assume that the data
+registers survive (`kuna_fastcall.rs`).
 
 The TriCore language decodes `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`,
 which upstream's lacks. `SHUFFLE` is lifted as shifts and masks, and the CRC
@@ -2079,15 +2148,23 @@ fall-through whose target is the entry of another *known* function
 (`query_call(next).is_some()`), and is not the current function's own entry, has
 run off the end of the current function, unless the current function carries an
 explicit extent that contains the target. That caller assertion keeps an
-independently discovered interior entry in the same flow. Apart from that
-extent rule, the bound is omitted only when the complete instruction at the
-foreign entry describes an unconditional `CPUI_RETURN` with no other
-control-transfer op. Such a return is admitted as a shared epilogue: it has no
-successor, so decoding it cannot consume any instruction beyond the separately
-callable function. Direct and computed branches, and conditional returns, are
-not part of the exception because they can still reach more code and cross a
-boundary; if the one-instruction probe cannot decode the entry, the conservative
-bound remains. The truncation lives at the fall-through push
+independently discovered interior entry in the same flow. Flow also admits
+a shared epilogue when the complete instruction at the foreign entry describes
+an unconditional `CPUI_RETURN` with no other control transfer. That instruction
+has no successor.
+
+In flat raw `PowerPC:BE:32:default` and `PowerPC:LE:32:default` images, a
+separate call can make the caller's own spin loop an inferred entry. A direct
+`bl` or `bla` sets LR to the next instruction. If that instruction is `b .`
+and the leaf returns through the unchanged LR, the caller reaches the loop.
+The probe accepts at most seven `addi`, `addis`, `ori`, `oris`, `xori` or
+`xoris` instructions followed by `blr`. All words must be aligned and entirely
+in the image. The caller keeps the loop's back edge through tail-call recovery
+and the loop retains its own function entry. Explicit entry points, declared
+functions, caller extents and flow overrides take precedence. Other branches,
+conditional returns and inconclusive probes keep the conservative bound.
+
+The truncation lives at the fall-through push
 of `flow.rs (FlowInfo::process_instruction)`: instead of pushing a non-return
 target, a no-return artificial RETURN is planted (mirroring the
 `check_for_flow_modification` no-return-call halt) and a `funcboundflow` warning
@@ -2877,6 +2954,8 @@ a two-input stack-pointer `MULTIEQUAL` whose back edge subtracts the page
 constant and whose loop exit compares against a stack-relative limit — and
 rewrites the phi to the value the exit comparison pins:
 `INT_ADD(SP_in, limit_const - page)`. Inert on functions without a probe loop.
+The rule checks the output register and width before looking up the stack
+input. Both must match the architecture's spacebase register exactly.
 
 **(kuna) V850 indirect branch — `option v850indirectbranch`, default on, V850-gated,
 `decompiler/crates/kuna-decomp/src/p2_lift/kuna_v850indbranch.rs
@@ -3539,6 +3618,31 @@ the case targets.
    (`jumptable.rs (JumpTable::cut_rows_dispatched)`), so the late label pass
    does not read them back. The function then decodes its own body only:
    0x14000a040 prints its four cases in 0.7 s.
+
+   **PowerPC64 word arguments (`switchextent`, default on).** GCC can
+   guard a switch with `cmplwi` but scale the whole argument with
+   `sldi`. The guard bounds only the low word. For an incoming r3 through
+   r10 the decompiler can assume the caller extended a word argument.
+   A signed word passing the unsigned upper bound is nonnegative too.
+   The basic model records the range on the same SSA input before it
+   selects a switch variable, so the ordinary model recovers the labels
+   and folds the guard into the default edge. This does not change the
+   argument type or its range at any other use.
+
+   Require a single entry guard and a TOC-relative table immediately after
+   the jump. Four times the input indexes a signed word added to that
+   same table address. Verify the TOC-relative address calculation before
+   trusting the folded constant in a shared image. Check the RX pages, loader
+   fixup coverage and every target before admitting the range. A locked
+   wider input, an unrelated guard, an intervening definition or a target
+   inside the table defeats this inference. The usual guarded-table limit
+   applies to distinct destinations. A case that jumps back into the
+   guard or dispatch can supply a new register value. When flow discovers
+   such an edge it keeps the known targets and an indirect fallback.
+   Turn `switchextent` off for hand-written dispatches that do not
+   follow this convention. A full-width guard works independently.
+   See `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc64guard.rs
+   (argument_guard)` and `tests/stages/kuna-ppc64-toc-switch.xml`.
 
    **The function's next table (`kuna_switchextent.rs`, `switchextent`,
    default on).** A table whose selector the compiler knows to be in range
@@ -5182,6 +5286,17 @@ and `kuna-cli/tests/riscv_zcmp.rs` (one decode per encoding shape against
 LLVM's names, RV32 and RV64). Zcb, Zicond and the T-Head vendor extensions
 the issue also lists are not decoded.
 
+### RISC-V instructions that name one register twice (#2463)
+
+`c.jalr rs1` writes the return address to `ra` and jumps to `rs1`; `fscsr`,
+`fsflags` and `fsrm` with `rd, rs1` write the old CSR value to `rd` and `rs1` to
+the CSR. Each reads its source before it writes, so `c.jalr ra` calls the
+pointer that was in `ra`, and `fsrm a5,a5` swaps `a5` with the rounding mode.
+A constructor for the case of equal registers copies the source first. The
+constructors for different registers keep their p-code, which writes the
+destination first. The uncompressed `jalr` computes its target before it writes
+`rd`. No option gates this.
+
 ### PowerPC indexed loads and stores (kuna #2464)
 
 `lhbrx` and `lwbrx` reverse the bytes relative to the language's byte order: the
@@ -5575,6 +5690,41 @@ block-removal primitive redirects the edge and resets structure.
 This normalization removes no computation or memory effect. The existing
 `gowritebarrier` pass independently removes the exposed runtime bookkeeping.
 
+## MIPS floating-point condition codes
+
+Before release 6 a MIPS floating-point compare writes one of eight condition
+codes and `bc1f`/`bc1t`, their likely forms, `movf` and `movt` read one.
+Condition code 0 is bit 23 of the FCSR and code n (1 to 7) is bit 24+n.
+`specs/Ghidra/Processors/MIPS/data/languages/mipsfloat.sinc` and, for
+microMIPS, `mipsmicro.sinc` build the bit number from the instruction's field:
+a compare clears and sets only that bit, and a reader tests only that bit, so
+compares on different codes stay independent. A paired-single instruction uses
+code n for the lower half and n+1 for the upper half; its compares and moves
+are ordinary p-code on the two halves, and `movn.PS`/`movz.PS` test the general
+register they name.
+
+A reader of a nonzero code masks the FCSR and compares with zero rather than
+shifting. The shifted form of code 7 is a test of bit 31, which simplification
+turns into a sign test, and the shifted forms of the others survive into the C
+when the FCSR stays live. The masked form prints the comparison for every code,
+as code 0 does.
+
+The predicates that are true for a NaN have no NaN test. "Unordered or less" is
+`!(ft <= fs)`, "unordered or less or equal" is `!(ft < fs)`, and "unordered or
+equal" is `!(fs < ft || ft < fs)`. The equivalent `fs < ft || nan(fs) ||
+nan(ft)` loses its NaN case to `nanignore` (chapter 03) while the flag is packed
+into the FCSR, which printed `c.ueq` as `==`. Release 6 `cmp.ueq`, `cmp.ne` and
+their signalling forms use the same expressions. A NaN test is then always an
+instruction the program contains, such as `c.un`, and `nanignore compare` keeps
+it on MIPS (chapter 03).
+
+On a 64-bit processor `clz` and `clo` count the low 32 bits of the register and
+sign-extend the count, and `drotrv` by s ORs the value shifted right by s with
+the value shifted left by 64-s.
+`decompiler/crates/kuna-sleigh/tests/mips_fp_condition.rs` executes these
+instructions on both byte orders and in both encodings, and
+`tests/stages/kuna-mips-fp-condition-codes.xml` checks the C.
+
 ## CIP-51 external data
 
 The CIP-51 reads and writes external data through `MOVX` in the `EXTMEM` space,
@@ -5599,6 +5749,48 @@ value and the interrupt-enable change. On `eret`, the sampled Status selects
 ErrorEPC and clears ERL if ERL was set. Otherwise the instruction samples EPC
 and clears EXL.
 Octeon III also accepts `eretnc` with the same return-address selection.
+
+The four profiles share
+`specs/Ghidra/Processors/MIPS/data/languages/octeonSystem.sinc`.
+DEPC (24,0) follows the same width rules as EPC. `deret` samples DEPC,
+clears Debug.DM and returns without a delay slot. The execution hazard
+barrier `octeon_ehb()` remains visible after CP0 writes. Only the
+zero-argument, output-free operation without a compiler fixup preserves
+known registers in the bounded return-prefix evaluation. An unknown user
+operation still ends the proof.
+
+System transfers use the following successful-access contracts. The
+processor specification marks the affected registers volatile so repeated
+observations and writes remain distinct.
+
+* Select zero of registers 0 through 13 and 23 uses a full register sample
+  before a word read narrows and sign-extends. Except for Status and EntryHi,
+  writes use `octeon_cp0_write(rd, sel, value)`. The result is the value
+  accepted by the implementation. A hardware model owns register masks,
+  read-only fields, counter progression and timer acknowledgement.
+* Selects 6 and 7 of register 9 are CVMCount and CVMCtl. Hardware register
+  31 samples the same CVMCount as CP0. Selects 6 and 7 of register 11 are
+  PowThrottle and CVMMemCtl. Register availability depends on the part.
+  The dedicated EntryHi and CVMMemCtl writes expose changes to memory
+  visibility. Other selectors retain their existing handling.
+* TLBP probes EntryHi and writes Index. TLBR samples Index once for
+  EntryHi, both EntryLo values and PageMask. TLBWI passes those four
+  values with Index and TLBWR passes them with Random. The TLB is external
+  state. WAIT keeps its 19-bit code. CACHE, PREF and SYNCI pass the full
+  effective address, with signed displacement and a literal zero base
+  when selected. The cache and prefetch operations also carry their
+  five-bit selector. Chapter 3 describes their memory guards.
+* Only DMFC2 and DMTC2 use CP2 transfer ports. Each passes an unsigned
+  16-bit selector and transfers 64 bits. A command can consume a value
+  or produce a result independently of an earlier write. Reading into
+  zero still consumes a result. Generic CP2 word, control, branch and
+  function forms are unavailable on these profiles.
+* On III, guest CP0 operations address an independent bank by register and
+  select. The guest TLB operation carries its function field, including
+  TLBGP at function 16 in place of the obsolete RFE. HYPCALL carries
+  its ten-bit code. Guest state, privilege checks, exception delivery,
+  CP2 computations and device completion require an external model.
+  The instruction contracts describe successful execution only.
 
 With `returnbranch` on, the bounded straight-line entry prefix may supply
 one or both saved PCs. The flow follower compares the single architectural

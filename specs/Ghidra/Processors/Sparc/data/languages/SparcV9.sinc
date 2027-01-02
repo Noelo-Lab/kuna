@@ -172,6 +172,7 @@ define token instr(32)
 	p        = (19,19)
 	rd       = (25,29)
 	rd_d     = (25,29)
+	rd_odd   = (25,29)
 	rd_asr   = (25,29)
 	rd_zero  = (25,29)
 	fsrd     = (25,29)
@@ -238,6 +239,14 @@ attach variables [ rd_d ] [
                                   ];
 
 @endif
+
+# The second register of that pair; an odd rd is an illegal instruction
+attach variables [ rd_odd ] [
+                                  g1 _ g3 _ g5 _ g7 _
+                                  o1 _ o3 _ o5 _ o7 _
+                                  l1 _ l3 _ l5 _ l7 _
+                                  i1 _ i3 _ i5 _ i7 _
+                                  ];
 
 attach variables [ fccn fccn2 fccn_4 ] [ fcc0 fcc1 fcc2 fcc3 ];
 
@@ -359,6 +368,15 @@ RD: rd  is rd & rd_zero=0 { local tmp:$(SIZE) = 0; export tmp; }
 #
 RD: rd  is rd & rd_d=15   { didrestore = 1; export rd; }
 RD: rd  is rd             { export rd; }
+
+# The pair of an integer doubleword load. %sp's partner is o7, so it sets didrestore as well
+RDodd: rd_odd  is rd_odd & rd=14  { didrestore = 1; export rd_odd; }
+RDodd: rd_odd  is rd_odd          { export rd_odd; }
+
+@if SIZE=="4"
+RDpair: rd_d   is rd_d & rd=14    { didrestore = 1; export rd_d; }
+RDpair: rd_d   is rd_d            { export rd_d; }
+@endif
 
 regorimm: RS2       is i=0 & RS2    { export RS2; }
 regorimm: simm13    is i=1 & simm13 { export *[const]:$(SIZE) simm13; }
@@ -574,11 +592,13 @@ macro unpackflags(ccr) {
 :lduw ea,RD                          is op=3 & RD & op3=0x00 & ea { RD = zext(*:4 ea); }
 :ldx ea,RD                           is op=3 & RD & op3=0x0b & ea { RD = *:$(SIZE) ea; }
 
+# ldd copies the word at ea to the even register of the pair and the next word to the odd one.
+# A pair that starts at g0 has only its odd register written
 @if SIZE=="8"
-:ldd ea,RD                           is op=3 & RD & op3=0x03 & ea { RD = *:$(SIZE) ea; }
+:ldd ea,RD                           is op=3 & RD & RDodd & op3=0x03 & ea { local hi:4 = *:4 ea; local lo:4 = *:4 (ea+4); RD = zext(hi); RDodd = zext(lo); }
 @else
-:ldd ea,RD                           is op=3 & RD & rd_d & op3=0x03 & ea { rd_d = *:8 ea; }
-
+:ldd ea,RD                           is op=3 & RD & RDpair & op3=0x03 & ea { RDpair = *:8 ea; }
+:ldd ea,RD                           is op=3 & RD & rd=0 & rd_odd & op3=0x03 & ea { local tmp:8 = *:8 ea; rd_odd = tmp:4; }
 @endif
 
 :ldsba ea_alt,RD                     is op=3 & RD & op3=0x19 & ea_alt  { RD = sext(*:1 ea_alt); }
@@ -589,7 +609,37 @@ macro unpackflags(ccr) {
 :lduwa ea_alt,RD                     is op=3 & RD & op3=0x10 & ea_alt  { RD = zext(*:4 ea_alt); }
 
 :ldxa ea_alt,RD                      is op=3 & RD & op3=0x1b & ea_alt  { RD = *:$(SIZE) ea_alt; }
-:ldda ea_alt,RD                      is op=3 & RD & op3=0x13 & ea_alt  { RD = *:$(SIZE) ea_alt; }
+
+@if SIZE=="8"
+:ldda ea_alt,RD                      is op=3 & RD & RDodd & op3=0x13 & i=0 & ea_alt { local hi:4 = *:4 ea_alt; local lo:4 = *:4 (ea_alt+4); RD = zext(hi); RDodd = zext(lo); }
+
+# An ASI_TWINX_* (or an ASI_*QUAD_LDD* these replaced) makes the opcode ldtxa: two 64-bit words
+:ldda ea_alt,RD                      is op=3 & RD & RDodd & op3=0x13 & i=0 & ea_alt &
+                                        (imm_asi=0x22 | imm_asi=0x23 | imm_asi=0x24 | imm_asi=0x26 | imm_asi=0x27 | imm_asi=0x2a |
+                                         imm_asi=0x2b | imm_asi=0x2c | imm_asi=0x2e | imm_asi=0x2f | imm_asi=0x34 | imm_asi=0x3c |
+                                         imm_asi=0xe2 | imm_asi=0xe3 | imm_asi=0xea | imm_asi=0xeb)
+{ local hi:8 = *:8 ea_alt; local lo:8 = *:8 (ea_alt+8); RD = hi; RDodd = lo; }
+
+# The same choice made on the value of %asi
+:ldda ea_alt,RD                      is op=3 & RD & RDodd & op3=0x13 & i=1 & ea_alt
+{
+	if (((ASI & 0xf2) == 0x22) || ((ASI & 0xf6) == 0xe2) || ((ASI & 0xe7) == 0x24)) goto <twin>;
+	local hi:4 = *:4 ea_alt;
+	local lo:4 = *:4 (ea_alt+4);
+	RD = zext(hi);
+	RDodd = zext(lo);
+	goto <end>;
+<twin>
+	local hix:8 = *:8 ea_alt;
+	local lox:8 = *:8 (ea_alt+8);
+	RD = hix;
+	RDodd = lox;
+<end>
+}
+@else
+:ldda ea_alt,RD                      is op=3 & RD & RDpair & op3=0x13 & ea_alt { RDpair = *:8 ea_alt; }
+:ldda ea_alt,RD                      is op=3 & RD & rd=0 & rd_odd & op3=0x13 & ea_alt { local tmp:8 = *:8 ea_alt; rd_odd = tmp:4; }
+@endif
 
 #-----------------
 :stb RD,ea                           is op=3 & RD & op3=0x05 & ea { *ea = RD:1; } 
@@ -598,21 +648,27 @@ macro unpackflags(ccr) {
 
 @if SIZE=="8"
 :stx RD,ea                           is op=3 & RD & op3=0x0e & ea { *ea = RD; }
-:std RD,ea                           is op=3 & RD & op3=0x07 & ea { *ea = RD; }
+:std RD,ea                           is op=3 & RD & rd_odd & op3=0x07 & ea { *:4 ea = RD:4; *:4 (ea+4) = rd_odd:4; }
 @else
 # size = 4, but this extended store instruction needs to write 8 bytes
 :stx RD,ea                           is op=3 & RD & rd_d & op3=0x0e & ea { *ea = rd_d; }
 :std RD,ea                           is op=3 & RD & rd_d & op3=0x07 & ea { *ea = rd_d; }
+:std RD,ea                           is op=3 & RD & rd=0 & rd_odd & op3=0x07 & ea { *:8 ea = zext(rd_odd); }
 @endif
 
 :clrx ea                             is op=3 & rd=0 & op3=0x0e & ea { *ea = 0:8; }
-:clrd ea                             is op=3 & rd=0 & op3=0x07 & ea { *ea = 0:8; }
 
 :stba RD,ea_alt                      is op=3 & RD & op3=0x15 & ea_alt { *ea_alt = RD:1; } 
 :stha RD,ea_alt                      is op=3 & RD & op3=0x16 & ea_alt { *ea_alt = RD:2; } 
 :stwa RD,ea_alt                      is op=3 & RD & op3=0x14 & ea_alt { *ea_alt = RD:4; } 
 :stxa RD,ea_alt                      is op=3 & RD & op3=0x1e & ea_alt { *ea_alt = RD; } 
-:stda RD,ea_alt                      is op=3 & RD & op3=0x17 & ea_alt { *ea_alt = RD; } 
+
+@if SIZE=="8"
+:stda RD,ea_alt                      is op=3 & RD & rd_odd & op3=0x17 & ea_alt { *:4 ea_alt = RD:4; *:4 (ea_alt+4) = rd_odd:4; }
+@else
+:stda RD,ea_alt                      is op=3 & RD & rd_d & op3=0x17 & ea_alt { *ea_alt = rd_d; }
+:stda RD,ea_alt                      is op=3 & RD & rd=0 & rd_odd & op3=0x17 & ea_alt { *:8 ea_alt = zext(rd_odd); }
+@endif
 # ---------------
 
 :sub RS1,regorimm,RD                 is op=2 & RD & op3=0x4 & RS1 & regorimm 

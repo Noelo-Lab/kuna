@@ -131,3 +131,83 @@ fn a_call_ends_what_earlier_stores_renamed() {
     let read = m.read(m.q, 0);
     assert_eq!(m.arena.var_kind(read), Some(VarKind::CallOutputAt { epoch: 7, base: m.q, offset: 0 }));
 }
+
+#[test]
+fn filtering_shared_expressions_agrees_with_free_variables_for_each_byte() {
+    let mut m = Memory::new();
+    let frame = m.arena.var_expr(m.frame).unwrap();
+    let index = m.arena.var_expr(m.p.unwrap()).unwrap();
+    let k = m.arena.cst(8, 41);
+    let cond = m.arena.mk_bin(CPUI_INT_LESS, frame, index, 1);
+    let selected = m.arena.mk_ite(cond, index, k);
+    let low = m.arena.mk_subpiece(selected, 0, 4);
+    let high = m.arena.mk_subpiece(index, 4, 4);
+    let pair = m.arena.mk_piece(high, low);
+    let wide = m.arena.mk_un(CPUI_INT_ZEXT, low, 8);
+    let mut values = vec![k, index, frame, selected, wide, pair];
+    for i in 0..128 {
+        let value = m.arena.mk_bin(CPUI_INT_XOR, values[i], values[i + 3], 8);
+        values.push(value);
+    }
+    for (i, &v) in values.iter().enumerate() {
+        m.state.write_mem(m.q, 5 * i as i128 - 17, v, 8);
+    }
+    let expected: Vec<_> = m.state.mem[&m.q].iter().filter(|(_, b)| m.arena.free_vars(b.expr).contains(&m.frame)).collect();
+    assert!(!expected.is_empty() && expected.len() < m.state.mem_bytes());
+    m.store(&[m.p], Placed::Exactly);
+    assert_eq!(m.state.mem[&m.q].iter().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_filtered_region_tracks_writes_read_fills_and_rewrites_independently_on_each_path() {
+    let mut m = Memory::new();
+    let sp = m.arena.var_expr(m.frame).unwrap();
+    m.state.write_mem(m.q, 0, sp, 8);
+    m.store(&[m.p], Placed::Exactly);
+    let mut other = m.state.clone();
+    let epoch = m.state.region_epochs.of(m.q);
+    m.store(&[m.p], Placed::Exactly);
+    assert_ne!(m.state.region_epochs.of(m.q), epoch);
+    let byte = m.arena.cst(1, 3);
+    m.state.write_mem(m.q, 2, byte, 1);
+    m.store(&[m.p], Placed::Exactly);
+    assert_eq!(m.state.mem_offsets(m.q), [0, 1, 3, 4, 5, 6, 7]);
+    let fill = m.read(m.q, 8);
+    m.store(&[m.p], Placed::Exactly);
+    assert_ne!(m.read(m.q, 8), fill);
+    assert_eq!(other.read_mem(&mut m.arena, &WritableImage, m.q, 0, 8), sp);
+    other.map_values(&mut m.arena, &mut |arena, _| arena.cst(8, 0));
+    AliasRule { frame: m.frame, image: &WritableImage }.store(&mut other, &mut m.arena, [m.p], Placed::Exactly);
+    assert!(!other.mem.contains_key(&m.q));
+}
+
+#[test]
+fn an_overwrite_forgets_lazy_copies_even_when_stored_bytes_are_unchanged() {
+    let mut m = Memory::new();
+    let sp = m.arena.var_expr(m.frame).unwrap();
+    m.state.write_mem(m.q, 0, sp, 8);
+    m.store(&[m.p], Placed::Exactly);
+    assert!(m.state.copy_in(m.q, 16, 0x4000, 16));
+    assert!(m.state.copy_in(m.p, 16, 0x5000, 16));
+    assert!(m.state.copy_in(None, GLOBAL, 0x6000, 16));
+    m.store(&[m.p], Placed::Exactly);
+    assert_eq!(m.state.copy_source(m.q, 16), None);
+    assert_eq!(m.state.copy_source(m.p, 16), Some(0x5000));
+    assert_eq!(m.state.copy_source(None, GLOBAL), Some(0x6000));
+    assert_eq!(m.read(m.q, 0), sp);
+    let read = m.read(m.q, 16);
+    let through = m.arena.as_var(read);
+    m.store(&[through], Placed::Exactly);
+    assert!(m.state.copies.is_empty());
+}
+
+#[test]
+fn an_overwrite_relative_to_another_frame_rechecks_the_region() {
+    let mut m = Memory::new();
+    let sp = m.arena.var_expr(m.frame).unwrap();
+    m.state.write_mem(m.q, 0, sp, 8);
+    m.store(&[m.p], Placed::Exactly);
+    let new_frame = m.p.unwrap();
+    AliasRule { frame: new_frame, image: &WritableImage }.store(&mut m.state, &mut m.arena, [Some(m.frame)], Placed::Exactly);
+    assert!(!m.state.mem.contains_key(&m.q));
+}

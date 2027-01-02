@@ -20,9 +20,8 @@
 ;   bytelocal()        `push ecx` reserves a local, `mov byte [ebp-1],al` clears
 ;                      its top byte and its address goes to a call: ECX's other
 ;                      bytes only sit in the slot -> not decided.
-;   stackarg(ECX, EDX) tests EDX and pushes ECX for a cdecl call: a register
-;                      read only as a stack argument may be a reserved slot ->
-;                      not decided (left to `custom`).
+;   stackarg(ECX, EDX) tests EDX and pushes ECX for a cdecl call that
+;                      reads it -> takes both (ECX only as the word pushed).
 ; The `tag` string in .data is where a test writes a vendor name.
 
 ; Build: nasm -f bin -I . -o calleeregeax_pe_i386.exe calleeregeax_pe_i386.asm

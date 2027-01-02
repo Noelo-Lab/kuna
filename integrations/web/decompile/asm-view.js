@@ -117,28 +117,73 @@ function branchTarget(insn, insnIndex, words = false) {
  */
 export function branchArrows(instructions, { words = false } = {}) {
   const insnIndex = new Map(instructions.map((insn, i) => [insn.address_hex, i]));
+  return layoutArrows(instructions, insnIndex, words, false);
+}
+
+// Edges are placed shortest first. Any previously placed edge that intersects
+// [lo, hi] must have an endpoint in it. A range-OR tree of endpoint lane masks
+// therefore answers the same inclusive overlap test in logarithmic time.
+function assignLanes(edges, n) {
+  const tree = new Uint8Array(2 * n);
+  const mark = (i, bit) => {
+    for (i += n; i && !(tree[i] & bit); i >>= 1) tree[i] |= bit;
+  };
+  let lanes = 0, overflowSpan = 0;
+  for (const e of edges) {
+    let busy = 0;
+    for (let l = e.lo + n, r = e.hi + n; l <= r; l >>= 1, r >>= 1) {
+      if (l & 1) busy |= tree[l++];
+      if (!(r & 1)) busy |= tree[r--];
+    }
+    let lane = 0;
+    while (lane < MAX_LANES - 1 && (busy & (1 << lane))) lane++;
+    if (lane === MAX_LANES - 1) {
+      overflowSpan += e.hi - e.lo + 1;
+    } else {
+      mark(e.lo, 1 << lane);
+      mark(e.hi, 1 << lane);
+    }
+    e.lane = lane;
+    lanes = Math.max(lanes, lane + 1);
+  }
+  return { lanes, overflowSpan };
+}
+
+function layoutArrows(instructions, insnIndex, words, forDisplay) {
   const edges = [];
   instructions.forEach((insn, i) => {
     const j = branchTarget(insn, insnIndex, words);
     if (j !== null && j !== i) edges.push({ from: i, to: j, lo: Math.min(i, j), hi: Math.max(i, j) });
   });
   edges.sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo) || a.lo - b.lo);
-  const busy = [];
-  for (const e of edges) {
-    let lane = 0;
-    while (lane < MAX_LANES - 1 && (busy[lane] || []).some((o) => !(e.hi < o.lo || e.lo > o.hi))) lane++;
-    (busy[lane] ||= []).push(e);
-    e.lane = lane;
-  }
+  const n = instructions.length;
+  const { lanes, overflowSpan } = assignLanes(edges, n);
+  // Only the last lane permits overlap. Keep the simple walk for short
+  // spans and for callers that need every individual segment. In the SVG
+  // duplicate vertical passes draw the same stroke, regardless of direction.
+  const passes = forDisplay && overflowSpan > n ? new Int32Array(n) : null;
   const rows = instructions.map(() => []);
   for (const e of edges) {
     const up = e.to < e.from;
+    if (passes && e.lane === MAX_LANES - 1) {
+      rows[e.from].push({ lane: e.lane, kind: 'from', up });
+      rows[e.to].push({ lane: e.lane, kind: 'to', up });
+      passes[e.lo + 1]++;
+      passes[e.hi]--;
+      continue;
+    }
     for (let r = e.lo; r <= e.hi; r++) {
       const kind = r === e.from ? 'from' : r === e.to ? 'to' : 'pass';
       rows[r].push({ lane: e.lane, kind, up });
     }
   }
-  const lanes = edges.length ? Math.max(...edges.map((e) => e.lane)) + 1 : 0;
+  if (passes) {
+    let active = 0;
+    for (let i = 0; i < n; i++) {
+      active += passes[i];
+      if (active) rows[i].push({ lane: MAX_LANES - 1, kind: 'pass' });
+    }
+  }
   return { lanes, edges: edges.map(({ from, to, lane }) => ({ from, to, lane })), rows };
 }
 
@@ -514,7 +559,7 @@ export function renderAsm(fnData, ctx = {}) {
   const start = fnData.address_hex;
   const insnIndex = new Map(insns.map((insn, i) => [insn.address_hex, i]));
   const opCtx = { ...ctx, insnIndex, spelling: prefs.asmSpelling };
-  const arrows = prefs.asmArrows === false ? { lanes: 0, rows: [] } : branchArrows(insns, { words: !!ctx.units?.words });
+  const arrows = prefs.asmArrows === false ? { lanes: 0, rows: [] } : layoutArrows(insns, insnIndex, !!ctx.units?.words, true);
   const codeLines = ctx.codeLines || (fnData.code || '').split('\n');
   const inferred = ctx.inferred || null;
   const effective = inferred ? insns.map((insn, i) => ({ ...insn, lines: inferred[i].lines })) : insns;

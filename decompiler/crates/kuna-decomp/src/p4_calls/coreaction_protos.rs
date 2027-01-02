@@ -623,9 +623,11 @@ impl Action for ActionDefaultParams {
                         (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
                     })
                 };
+                let fast_model = data.get_call_specs(i).is_fast_call().then(|| arch.fast_call_fp.clone()).flatten();
                 match callee_proto {
                     Some(calleeproto) => {
                         let model = crate::kuna_armfloatreturn::helper_model(&arch, data.get_call_specs(i).get_name())
+                            .or_else(|| fast_model.clone())
                             .unwrap_or_else(|| evalfp.clone());
                         data.get_call_specs_mut(i).proto_mut().copy(&calleeproto);
                         let fc = data.get_call_specs(i);
@@ -645,6 +647,7 @@ impl Action for ActionDefaultParams {
                         // arguments recovered under that model.
                         let virtual_model = crate::kuna_calleereginputs::virtual_call(data, data.get_call_specs(i).get_op());
                         let model = crate::kuna_armfloatreturn::helper_model(&arch, data.get_call_specs(i).get_name())
+                            .or_else(|| fast_model.clone())
                             .or_else(|| crate::kuna_swiftcall::throwing_call(data, data.get_call_specs(i).get_op()))
                             .or(bound_model)
                             .or_else(|| crate::kuna_swiftcall::indirect_call(data, data.get_call_specs(i).get_op()))
@@ -1457,6 +1460,9 @@ impl Action for ActionActiveParam {
         // list, retried the same way.  See
         // [`crate::p4_calls::kuna_calleearitylive`].
         let mut pending_extend = Vec::new();
+        // (kuna) `spillargtrial sibling`: calls through a pointer that lost an
+        // argument their caller spills.
+        let mut pending_spill = Vec::new();
         // (kuna) `calleearitybody`: call sites that recovered nothing and have no
         // sibling to compare against, answered from the callee's own body after
         // the sibling rules have had their turn.  See
@@ -1560,6 +1566,9 @@ impl Action for ActionActiveParam {
                 // (kuna) `calleefilledarg`: an unfilled register the callee
                 // loads itself is no slot, and ends no argument list.
                 crate::p4_calls::kuna_calleefilledarg::mark(&mut fc, data);
+                // (kuna) Of the two registers of a shared slot, the one the callee
+                // reads holds the argument.
+                crate::p4_calls::kuna_sharedslot::settle(&mut fc, data);
                 crate::p4_calls::kuna_copiedconst::mark(&mut fc);
                 // (kuna `machomain`) `main`'s own arguments in registers this
                 // callee does not take.
@@ -1580,6 +1589,9 @@ impl Action for ActionActiveParam {
                 }
                 if let Some(p) = fixup.extend {
                     pending_extend.push(p);
+                }
+                if let Some(p) = fixup.spill {
+                    pending_spill.push(p);
                 }
                 if let Some(p) = fixup.body {
                     pending_body.push(p);
@@ -1610,6 +1622,9 @@ impl Action for ActionActiveParam {
         crate::p4_calls::kuna_calleearityfwd::rescue_pending(data, &pending_rescue);
         // (kuna) `calleearitylive`: and the sites that recovered too FEW get theirs.
         crate::p4_calls::kuna_calleearitylive::extend_pending(data, &pending_extend);
+        // (kuna) `spillargtrial sibling`: and the calls through a pointer, from
+        // the others through it.
+        crate::p4_calls::kuna_siblingspill::extend_pending(data, &pending_spill);
         // (kuna) `calleearitybody`: last, so a site a sibling could speak for is
         // already non-empty and is left alone.
         crate::p4_calls::kuna_calleearitybody::recover_pending(data, &pending_body);
@@ -2500,6 +2515,8 @@ impl Action for ActionOutputPrototype {
         let out_type = data
             .high_get_type(trial0)
             .unwrap_or_else(|| Rc::new(crate::dtype::Datatype::new(1, crate::dtype::type_metatype::TYPE_UNKNOWN)));
+        // (kuna `signedness`) A function that returns a negative number returns a signed one.
+        let out_type = crate::kuna_resultsign::result_type(data, out_type);
         let pieces = crate::fspec::ParameterPieces { addr: out_addr, type_: Some(out_type), flags: 0 };
         data.get_func_proto_mut().set_output(&pieces);
         0

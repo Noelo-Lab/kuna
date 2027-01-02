@@ -132,8 +132,65 @@ target_test!(
     "jal check; move $a0,$v0; li $v0,5058; syscall", false
 );
 
+target_test!(
+    hexagon, "hexagon-unknown-linux-musl", "qemu-hexagon", &["-G0", "-mcpu=hexagonv68"],
+    "{ call check };{ r6 = #94 };{ trap0(#1) }", false
+);
+target_test!(
+    xtensa, "xtensa-esp32-elf", "qemu-xtensa", &["-mtext-section-literals", "-mlongcalls"],
+    "movi a0,0; movi a4,check; callx8 a4; mov a6,a10; movi a2,118; syscall", false
+);
+target_test!(
+    tricore, "tricore", "qemu-system-tricore", &["-mtc162"],
+    "mov %d0,0; mtcr $pcxi,%d0; movh %d1,0xd; addi %d1,%d1,0x10; mtcr $fcx,%d1;
+     movh.a %a2,0xd000; lea %a2,[%a2]0x400; mov.a %a4,15;
+     1: add %d1,1; st.w [%a2]0,%d1; lea %a2,[%a2]64; loop %a4,1b; isync;
+     movh.a %a10,0xd001; lea %a10,[%a10]-0x4010; call check;
+     movh.a %a2,0xf000; st.w [%a2]0,%d2; 2: j 2b", false
+);
+
+impl Target {
+    fn dsp(&self) -> bool {
+        self.gcc().is_some() || self.triple.starts_with("hexagon")
+    }
+
+    fn cases(&self) -> impl Iterator<Item = &'static &'static str> {
+        CASES.iter().chain(self.dsp().then_some(&"vla_pair"))
+    }
+
+    fn gcc(&self) -> Option<&'static str> {
+        match self.triple {
+            "tricore" => Some("tricore-gcc"),
+            "xtensa-esp32-elf" => Some("xtensa-esp32-elf-gcc"),
+            _ => None,
+        }
+    }
+
+    fn run(&self, file: &Path) -> Command {
+        let mut cmd = Command::new(self.emulator);
+        match self.triple {
+            "tricore" => { cmd.args(["-display", "none", "-M", "tricore_testboard", "-cpu", "tc37x", "-serial", "none", "-monitor", "none", "-kernel"]); }
+            "xtensa-esp32-elf" => { cmd.args(["-cpu", "de233_fpu"]); }
+            _ => {}
+        }
+        cmd.arg(file);
+        cmd
+    }
+
+    fn parser(&self) -> Command {
+        // Clang only reads the AST here. Both GCC targets have ILP32 C types.
+        if self.gcc().is_none() { return compiler(self); }
+        let mut cmd = Command::new("clang");
+        cmd.args(["--target=i386-none-elf", "-ffreestanding", "-fno-builtin"]);
+        cmd
+    }
+}
+
 fn drifting(target: &Target) -> &'static str {
     match target.triple {
+        "hexagon-unknown-linux-musl" => "r1 = r29; r29 = sub(r29,r0); 1: r29 = add(r29,#-16); r0 = add(r0,#-1); p0 = cmp.eq(r0,#0); if (!p0) jump 1b; r29 = r1; jumpr r31",
+        "tricore" => "mov.aa %a2,%a10; mov.a %a3,%d4; sub.a %a10,%a10,%a3; 1: lea %a10,[%a10]-16; add %d4,-1; jnz %d4,1b; mov.aa %a10,%a2; ret",
+        "xtensa-esp32-elf" => "entry a1,32; mov a7,a1; sub a8,a1,a2; movsp a1,a8; 1: addi a1,a1,-16; addi a2,a2,-1; bnez a2,1b; movsp a1,a7; retw",
         "i686-linux-gnu" => "push %ebp; mov %esp,%ebp; mov 8(%ebp),%eax; sub %eax,%esp; 1: sub $16,%esp; dec %eax; jne 1b; mov %ebp,%esp; pop %ebp; xor %eax,%eax; ret",
         "x86_64-linux-gnu" => "push %rbp; mov %rsp,%rbp; mov %edi,%eax; sub %rax,%rsp; 1: sub $16,%rsp; dec %eax; jne 1b; mov %rbp,%rsp; pop %rbp; xor %eax,%eax; ret",
         "armv7-linux-gnueabihf" => "push {r4,lr}; mov r4,sp; sub sp,sp,r0; 1: sub sp,sp,#16; subs r0,r0,#1; bne 1b; mov sp,r4; pop {r4,pc}",
@@ -204,9 +261,14 @@ fn assert_helper_contracts(cmd: &mut Command, image: &object::File<'_>, word: &s
 }
 
 fn compiler(target: &Target) -> Command {
-    let mut c = Command::new("clang");
-    c.arg(format!("--target={}", target.triple))
-        .arg(format!("-DKUNA_ADDRESS_BITS={}", address_word(target)))
+    let mut c = Command::new(target.gcc().unwrap_or("clang"));
+    if target.gcc().is_none() {
+        c.arg(format!("--target={}", target.triple));
+    }
+    if target.dsp() {
+        c.arg("-DKUNA_DSP_CASES");
+    }
+    c.arg(format!("-DKUNA_ADDRESS_BITS={}", address_word(target)))
         .args(target.flags)
         .args([
             "-ffreestanding",
@@ -225,7 +287,7 @@ fn compile(target: &Target, source: &Path, output: &Path, opt: &str, generated: 
     if generated {
         cmd.arg("-include")
             .arg(output.parent().unwrap().join("observer.h"));
-        for name in CASES {
+        for name in target.cases() {
             cmd.arg(format!("-Dsample_{name}=regen_sample_{name}"));
         }
     }
@@ -238,7 +300,18 @@ fn link(target: &Target, linker: &std::ffi::OsStr, objects: &[&Path], output: &P
         cmd
     } else {
         let mut cmd = compiler(target);
-        cmd.args(["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,-e,_start"]);
+        cmd.args(["-nostdlib", "-static", "-Wl,-e,_start"]);
+        match target.triple {
+            "tricore" => {
+                let script = output.with_extension("ld");
+                std::fs::write(&script, "SECTIONS { . = 0x80000000; .text : { *(.text*) *(.rodata*) }
+                    . = 0xd0000800; .data : { *(.data*) *(.sdata*) *(.zdata*) }
+                    .bss : { *(.bss*) *(.sbss*) *(.zbss*) *(COMMON) } }").unwrap();
+                cmd.arg("-T").arg(script);
+            }
+            "xtensa-esp32-elf" => { cmd.arg("-Wl,-Ttext=0x10000"); }
+            _ => { cmd.arg("-fuse-ld=lld"); }
+        }
         cmd
     };
     process::required_output(cmd.args(objects).arg("-o").arg(output));
@@ -356,12 +429,25 @@ fn loop_contains_scope(node: &Value, start: u64, end: u64) -> bool {
         children.iter().any(|child| loop_contains_scope(child, start, end)))
 }
 
+// sample_vla_pair reads bytes only from the two arrays. Comparing return
+// values alone misses dangling loads when the released bytes are unchanged.
+fn late_byte_read(node: &Value, close: u64) -> bool {
+    if node["castKind"] == "LValueToRValue"
+        && matches!(node["type"]["qualType"].as_str(), Some("unsigned char" | "char" | "signed char"))
+        && node["range"]["begin"]["offset"].as_u64().is_some_and(|at| at > close)
+        && matches!(node["inner"][0]["kind"].as_str(), Some("UnaryOperator" | "ArraySubscriptExpr"))
+    {
+        return true;
+    }
+    node["inner"].as_array().is_some_and(|children| children.iter().any(|child| late_byte_read(child, close)))
+}
+
 fn check_storage_contract(target: &Target, source: &Path, observer_header: &Path) {
-    let output = process::required_output(compiler(target)
+    let output = process::required_output(target.parser()
         .args(["-Xclang", "-ast-dump=json", "-fsyntax-only", "-include"])
         .arg(observer_header).arg(source));
     let ast: Value = serde_json::from_slice(&output.stdout).unwrap();
-    for name in CASES {
+    for name in target.cases() {
         let function_name = format!("sample_{name}");
         let body = function_body(&ast, &function_name);
         let mut scoped_ends = Vec::new();
@@ -373,6 +459,11 @@ fn check_storage_contract(target: &Target, source: &Path, observer_header: &Path
         } else {
             assert!(alloca || !scoped_ends.is_empty(),
                 "{}: {function_name} did not recover runtime storage", target.triple);
+        }
+        if *name == "vla_pair" {
+            assert_eq!(scoped_ends.len(), 2, "{}: expected both arrays", target.triple);
+            let close = scoped_ends.iter().map(|&(_, end, _)| end).min().unwrap();
+            assert!(!late_byte_read(body, close), "{}: array read after shared restore", target.triple);
         }
         if matches!(*name, "vla_sequential" | "vla_sibling" | "vla_sibling_offset") {
             assert_eq!(scoped_ends.len(), 2, "{}: sequential objects lost their separate lifetimes", target.triple);
@@ -396,12 +487,22 @@ fn check_storage_contract(target: &Target, source: &Path, observer_header: &Path
 }
 
 fn check(target: Target) {
+    let require_dsp = std::env::var_os("KUNA_REQUIRE_DSP_STACKALLOC").is_some();
+    if let Some(cc) = target.gcc() {
+        if process::optional_output(Command::new(cc).arg("--version")).is_none() {
+            assert!(!require_dsp, "required DSP compiler missing: {cc}");
+            eprintln!("skipping {}: missing {cc}", target.triple);
+            return;
+        }
+    }
     let ppc64_be = target.triple == "powerpc64-linux-gnu";
     let linker = std::env::var_os(if ppc64_be { "KUNA_TEST_PPC64_LD" } else { "KUNA_TEST_SPARC_LD" })
         .unwrap_or_else(|| if ppc64_be { "powerpc64-linux-gnu-ld.bfd".into() } else { "sparc64-linux-gnu-ld".into() });
     for tool in [
         std::ffi::OsStr::new("clang"),
-        if target.sparc32 || ppc64_be {
+        if let Some(cc) = target.gcc() {
+            std::ffi::OsStr::new(cc)
+        } else if target.sparc32 || ppc64_be {
             linker.as_os_str()
         } else {
             std::ffi::OsStr::new("ld.lld")
@@ -421,11 +522,22 @@ fn check(target: Target) {
             return;
         }
     }
+    if target.triple == "hexagon-unknown-linux-musl" {
+        let targets = process::required_output(Command::new("clang").arg("--print-targets"));
+        if !String::from_utf8_lossy(&targets.stdout).lines()
+            .any(|line| line.split_whitespace().next() == Some("hexagon"))
+        {
+            assert!(!require_dsp, "required Hexagon backend missing");
+            eprintln!("skipping {}: clang lacks the Hexagon backend", target.triple);
+            return;
+        }
+    }
     let emulate =
         process::optional_output(Command::new(target.emulator).arg("--version")).is_some();
     if !emulate {
         assert!(
-            std::env::var_os("KUNA_REQUIRE_STACKALLOC_ISA").is_none(),
+            std::env::var_os("KUNA_REQUIRE_STACKALLOC_ISA").is_none()
+                && !(require_dsp && target.dsp()),
             "required emulator missing: {}",
             target.emulator
         );
@@ -467,6 +579,9 @@ fn check(target: Target) {
     )).unwrap();
     let descending = drifting(&target);
     let ascending = descending
+        .replace("1: r29 = add(r29,#-16)", "1: r29 = add(r29,#16)")
+        .replace("1: lea %a10,[%a10]-16", "1: lea %a10,[%a10]16")
+        .replace("1: addi a1,a1,-16", "1: addi a1,a1,16")
         .replace("1: sub $16", "1: add $16")
         .replace("1: sub sp,sp,#16", "1: add sp,sp,#16")
         .replace("1: addi sp,sp,-16", "1: addi sp,sp,16")
@@ -491,17 +606,18 @@ fn check(target: Target) {
         ("sample_drifting", descending),
         ("sample_rising", ascending.as_str()),
     ] {
+        if target.triple == "xtensa-esp32-elf" {
+            assembly.push_str(".align 4\n");
+        }
         assembly+=&format!(".global {name}\n.type {name},{kind}function\n{name}:\n{body}\n.size {name}, .-{name}\n");
     }
     std::fs::write(&start, assembly.replace(';', "\n")).unwrap();
-    let declarations: String = CASES
-        .iter()
+    let declarations: String = target.cases()
         .map(|name| {
             format!("unsigned sample_{name}(unsigned);unsigned regen_sample_{name}(unsigned);\n")
         })
         .collect();
-    let checks: String = CASES
-        .iter()
+    let checks: String = target.cases()
         .enumerate()
         .map(|(i, name)| {
             let nonzero = if *name == "scoped" { "n == 0 || n == 127 || n == 513" }
@@ -532,7 +648,9 @@ fn check(target: Target) {
             &binary,
         );
         if emulate {
-            process::required_output(Command::new(target.emulator).arg(&binary));
+            let run = process::output_with_timeout(&mut target.run(&binary), std::time::Duration::from_secs(60),
+                std::time::Duration::from_millis(50)).expect("native comparison timed out");
+            assert!(run.status.success(), "{}: native program failed: {run:?}", target.triple);
         }
         let bytes = std::fs::read(&binary).unwrap();
         let image = object::File::parse(bytes.as_slice()).unwrap();
@@ -574,7 +692,7 @@ fn check(target: Target) {
             std::fs::write(&declined_source, code).unwrap();
             // A refusal may retain raw frame references that do not compile.
             // Inspect the recovery AST only for materialized runtime storage.
-            let parsed = compiler(&target)
+            let parsed = target.parser()
                 .args(["-ferror-limit=0", "-Xclang", "-ast-dump=json", "-fsyntax-only", "-include"])
                 .arg(root.join("observer.h")).arg(&declined_source).output().unwrap();
             let ast: Value = serde_json::from_slice(&parsed.stdout)
@@ -596,8 +714,7 @@ fn check(target: Target) {
                 .arg(&binary)
                 .args([
                     "--functions",
-                    &CASES
-                        .iter()
+                    &target.cases()
                         .map(|n| format!("sample_{n}"))
                         .collect::<Vec<_>>()
                         .join(","),
@@ -625,7 +742,7 @@ fn check(target: Target) {
             if let Some(rodata) = image.section_by_name(".rodata").filter(|s| s.size() != 0) {
                 cmd.args(["--assert", &format!("readonly {:#x}+{:#x}", rodata.address(), rodata.size())]);
             }
-            for name in CASES {
+            for name in target.cases() {
                 cmd.args([
                     "--assert",
                     &format!("prototype sample_{name} unsigned int sample_{name}(unsigned int n)"),
@@ -643,12 +760,12 @@ fn check(target: Target) {
             process::required_output(&mut cmd);
             let generated = project.join("sample.elf.c");
             if option == "off" {
-                let parsed = compiler(&target)
+                let parsed = target.parser()
                     .args(["-ferror-limit=0", "-Xclang", "-ast-dump=json", "-fsyntax-only", "-include"])
                     .arg(root.join("observer.h")).arg(&generated).output().unwrap();
                 let ast: Value = serde_json::from_slice(&parsed.stdout)
                     .unwrap_or_else(|error| panic!("{error}\n{}", String::from_utf8_lossy(&parsed.stderr)));
-                for name in CASES {
+                for name in target.cases() {
                     let function = format!("sample_{name}");
                     let mut arrays = Vec::new();
                     let mut observers = Vec::new();
@@ -685,12 +802,12 @@ fn check(target: Target) {
                     continue;
                 }
                 let result = process::output_with_timeout(
-                    Command::new(target.emulator).arg(&executable),
+                    &mut target.run(&executable),
                     std::time::Duration::from_secs(60),
                     std::time::Duration::from_millis(50),
                 )
                 .expect("cross-ISA comparison timed out");
-                assert!(result.status.success(), "{} original={original_opt} generated={generated_opt}; exit={:?}, case order={CASES:?}\n{}",target.triple,result.status.code(),String::from_utf8_lossy(&result.stderr));
+                assert!(result.status.success(), "{} original={original_opt} generated={generated_opt}; exit={:?}, case order={:?}\n{}",target.triple,result.status.code(),target.cases().collect::<Vec<_>>(),String::from_utf8_lossy(&result.stderr));
             }
         }
     }

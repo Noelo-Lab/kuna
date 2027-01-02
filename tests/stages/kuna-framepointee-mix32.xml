@@ -142,6 +142,7 @@ fbffff8b8590fbffff01c68b0383c00483ec08508d8558fcffff50e8bcfcffff
 <symbol space="ram" offset="0x20c8" name="__x86.get_pc_thunk.ax"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>lo fu mix_ovl</com>
   <com>decompile</com>
   <com>print C</com>
