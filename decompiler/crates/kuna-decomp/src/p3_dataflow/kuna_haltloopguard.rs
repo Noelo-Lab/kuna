@@ -27,7 +27,7 @@ use kuna_base::address::Address;
 use kuna_base::types::{int4, uint4};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::{BlockId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::FxHashSet;
 use crate::varnode::varnode_flags;
@@ -37,6 +37,36 @@ use crate::varnode::varnode_flags;
 /// edge out of it: the block through which a depth-first walk entered it.
 pub(crate) fn exitless_loops(fd: &Funcdata) -> Vec<BlockId> {
     sink_heads(fd, &[])
+}
+
+/// A call after a loop may disappear with the loop's exit. If its sole
+/// read of a global through INDIRECT takes
+/// the stored register instead of the global now, early removal deletes
+/// the store before `after_pruning` can see it.
+pub(super) fn crosses_loop(fd: &Funcdata, copy: OpId, global: VarnodeId, marker: OpId) -> bool {
+    let value = fd.vbank().get(global).expect("COPY output");
+    if !value.is_persist() || !value.is_addr_tied() {
+        return false;
+    }
+    let reader = fd.obank().get(marker).expect("marker");
+    if reader.code() != OpCode::CPUI_INDIRECT || reader.is_indirect_store()
+        || fd.lone_descend(global) != Some(marker)
+    {
+        return false;
+    }
+    let store = fd.obank().get(copy).expect("COPY").get_parent();
+    let mut at = reader.get_parent();
+    while let Some(bb) = at {
+        if Some(bb) == store {
+            break;
+        }
+        let block = fd.bblocks_ref().block(bb);
+        if (0..block.size_in()).any(|i| block.is_back_edge_in(i)) {
+            return true;
+        }
+        at = block.get_immed_dom();
+    }
+    false
 }
 
 /// A stack load can become constant after globals have already been

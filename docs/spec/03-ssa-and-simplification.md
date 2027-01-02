@@ -1374,7 +1374,10 @@ prints and no block changes. When a later constant branch removes the last
 exit, the loop loses the RETURN that kept those stores live. After pruning,
 `kuna_haltloopguard.rs (after_pruning)` checks the affected cycles and marks
 the global values reaching their heads through joins and dominating writes.
-A loop that still has an exit keeps the usual RETURN guards.
+When the only reader is a call's INDIRECT beyond a loop header, it must
+keep reading the global rather than the register it was copied from.
+Otherwise early removal can discard the store before pruning removes
+the call. A loop that still has an exit keeps the usual RETURN guards.
 
 **LOAD/STORE guards.** Ranges in the stack space can be aliased by indexed
 LOADs/STOREs (`stack[i]`). Once per space per function
