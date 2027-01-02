@@ -4655,6 +4655,9 @@ impl Architecture {
         ctx.slot_barrier = self.slot_barrier; // slotbarrier
         ctx.slot_barrier_userops = crate::p3_dataflow::kuna_slotbarrier::userop_ids(&self.userops, self.slot_barrier);
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
+        ctx.octeon_ehb = self.userops.get_op_by_name(b"octeon_ehb")
+            .filter(|op| op.get_inject_id().is_none())
+            .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
