@@ -66,7 +66,7 @@ use std::path::{Path, PathBuf};
 use kuna_console::engine::ConsoleProgram;
 use kuna_console::project::{
     build_asm, build_c, build_data, build_header, build_selection_asm, collect_dat_addrs,
-    decompile_export_targets_watched, function_file_path, render_function_file, render_readme,
+    function_file_path, render_function_file, render_readme,
     BatchOutcome, FuncResult, ReadmeCounts, ReadmeFacts, ReadmeLayout, FUNCTION_FILES_DIR,
 };
 use kuna_decomp::decompile_drive::{print_c_recompile_prelude, print_c_types};
@@ -564,16 +564,11 @@ pub(crate) fn decompile_project(
     } else {
         // (kuna `gottailcall`) A selection decompiles the export a PLT stub
         // tail-calls by itself when the selection leaves it out, as `decompile`
-        // and a narrowed `decompile-all` do (`decompile_all::decompile_entries`),
+        // and a narrowed `decompile-all` do (`decompile_all::decompile_selected`),
         // so the stub takes the export's prototype here too.
         prog.arch_mut().kuna_tail_callee_batch = !whole;
-        let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &mut |prog, targets, first| {
-            if first {
-                decompile_export_targets_watched(prog, targets, &mut landed)
-            } else {
-                kuna_console::project::decompile_export_targets(prog, targets)
-            }
-        });
+        let opts = kuna_console::project::export_options(targets.len() == 1);
+        let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &opts, &mut landed);
         prog.arch_mut().kuna_tail_callee_batch = false;
         (funcs, None)
     };

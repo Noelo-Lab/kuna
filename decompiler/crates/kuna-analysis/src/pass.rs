@@ -601,6 +601,8 @@ pub struct AnalysisOutput {
     /// (kuna `itaniumrtti`) The `this` of each member function of an Itanium
     /// class: an unlocked hint on the first argument register, typed `C *`.
     pub itanium_this_hints: Vec<InputHintFact>,
+    /// (kuna `vftableshape`) The recovered vftables.
+    pub vftables: Option<std::rc::Rc<kuna_decomp::kuna_vftabletype::VftableTypes>>,
     /// (kuna) Address ranges holding an **external reference** — an import slot
     /// whose contents the dynamic loader fills in with the address of a function
     /// living in another image (a PE IAT entry or a typed Mach-O lazy/non-lazy
@@ -1105,6 +1107,7 @@ impl AnalysisOutput {
         self.objc_self_types.extend(other.objc_self_types);
         self.objc_self_hints.extend(other.objc_self_hints);
         self.itanium_this_hints.extend(other.itanium_this_hints);
+        self.vftables = self.vftables.take().or(other.vftables);
         self.externref.extend(other.externref);
         self.import_slot_names.extend(other.import_slot_names);
         self.data_import_slots.extend(other.data_import_slots);

@@ -495,6 +495,23 @@ fn check_literal(before: &[u32], after: &[u32]) {
     }
 }
 
+/// The caller's LR is back from r12 before the jump, and a call replaces it.
+/// Neither leaves the read address in LR.
+#[test]
+fn a_call_or_a_jump_after_the_load_does_not_make_the_read_a_call() {
+    for after in [
+        &[0x7d49_03a6, 0x4e80_0421][..],             // mtctr r10; bctrl
+        &[0x7d88_03a6, 0x7d49_03a6, 0x4e80_0420][..], // mtlr r12; mtctr r10; bctr
+    ] {
+        for little in [false, true] {
+            let f = pc_body(little, &literal(&[0x7d28_02a6], after));
+            let text = f["code"].as_str().unwrap();
+            assert!(!calls_helper(&f) && !text.contains("halt_baddata") && covers(&f, 0x1014), "{text}");
+            assert!(!covers(&f, 0x1008), "{text}");
+        }
+    }
+}
+
 #[test]
 fn two_pc_reads_can_reach_one_load() {
     for little in [false, true] {

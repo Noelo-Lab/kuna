@@ -1313,7 +1313,9 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let mut data = generate_flow_once(arch, fd, ppc32_lr, lr_branches)?;
+    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
+    crate::p8_structure::kuna_outlinecall::withdraw(arch);
+    let mut data = followed?;
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1365,6 +1367,11 @@ fn generate_flow_once(
     // (kuna `noreturn_propagate`) A no-return rule refused this function.
     if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
         fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
+    // (kuna `outline twin`) A region that repeats another function is lifted as
+    // a call to it, for this flow alone.
+    if recovered.is_none() && CONTRACT_DEPTH.with(|depth| depth.get()) == 0 {
+        crate::p8_structure::kuna_outlinecall::serve(arch, &mut fd);
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
@@ -1791,6 +1798,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
     crate::p4_calls::kuna_zerofillreturn::seed(fd);
     crate::p4_calls::kuna_wordreturn::seed(arch, fd);
+    crate::p3_dataflow::kuna_slotbarrier::seed(arch, fd);
     // (kuna `protoorder types`) And for the parameter types earlier callees stated.
     crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
     crate::p4_calls::kuna_callrettype::seed(arch, fd);
@@ -2343,6 +2351,23 @@ fn recover_own_export(
     stated.map(|types| (key, types))
 }
 
+/// (kuna `outline twin`) What `read` takes from the function at `entry`
+/// decompiled from here: a copy of its body calls what it
+/// calls, so what is stated of those is what its own decompile sees. It states
+/// and mints nothing, so the run's own statements and structure names stay.
+pub(crate) fn recover_callee_shape<T>(
+    arch: &mut Architecture,
+    entry: &Address,
+    read: impl FnOnce(&Funcdata) -> Option<T>,
+) -> Option<T> {
+    let prior = arch.kuna_protoorder_types.clone();
+    let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
+    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd));
+    arch.struct_synth = structures;
+    arch.kuna_protoorder_types = prior;
+    found
+}
+
 /// How a nested drive stands to the function the caller asked for.
 #[derive(Clone, Copy)]
 enum Nesting {
@@ -2698,7 +2723,8 @@ pub fn decompile_func_full_with_objects(
             purpose,
         )
     };
-    if !arch.simplifies_mba() {
+    let (mba, twin) = (arch.simplifies_mba(), crate::p8_structure::kuna_outlinecall::wanted(arch));
+    if !mba && !twin {
         return drive(arch, prefollowed);
     }
     let staged = (
@@ -2707,11 +2733,23 @@ pub fn decompile_func_full_with_objects(
         arch.kuna_pending_proto_model.clone(),
     );
     let before = crate::kuna_mba::Before::take(arch, &funcaddr);
-    let first = drive(arch, prefollowed)?;
-    crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
+    let again = |arch: &mut Architecture| {
         (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();
         drive(arch, None)
-    })
+    };
+    let shorter = |arch: &mut Architecture, first: Funcdata| {
+        if mba { crate::kuna_mba::unless_it_prints_longer(arch, first, &before, again) } else { Ok(first) }
+    };
+    let first = drive(arch, prefollowed)?;
+    let fd = shorter(arch, first)?;
+    // (kuna `outline twin`) Only a function decompiled to be printed.
+    if !twin || !arch.kuna_drive_publishes() || CONTRACT_DEPTH.with(|d| d.get()) != 0 {
+        return Ok(fd);
+    }
+    Ok(crate::p8_structure::kuna_outlinecall::with_calls(arch, fd, &before, |arch| {
+        let first = again(arch)?;
+        shorter(arch, first)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3008,6 +3046,8 @@ fn decompile_func_full_with_objects_inner(
         // into the whole return register, which read like 32-bit writes once
         // lifted.
         crate::p4_calls::kuna_wordreturn::seed(arch, &mut fd);
+        // (kuna `slotbarrier`) And which instructions read memory atomically.
+        crate::p3_dataflow::kuna_slotbarrier::seed(arch, &mut fd);
         // (kuna `protoorder` single-function drive) A `kuna decompile` of one
         // function has no callee-first run behind it, so it may state the
         // prototypes of the direct callees its own call sites pass preferred-split
@@ -3058,6 +3098,7 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                crate::p8_structure::kuna_outlinecall::unlock_result(arch, &mut fd);
                 if let Some(Some(note)) = withdrawn {
                     fd.warning_header(note);
                 }

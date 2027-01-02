@@ -534,7 +534,7 @@ fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
         internal_flow: false,
     };
     let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
-    let paths = (Pushed::default(), Stored::default(), FlagPath::default());
+    let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
     let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
         .expect("the walk goes on");
     let written = |f: &Frame| (0x38..0x40).all(|b| f.written.contains(&(3, b)));
@@ -567,13 +567,231 @@ fn a_write_past_an_internal_skip_always_runs() {
         };
         let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1), 0x1000);
         let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
-        let paths = (Pushed::default(), Stored::default(), FlagPath::default());
+        let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
         let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None)
             .expect("the walk goes on");
         next.iter().all(|f| (0x28..0x30).all(|b| f.written.contains(&(3, b))))
     };
     assert!(walk(2), "the skip ends in front of the write");
     assert!(!walk(3), "the skip leaves the instruction");
+}
+
+/// x86 `bsf r8,rdx` writes `r8` behind the loop that counts the bits. A later store of `r8` saves
+/// nothing the function was handed.
+#[test]
+fn a_store_of_what_a_loop_counted_saves_no_argument() {
+    let space = |kind: spacetype, idx: int4| Rc::new(kuna_base::space::AddrSpace::new(kind, "s", false, 8, 1, idx, 0, 1, 1));
+    let (reg, unique, constant, ram) = (
+        space(spacetype::IPTR_PROCESSOR, 3),
+        space(spacetype::IPTR_INTERNAL, 5),
+        space(spacetype::IPTR_CONSTANT, 0),
+        space(spacetype::IPTR_PROCESSOR, 1),
+    );
+    let v = |s: &Rc<kuna_base::space::AddrSpace>, off: u64, size: u32| VarnodeData { space: Some(Rc::clone(s)), offset: off, size };
+    let (rcx, rdx, r8) = (v(&reg, 8, 8), v(&reg, 0x10, 8), v(&reg, 0x80, 8));
+    let (count, done) = (v(&unique, 0, 8), v(&unique, 8, 1));
+    let bsf = EntryEmit {
+        ops: vec![
+            RawOp { opc: OpCode::CPUI_COPY, out: Some(count.clone()), ins: vec![v(&constant, 0, 8)] },
+            RawOp { opc: OpCode::CPUI_INT_ADD, out: Some(count.clone()), ins: vec![count.clone(), v(&constant, 1, 8)] },
+            RawOp { opc: OpCode::CPUI_INT_LESS, out: Some(done.clone()), ins: vec![count.clone(), rdx] },
+            RawOp { opc: OpCode::CPUI_CBRANCH, out: None, ins: vec![v(&constant, 0xffff_fffe, 4), done] },
+            RawOp { opc: OpCode::CPUI_COPY, out: Some(r8.clone()), ins: vec![count] },
+        ],
+        internal_flow: true,
+    };
+    let store = EntryEmit {
+        ops: vec![RawOp { opc: OpCode::CPUI_STORE, out: None, ins: vec![v(&constant, 1, 8), rcx, r8.clone()] }],
+        internal_flow: false,
+    };
+    let at = Address::new(ram, 0x1000);
+    let saved = |ops: &[&EntryEmit]| {
+        let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
+        let (mut written, mut paths) = (ByteSet::new(), (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default()));
+        for emit in ops {
+            let next = step_instruction(&mut res, emit, written, paths, &at, 4, None, &[], &Default::default(), None, None);
+            let frame = next.and_then(|n| n.into_iter().last()).expect("the walk goes on");
+            (written, paths) = (frame.written, (frame.looped, frame.pushed, frame.stored, frame.flags));
+        }
+        res.saved_read_bytes.contains(&(3, r8.offset))
+    };
+    assert!(saved(&[&store]), "the store alone saves r8");
+    assert!(!saved(&[&bsf, &store]), "not behind the count");
+}
+
+/// `vxorps xmm2,xmm2,xmm2` copies an operand to a temporary and xors lane by lane, and `pandn
+/// xmm2,xmm2` complements one: zero either way, whatever xmm2 held. The same instructions on
+/// two registers use both.
+#[test]
+fn a_register_cleared_through_a_temporary_is_not_used() {
+    let space = |kind: spacetype, idx: int4, big: bool| Rc::new(kuna_base::space::AddrSpace::new(kind, "s", big, 8, 1, idx, 0, 1, 1));
+    for big in [false, true] {
+        let (reg, unique) = (space(spacetype::IPTR_PROCESSOR, 3, big), space(spacetype::IPTR_INTERNAL, 5, big));
+        let r = |off: u64, size: u32| VarnodeData { space: Some(Rc::clone(&reg)), offset: off, size };
+        let u = |off: u64, size: u32| VarnodeData { space: Some(Rc::clone(&unique)), offset: off, size };
+        let op = |opc: OpCode, out: VarnodeData, ins: Vec<VarnodeData>| RawOp { opc, out: Some(out), ins };
+        let used = |ops: Vec<RawOp>, internal_flow: bool, off: u64| {
+            let emit = EntryEmit { ops, internal_flow };
+            let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
+            let at = Address::new(space(spacetype::IPTR_PROCESSOR, 1, false), 0x1000);
+            let paths = (ByteSet::new(), Pushed::default(), Stored::default(), FlagPath::default());
+            step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None, None);
+            (off..off + 8).any(|b| res.used_read_bytes.contains(&(3, b)))
+        };
+        // The register at 0x40 xored with the one at `b`, `by` bytes along.
+        let xor = |b: u64, by: u64| {
+            vec![
+                op(OpCode::CPUI_COPY, u(0, 16), vec![r(b, 16)]),
+                op(OpCode::CPUI_INT_XOR, r(0x40, 8), vec![r(0x40, 8), u(by, 8)]),
+                op(OpCode::CPUI_INT_XOR, r(0x48, 8), vec![r(0x48, 8), u(8 - by, 8)]),
+            ]
+        };
+        assert!(!used(xor(0x40, 0), false, 0x40), "a register xored with its own copy");
+        assert!(used(xor(0x60, 0), false, 0x40) && used(xor(0x60, 0), false, 0x60), "two registers");
+        assert!(used(xor(0x40, 8), false, 0x40), "the lanes of one register crossed over");
+        assert!(used(xor(0x40, 0), true, 0x40), "a write the instruction may have skipped");
+        let andn = |b: u64| {
+            vec![
+                op(OpCode::CPUI_INT_NEGATE, u(0, 8), vec![r(0x40, 8)]),
+                op(OpCode::CPUI_INT_AND, r(0x40, 8), vec![u(0, 8), r(b, 8)]),
+            ]
+        };
+        assert!(!used(andn(0x40), false, 0x40), "a register and its complement");
+        assert!(used(andn(0x60), false, 0x40) && used(andn(0x60), false, 0x60), "the complement of another");
+        let mut kept = xor(0x40, 0);
+        kept.push(op(OpCode::CPUI_COPY, r(0x80, 8), vec![u(0, 8)]));
+        assert!(used(kept, false, 0x40), "a copy the instruction also keeps");
+    }
+}
+
+/// A register counts as used only where its value can still leave the instruction: in a
+/// register, in memory or through a branch.
+#[test]
+fn a_value_that_never_leaves_the_instruction_is_not_used() {
+    let space = |kind: spacetype, idx: int4| Rc::new(kuna_base::space::AddrSpace::new(kind, "s", false, 8, 1, idx, 0, 1, 1));
+    let (reg, unique, constant) =
+        (space(spacetype::IPTR_PROCESSOR, 3), space(spacetype::IPTR_INTERNAL, 5), space(spacetype::IPTR_CONSTANT, 0));
+    let v = |s: &Rc<kuna_base::space::AddrSpace>, off: u64, size: u32| VarnodeData { space: Some(Rc::clone(s)), offset: off, size };
+    let (r, u, c) = (|off: u64, size: u32| v(&reg, off, size), |off: u64, size: u32| v(&unique, off, size), |off: u64, size: u32| v(&constant, off, size));
+    let op = |opc: OpCode, out: VarnodeData, ins: Vec<VarnodeData>| RawOp { opc, out: Some(out), ins };
+    let branch = |opc: OpCode, ins: Vec<VarnodeData>| RawOp { opc, out: None, ins };
+    let used = |ops: Vec<RawOp>, off: u64| {
+        let internal_flow = ops.iter().enumerate().any(|(k, o)| matches!(o.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH) && internal_target(o, k).is_some());
+        let emit = EntryEmit { ops, internal_flow };
+        let needs = ops_that_need_values(&emit);
+        emit.ops.iter().zip(needs).any(|(o, n)| n && o.ins.iter().any(|i| slot(i) == slot(&r(off, 8))))
+    };
+    // `vpaddd xmm3{k1},xmm1,xmm0`: the sum of each lane, or the old one, kept aside in ZmmMask.
+    let (old, mask, result, k1) = (0x40, 0x80, 0xc0, 0x100);
+    let masked = |between: Vec<RawOp>, after: Vec<RawOp>| {
+        let mut ops = vec![
+            op(OpCode::CPUI_CALLOTHER, r(result, 8), vec![c(7, 4), r(0x48, 8), r(0x50, 8)]),
+            op(OpCode::CPUI_COPY, r(mask, 8), vec![r(old, 8)]),
+        ];
+        ops.extend(between);
+        ops.extend(after);
+        ops.push(op(OpCode::CPUI_COPY, r(old, 8), vec![r(result, 8)]));
+        ops
+    };
+    let select = || {
+        vec![
+            op(OpCode::CPUI_INT_MULT, u(0, 8), vec![r(k1, 8), r(result, 8)]),
+            op(OpCode::CPUI_INT_MULT, u(8, 8), vec![u(0x10, 8), r(mask, 8)]),
+            op(OpCode::CPUI_INT_OR, r(result, 8), vec![u(0, 8), u(8, 8)]),
+        ]
+    };
+    let zero = || vec![op(OpCode::CPUI_COPY, r(mask, 8), vec![c(0, 8)])];
+    let half = || vec![op(OpCode::CPUI_COPY, r(mask, 4), vec![c(0, 4)])];
+    assert!(!used(masked(vec![], vec![]), old), "no mask");
+    assert!(used(masked(vec![], select()), old), "a merging mask");
+    assert!(!used(masked(zero(), select()), old), "a zeroing mask");
+    assert!(used(masked(zero(), select()), k1), "the mask itself");
+    assert!(used(masked(half(), select()), old), "a copy only half overwritten");
+    assert!(used(masked(select(), zero()), old), "a copy overwritten after its use");
+    // The zeroing skipped on one path, then the only use with it.
+    let skip = |by: u64| branch(OpCode::CPUI_CBRANCH, vec![c(by, 4), u(0x20, 1)]);
+    let mut skipped = vec![skip(2)];
+    skipped.extend(zero());
+    assert!(used(masked(skipped, select()), old), "a copy one path keeps");
+    let both = vec![
+        op(OpCode::CPUI_COPY, u(0, 8), vec![r(old, 8)]),
+        skip(3),
+        op(OpCode::CPUI_COPY, u(0, 8), vec![c(0, 8)]),
+        op(OpCode::CPUI_INT_ADD, r(result, 8), vec![u(0, 8), c(1, 8)]),
+    ];
+    assert!(!used(both, old), "a path that reads no copy");
+    // A use in front of the overwriting one, behind a branch back to it.
+    let looped = |by: u64| {
+        vec![
+            op(OpCode::CPUI_COPY, u(0, 8), vec![r(old, 8)]),
+            branch(OpCode::CPUI_BRANCH, vec![c(3, 4)]),
+            op(OpCode::CPUI_INT_ADD, r(result, 8), vec![u(0, 8), c(1, 8)]),
+            branch(OpCode::CPUI_BRANCH, vec![c(by, 4)]),
+            branch(OpCode::CPUI_CBRANCH, vec![c(0xffff_fffe, 4), u(0x20, 1)]),
+        ]
+    };
+    assert!(used(looped(2), old), "a use a loop comes back to");
+    // `xchg rax,r8` keeps what r8 held, in rax.
+    let xchg = || {
+        vec![
+            op(OpCode::CPUI_COPY, u(0, 8), vec![r(0, 8)]),
+            op(OpCode::CPUI_COPY, r(0, 8), vec![r(old, 8)]),
+            op(OpCode::CPUI_COPY, r(old, 8), vec![u(0, 8)]),
+        ]
+    };
+    assert!(used(xchg(), old) && used(xchg(), 0), "a swap");
+    // An operand of a user op is not needed, unless something computes with it on the way.
+    let named = |first: RawOp| vec![first, op(OpCode::CPUI_CALLOTHER, r(result, 8), vec![c(7, 4), u(0, 8)])];
+    assert!(!used(named(op(OpCode::CPUI_COPY, u(0, 8), vec![r(old, 8)])), old), "a copy for a user op");
+    assert!(used(named(op(OpCode::CPUI_INT_ADD, u(0, 8), vec![r(old, 8), c(8, 8)])), old), "a sum for a user op");
+    // `call rdx`, and `jmp rdx`: the target is an operand that leaves the instruction.
+    let to = |opc: OpCode| vec![op(OpCode::CPUI_COPY, u(0, 8), vec![r(0x10, 8)]), branch(opc, vec![u(0, 8)])];
+    assert!(used(to(OpCode::CPUI_CALLIND), 0x10), "the target of an indirect call");
+    assert!(used(to(OpCode::CPUI_BRANCHIND), 0x10), "the target of an indirect jump");
+    // EVEX `vmovsd xmm3,xmm2,xmm1` without a mask: new * bit + old * !bit, the bit taken from a
+    // constant that is loaded from the constant space. Space 0 is that space.
+    let lane = |bits: VarnodeData| {
+        vec![
+            op(OpCode::CPUI_COPY, r(mask, 8), vec![r(old, 8)]),
+            op(OpCode::CPUI_COPY, u(0, 8), vec![bits]),
+            op(OpCode::CPUI_LOAD, u(8, 8), vec![c(0, 8), u(0, 8)]),
+            op(OpCode::CPUI_SUBPIECE, u(0x10, 1), vec![u(8, 8), c(0, 4)]),
+            op(OpCode::CPUI_INT_AND, u(0x11, 1), vec![u(0x10, 1), c(1, 1)]),
+            op(OpCode::CPUI_INT_ZEXT, u(0x18, 8), vec![u(0x11, 1)]),
+            op(OpCode::CPUI_INT_MULT, u(0x20, 8), vec![u(0x18, 8), r(0x48, 8)]),
+            op(OpCode::CPUI_BOOL_NEGATE, u(0x12, 1), vec![u(0x11, 1)]),
+            op(OpCode::CPUI_INT_ZEXT, u(0x28, 8), vec![u(0x12, 1)]),
+            op(OpCode::CPUI_INT_MULT, u(0x30, 8), vec![u(0x28, 8), r(mask, 8)]),
+            op(OpCode::CPUI_INT_ADD, r(old, 8), vec![u(0x20, 8), u(0x30, 8)]),
+        ]
+    };
+    assert!(!used(lane(c(u64::MAX, 8)), old) && used(lane(c(u64::MAX, 8)), 0x48), "a mask of ones takes the new value");
+    assert!(used(lane(c(0xfe, 8)), old) && !used(lane(c(0xfe, 8)), 0x48), "a mask without the lane keeps the old one");
+    assert!(used(lane(r(k1, 8)), old) && used(lane(r(k1, 8)), 0x48), "a mask in a register may take either");
+    let mut skipped = lane(c(u64::MAX, 8));
+    skipped.insert(1, skip(2));
+    assert!(used(skipped, old), "a constant one path skips");
+    // EVEX `vcvtps2ph xmm3,xmm2,0`: the mask is shifted to the bit of each lane first. Any op of
+    // constants is evaluated, unless its result is undefined.
+    let shifted = |opc: OpCode, bits: u64, by: u64| {
+        let mut ops = lane(c(bits, 8));
+        ops.insert(3, op(opc, u(8, 8), vec![u(8, 8), c(by, 4)]));
+        ops
+    };
+    let right = |bits: u64, by: u64| shifted(OpCode::CPUI_INT_RIGHT, bits, by);
+    assert!(!used(right(u64::MAX, 7), old) && used(right(u64::MAX, 7), 0x48), "a shifted mask of ones");
+    assert!(used(right(0x7f, 7), old) && !used(right(0x7f, 7), 0x48), "a mask shifted past the lane");
+    assert!(!used(shifted(OpCode::CPUI_INT_DIV, 9, 3), old), "a mask from a division");
+    assert!(used(shifted(OpCode::CPUI_INT_DIV, 9, 0), old), "a division by zero");
+    assert!(used(shifted(OpCode::CPUI_FLOAT_ADD, 9, 3), old), "a float sum");
+    // `imul r8d,r8d,0`.
+    let zero = vec![
+        op(OpCode::CPUI_INT_SEXT, u(0, 8), vec![r(old, 4)]),
+        op(OpCode::CPUI_INT_SEXT, u(8, 8), vec![c(0, 4)]),
+        op(OpCode::CPUI_INT_MULT, u(0x10, 8), vec![u(0, 8), u(8, 8)]),
+        op(OpCode::CPUI_SUBPIECE, r(old, 4), vec![u(0x10, 8), c(0, 4)]),
+    ];
+    assert!(!used(zero, old), "a product with zero");
 }
 
 /// A processor space at manager index `index`, for hand-built summaries.

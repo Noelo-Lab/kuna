@@ -122,12 +122,15 @@ fn the_token_texts_concatenate_to_the_code() {
     assert_eq!(by_text("f")["function"], 0x401000, "the prototype names the record's own entry");
     assert_eq!(by_text("f")["decl"], "function");
     assert_eq!(by_text("puts")["function"], 0x401200);
+    assert_eq!(by_text("puts")["function_hex"], "0x401200");
+    assert_eq!(by_text("puts")["address_hex"], "0x401004");
     assert_eq!(by_text("puts")["address"], 0x401004);
     assert_eq!(by_text("\"hi\"")["kind"], "string");
     assert_eq!(by_text("return")["kind"], "keyword");
     assert_eq!(by_text("+")["kind"], "operator");
     assert_eq!(by_text("dat_4010")["kind"], "global");
     assert_eq!(by_text("dat_4010")["global"], 0x4010);
+    assert_eq!(by_text("dat_4010")["global_hex"], "0x4010");
     let uses: Vec<_> = tokens.iter().filter(|t| t["text"] == "x").collect();
     assert!(uses.iter().all(|t| t["variable"] == 0 && t["kind"] == "parameter"), "{uses:?}");
     assert_eq!(uses[0]["decl"], "param");

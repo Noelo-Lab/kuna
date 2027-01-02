@@ -465,6 +465,8 @@ pub mod flags {
     pub const sdk_record: uint4 = 0x80000;
     /// (kuna `wintypes`) A typedef the Windows SDK names
     pub const sdk_typedef: uint4 = 0x100000;
+    /// (kuna `vftableshape`) The record of a vftable the analysis recovered
+    pub const vftable_record: uint4 = 0x200000;
 }
 
 // =============================================================================
@@ -5929,6 +5931,7 @@ impl TypeFactoryImpl {
                 | flags::type_incomplete
                 | flags::has_bitfields
                 | flags::sdk_record
+                | flags::vftable_record
                 | flags::warning_issued);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;

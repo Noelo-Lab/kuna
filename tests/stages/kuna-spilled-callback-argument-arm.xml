@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+  Spilled callback arguments on a target that does not mark variadic calls
+  (option spillargtrial sibling, P4 active-input-trial scoring).
+
+    int table(void (*log)(void *, char *, ...), void *ctx, char **fmt, int x)
+      int k = x * 3; log(ctx, fmt[x]); log(ctx, fmt[x + 1], x); return k + 1;
+      k is in r2 and is saved to the frame around the first call
+    void *release(void (*f)(void *), void *p, void *q)
+      f(p); f(q); return q;  with q saved to the frame around the second call
+
+  A compiler saves any local around a call the way it saves an argument, and
+  ARM callers do not say that a call is variadic, so the first call in table must
+  keep two arguments although the second passes three. Every variadic function has
+  a first argument, so the one release loses with the option off comes back.
+-->
+<bytechunk space="ram" offset="0x100000">
+f0412de908d04de20050a0e10140a0e10260a0e10370a0e1832083e004208de5
+0400a0e1071196e735ff2fe104209de5018082e2071186e0041091e50400a0e1
+0720a0e135ff2fe10800a0e108d08de2f081bde8
+</bytechunk>
+<bytechunk space="ram" offset="0x100080">
+10402de908d04de20040a0e100208de50100a0e134ff2fe100009de504008de5
+34ff2fe104009de508d08de21080bde8
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="table"/>
+<symbol space="ram" offset="0x100080" name="release"/>
+</binaryimage>
+<script>
+  <com>lo fu table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option spillargtrial off</com>
+  <com>lo fu release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SPILLED CALLBACK ARG ARM #1: the call with a computed format keeps its two arguments" min="1" max="1">a0\)?\)?\(a1,[^;]*\(a2 \+ a3 \* 4\)\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG ARM #2: the other call in table keeps its three arguments" min="1" max="1">\(a1,[^;]*a2 \+ a3 \* 4 \+ 4\),a3\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG ARM #3: by default the spilled first argument in release comes back" min="1" max="1">\(a2\);</stringmatch>
+<stringmatch name="SPILLED CALLBACK ARG ARM #4: off, the second call in release has no argument" min="1" max="1">a0\)?\)?\(\);</stringmatch>
+</decompilertest>

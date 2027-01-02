@@ -59,7 +59,12 @@ pub(crate) fn is_pc_capture(
     }
     let space = dest.get_space();
     if !ppc32(language, space.get_addr_size() as i32) {
-        return loads_literal(fd, target, (start, end), skip);
+        return loads_literal(fd, target, (start, end), skip).unwrap_or(true);
+    }
+    // Ordinary code calls or jumps away after its load. Only a path that
+    // is still open at the end of the window needs the search below.
+    if loads_literal(fd, target, (start, end), skip) == Some(true) {
+        return true;
     }
     let read = |pc| {
         if pc < start || pc > end - 4 || (site.get_offset()..target.get_offset()).contains(&pc) {
@@ -397,10 +402,11 @@ fn writes_wide_gpr(word: u32, reg: u32) -> bool {
     writes_gpr(word, reg)
 }
 
-/// On wider targets, the fall-through path from `target` reads LR before anything could consume or
+/// The fall-through path from `target` reads LR before anything could consume or
 /// replace it, then loads one of the `skip` bytes after the `bcl` through the
-/// register that read.
-fn loads_literal(fd: &Funcdata, target: &Address, body: (u64, u64), skip: u64) -> bool {
+/// register that read. `None` when the window ends after the load, which leaves
+/// the return unseen.
+fn loads_literal(fd: &Funcdata, target: &Address, body: (u64, u64), skip: u64) -> Option<bool> {
     let mut path = FallThrough {
         fd,
         pc: Some(target.clone()),
@@ -411,35 +417,35 @@ fn loads_literal(fd: &Funcdata, target: &Address, body: (u64, u64), skip: u64) -
             return reads_skipped_word(path.take(LITERAL_LOAD_WINDOW), (word >> 21) & 31, skip);
         }
         if leaves_path(word) || word & LR_MOVE_MASK == MTLR {
-            return false;
+            return Some(false);
         }
     }
-    false
+    Some(false)
 }
 
 /// After `mflr reg`: a load through `reg` reads a skipped word before `reg` may be
 /// overwritten or the path leaves, and LR is neither set from `reg` nor returned
 /// through before another register restores it.
-fn reads_skipped_word(path: impl Iterator<Item = u32>, reg: u32, skip: u64) -> bool {
+fn reads_skipped_word(path: impl Iterator<Item = u32>, reg: u32, skip: u64) -> Option<bool> {
     let (mut loaded, mut restored) = (false, false);
     for word in path {
         if word & LR_MOVE_MASK == MTLR {
             if (word >> 21) & 31 == reg {
-                return false;
+                return Some(false);
             }
             restored = true;
         } else if !loaded && is_load_from(word, reg, skip) {
             loaded = true;
         } else if leaves_path(word) {
-            return loaded && (restored || !(word >> 26 == 19 && (word >> 1) & 0x3ff == 16));
+            return Some(loaded && (restored || !(word >> 26 == 19 && (word >> 1) & 0x3ff == 16)));
         } else if !loaded && writes_wide_gpr(word, reg) {
-            return false;
+            return Some(false);
         }
         if loaded && restored {
-            return true;
+            return Some(true);
         }
     }
-    loaded
+    (!loaded).then_some(false)
 }
 
 /// Instruction words on the fall-through path inside `body`, following direct
@@ -571,7 +577,7 @@ mod tests {
     #[test]
     fn wide_targets_keep_their_existing_source_guard() {
         let path = [0x6128_0001, LOAD, 0x7d28_4b78, 0x7d08_03a6, RETURN];
-        assert!(!reads_skipped_word(path.into_iter(), 9, 4));
+        assert_eq!(reads_skipped_word(path.into_iter(), 9, 4), Some(false));
     }
 
     #[test]
