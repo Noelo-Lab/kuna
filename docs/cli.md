@@ -932,7 +932,9 @@ something else, the directive has a warning; declare the prototype.
 With `*` for `<func>` the value holds at the entry of every function, which suits a register
 that the whole program keeps at one value: a small-data base, or a mode register that only
 one routine changes and puts back. Only the value at the entry is stated: what the function
-writes to the register, or a call may leave in it, is as without the directive.
+writes to the register, or a call may leave in it, is as without the directive. A call
+leaves the register alone if kuna can read all the code it runs and none of it writes the
+register; an indirect call or an import may change it.
 
 ```text
 $ kuna decompile-all fw.bin ... --assert 'entry-register * mode 0' --assert 'entry-register 0x1200 mode 4'

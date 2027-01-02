@@ -7,15 +7,24 @@
 //! contract for its caller is built with those stated for every function, which
 //! hold for the caller's calls as well, and without those stated for the callee
 //! alone.
+//!
+//! A register with a stated value keeps a constant across a call if nothing that the
+//! call runs writes it: the callee is a local body, read whole with the direct calls it
+//! makes ([`seed`], [`crosses`]). The INDIRECT at the call stays, because the callee
+//! may read the register and so needs what this function wrote there. What reads the
+//! register behind the call gets the constant ([`RuleEntryAcrossCall`]).
 
 use kuna_base::address::{calc_mask, Address};
+use kuna_base::space::spacetype;
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::globalcontext::{tracked_value, TrackedContext, TrackedSet};
 
 use crate::architecture::Architecture;
-use crate::context::OpId;
+use crate::action::{ActionGroupList, Rule};
+use crate::context::{OpId, VarnodeId};
+use crate::fspec::{Containment, FuncCallSpecs};
 use crate::funcdata::Funcdata;
 
 fn end(loc: &VarnodeData) -> u64 {
@@ -75,6 +84,166 @@ pub fn at_entry(arch: &Architecture, entry: &Address, own: bool) -> TrackedSet {
 /// Drop the values that share a byte with one of `stated`.
 pub fn leave_out(values: &mut TrackedSet, stated: &[TrackedContext]) {
     values.retain(|value| !stated.iter().any(|own| overlaps(&own.loc, &value.loc)));
+}
+
+type Range = (int4, u64, int4);
+
+fn range(loc: &VarnodeData) -> Option<Range> {
+    let space = loc.space.as_ref().filter(|space| space.get_type() == spacetype::IPTR_PROCESSOR)?;
+    Some((space.get_index(), loc.offset, loc.size as int4))
+}
+
+fn local_callee(call: &FuncCallSpecs) -> Option<&Address> {
+    let entry = call.get_entry_address();
+    (!entry.is_invalid() && call.plt_stub().is_none() && !call.proto().has_effect_override()).then_some(entry)
+}
+
+/// Read what the direct calls of `data` write of the registers whose entry
+/// value is stated for it.
+pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
+    let stated: Vec<Range> = data.get_arch().entry_registers.iter().filter_map(|value| range(&value.loc)).collect();
+    if stated.is_empty() {
+        return;
+    }
+    let mut callees: Vec<Address> = (0..data.num_calls())
+        .filter_map(|i| local_callee(data.get_call_specs(i)).cloned())
+        .collect();
+    callees.sort_unstable();
+    callees.dedup();
+    let userops = crate::kuna_rustabi::probe_user_ops(arch);
+    for callee in callees {
+        let Some(space) = callee.get_space().map(|space| space.get_index()) else { continue };
+        for &register in &stated {
+            let tree = crate::p4_calls::kuna_callkeep::read_register_tree(arch, &callee, userops, register);
+            data.kuna_set_argkeep_tree((space, callee.get_offset(), register), tree);
+        }
+    }
+}
+
+/// Is `[addr, addr + size)` in a register whose entry value is stated, which
+/// nothing that `call` runs writes? The register a call returns its result in is
+/// not asked about.
+pub(crate) fn crosses(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    let loc = VarnodeData { space: addr.get_space().cloned(), offset: addr.get_offset(), size: size as u32 };
+    let Some(register) = data.get_arch().entry_registers.iter()
+        .find(|stated| contains(&stated.loc, &loc))
+        .and_then(|stated| range(&stated.loc))
+    else {
+        return false;
+    };
+    let Some(callee) = local_callee(call) else { return false };
+    let Some(space) = callee.get_space() else { return false };
+    call.proto().characterize_as_output(addr, size) == Containment::NoContainment
+        && data.kuna_argkeep_tree(&(space.get_index(), callee.get_offset(), register))
+            .is_some_and(|tree| tree.proves_untouched_for(crate::kuna_rustabi::call_model(call.proto()), addr, size))
+}
+
+/// Give the readers of a stated register behind a call the constant that it had
+/// before, if the call leaves it alone.
+pub struct RuleEntryAcrossCall {
+    group: &'static str,
+}
+
+impl RuleEntryAcrossCall {
+    pub fn new(group: &'static str) -> Self {
+        RuleEntryAcrossCall { group }
+    }
+}
+
+/// Values followed back from one read.
+const MAX_FOLLOWED: usize = 256;
+
+/// The one constant that `vn` is on every path, where one of them crosses a call.
+fn constant_across(data: &Funcdata, vn: VarnodeId) -> Option<uintb> {
+    let (mut value, mut crossed) = (None, false);
+    let mut seen = vec![vn];
+    let mut next = 0;
+    while let Some(&at) = seen.get(next) {
+        next += 1;
+        let node = data.vbank().get(at)?;
+        if node.is_constant() {
+            if value.is_some_and(|known| known != node.get_offset()) {
+                return None;
+            }
+            value = Some(node.get_offset());
+            continue;
+        }
+        let def = data.obank().get(node.get_def()?)?;
+        let inputs = match def.code() {
+            OpCode::CPUI_COPY => 1,
+            OpCode::CPUI_MULTIEQUAL => def.num_input(),
+            OpCode::CPUI_INDIRECT if !def.is_indirect_creation() => {
+                let call = data.vbank().get(def.get_in(1)?).filter(|v| v.get_space().get_type() == spacetype::IPTR_IOP)?;
+                let call = OpId::from(slotmap::KeyData::from_ffi(call.get_offset()));
+                let spec = data.get_call_specs(data.get_call_specs_index(call)?);
+                if !crosses(data, spec, node.get_addr(), node.get_size()) {
+                    return None;
+                }
+                crossed = true;
+                1
+            }
+            _ => return None,
+        };
+        for input in (0..inputs).filter_map(|slot| def.get_in(slot)) {
+            if !seen.contains(&input) {
+                if seen.len() >= MAX_FOLLOWED {
+                    return None;
+                }
+                seen.push(input);
+            }
+        }
+    }
+    value.filter(|_| crossed)
+}
+
+impl Rule for RuleEntryAcrossCall {
+    fn get_op_list(&self) -> Vec<OpCode> {
+        vec![OpCode::CPUI_INDIRECT, OpCode::CPUI_MULTIEQUAL]
+    }
+
+    fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
+        grouplist.contains(self.group).then(|| Box::new(RuleEntryAcrossCall { group: self.group }) as Box<dyn Rule>)
+    }
+
+    fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        if data.get_arch().entry_registers.is_empty() {
+            return 0;
+        }
+        let Some(out) = data.obank().get(op).and_then(|op| op.get_out()) else { return 0 };
+        let Some(node) = data.vbank().get(out) else { return 0 };
+        let size = node.get_size();
+        let storage = |node: &crate::varnode::Varnode| VarnodeData {
+            space: node.get_addr().get_space().cloned(),
+            offset: node.get_addr().get_offset(),
+            size: node.get_size() as u32,
+        };
+        let stated = |loc: &VarnodeData| data.get_arch().entry_registers.iter().any(|value| overlaps(&value.loc, loc));
+        if !stated(&storage(node)) {
+            return 0;
+        }
+        // A copy into the register itself is what it holds at the return, not a read.
+        let readers: Vec<OpId> = node.descend_iter()
+            .filter(|&reader| data.obank().get(reader).is_some_and(|op| {
+                !op.is_marker() && !op.is_return_copy()
+                    && !(op.code() == OpCode::CPUI_COPY
+                        && op.get_out().and_then(|vn| data.vbank().get(vn)).is_some_and(|vn| stated(&storage(vn))))
+            }))
+            .collect();
+        if readers.is_empty() {
+            return 0;
+        }
+        let Some(value) = constant_across(data, out) else { return 0 };
+        for reader in readers {
+            let slots = data.obank().get(reader).map_or(0, |op| op.num_input());
+            for slot in 0..slots {
+                if data.obank().get(reader).and_then(|op| op.get_in(slot)) == Some(out) {
+                    let constant = data.new_constant(size, value);
+                    data.op_set_input(reader, constant, slot).expect("a reader of the register");
+                }
+            }
+        }
+        1
+    }
 }
 
 /// Is `loc` the register `data` returns through, its value stated, while `data`

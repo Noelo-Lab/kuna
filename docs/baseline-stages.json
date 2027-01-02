@@ -6645,6 +6645,8 @@
     "data:entry value reaches the push call at every overlap level",
     "data:entry-register #1: only the named function reads the stated value",
     "data:entry-register #2: the other function still reads the register",
+    "data:entry-register calls #1: a call that never writes the register leaves its entry value",
+    "data:entry-register calls #2: after a call whose own call writes it the value is not known",
     "data:entry-register every #1: the function with a value of its own reads that one",
     "data:entry-register every #2: the other function reads the one stated for all",
     "data:entry-register every #3: neither reads the register",
