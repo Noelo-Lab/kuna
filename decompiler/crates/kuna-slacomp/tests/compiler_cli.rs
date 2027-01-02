@@ -45,6 +45,123 @@ fn compile(arguments: &[&Path]) -> Output {
         .expect("run slacomp")
 }
 
+fn incremental(root: &Path, flags: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_slacomp"));
+    command
+        .env_remove("KUNA_DUMP_XML")
+        .args(["-a", "--incremental"])
+        .arg(root.join("cache"))
+        .args(flags)
+        .arg(root.join("src"));
+    command
+}
+
+fn compiled_roots(result: Output) -> usize {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .filter(|s| s.ends_with(".slaspec:"))
+        .count()
+}
+
+#[test]
+fn incremental_tracks_actual_includes_flags_and_images() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let src = root.join("src");
+    write_spec(&src, "one.slaspec");
+    write_spec(&src, "two.slaspec");
+    write_spec(&src.join("independent"), "other.slaspec");
+    let data = src.join("data.sinc");
+    let body = src.join("body.sinc");
+    let alt = src.join("alt.sinc");
+    fs::rename(&data, &body).unwrap();
+    fs::copy(&body, &alt).unwrap();
+    fs::write(
+        &data,
+        "@ifdef ALT\n@include \"alt.sinc\"\n@else\n@include \"body.sinc\"\n@endif\n",
+    )
+    .unwrap();
+    let build = |flags: &[&str]| compiled_roots(incremental(root, flags).output().unwrap());
+    assert_eq!(build(&[]), 3);
+    assert_eq!(build(&[]), 0);
+    let root_spec = src.join("one.slaspec");
+    let mut text = fs::read_to_string(&root_spec).unwrap();
+    text.push_str("\n# root-only edit\n");
+    fs::write(&root_spec, text).unwrap();
+    assert_eq!(build(&[]), 1);
+    let image = src.join("one.sla");
+    let before = fs::read(&image).unwrap();
+    let changed = fs::read_to_string(&body).unwrap().replace(":nop ", ":foo ");
+    fs::write(&alt, &changed).unwrap();
+    assert_eq!(build(&[]), 0);
+    fs::write(&body, &changed).unwrap();
+    assert_eq!(build(&[]), 2);
+    let after = fs::read(&image).unwrap();
+    assert_ne!(before, after);
+    assert_eq!(compiled_roots(compile(&[Path::new("-a"), &src])), 3);
+    assert_eq!(fs::read(&image).unwrap(), after);
+    fs::remove_file(&image).unwrap();
+    assert_eq!(build(&[]), 1);
+    fs::write(&image, &before).unwrap();
+    assert_eq!(build(&[]), 1);
+    assert_eq!(fs::read(&image).unwrap(), after);
+    assert_eq!(build(&["-DALT=1"]), 3);
+    fs::remove_file(&body).unwrap();
+    assert_eq!(build(&["-DALT=1"]), 0);
+    fs::remove_file(&alt).unwrap();
+    let previous = fs::read(&image).unwrap();
+    assert!(!incremental(root, &["-DALT=1"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::read(&image).unwrap(), previous);
+    fs::write(&alt, include_str!("golden/snips/data.sinc")).unwrap();
+    assert_eq!(build(&["-DALT=1"]), 2);
+    assert_ne!(fs::read(&image).unwrap(), previous);
+    assert_eq!(build(&["-DALT=1"]), 0);
+}
+
+#[test]
+fn incremental_concurrent_builds_publish_once_and_recover_bad_metadata() {
+    use std::process::Stdio;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_spec(&root.join("src"), "one.slaspec");
+    let first = incremental(root, &[])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let other = incremental(root, &[]).output().unwrap();
+    assert_eq!(
+        compiled_roots(first.wait_with_output().unwrap()) + compiled_roots(other),
+        1
+    );
+    for entry in fs::read_dir(root.join("cache")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "lock" {
+            fs::write(entry.path(), "broken").unwrap();
+        }
+    }
+    assert_eq!(compiled_roots(incremental(root, &[]).output().unwrap()), 1);
+    assert_eq!(compiled_roots(incremental(root, &[]).output().unwrap()), 0);
+    assert_eq!(
+        compiled_roots(compile(&[
+            Path::new("-a"),
+            Path::new("--rebuild"),
+            &root.join("cache"),
+            &root.join("src"),
+        ])),
+        1
+    );
+}
+
 fn assert_compiled(result: Output, output: &Path) {
     assert!(
         result.status.success(),

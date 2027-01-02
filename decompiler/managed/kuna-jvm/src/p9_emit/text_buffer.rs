@@ -77,23 +77,71 @@ fn index_of(hay: &[u16], pat: &[u16], from: i32) -> i32 {
     -1
 }
 
-/// `String.lastIndexOf(str, fromIndex)` over UTF-16 units.
-fn last_index_of(hay: &[u16], pat: &[u16], from: i32) -> i32 {
-    let right = hay.len() as i32 - pat.len() as i32;
-    let mut i = from.min(right);
-    if i < 0 {
-        return -1;
+/// Edits run in source order. The unprocessed suffix stays put while nested
+/// groups see the breaks already emitted by their parents.
+struct FormatText<'a> {
+    prefix: Vec<u16>,
+    rest: &'a [u16],
+}
+
+impl FormatText<'_> {
+    fn len(&self) -> usize {
+        self.prefix.len() + self.rest.len()
     }
-    if pat.is_empty() {
-        return i;
-    }
-    while i >= 0 {
-        if hay[i as usize..i as usize + pat.len()] == *pat {
-            return i;
+
+    fn matches(&self, at: usize, pat: &[u16]) -> bool {
+        if at >= self.prefix.len() {
+            return self.rest[at - self.prefix.len()..].starts_with(pat);
         }
-        i -= 1;
+        let before = &self.prefix[at..];
+        let (left, right) = pat.split_at(before.len().min(pat.len()));
+        before.starts_with(left) && self.rest.starts_with(right)
     }
-    -1
+
+    fn next_separator(&self, sep: &[u16], from: i32) -> i32 {
+        let mut i = from.max(0);
+        let split = self.prefix.len() as i32;
+        while i < split {
+            if self.matches(i as usize, sep) {
+                return i;
+            }
+            i += 1;
+        }
+        let at = index_of(self.rest, sep, i - split);
+        if at < 0 { -1 } else { split + at }
+    }
+
+    fn last_separator(&self, sep: &[u16], from: i32) -> i32 {
+        let mut i = from.min(self.len() as i32 - sep.len() as i32);
+        while i >= 0 {
+            if self.matches(i as usize, sep) {
+                return i;
+            }
+            i -= 1;
+        }
+        -1
+    }
+
+    fn replace(&mut self, range: std::ops::Range<usize>, text: &[u16], count: usize) {
+        if range.is_empty() && (text.is_empty() || count == 0) {
+            return;
+        }
+        if range.start < self.prefix.len() {
+            // An indent after a literal separator can precede a replacement
+            // at that source position. Only the overlap needs moving.
+            let end = range.end.min(self.prefix.len());
+            self.rest = &self.rest[range.end - end..];
+            self.prefix.splice(range.start..end, text.repeat(count));
+            return;
+        }
+        let start = range.start - self.prefix.len();
+        let end = range.end - self.prefix.len();
+        self.prefix.extend_from_slice(&self.rest[..start]);
+        self.rest = &self.rest[end..];
+        for _ in 0..count {
+            self.prefix.extend_from_slice(text);
+        }
+    }
 }
 
 type FormatCache = Option<(String, String, Rc<[u16]>, Rc<[u16]>)>;
@@ -593,7 +641,13 @@ impl TextBuffer {
             .collect()
     }
 
-    fn reformat_group(&mut self, group: usize, offset_mapping: &mut Vec<i32>, extra_indent: i32) {
+    fn reformat_group(
+        &mut self,
+        text: &mut FormatText<'_>,
+        group: usize,
+        offset_mapping: &mut Vec<i32>,
+        extra_indent: i32,
+    ) {
         let mut extra_indent = extra_indent;
         let sep = self.my_line_separator.clone();
         let indent = self.my_indent.clone();
@@ -608,8 +662,8 @@ impl TextBuffer {
 
         let mut offset = offset_mapping[g_start as usize];
         let actual_start = g_start + offset;
-        let last_newline = last_index_of(&self.my_string_builder, &sep, actual_start);
-        let mut next_newline = index_of(&self.my_string_builder, &sep, actual_start);
+        let last_newline = text.last_separator(&sep, actual_start);
+        let mut next_newline = text.next_separator(&sep, actual_start);
         let first_part_end = if next_newline == -1 {
             actual_start + g_length
         } else {
@@ -622,7 +676,7 @@ impl TextBuffer {
         };
         while next_newline != -1 && next_newline <= actual_start + g_length {
             let line_start = next_newline;
-            next_newline = index_of(&self.my_string_builder, &sep, next_newline + 1);
+            next_newline = text.next_separator(&sep, next_newline + 1);
             let mut line_end = next_newline;
             if line_end == -1 || line_end > actual_start + g_length {
                 line_end = actual_start + g_length;
@@ -647,18 +701,15 @@ impl TextBuffer {
                 offset_mapping.push(offset);
             }
 
-            let len = self.my_string_builder.len() as i32;
+            let len = text.len() as i32;
             let at = pos + offset;
-            if at + sep_len < len
-                && self.my_string_builder[at as usize..(at + sep_len) as usize] == *sep
-                && (at + sep_len * 2 >= len
-                    || self.my_string_builder[(at + sep_len) as usize..(at + sep_len * 2) as usize]
-                        != *sep)
+            if extra_indent != 0
+                && at + sep_len < len
+                && text.matches(at as usize, &sep)
+                && (at + sep_len * 2 >= len || !text.matches((at + sep_len) as usize, &sep))
             {
                 let insert_at = (at + sep_len) as usize;
-                let repeated: Vec<u16> = indent.repeat(extra_indent.max(0) as usize);
-                self.my_string_builder
-                    .splice(insert_at..insert_at, repeated);
+                text.replace(insert_at..insert_at, &indent, extra_indent.max(0) as usize);
                 offset += indent_len * extra_indent;
             }
 
@@ -672,16 +723,14 @@ impl TextBuffer {
                 {
                     let replacement = &replacements[replacement_index];
                     let from = (pos + offset) as usize;
-                    let to = ((pos + offset + replacement.my_length) as usize)
-                        .min(self.my_string_builder.len());
-                    self.my_string_builder.splice(from..to, sep.iter().copied());
+                    let to = ((pos + offset + replacement.my_length) as usize).min(text.len());
+                    text.replace(from..to, &sep, 1);
                     if replacement.my_dedent {
                         extra_indent = original_extra_indent;
                     }
                     let insert_at = (pos + offset + sep_len) as usize;
                     let count = (g_base_indent + extra_indent).max(0) as usize;
-                    self.my_string_builder
-                        .splice(insert_at..insert_at, indent.repeat(count));
+                    text.replace(insert_at..insert_at, &indent, count);
                     offset += indent_len * (g_base_indent + extra_indent) + sep_len
                         - replacement.my_length;
                     replacement_index += 1;
@@ -694,7 +743,7 @@ impl TextBuffer {
                     && self.my_groups[children[children_index]].my_start == current_pos
                 {
                     let child = children[children_index];
-                    self.reformat_group(child, offset_mapping, extra_indent);
+                    self.reformat_group(text, child, offset_mapping, extra_indent);
                     offset = *offset_mapping.last().expect("offset mapping");
                     pos += self.my_groups[child].my_length;
                     children_index += 1;
@@ -728,7 +777,15 @@ impl TextBuffer {
         self.my_groups[ROOT].my_length = self.my_string_builder.len() as i32;
         let mut offset_mapping: Vec<i32> = Vec::with_capacity(self.my_string_builder.len() + 1);
         offset_mapping.push(0);
-        self.reformat_group(ROOT, &mut offset_mapping, 0);
+        let original = std::mem::take(&mut self.my_string_builder);
+        let mut text = FormatText { prefix: Vec::new(), rest: &original };
+        self.reformat_group(&mut text, ROOT, &mut offset_mapping, 0);
+        self.my_string_builder = if text.prefix.is_empty() && text.rest.len() == original.len() {
+            original
+        } else {
+            text.prefix.extend_from_slice(text.rest);
+            text.prefix
+        };
         self.my_bytecode_offset_mapping
             .for_each_value_mut(|_, value| *value += offset_mapping[*value as usize]);
     }
@@ -953,5 +1010,66 @@ impl std::fmt::Display for TextBuffer {
                 .write_message("Usage of TextBuffer.toString", Severity::Warn);
         }
         f.write_str(&self.convert_to_string_and_allow_data_discard())
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    // Keep the entire string in the editable prefix to exercise the old
+    // in-place splices and contiguous line searches as a reference.
+    fn compare(mut actual: TextBuffer) {
+        let mut expected = actual.clone();
+        let mut text = FormatText { prefix: std::mem::take(&mut expected.my_string_builder), rest: &[] };
+        expected.my_groups[ROOT].my_length = text.len() as i32;
+        let mut offsets = vec![0];
+        expected.reformat_group(&mut text, ROOT, &mut offsets, 0);
+        expected.my_string_builder = text.prefix;
+        expected.my_bytecode_offset_mapping.for_each_value_mut(|_, value| *value += offsets[*value as usize]);
+
+        actual.reformat();
+        assert_eq!(actual.my_string_builder, expected.my_string_builder);
+        assert_eq!(actual.kuna_marks(), expected.kuna_marks());
+        assert_eq!(actual.kuna_bytecode_lines(), expected.kuna_bytecode_lines());
+        let positions = |b: &TextBuffer| b.my_bytecode_offset_mapping.iter().map(|(_, &v)| v).collect::<Vec<_>>();
+        assert_eq!(positions(&actual), positions(&expected));
+    }
+
+    #[test]
+    fn nested_wraps_match_in_place_text_marks_and_bytecode_offsets() {
+        for sep in ["\n", "\r\n"] {
+            for width in [1, 8, 15, 20, 32, 160] {
+                let mut b = TextBuffer::with_format(sep, "  ", width);
+                for i in 0..4 {
+                    b.append("    emit(").push_newline_group(1, 1).append_possible_newline();
+                    b.add_kuna_mark(i * 2);
+                    b.add_bytecode_mapping_offset(i as i32 * 2);
+                    b.push_newline_group(1, 0).append("\"🦀\",").append_possible_newline_alt(" ");
+                    b.append("inner(").push_newline_group(2, 1).append_possible_newline();
+                    b.append("a,").append_possible_newline_alt(" ").append("value");
+                    b.append_possible_newline_dedent("", true).pop_newline_group().append(")");
+                    b.pop_newline_group().append_possible_newline_dedent("", true).pop_newline_group();
+                    b.add_kuna_mark(i * 2 + 1);
+                    b.add_bytecode_mapping_offset(i as i32 * 2 + 1);
+                    b.append(");").append_line_separator();
+                }
+                compare(b);
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_breaks_and_indented_literal_lines_match_in_place() {
+        for sep in ["\n", "\r\n"] {
+            let mut b = TextBuffer::with_format(sep, "\t", 4);
+            b.push_newline_group(1, 1).append("multi").append_possible_newline().append_possible_newline();
+            b.append("line").append_line_separator().append_line_separator();
+            b.add_kuna_mark(0);
+            b.append("text").append_line_separator().append("end");
+            b.add_bytecode_mapping_offset(1);
+            b.append_possible_newline_dedent("", true).pop_newline_group();
+            compare(b);
+        }
     }
 }

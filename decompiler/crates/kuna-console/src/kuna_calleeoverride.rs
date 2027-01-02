@@ -37,8 +37,7 @@ impl PcodeEmit for Transfers {
     }
 }
 
-/// Accept `site` when it decodes to an indirect call or an indirect jump.
-fn check_site(trans: &dyn Translate, site: &Address) -> Result<(), String> {
+fn transfers(trans: &dyn Translate, site: &Address) -> Result<Transfers, String> {
     let mut seen = Transfers::default();
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         trans.one_instruction(&mut seen, site)
@@ -46,7 +45,16 @@ fn check_site(trans: &dyn Translate, site: &Address) -> Result<(), String> {
     if !matches!(decoded, Ok(Ok(len)) if len > 0) {
         return Err(format!("no instruction decodes at {:#x}", site.get_offset()));
     }
-    seen.admit(site.get_offset())
+    Ok(seen)
+}
+
+/// A register contract at a pointer call does not identify a destination.
+pub(crate) fn require_pointer_call(prog: &ConsoleProgram, site: &Address) -> Result<(), String> {
+    let seen = transfers(prog.arch().translate(), site)?;
+    if seen.indirect_calls != 1 || seen.direct_call || seen.indirect_jumps != 0 {
+        return Err("keeps @<site> requires a single indirect call".into());
+    }
+    Ok(())
 }
 
 impl Transfers {
@@ -90,7 +98,7 @@ pub fn plant(
     callee: &str,
 ) -> Result<(), String> {
     crate::jump_targets::require_unstated(prog, site)?;
-    check_site(prog.arch().translate(), site)?;
+    transfers(prog.arch().translate(), site)?.admit(site.get_offset())?;
     let target = callee_entry(prog, callee)?;
     prog.arch_mut()
         .kuna_callee_overrides

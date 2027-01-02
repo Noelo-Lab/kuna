@@ -1,0 +1,18 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_slotchoice_x86_64</com>
+  <com>read symbols</com>
+  <com>option deobfuscate devirtualize</com>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the function is recovered with nothing left out" min="1" max="1">VM-protected function recovered \([^)]*\)$</stringmatch>
+<stringmatch name="the argument chooses the slot" min="1" max="1">^  v1\[\(int4\)\(uint4\)\(a0 &lt; 100\)\] = a0 \* 9;</stringmatch>
+<stringmatch name="both slots are read after the store" min="1" max="1">^  return v1\[0\] \* 5 \+ v1\[1\] \+ 5;</stringmatch>
+<stringmatch name="one slot does not stand for both" min="0" max="0">a0 \* 0x2e</stringmatch>
+</decompilertest>

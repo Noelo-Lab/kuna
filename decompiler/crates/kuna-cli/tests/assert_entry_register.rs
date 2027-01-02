@@ -1,5 +1,5 @@
 //! `--assert 'entry-register <func> <register> <value>'`: the value reaches the
-//! function it names, and no other.
+//! function it names and no other, or with `*` every function.
 
 use crate::common;
 
@@ -281,4 +281,89 @@ fn a_shared_register_is_not_assigned_the_value_it_already_holds() {
     for c in one(X64, b"\x49\xc7\xc4\x45\x23\x01\x00\x48\x89\xf8\xc3", &asserts) {
         assert!(c.contains("state = 0x12345;"), "{c}");
     }
+}
+
+const STATED: &str = "/* Stated by --assert, not found in the program:";
+
+#[test]
+fn a_value_for_every_function_yields_to_one_of_its_own_and_is_told_once() {
+    let (plain, _) = project(&[]);
+    assert!(!plain.contains(STATED), "{plain}");
+    for asserts in [
+        ["entry-register * R12 0x111111111111", "entry-register worker R12 0x222222222222"],
+        ["entry-register worker R12 0x222222222222", "entry-register * R12 0x111111111111"],
+    ] {
+        let (c, _) = project(&asserts);
+        assert!(body(&c, "worker").contains("0x222222222222"), "{c}");
+        assert!(body(&c, "twin").contains("0x111111111111"), "{c}");
+        // It keeps its own second argument there before it reads the register.
+        assert_eq!(body(&plain, "caller"), body(&c, "caller"));
+        assert_eq!(c.matches(STATED).count(), 1, "{c}");
+        assert!(c.contains("every function: R12 = 0x111111111111\n"), "{c}");
+        assert!(c.contains("over the above, R12 = 0x222222222222 at the entry of worker\n"), "{c}");
+        let mut args = FUNCTIONS.to_vec();
+        args.push("--assert-strict");
+        args.extend(asserts.iter().flat_map(|spec| ["--assert", spec]));
+        let (text, stderr, status) = run("decompile-all", X64, PROGRAM, &args);
+        assert_eq!(status, 0, "{stderr}");
+        assert!(text.starts_with(STATED) && text.matches(STATED).count() == 1, "{text}");
+        assert!(body(&text, "twin").contains("0x111111111111"), "{text}");
+    }
+    // mov rax,r12; add rax,rdi; ret
+    let [text, json] = one(X64, b"\x4c\x89\xe0\x48\x01\xf8\xc3", &["entry-register * R12 0x111111111111"]);
+    assert!(text.starts_with(STATED) && text.contains("0x111111111111;"), "{text}");
+    assert!(json.contains("0x111111111111;"), "{json}");
+}
+
+/// r11 does not survive a call, so what is read after one is not the entry value.
+#[test]
+fn a_value_for_every_function_is_not_folded_after_a_call_that_may_change_it() {
+    // At 0x1000 xor r11d,r11d; ret, at 0x1010 call 0x1000; mov rax,r11; ret
+    let code = b"\x45\x31\xdb\xc3\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\
+\xe8\xeb\xff\xff\xff\x4c\x89\xd8\xc3";
+    let args = ["--entry", "0x1000", "--define-function", "0x1000-0x1004=leaf",
+        "--define-function", "0x1010-0x1019=after", "--assert-strict",
+        "--assert", "entry-register * R11 0x111111111111"];
+    let (c, stderr, status) = run("decompile-all", X64, code, &args);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(body(&c, "after").contains("return v"), "{c}");
+}
+
+#[test]
+fn a_value_for_every_function_is_rejected_where_it_cannot_hold() {
+    let state = |asserts: &[&str]| {
+        let mut args = FUNCTIONS.to_vec();
+        args.push("--assert-strict");
+        args.extend(asserts.iter().flat_map(|spec| ["--assert", spec]));
+        run("decompile-all", X64, PROGRAM, &args)
+    };
+    for (asserts, reason) in [
+        (&["entry-register * RDI 5"][..], "can hold an argument"),
+        (&["entry-register * RSP 0"], "stack pointer"),
+        (&["entry-register * NOPE 0"], "no register"),
+        (&["entry-register * R12 7", "entry-register * R12D 8"], "in every function"),
+    ] {
+        let (c, stderr, status) = state(asserts);
+        assert!(status == 1 && stderr.contains(reason), "{asserts:?}: {stderr}");
+        assert_eq!(c.contains(STATED), asserts.len() == 2, "{c}");
+    }
+    assert_eq!(state(&["entry-register * R12 7", "entry-register * r12 0x7"]).2, 0);
+}
+
+/// The callee reads the shared register and does not write it: what was written
+/// for it stays written, and is still there afterwards.
+#[test]
+fn a_write_that_only_the_callee_reads_is_kept() {
+    // At 0x1000 mov [rdi],r11; ret, at 0x1010 mov r11d,4; call 0x1000; mov rax,r11; xor r11d,r11d; ret
+    let code = b"\x4c\x89\x1f\xc3\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\xcc\
+\x41\xbb\x04\x00\x00\x00\xe8\xe5\xff\xff\xff\x4c\x89\xd8\x45\x31\xdb\xc3";
+    let args = ["--entry", "0x1000", "--define-function", "0x1000-0x1004=reader",
+        "--define-function", "0x1010-0x1022=sets", "--assert-strict",
+        "--assert", "data [register,0x98] unsigned long state", "--assert", "entry-register * R11 0"];
+    let (c, stderr, status) = run("decompile-all", X64, code, &args);
+    assert_eq!(status, 0, "{stderr}");
+    let sets = body(&c, "sets");
+    let at = |text: &str| sets.find(text).unwrap_or_else(|| panic!("no {text}: {c}"));
+    assert!(at("state = 4;") < at("reader(") && at("reader(") < at("state = 0;"), "{c}");
+    assert!(sets.contains("return 4;"), "{c}");
 }

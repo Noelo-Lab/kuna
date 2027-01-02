@@ -13,6 +13,7 @@
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/prunedssa_x86_64</com>
+  <com>option unsetreads off</com>
   <com>read symbols</com>
   <com>option deadcascade off</com>
   <com>load function churn</com>

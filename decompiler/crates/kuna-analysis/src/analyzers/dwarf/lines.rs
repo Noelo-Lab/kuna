@@ -67,6 +67,55 @@ struct FuncRange {
     high: u64,
 }
 
+/// Between two endpoints the same subprograms are active. The first DIE in
+/// the unit wins, even when a later one starts at a lower address.
+enum LineOwners<'a> {
+    Direct(&'a [FuncRange]),
+    Indexed(Vec<(u64, Option<u64>)>),
+}
+
+impl<'a> LineOwners<'a> {
+    fn new(ranges: &'a [FuncRange]) -> Self {
+        // Up to four ranges fit in 64 bytes. Avoid allocating a sweep index.
+        if ranges.len() <= 4 {
+            return Self::Direct(ranges);
+        }
+        let mut endpoints = Vec::with_capacity(ranges.len() * 2);
+        for (i, range) in ranges.iter().enumerate() {
+            if range.low < range.high {
+                endpoints.extend([(range.low, i), (range.high, i)]);
+            }
+        }
+        endpoints.sort_unstable_by_key(|&(addr, _)| addr);
+
+        let mut active = std::collections::BTreeSet::new();
+        let mut owners = Vec::new();
+        for group in endpoints.chunk_by(|a, b| a.0 == b.0) {
+            let addr = group[0].0;
+            for &(_, i) in group {
+                if ranges[i].low == addr {
+                    active.insert(i);
+                } else {
+                    active.remove(&i);
+                }
+            }
+            // Record gaps too. A line program may jump back to an earlier PC.
+            owners.push((addr, active.first().map(|&i| ranges[i].low)));
+        }
+        Self::Indexed(owners)
+    }
+
+    fn at(&self, addr: u64) -> Option<u64> {
+        match self {
+            Self::Direct(ranges) => ranges.iter().find(|r| r.low <= addr && addr < r.high).map(|r| r.low),
+            Self::Indexed(owners) => {
+                let past = owners.partition_point(|&(start, _)| start <= addr);
+                owners[past.checked_sub(1)?].1
+            }
+        }
+    }
+}
+
 impl AnalysisPass for DwarfLinesPass {
     fn phase(&self) -> Phase {
         Phase::P1
@@ -80,9 +129,9 @@ impl AnalysisPass for DwarfLinesPass {
         let mut out = AnalysisOutput::default();
         // No `.debug_line` (or no `.debug_info` to bucket against) => nothing to do.
         // (`DWARFProgram.hasLineInfo` / the script's early return.)
-        if dwarf_section_data(ctx.file, gimli::SectionId::DebugLine).is_none() {
+        let Some(mut lines) = dwarf_section_data(ctx.file, gimli::SectionId::DebugLine) else {
             return out;
-        }
+        };
 
         let endian = if ctx.file.is_little_endian() {
             gimli::RunTimeEndian::Little
@@ -90,6 +139,9 @@ impl AnalysisPass for DwarfLinesPass {
             gimli::RunTimeEndian::Big
         };
         let load = |id: gimli::SectionId| -> Result<Vec<u8>, gimli::Error> {
+            if id == gimli::SectionId::DebugLine {
+                return Ok(std::mem::take(&mut lines));
+            }
             Ok(dwarf_section_data(ctx.file, id).unwrap_or_default())
         };
         let Ok(sections) = gimli::DwarfSections::load(load) else {
@@ -179,6 +231,7 @@ fn collect_line_comments(
     let Some(program) = unit.line_program.clone() else {
         return;
     };
+    let owners = LineOwners::new(ranges);
     let mut rows = program.rows();
     // next_row drives the state machine: (header, row) per emitted matrix row.
     while let Ok(Some((header, row))) = rows.next_row() {
@@ -190,7 +243,7 @@ fn collect_line_comments(
         let addr = row.address();
         // Bucket the row into the function whose body contains its address. A row
         // outside every known range has no function to render against — drop it.
-        let Some(func) = ranges.iter().find(|r| addr >= r.low && addr < r.high) else {
+        let Some(func_addr) = owners.at(addr) else {
             continue;
         };
         // The source line; a row with line 0 (`DW_LNE_set_address` with no real
@@ -200,7 +253,7 @@ fn collect_line_comments(
         };
         let file = file_name(dwarf, unit, header, row.file_index());
         let text = format!("{file}:{}", line.get());
-        out.push(CommentFact { func_addr: func.low, addr, text });
+        out.push(CommentFact { func_addr, addr, text });
     }
 }
 

@@ -63,6 +63,7 @@ ffffff7fffffff7fffffff7fffffff7f00000080000000000000000000000000
 <symbol space="ram" offset="0x10e0" name="ugt_g"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>read symbols</com>
   <com>lo fu neg_c</com>
   <com>decompile</com>

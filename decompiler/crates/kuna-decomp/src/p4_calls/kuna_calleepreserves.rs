@@ -91,7 +91,10 @@
 //! * **No argument register on a walk through an ARM or MIPS mode switch.**
 //!   See [`CalleeReturnWrites::proves_untouched_for`](crate::kuna_rustabi::CalleeReturnWrites::proves_untouched_for).
 //!
-//! It fires only against a decoded body that contradicts the convention, and
+//! A `keeps <func> <register>...` directive states the fact where no body can show
+//! it ([`is_stated`]), and then none of the conditions above is asked.
+//!
+//! Otherwise it fires only against a decoded body that contradicts the convention, and
 //! only in the direction of keeping a value the caller computed.
 
 use kuna_base::address::Address;
@@ -126,8 +129,30 @@ pub fn seed_callee_preserves(
     crate::p4_calls::kuna_argkeep::seed(arch, data);
 }
 
-/// Does the decoded body of `fc`'s callee prove it never writes
+/// Do the registers a `keeps` directive names for the callee of `fc` cover
 /// `[addr, addr+size)`?
+pub fn is_stated(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    let arch = data.get_arch();
+    let by_entry = arch.stated_kept_registers.get(fc.get_entry_address());
+    let by_site = if arch.kept_at_calls.is_empty() {
+        None
+    } else {
+        data.obank().get(fc.get_op()).and_then(|op| arch.kept_at_calls.get(op.get_addr()))
+    };
+    if by_entry.is_none() && by_site.is_none() { return false; }
+    let Some(space) = addr.get_space() else { return false };
+    size > 0
+        && (0..size as u64).all(|byte| {
+            let at = addr.get_offset() + byte;
+            by_entry.into_iter().chain(by_site).flatten().any(|(start, width)| {
+                start.get_space().is_some_and(|s| s.get_index() == space.get_index())
+                    && (start.get_offset()..start.get_offset() + *width as u64).contains(&at)
+            })
+        })
+}
+
+/// Does a directive say, or the decoded body of `fc`'s callee prove, that it never
+/// changes `[addr, addr+size)`?
 ///
 /// `addr` is in the CALLEE's perspective, as `guardCalls` computes it. Answers
 /// `false` — leaving the ABI's effect exactly as it was — unless every condition
@@ -143,6 +168,9 @@ pub fn callee_preserves_range(
     match addr.get_space() {
         Some(sp) if sp.get_type() == spacetype::IPTR_PROCESSOR => {}
         _ => return false,
+    }
+    if is_stated(data, fc, addr, size) {
+        return true;
     }
     // A prototype that carries its own effect override has had a deliberate
     // statement made about it.

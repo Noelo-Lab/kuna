@@ -67,6 +67,7 @@
 //! neighbour's flow at `c`, and `kuna functions` clips its extent there.
 
 use std::collections::BTreeSet;
+use std::ops::Bound::{Excluded, Included};
 
 use object::{Architecture, ObjectSection};
 
@@ -347,7 +348,7 @@ fn jumps_linker_stubs(insn: &Insn, wide: bool) -> bool {
 /// to an address no function is aligned to. The jump over the fill `[end, c)` is
 /// none.
 fn entered(listing: &Listing, known: &BTreeSet<u64>, end: u64, c: u64, region: &BTreeSet<u64>) -> bool {
-    let own = |from: u64| from >= c && region.contains(&from) && known.range(c + 1..=from).next().is_none();
+    let own = |from: u64| from >= c && region.contains(&from) && known.range((Excluded(c), Included(from))).next().is_none();
     listing.refs_to(c).iter().any(|r| {
         let Some(insn) = listing.instruction_at(r.from) else { return false };
         r.kind != RefKind::Call
