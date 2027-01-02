@@ -8113,6 +8113,8 @@
     "data:sharedslot #7: a push that makes room is no read of rcx",
     "data:sharedslot #8: reset zeroes xmm3 with vxorps, which is no read of it",
     "data:sharedslot #9: so mode takes the r8 it reads",
+    "data:shift equality #1: equality needs no cast",
+    "data:shift equality #2: an order keeps the signed shifts",
     "data:short UTF-16 #1: explicit wchar_t mapping replaces narrow exact-address data",
     "data:short UTF-16 #2: the one-byte rendering is gone",
     "data:short UTF-16 #3: adjacent wide literal is preserved",

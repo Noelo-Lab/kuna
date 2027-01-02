@@ -1232,6 +1232,11 @@ and the read prints `(unsigned long)(int)(a1 - 1U) >> 6`. The suffix stays: an
 unsigned reader of the same expression (`4 < a4 + 2U`) still needs it. This is
 a correctness fix with no option.
 
+*(kuna)* Two arithmetic right shifts by the same count that only meet in `==` or `!=`
+are equal exactly when the logical shifts are. Over unsigned values they are printed
+without a cast: `a->width >> 2 == b->width >> 2`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_shiftequal.rs`).
+
 **An unsigned read of an expression C evaluates as signed (kuna).** The
 mirror case: C promotes an operand narrower than `int` to `int`, so
 `(*a1 ^ 0x80) - 0x80` over an `unsigned short *a1` is an `int` in C, and so
