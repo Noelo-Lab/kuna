@@ -13012,7 +13012,18 @@ relocation prevents recovery.
 The walk follows an unsigned immediate comparison and `bgt` on the same
 condition field. The selector scales by four, retaining all in-range
 values. A doubleword comparison, or a word comparison with a scale
-that discards the high half, suffices. With `switchextent` on (the
+that discards the high half, suffices. A word comparison also suffices
+before a wider shift when `lbz` or `lwz` zero-extends the compared
+register immediately before the check. A byte selector can reach at
+most 256 entries, even with a larger bound. A single `li` may intervene
+if it writes neither the selector nor r2. The straight run must then
+start at the load. A call or jump to the comparison invalidates the
+proof. So does an ELFv2 local entry anywhere after the load through
+the dispatch, even without a visible call. A move can carry the
+checked value to the shift. A reload, even from the same address,
+cannot.
+
+With `switchextent` on (the
 default), the walk also accepts GCC's inline table immediately after
 `bctr` when the word comparison checks an incoming argument at function
 entry, optionally after the ELFv2 TOC setup. This assumes the ABI's

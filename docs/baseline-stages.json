@@ -2594,6 +2594,8 @@
     "data:KUNA-POSTINC #3: a step through a copy the loop compares is left",
     "data:KUNA-POSTINC #4: postinc off keeps each step as its own statement",
     "data:KUNA-POSTINC #5: postinc off prints no post-increment",
+    "data:KUNA-PPC64-LOADED-SELECTOR #1: switch on the loaded word",
+    "data:KUNA-PPC64-LOADED-SELECTOR #2: six cases",
     "data:KUNA-PPC64-TOC-SWITCH #1: choose guards its six cases",
     "data:KUNA-PROTOTYPE-CALLS-WIN64 #1: the two-parameter callee still reads the R8 and R9 it was not given",
     "data:KUNA-PROTOTYPE-CALLS-WIN64 #2: caller's call takes exactly the two declared arguments",
