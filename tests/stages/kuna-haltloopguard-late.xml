@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!-- The stack flag folds after the global has been renamed. Only the
+     first and third loops lose their return edges. The third also loses
+     a call whose INDIRECT read the store before the branch folded. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4883ec18 c744240801000000 e83f000000 890529000000 837c240800 75f9 4883c418 c3
+</bytechunk>
+<bytechunk space="ram" offset="0x1050" readonly="true">c3</bytechunk>
+<bytechunk space="ram" offset="0x1100" readonly="true">
+4883ec18 c744240800000000 e83fffffff 890529ffffff 837c240800 75f9 4883c418 c3
+</bytechunk>
+<bytechunk space="ram" offset="0x1060" readonly="true">c3</bytechunk>
+<bytechunk space="ram" offset="0x1200" readonly="true">
+4883ec18 c744240801000000 e83ffeffff 890529feffff 837c240800 75f9 e83dfeffff 4883c418 c3
+</bytechunk>
+<symbol space="ram" offset="0x1060" name="observe"/>
+<symbol space="ram" offset="0x1200" name="publish_before_observer"/>
+<symbol space="ram" offset="0x1000" name="publish_and_wait"/>
+<symbol space="ram" offset="0x1050" name="produce"/>
+<symbol space="ram" offset="0x1100" name="publish_and_return"/>
+</binaryimage>
+<script>
+  <com>map addr r0x1040 int4 counter</com>
+  <com>parse line extern int4 produce(void);</com>
+  <com>load function publish_and_wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function publish_and_return</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function publish_before_observer</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="late loop exit: publish before spinning and before returning" min="3" max="3">counter = produce\(\);</stringmatch>
+<stringmatch name="late loop exit: only the nonzero flag spins" min="2" max="2">while\( true \)</stringmatch>
+</decompilertest>
