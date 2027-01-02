@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v4t:default">
+<!-- Save lr, set the result to 7, restore into r1, copy to r3, bx r3. -->
+<bytechunk space="ram" offset="0x1000">00b5072002bc0b461847</bytechunk>
+<symbol space="ram" offset="0x1000" name="saved_link"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x1000] [ram,0x100a]</com>
+  <com>load function saved_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Thumb restored link survives a register copy" min="1" max="1">return 7;</stringmatch>
+</decompilertest>

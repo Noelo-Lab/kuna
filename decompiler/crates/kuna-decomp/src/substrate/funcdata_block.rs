@@ -2703,6 +2703,13 @@ impl Funcdata {
         if partial.test_for_return_address(in0) {
             return RecoveryMode::FailReturn;
         }
+        if let Some(register) = crate::kuna_thumbreturn::saved_link(
+            self, op, partial, in0, visited, run_pipeline,
+            self.get_jump_table(jt_idx as int4),
+        ) {
+            self.kuna_thumb_links.push((op, register));
+            return RecoveryMode::FailReturn;
+        }
 
         // Recover addresses into the table (clone the table out, recover, store).
         let mut jt = std::mem::replace(
