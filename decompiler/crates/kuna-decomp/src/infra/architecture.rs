@@ -535,6 +535,8 @@ pub struct Architecture {
     pub kuna_call_returns: Vec<(u64, u64)>,
     /// Decoded raw Thumb calls and their uniquely owned caller instructions.
     pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
+    /// Flat PPC32 image bounds and explicit entries for the shared-loop check.
+    pub raw_ppc32: Option<crate::kuna_funcboundflow::RawPpc32>,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -2987,6 +2989,7 @@ impl Architecture {
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
             kuna_raw_thumb_call_returns: Default::default(),
+            raw_ppc32: None,
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default

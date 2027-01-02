@@ -477,7 +477,7 @@ impl Iterator for FallThrough<'_> {
     }
 }
 
-fn word_at(fd: &Funcdata, at: &Address) -> Option<u32> {
+pub(super) fn word_at(fd: &Funcdata, at: &Address) -> Option<u32> {
     let mut bytes = [0; 4];
     fd.get_arch().loader_fill(&mut bytes, at).ok()?;
     Some(if at.get_space()?.is_big_endian() {

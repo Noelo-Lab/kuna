@@ -3654,6 +3654,9 @@ impl ConsoleProgram {
         self.declare_extent(vma, size);
         self.declared_entries.insert(vma);
         self.refresh_pc_read_bound(vma);
+        if let Some(raw) = &mut self.arch_mut().raw_ppc32 {
+            raw.explicit.insert(vma);
+        }
         let extent = u64::try_from(size).unwrap_or(0);
         let bytes = crate::kuna_declaredbytes::measure(self, vma, extent);
         self.declared_bytes.insert(
@@ -5924,6 +5927,16 @@ pub(crate) fn bootstrap_raw_image(
         );
     }
 
+    if matches!(
+        kuna_decomp::kuna_langfamily::language_id(&arch_id),
+        "PowerPC:BE:32:default" | "PowerPC:LE:32:default"
+    ) {
+        let arch = raw.sleigh_mut().base_mut().expect("initialized raw architecture");
+        arch.raw_ppc32 = Some(kuna_decomp::kuna_funcboundflow::RawPpc32 {
+            image: image_base..image_end,
+            explicit: normalized_entries.iter().copied().collect(),
+        });
+    }
     let pending_synthetic_entries = normalized_entries
         .into_iter()
         .map(|entry| Address::new(Rc::clone(&code_space), entry))
