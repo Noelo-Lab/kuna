@@ -762,12 +762,7 @@ pub fn decompile_pulled(
     // function, so a function of the export named like one of its macros makes
     // every fold refuse; the inventory is the export's superset.
     let clash = (prog.arch().vararg_save && prog.arch().archid.starts_with("AARCH64:"))
-        .then(|| {
-            prog.function_entries()
-                .map(|(name, _)| name)
-                .find(|name| kuna_decomp::kuna_varargsave::STDARG_NAMES.contains(name))
-                .map(str::to_owned)
-        })
+        .then(|| prog.stdarg_clash().map(str::to_owned))
         .flatten();
     prog.arch_mut().kuna_stdarg_clash = clash;
     let android = prog.arch().android_calls.clone();
