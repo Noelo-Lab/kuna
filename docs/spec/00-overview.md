@@ -3165,7 +3165,8 @@ first reading applies; the second would only undo or chain the earlier rename
 onto a name another local still prints. A second directive on a local the batch
 already mapped edits that Symbol rather than mapping another, and it keeps the
 register's width, so `type rc char *` on a 4-byte register is still `Storage is
-4 bytes, the stated type is 8`. Different-width register locals whose storage overlaps --
+4 bytes, the stated type is 8, and only a stack local with a slot of its own can
+change its width`. Different-width register locals whose storage overlaps --
 `char *s; // rax` and a later `uint4 v1; // eax` -- can receive distinct
 Symbols when their definition identities distinguish them. The second pass
 retains both values instead of folding the narrower value into `s._0_4_`.

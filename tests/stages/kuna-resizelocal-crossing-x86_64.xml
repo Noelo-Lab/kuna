@@ -1,0 +1,31 @@
+<!-- A `retype` to two bytes of a local that another two-byte store crosses the new end of, on
+     x86-64 gcc 12 -O0 code:
+       unsigned long long cross(unsigned long long a, unsigned int n) {
+         unsigned char b[8]; unsigned long long q;
+         memcpy(b, &a, 8);
+         if (cond(n)) { unsigned short h = n; memcpy(b + 1, &h, 2); }
+         memcpy(&q, b, 8); return q; }
+     The store starts inside the local, so no cut is where it starts: its piece runs to the cut at
+     the end, and the local keeps the byte below it. -->
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+  <bytechunk space="ram" offset="0x401000" readonly="true">554889e5897dfc8b55fc89d0c1e00329d083e0045dc3554889e54883ec3048897dd88975d4488b45d8488945f88b45d489c7e8c9ffffff85c074168b45d46689</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">45ee488d45f84883c0010fb755ee668910488b45f8488945f0488b45f0c9c3</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401016" name="cross"/>
+</binaryimage>
+<script>
+  <com>load function cross</com>
+  <com>decompile</com>
+  <com>retype v1 short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Two bytes" min="1" max="1">^  int2 v1; // stack - 0x10$</stringmatch>
+<stringmatch name="The byte past them" min="1" max="1">^  char v2; // stack - 0xe$</stringmatch>
+<stringmatch name="The store keeps the low byte" min="1" max="1">^    \*\(char \*\)&amp;v1 = \(char\)a0;$</stringmatch>
+<stringmatch name="Its first byte is in the local" min="1" max="1">^    \(\(char \*\)&amp;v1\)\[1\] = \(char\)a1;$</stringmatch>
+<stringmatch name="Its second byte is past it" min="1" max="1">^    v2 = \(char\)\(a1 >> 8\);$</stringmatch>
+<stringmatch name="Every byte is returned" min="1" max="1">return CONCAT44\(v4,CONCAT13\(v3,CONCAT12\(v2,v1\)\)\);</stringmatch>
+</decompilertest>
