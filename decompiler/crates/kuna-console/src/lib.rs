@@ -39,6 +39,7 @@ pub mod funcextent;
 pub mod codedata;
 pub mod kuna_calleeoverride;
 mod jump_targets;
+pub mod kuna_registerargs;
 pub mod kuna_retcallchain;
 pub mod kuna_console;
 pub mod kuna_hightarget;

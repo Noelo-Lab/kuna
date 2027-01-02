@@ -96,6 +96,106 @@ fn word(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&word);
 }
 
+enum Bypass {
+    Branch(u32),
+    LocalEntry(u8, Option<u64>),
+}
+
+/// Move the table and cases together into the padding at the end of
+/// .text. Make room for three words around the compare and branch.
+fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>) -> Vec<u64> {
+    let (start, cases, addend) = if image == ELF_V1 { (0x340, 0x380, 0x2ac) } else { (0x338, 0x370, 0x298) };
+    let jump = start + 0x28;
+    let address = format!("{jump:#x}");
+    let change = |b: &mut Vec<u8>| {
+        b.copy_within(start..cases + 0x68, start + 12);
+        word(b, addend, (jump + 4) as u32);
+        let cmp = start + 4 * before.len();
+        let default = cases + 12 + 0x60;
+        assert!(before.len() + after.len() <= 3);
+        for (i, &insn) in before.iter().enumerate() {
+            word(b, start + i * 4, insn);
+        }
+        word(b, cmp, 0x2809_0005); // cmplwi r9,5
+        word(b, cmp + 4, 0x4181_0000 | (default - cmp - 4) as u32); // bgt default
+        for (i, at) in (cmp + 8..start + 20).step_by(4).enumerate() {
+            word(b, at, after.get(i).copied().unwrap_or(0x6000_0000)); // nop
+        }
+        word(b, start + 24, 0x7929_1764); // sldi r9,r9,2
+        word(b, start + 28, 0x7d2a_4aaa); // lwax r9,r10,r9
+        match bypass {
+            Some(Bypass::Branch(opcode)) => {
+                // A case reaches the compare without executing the load.
+                let at = cases + 12 + 0x2c;
+                word(b, at, opcode | ((cmp as u32).wrapping_sub(at as u32) & 0x03ff_fffc));
+            }
+            Some(Bypass::LocalEntry(bits, size)) => {
+                assert_eq!(image, ELF_V2);
+                // st_other on choose in .dynsym and .symtab.
+                for sym in [0x180 + 8 * 24, 0xf68 + 18 * 24] {
+                    assert_eq!(b[sym + 5], 3 << 5);
+                    b[sym + 5] = bits << 5;
+                    if let Some(bytes) = size {
+                        b[sym + 16..sym + 24].copy_from_slice(&bytes.to_le_bytes());
+                    }
+                }
+            }
+            None => {}
+        }
+    };
+    let args = ["--from", &address, "--kind", "jump"];
+    let doc = patched_switch(image, change, &args);
+    let off = patched_switch(image, change, &[&args[..], &["--option", "switchextent", "off"]].concat());
+    assert_eq!(doc["xrefs"], off["xrefs"]);
+    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+}
+
+const LOAD_WORD: u32 = 0x8123_0000; // lwz r9,0(r3)
+const LOAD_BYTE: u32 = 0x8923_0000; // lbz r9,0(r3)
+
+#[test]
+fn toc_switch_uses_a_single_load_to_bound_a_wide_scale() {
+    for (image, first) in [(ELF_V1, 0x38c), (ELF_V2, 0x37c)] {
+        let targets: Vec<u64> = (0..6).map(|i| first + i * 16).collect();
+        for load in [LOAD_WORD, LOAD_BYTE] {
+            assert_eq!(selector_cases(image, &[load], &[], None), targets, "{image}");
+            let default = 0x3860_ffff; // li r3,-1
+            assert_eq!(selector_cases(image, &[load, default], &[], None), targets, "{image}");
+        }
+    }
+}
+
+#[test]
+fn toc_switch_local_entry_must_execute_the_load() {
+    let before = [LOAD_BYTE, 0x3860_ffff]; // lbz and li after the global entry pair
+    let cases = |bits, size| selector_cases(ELF_V2, &before, &[], Some(Bypass::LocalEntry(bits, size)));
+    assert_eq!(cases(3, None).len(), 6); // +8, at the load
+    assert!(cases(4, None).is_empty()); // +16, at the comparison
+    assert!(cases(4, Some(16)).is_empty()); // A short symbol cannot prove the load ran.
+    assert!(cases(5, None).is_empty()); // +32, at the shift
+}
+
+#[test]
+fn toc_switch_needs_the_same_loaded_value_on_every_path() {
+    for image in [ELF_V1, ELF_V2] {
+        let reject = |before: &[u32], after: &[u32]| {
+            assert!(selector_cases(image, before, after, None).is_empty(), "{image} {before:x?} {after:x?}");
+        };
+        reject(&[0x8143_0000], &[]); // lwz r10,0(r3)
+        reject(&[0xa923_0000], &[]); // lha r9,0(r3) sign extends
+        reject(&[LOAD_WORD, 0x3920_ffff], &[]); // li r9,-1 clobbers the selector
+        reject(&[LOAD_WORD, 0x3863_ffff], &[]); // addi is not li
+        reject(&[LOAD_WORD, 0x3840_ffff], &[]); // li r2,-1 replaces the TOC
+        reject(&[LOAD_WORD], &[0x7c89_2378]); // mr r9,r4 after the guard
+        reject(&[LOAD_WORD], &[LOAD_WORD]);
+        reject(&[LOAD_BYTE], &[LOAD_BYTE]);
+        reject(&[LOAD_BYTE], &[0x9883_0000, LOAD_BYTE]); // stb r4,0(r3) then reload
+        for branch in [0x4800_0000, 0x4800_0001] { // b or bl to the compare
+            assert!(selector_cases(image, &[LOAD_WORD], &[], Some(Bypass::Branch(branch))).is_empty(), "{image} {branch:x}");
+        }
+    }
+}
+
 #[test]
 fn toc_switch_uses_the_relocation_addend_and_signed_deltas() {
     let doc = patched_switch(ELF_V1, |b| {

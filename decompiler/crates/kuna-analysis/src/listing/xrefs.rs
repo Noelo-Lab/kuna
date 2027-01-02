@@ -1285,6 +1285,7 @@ fn descend_once(
     let mut toc_fallthroughs = HashSet::new();
     let mut toc_decode_gap = false;
     let toc_image = std::cell::OnceCell::new();
+    let toc_locals = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -2232,6 +2233,11 @@ fn descend_once(
                                 let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;
+                                // A declared ELFv2 local entry must not bypass the load.
+                                if !site.inferred && site.first < site.guard {
+                                    let locals = toc_locals.get_or_init(|| kuna_ppc64switch::local_entries(file));
+                                    if locals.range(site.first + 4..=site.jump).next().is_some() { return None; }
+                                }
                                 let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
                                 let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
                                 Some((site, cases))
@@ -2918,11 +2924,11 @@ impl Unread {
 
 impl State {
     fn straight(&self, site: &kuna_ppc64switch::Dispatch) -> bool {
-        // A local-entry call may start at the compare. A jump there
-        // cannot establish that the incoming argument was extended.
+        // A local-entry call may supply an ABI argument at the compare.
+        // It must never bypass a load that established the selector width.
         (site.first..=site.jump).step_by(4).all(|at| {
             self.decoded.contains(&at)
-                && (at == site.first || at == site.guard || !self.funcs.contains(&at))
+                && (at == site.first || (site.inferred && at == site.guard) || !self.funcs.contains(&at))
                 && ((at == site.first && !site.inferred)
                     || matches!(self.entries.at(at), kuna_switchflow::Entry::Unentered))
         })

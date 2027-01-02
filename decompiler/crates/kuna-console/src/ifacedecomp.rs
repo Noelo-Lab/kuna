@@ -188,6 +188,8 @@ pub struct IfaceDecompData {
     /// budget or memory limit left out of the shell in `fd`, which
     /// [`Self::follow_stopped_flow`] follows for a command that reads the IR.
     pub stopped_flow: Option<PristineFlow>,
+    /// (kuna `calleereginputs`) Did the last `decompile` finish its function?
+    pub(crate) drive_finished: bool,
     /// (kuna) How many times a `decompile` adopted the loaded IR instead of
     /// re-following the flow.  Observability only -- nothing reads it to make a
     /// decision; it is what lets a test assert the fast path was actually taken
@@ -2447,6 +2449,7 @@ decomp_command!(
         }
         let dcp = dcp_mut(status)?;
         dcp.conf = Some(prog);
+        dcp.drive_finished = result.is_ok();
         match result {
             Ok(fd) => {
                 // (kuna `--assert`) Every flow override the follower REFUSED, named
@@ -3875,7 +3878,7 @@ decomp_command!(
         let prog = dcp.conf.as_mut().expect("conf checked non-None above");
         let arch = prog.arch_mut();
         let ctype = arch.print().instruction_comment_flags();
-        arch.commentdb.add_comment(ctype, &func_addr, &addr, &comment);
+        arch.commentdb.add_comment_no_duplicate(ctype, &func_addr, &addr, &comment);
         Ok(())
     }
 );

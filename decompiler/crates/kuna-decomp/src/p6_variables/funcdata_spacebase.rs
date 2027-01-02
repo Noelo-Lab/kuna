@@ -1524,6 +1524,12 @@ impl Funcdata {
             if let Some(c) = &ct {
                 if c.get_metatype() == crate::dtype::type_metatype::TYPE_PTR {
                     let mut inner = c.get_ptr_to();
+                    if let Some(record) = inner.as_ref().filter(|t| t.get_metatype() == type_metatype::TYPE_STRUCT) {
+                        let addr = Address::new(Rc::clone(space), offset);
+                        if let Some(element) = crate::kuna_stablenames::array_element(self, base, &addr, record) {
+                            inner = Some(element);
+                        }
+                    }
                     while let Some(i) = &inner {
                         if i.get_metatype() == crate::dtype::type_metatype::TYPE_ARRAY {
                             inner = i.get_array_base();
