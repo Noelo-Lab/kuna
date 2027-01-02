@@ -146,6 +146,8 @@ mod reciprocal_carry_cli;
 
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
+#[path = "arm_unwind.rs"]
+mod arm_unwind;
 
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;

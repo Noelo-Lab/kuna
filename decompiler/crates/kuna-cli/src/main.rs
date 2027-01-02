@@ -3,6 +3,7 @@
 mod args;
 mod batch;
 mod android_calls;
+mod arm_unwind;
 mod armember;
 mod blobs;
 mod bsim;
@@ -66,6 +67,7 @@ const COMMANDS: &[(&str, CommandHandler)] = &[
     ("disassemble", disassemble::run),
     ("raw-pcode", disassemble::raw_pcode::run),
     ("read", disassemble::run_read),
+    ("arm-unwind", arm_unwind::run),
     ("xrefs", xrefs::run),
     ("strings", strings::run),
     ("crypto", crypto::run),
@@ -194,6 +196,7 @@ fn usage() {
          kuna raw-pcode <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--count N] [--bytes N] [--follow] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
          kuna disassemble <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--as code|data|auto] [--count N] [--bytes N] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
          kuna read <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--bytes N] [--count N] [--json] [--raw-image --target T --base ADDRESS]   # the hexdump view of the same target\n\
+         kuna arm-unwind <elf> <0xpc> [--json]\n\
          kuna decompile|decompile-all|decompile-project|functions <class|jar|dir> ...   # JVM inputs: the JVM engine (`kuna docs jvm`, `kuna catalog --engine jvm`)\n\
          kuna docs [<topic>] [--json] [--all]\n\
          kuna install-skill [--agent claude|codex|opencode|all] [--project | --dir DIR] [--force] [--print]\n\
