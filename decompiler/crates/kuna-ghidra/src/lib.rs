@@ -22,6 +22,7 @@
 //! - [`translate`] — the tspec `<sleigh>` decode into a real
 //!   `AddrSpaceManager` (`ghidra_translate.cc:161-176`), which binds the
 //!   packed protocol's address-space indices.
+//! - [`kuna_user_options`] — the kuna options `KUNA_GHIDRA_OPTIONS` names.
 //! - [`process`] — the command loop (`ghidra_process.cc`), the `kuna_ghidra`
 //!   binary's engine.
 //!
@@ -47,6 +48,7 @@
 
 pub mod client;
 pub mod ids;
+pub mod kuna_user_options;
 pub mod langid;
 pub mod process;
 pub mod protocol;

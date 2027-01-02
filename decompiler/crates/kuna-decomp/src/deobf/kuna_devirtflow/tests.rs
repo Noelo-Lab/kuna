@@ -320,6 +320,43 @@ fn a_jump_on_half_a_register_takes_the_case_of_a_path_that_set_all_of_it() {
 }
 
 #[test]
+fn nearby_locations_give_the_same_covers_and_overlaps_in_order() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut place = || {
+        let size = [1, 4, 8, 16, u8::MAX][below(5) as usize];
+        let at = below(600);
+        let loc = match below(6) {
+            0 => Loc::Reg { off: at },
+            1 => Loc::Reg { off: u64::MAX - at },
+            2 => Loc::Mem { base: None, off: at.into() },
+            3 => Loc::Mem { base: Some(0), off: i128::from(at) - 300 },
+            4 => Loc::Mem { base: Some(1), off: at.into() },
+            _ => Loc::Mem { base: Some(1), off: i128::MIN + i128::from(at) },
+        };
+        SymLoc { loc, size }
+    };
+    let mut found = 0;
+    for _ in 0..20 {
+        let recorded: BTreeMap<SymLoc, ()> = (0..200).map(|_| (place(), ())).collect();
+        for _ in 0..100 {
+            let at = place();
+            for holds in [covers, overlap] {
+                let all: Vec<_> = recorded.keys().filter(|l| holds(l, &at)).collect();
+                assert_eq!(near(&recorded, &at).filter(|l| holds(l, &at)).collect::<Vec<_>>(), all, "{at:?}");
+                found += all.len();
+            }
+        }
+    }
+    assert!(found > 1000);
+}
+
+#[test]
 fn work_budget_cuts_at_the_same_point_every_run() {
     let (full, work) = explore_counting(|_| {});
     assert!(full.rounds > 1 && work > 1);

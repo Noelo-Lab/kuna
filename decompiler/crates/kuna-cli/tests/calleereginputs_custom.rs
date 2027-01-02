@@ -18,7 +18,8 @@
 //! In `calleeregloss_pe_i386.exe` one decision would cost another call its
 //! argument, and one callee reads ECX past its stack probe;
 //! `calleeregkeep_pe_i386.exe` holds the same where no parameter count or
-//! finished body shows it.
+//! finished body shows it. In `calleeregstack_pe_i386.exe` the callees only push
+//! the register for a call.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -302,7 +303,7 @@ fn usercall_recovers_eax_edx_ecx_arguments_two_sided() {
         "sub_4010a0()",
         "sub_401080()",
         "sub_401160()",
-        "sub_401190()",
+        "sub_401190(3,dat_403020)",
     ] {
         assert!(entry.contains(call), "usercall: {call}:\n{entry}");
     }
@@ -310,15 +311,14 @@ fn usercall_recovers_eax_edx_ecx_arguments_two_sided() {
 
     // slot's `push eax` only reserves a local; eaxhalf's one site is unset's
     // first instruction, whose EAX is unset's own; sehish links an SEH frame;
-    // bytelocal's ECX only sits in the slot its `push ecx` reserves; stackarg
-    // pushes its ECX for a call, which a reserved slot looks the same as.
+    // bytelocal's ECX only sits in the slot its `push ecx` reserves. stackarg,
+    // which pushes its ECX for a call that reads the word, is decided (above).
     for (callee, why) in [
         ("0x401040", "slot"),
         ("0x401070", "unset site"),
         ("0x401080", "SEH helper"),
         ("0x4010a0", "unset"),
         ("0x401160", "byte local"),
-        ("0x401190", "stack argument"),
     ] {
         assert_eq!(user[callee], custom[callee], "{callee} ({why}) must be unchanged");
     }
@@ -347,7 +347,7 @@ fn usercall_decides_a_selected_caller_and_its_callees() {
         "sub_4010a0()",
         "sub_401080()",
         "sub_401160()",
-        "sub_401190()",
+        "sub_401190(3,dat_403020)",
     ] {
         assert!(text.contains(call), "selection: {call}:\n{text}");
     }
@@ -437,8 +437,11 @@ fn the_default_project_export_is_usercall() {
     assert_eq!(default, export(&["--option", "calleereginputs", "usercall"]));
     assert!(default[0].contains("sub_401010(sub_401000(5,3))"), ".c:\n{}", default[0]);
     assert!(default[1].contains("int sub_401020(int a0,int a1);"), ".h:\n{}", default[1]);
-    // A streamed or a narrowed export, and a pool, cannot decide: `on`, unsaid.
-    for extra in [&["--stream"][..], &["--addr", "0x4010b0"], &["--jobs", "2"]] {
+    // A narrowed export decides its own functions and their callees.
+    let narrowed = export(&["--addr", "0x4010b0"]);
+    assert!(narrowed[0].contains("sub_401010(sub_401000(5,3))"), "narrowed .c:\n{}", narrowed[0]);
+    // A streamed export and a pool cannot decide: `on`, unsaid.
+    for extra in [&["--stream"][..], &["--jobs", "2"]] {
         let on = export(&[extra, &["--option", "calleereginputs", "on"]].concat());
         assert_eq!(export(extra), on, "{extra:?}");
         assert!(!on[0].contains("sub_401000(5,3)"), "{extra:?}:\n{}", on[0]);
@@ -447,7 +450,8 @@ fn the_default_project_export_is_usercall() {
 
 /// A run that cannot hold the whole-image decision refuses or warns about a
 /// value the user named. The default is nobody's request, so there it is `on`,
-/// with the same output, the same stderr and the same exit status.
+/// with the same output, the same stderr and the same exit status. A selection
+/// decides, and says nothing of it.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn the_default_is_silent_where_a_named_value_is_refused() {
@@ -464,13 +468,7 @@ fn the_default_is_silent_where_a_named_value_is_refused() {
     for (args, named) in [
         ([&whole[..], &["--jobs", "2"]].concat(), said),
         ([&whole[..], &["--option", "protoorder", "off"]].concat(), said),
-        ([&whole[..], &["--addr", "0x4010b0"]].concat(), ""),
-        ([&whole[..], &["--functions", "sub_4010b0"]].concat(), ""),
         (vec!["decompile-graph", fixture], said),
-        (caller.to_vec(), ""),
-        ([&caller[..], &["--json"]].concat(), ""),
-        ([&caller[..], &["--raw"]].concat(), said),
-        ([&caller[..], &["--regions"]].concat(), said),
         ([&caller[..], &["--kassert", "nop:0x4010b0"]].concat(), said),
         (vec!["functions", fixture], ""),
         (vec!["xrefs", fixture, "--to", "0x401000"], ""),
@@ -484,6 +482,69 @@ fn the_default_is_silent_where_a_named_value_is_refused() {
             let (_, err, _) = run(&[&args[..], &["--option", "calleereginputs", "usercall"]].concat());
             assert!(err.contains(named), "{args:?}: a named value must still say so:\n{err}");
         }
+    }
+    for args in [
+        [&whole[..], &["--addr", "0x4010b0"]].concat(),
+        [&whole[..], &["--functions", "sub_4010b0"]].concat(),
+        caller.to_vec(),
+        vec!["decompile", fixture, "sub_4010b0"],
+        [&caller[..], &["--json"]].concat(),
+        [&caller[..], &["--raw"]].concat(),
+        [&caller[..], &["--regions"]].concat(),
+    ] {
+        let (out, err, ok) = run(&args);
+        assert!(ok && !err.contains("calleereginputs"), "{args:?}:\n{err}");
+        // `--raw` and `--regions` print the function decided, once.
+        for call in ["sub_401010(sub_401000(5,3))", "sub_401020(2,dat_403020)", "sub_401060(6)"] {
+            assert_eq!(out.matches(call).count(), 1, "{args:?}: {call}:\n{out}");
+        }
+    }
+}
+
+/// `calleeregstack_pe_i386.exe`: a function that only pushes EAX for a call
+/// takes it where the call takes the word pushed and every site sets EAX. A
+/// slot `push eax` reserves for a local, an empty class the callee never reads,
+/// a value written over it (`fstp [esp]`, an object built in place), a zeroed
+/// register and one some caller leaves alone are no parameter.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_scratch_register_only_pushed_for_a_call_is_a_parameter() {
+    let fixture = common::fixture("calleeregstack_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    let default = all_bodies(&fixture, &[]);
+    let json = |addr: &str| all_bodies(&fixture, &["--addr", addr]).remove(addr).unwrap();
+    for (addr, arity, call, was) in [
+        // handed(EAX a, b): sink3(b, a, b)
+        ("0x401070", 2, "sub_401010(a1,a0,a1);", "sub_401010(a0,v1,a0);"),
+        // cleaned(EAX a): a cdecl callee
+        ("0x401090", 1, "sub_401030(a0);", "sub_401030();"),
+        // imported(EAX ms)
+        ("0x4010a0", 1, "Sleep(a0);", "Sleep(v1);"),
+        // again(EAX v, n): calls itself with EAX set
+        ("0x4010b0", 2, "sub_401010(a0,a1,1);", "sub_401010();"),
+        // pair(ECX a, EDX b)
+        ("0x401210", 2, "sub_401010(a1,a0,a1);", "sub_401010("),
+    ] {
+        assert!(on[addr].contains(was), "on {addr}:\n{}", on[addr]);
+        let (text, stderr, ok) = run(&["decompile", &fixture, addr, "--addr"]);
+        assert!(ok, "{addr}:\n{stderr}");
+        for body in [&default[addr], &text, &json(addr)] {
+            let signature = body.lines().find(|l| l.contains("sub_")).unwrap_or_default();
+            assert_eq!(signature.matches(" a").count() + signature.matches(",").count(), 2 * arity - 1, "{addr}:\n{body}");
+            assert!(body.contains(call), "{addr}:\n{body}");
+        }
+    }
+    assert!(default["0x4010b0"].contains("sub_4010b0(9,0);"), "the recursion:\n{}", default["0x4010b0"]);
+    // reserved, tagged, floated, built, zeroed, unset
+    for addr in ["0x4010e0", "0x401100", "0x401110", "0x401130", "0x401150", "0x401170"] {
+        assert_eq!(default[addr], on[addr], "{addr}");
+        let (text, ..) = run(&["decompile", &fixture, addr, "--addr"]);
+        let (single, ..) = run(&["decompile", &fixture, addr, "--addr", "--option", "calleereginputs", "on"]);
+        assert_eq!(text, single, "{addr}");
+    }
+    let callers = &default["0x401180"];
+    for call in ["sub_401070(7,4);", "sub_401090(0xb);", "sub_4010a0(0x14);", "sub_4010b0(8,2);", "sub_401170();"] {
+        assert!(callers.contains(call), "callers: {call}:\n{callers}");
     }
 }
 
@@ -636,4 +697,141 @@ fn usercall_takes_ecx_with_edx_past_a_stack_probe() {
     assert!(default["0x401000"].contains("sub_4010c0(0x403000,6)"), "caller:\n{}", default["0x401000"]);
     assert_eq!(default["0x401120"], on["0x401120"], "relayed");
     assert!(default["0x4010c0"].contains("sub_401120(0x403000,9)"), "relayed's caller:\n{}", default["0x4010c0"]);
+}
+
+/// Light discovery (`reliable`, `fast`) lists few functions, and a run by
+/// address fewer still: the callers are then found in the bytes, so every mode
+/// and surface prints the arguments.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_single_run_decides_under_every_discovery() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    for mode in ["reliable", "fast", "aggressive"] {
+        for select in [&["0x4010b0", "--addr"][..], &["sub_4010b0"]] {
+            for json in [&[][..], &["--json"]] {
+                let args = [&["decompile", &fixture, "--mode", mode], select, json].concat();
+                let (out, err, ok) = run(&args);
+                assert!(ok, "{args:?}:\n{err}");
+                for call in ["sub_401010(sub_401000(5,3))", "sub_401020(2,dat_403020)", "sub_401060(6)"] {
+                    assert!(out.contains(call), "{args:?}: {call}:\n{out}");
+                }
+            }
+        }
+    }
+}
+
+/// `calleeregbound_pe_i386.exe`: a callee of more instructions than a decision
+/// may spend is not decompiled for its reads, in any run of one function; one a
+/// few instructions long is.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_single_run_leaves_a_large_callee_alone() {
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    for extra in [&[][..], &["--json"], &["--mode", "reliable"]] {
+        let of = |addr: &str| run(&[&["decompile", &fixture, addr, "--addr"], extra].concat()).0;
+        let (large, small) = (of("0x401020"), of("0x401040"));
+        assert!(large.contains("sub_401130();"), "{extra:?}:\n{large}");
+        assert!(small.contains("sub_4010b0(8);"), "{extra:?}:\n{small}");
+    }
+}
+
+/// A function prints in a list what it prints alone, whatever the others are
+/// and in any order: each has its own budget, decision and redo, so one that is
+/// over its budget stays as it is beside small ones, and one decided beside a
+/// caller that cannot afford the callee keeps its decision.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_function_prints_in_a_list_what_it_prints_alone() {
+    for name in ["calleeregbound_pe_i386.exe", "calleeregrich_pe_i386.exe", "calleeregstack_pe_i386.exe"] {
+        let fixture = common::fixture(name);
+        for mode in ["reliable", "aggressive"] {
+            let of = |list: &[String]| {
+                let select: Vec<&str> = list.iter().flat_map(|a| ["--addr", a.as_str()]).collect();
+                all_bodies(&fixture, &[&["--mode", mode, "--option", "structsynth", "off"], &select[..]].concat())
+            };
+            let mut all: Vec<String> = all_bodies(&fixture, &["--mode", mode]).into_keys().collect();
+            all.sort();
+            let alone: Vec<String> = all.iter().map(|a| of(std::slice::from_ref(a)).remove(a).unwrap()).collect();
+            let halves: Vec<String> = all.iter().step_by(2).cloned().collect();
+            let back: Vec<String> = all.iter().rev().cloned().collect();
+            for list in [&all, &back, &halves] {
+                let bodies = of(list);
+                for (entry, alone) in all.iter().zip(&alone).filter(|(entry, _)| list.contains(entry)) {
+                    assert_eq!(&bodies[entry], alone, "{name} {mode}: {entry} in {list:?}");
+                }
+            }
+        }
+    }
+    // Over its budget, beside a function a few instructions long.
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    let (list, err, ok) = run(&["decompile-all", &fixture, "--functions", "sub_401130,sub_401040"]);
+    assert!(ok && list.contains("sub_401130(void)"), "{err}{list}");
+    // The export of a list decides the same way.
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let out = common::scratch_file("calleeregrich-list", "kuna");
+    let select = ["--addr", "0x401190", "--addr", "0x4010b0", "-o", out.to_str().unwrap()];
+    let (_, err, ok) = run(&[&["decompile-project", &fixture], &select[..]].concat());
+    assert!(ok, "{err}");
+    let c = std::fs::read_to_string(out.join("calleeregrich_pe_i386.exe.c")).unwrap();
+    for call in ["sub_401010(sub_401000(5,3))", "sub_401190(3,dat_403020)", "sub_401190(unsigned int a0,int a1)"] {
+        assert!(c.contains(call), "{call}:\n{c}");
+    }
+}
+
+/// `saves` only saves ESI and EDI, and reads them past a call that does not
+/// return: the padding after another call of the same function shows that. A
+/// function nothing refers to calls `lone` with EAX unset, and never runs.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn code_that_never_runs_decides_no_register() {
+    let fixture = common::fixture("calleeregbound_pe_i386.exe");
+    for mode in ["reliable", "aggressive"] {
+        let of = |addr: &str| run(&["decompile", &fixture, addr, "--addr", "--mode", mode]).0;
+        let (saves, caller, lone) = (of("0x4010d0"), of("0x401060"), of("0x401090"));
+        assert!(saves.replace("int4", "int").contains("void sub_4010d0(int a0)"), "{mode}:\n{saves}");
+        assert!(caller.contains("sub_4010d0(3);"), "{mode}:\n{caller}");
+        assert!(lone.contains("sub_401120(9);"), "{mode}:\n{lone}");
+    }
+    let whole = all_bodies(&fixture, &[]);
+    assert!(whole["0x4010d0"].contains("void sub_4010d0(int a0)"), "{}", whole["0x4010d0"]);
+    assert!(whole["0x401060"].contains("sub_4010d0(3);"), "{}", whole["0x401060"]);
+}
+
+/// A directive leaves the decision standing, in the text as in `--json`, and
+/// names a variable of the text printed without it.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_directive_keeps_the_register_arguments() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let types = common::scratch_file("calleeregrich-types", "h");
+    std::fs::write(&types, "typedef int myint;\n").unwrap();
+    let types = types.to_str().unwrap();
+    for mode in ["reliable", "aggressive"] {
+        let of = |extra: &[&str]| {
+            let (out, err, ok) = run(&[&["decompile", &fixture, "sub_4010b0", "--mode", mode], extra].concat());
+            assert!(ok && !err.contains("rejected"), "{mode} {extra:?}:\n{err}");
+            out
+        };
+        let plain = of(&[]);
+        assert!(plain.contains("v1 = sub_401020(2,dat_403020);"), "{mode}:\n{plain}");
+        for directive in [
+            &["--assert", "name v1 total"][..],
+            &["--assert", "readonly 0x401000+16"],
+            &["--assert", "comment 0x4010b0 begins"],
+            &["--types", types],
+            &["--types", types, "--assert", "name v1 total"],
+        ] {
+            let text = of(directive);
+            let document: serde_json::Value = serde_json::from_str(&of(&[directive, &["--json"]].concat())).unwrap();
+            let record = document.get("functions").map_or(&document, |functions| &functions[0]);
+            assert_eq!(text.trim(), record["code"].as_str().unwrap().trim(), "{mode} {directive:?}");
+            let named = if directive.contains(&"name v1 total") { "total" } else { "v1" };
+            for call in ["sub_401010(sub_401000(5,3))", &format!("{named} = sub_401020(2,dat_403020);")] {
+                assert!(text.contains(call), "{mode} {directive:?}: {call}:\n{text}");
+            }
+            assert_eq!(text.matches("/* begins */").count(), usize::from(directive.contains(&"comment 0x4010b0 begins")));
+        }
+    }
+    let (_, err, _) = run(&["decompile", &fixture, "sub_4010b0", "--assert", "name v99 total"]);
+    assert!(err.contains("No symbol named: v99"), "{err}");
 }

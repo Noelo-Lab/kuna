@@ -368,7 +368,17 @@ pub(crate) fn resolve(sub: &str, argv: &mut Vec<String>) -> Result<Resolved, Str
         return Ok(Resolved::Run(None));
     }
     let request = take_request(argv);
-    let Some((at, path, inline)) = find_archive(argv) else {
+    // Request operands can themselves name existing files. Only the shared
+    // input can select an archive or supply a member in a batch.
+    let batch = matches!(sub, "raw-pcode" | "xrefs") && argv.iter().any(|arg| arg == "--batch");
+    let archive = if batch {
+        crate::managed::input_operand_index(sub, argv).and_then(|at| {
+            find_archive(&argv[at..=at]).map(|(_, path, member)| (at, path, member))
+        })
+    } else {
+        find_archive(argv)
+    };
+    let Some((at, path, inline)) = archive else {
         return match request {
             Some(_) => Err("--member applies to an ar archive input".into()),
             None => Ok(Resolved::Run(None)),
@@ -390,7 +400,8 @@ pub(crate) fn resolve(sub: &str, argv: &mut Vec<String>) -> Result<Resolved, Str
     if name.is_none() && listing && members.iter().any(Member::is_object) {
         return Ok(Resolved::Done(functions_of_all(&path, &members, argv)));
     }
-    let member = select(&path, &members, name.as_deref(), argv, at)?;
+    let operands = if batch { &[][..] } else { argv.as_slice() };
+    let member = select(&path, &members, name.as_deref(), operands, at)?;
     if let Some(file) = &member.file {
         let stored = Path::new(&member.stored);
         if stored.is_absolute() || stored.components().any(|c| c == Component::ParentDir) {

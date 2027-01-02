@@ -1041,6 +1041,9 @@ pub struct ArchContext {
     /// anything there. Read by
     /// [`retype_call_targets`](crate::kuna_calltargettype::retype_call_targets).
     pub call_target_c: bool,
+    /// (kuna `signedness`) How the sign of a result is chosen. Read by
+    /// [`result_type`](crate::kuna_resultsign::result_type).
+    pub signedness: crate::kuna_typeround::SignPolicy,
     /// (kuna `callrettype`) The output language is C, which converts a `void *`
     /// to or from a pointer to an object on assignment, so a refused call result
     /// assigned across that pair needs no cast. Read by
@@ -1259,8 +1262,9 @@ pub struct ArchContext {
     pub call_overlap: int4,
     /// (kuna) predicate strength for tolerating a caller-save spill among a
     /// trial Varnode's descendants (`spillargtrial`): `0` = upstream, every
-    /// `CPUI_STORE` rejects, `1` = tolerate a store that is one half of a
-    /// spill/reload pair, `2` = tolerate any caller-frame store of the value.
+    /// `CPUI_STORE` rejects, `1` = the same, then a call through a pointer takes
+    /// back what the others through it pass, `2` = tolerate a store that is one
+    /// half of a spill/reload pair, `3` = tolerate any caller-frame store.
     /// Read by [`Funcdata::only_op_use`](crate::funcdata::Funcdata) through
     /// [`crate::p4_calls::kuna_spillargtrial::store_is_caller_save_spill`].
     pub spill_arg_trial: int4,
@@ -1456,9 +1460,16 @@ pub struct ArchContext {
     /// left out, so a spec-declared model always wins.  Read by
     /// [`ActionX64Syscall`](crate::p2_lift::kuna_x64syscall::ActionX64Syscall).
     pub x64_syscall_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at calls.
+    pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
+    /// The barrier user operations the language declares; empty under `off`.
+    pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
-    /// The Octeon atomic, reservation and ordering operations the language
+    /// The execution hazard barrier preserves register values during bounded
+    /// return-target recovery, independently of the memory guard mode.
+    pub octeon_ehb: Option<u32>,
+    /// The Octeon atomic, system, reservation and ordering operations the language
     /// declares, resolved under [`Self::octeon_effects`]. Under `off` only a
     /// load-linked or store-conditional left without its upstream fixup (ghidra
     /// mode) remains; see `kuna_octeoneffects::userop_ids`.
@@ -1675,6 +1686,9 @@ pub struct ArchContext {
     /// drop its signaling-NaN quieting
     /// ([`crate::p3_dataflow::kuna_floatquiet`]); fixtures default to off.
     pub nan_ignore_compare: bool,
+    /// (kuna) A NaN test is an instruction of its own (MIPS `c.un`), never part of an
+    /// ordered comparison's lift, so `nanignore compare` keeps it.
+    pub nan_test_explicit: bool,
     /// The data-type factory (C++ `glb->types`), shared from the real
     /// [`crate::architecture::Architecture`] through `build_arch_handle`.
     /// `ActionInferTypes` reaches `getBase`/`getTypePointer`/`down_chain` through
@@ -1712,6 +1726,8 @@ pub struct ArchContext {
     /// its function dispatches through (`option switchextent`,
     /// `p2_lift/kuna_switchextent.rs`), shared from the real architecture.
     pub switch_extent: bool,
+    /// PPC64 SysV input registers can carry extended word arguments.
+    pub ppc64_switch: bool,
     /// (kuna `lazyfuncs`) The entry starts the commit installed as names only,
     /// sorted, so the run-on cut (`kuna_switchrunon`) sees the same functions
     /// with the option on.
@@ -1866,6 +1882,10 @@ pub struct ArchContext {
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The entries of an ELF image's imports (`Architecture::loader_call_imports`).
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// `Architecture::stated_kept_registers`.
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+    /// `Architecture::kept_at_calls`.
+    pub kept_at_calls: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -1893,6 +1913,9 @@ pub struct ArchContext {
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -1947,6 +1970,7 @@ impl ArchContext {
             bound_proto_models: Rc::default(),
             stated_entries: Rc::default(),
             swift_abi: None,
+            vftables: None,
             swift_enum_cases: Rc::default(),
             delphi_register: false,
             virtual_this: None,
@@ -2050,6 +2074,7 @@ impl ArchContext {
             frame_pointee: false,        // (kuna) option framepointee
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
+            signedness: crate::kuna_typeround::SignPolicy::Upstream, // (kuna) option signedness
             call_ret_void_c: false,      // (kuna) option callrettype, C output
             float_globals: None,         // (kuna) option floatglobals
             float_globals_pending: false,
@@ -2170,7 +2195,10 @@ impl ArchContext {
             zext_word_writes: false,
             stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
+            slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off,
+            slot_barrier_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
+            octeon_ehb: None,
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
             syscall_regs: false,
@@ -2235,6 +2263,7 @@ impl ArchContext {
             // enabled state at registration, not this flag.
             nan_ignore_all: false,
             nan_ignore_compare: false,
+            nan_test_explicit: false,
             types: None,
             internal_strings: None,
             max_jumptable_size: 0,
@@ -2242,6 +2271,7 @@ impl ArchContext {
             funcptr_align: 0,
             switch_modulo_bound: false, // (kuna) GH-9191 default off (upstream byte-identical)
             switch_extent: false, // (kuna) option switchextent; the real architecture carries the shipped default
+            ppc64_switch: false,
             lazy_entry_starts: Rc::default(),
             const_select_jump: crate::kuna_constselectjump::ConstSelectMode::Off, // (kuna) constant-select indirect branch; reset_defaults sets the shipped default
             highslice_guard: false,
@@ -2287,6 +2317,8 @@ impl ArchContext {
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
             loader_call_imports: Rc::default(),
+            stated_kept_registers: Rc::default(),
+            kept_at_calls: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),

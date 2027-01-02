@@ -772,6 +772,26 @@ impl Cover {
         block
     }
 
+    /// A strictly increasing sequence of ordinary reads in the defining block
+    /// only advances the stop in `add_ref_point`. Keep the same two endpoints.
+    pub(crate) fn local_interval(bl: int4, start: CoverPoint, stop: CoverPoint) -> Self {
+        debug_assert!(matches!(start, CoverPoint::Op { multiequal: false, .. }));
+        debug_assert!(matches!(stop, CoverPoint::Op { multiequal: false, .. }));
+        debug_assert!(start.get_uindex() < stop.get_uindex());
+        let mut cb = Self::def_block(start);
+        cb.set_end(Some(stop));
+        Self { runs: vec![Run { lo: bl, hi: bl, cb }] }
+    }
+
+    /// The exact end of a one-block cover beginning at this definition.
+    pub(crate) fn local_stop(&self, bl: int4, start: CoverPoint) -> Option<CoverPoint> {
+        let [run] = self.runs.as_slice() else { return None };
+        if run.lo != bl || run.hi != bl || run.cb.get_start() != Some(start) {
+            return None;
+        }
+        run.cb.get_stop()
+    }
+
     /// Add a single read of `vn` by op `ref_op` to \b this Cover (C++
     /// `Cover::addRefPoint(const PcodeOp *ref,const Varnode *vn)`, `cover.cc:489`).
     ///

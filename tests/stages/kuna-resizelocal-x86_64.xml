@@ -1,0 +1,45 @@
+<!-- A `retype` that changes a stack local's width, on x86-64 code gcc 12 -O0 built from
+     kuna-analysis/tests/fixtures/resizelocal_x86_64.c. `four` keeps four adjacent bytes, and one
+     type makes them one word whose bytes the loop still updates one by one. `split`
+     zeroes eight bytes with one store and uses them as a byte, a byte, a halfword and a word: declared
+     a byte, the local leaves the others variables of their own. -->
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+  <bytechunk space="ram" offset="0x401000" readonly="true">554889e5897dfc8b55fc89d0c1e00329d083e0045dc3554889e548897df8488b45f88b008d5003488b45f88910905dc3554889e54883ec18897dec8b45ec8845</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">ff8b45ec83c0018845fe8b45ec89c289d001c001d08845fd8b45ecc1f8048845fcc745f800000000eb360fb645fc0045ff0fb645fd3045fe0fb645fe0045fd0f</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">b645ff2845fc0fb645ff89c7e86fffffff85c074070fb645fe8845fc8345f801837df8027ec40fb64dff0fb655fe89d001c001d089ce31c60fb64dfd0fb655fc</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">89d0c1e00201d031c801f0c9c3554889e54883ec18897dec488d45f448c70000000000c745fc00000000eb480fb645f48b55fc01d08845f40fb755f60fb645f4</bytechunk>
+  <bytechunk space="ram" offset="0x401100" readonly="true">0fb6c001d0668945f68b55f80fb745f60fb7c031d08945f88b45fc89c7e8defeffff85c0740a0fb645f583c0018845f58345fc018b45fc3b45ec72b00fb645f4</bytechunk>
+  <bytechunk space="ram" offset="0x401140" readonly="true">0fb6c80fb645f50fb6d089d001c001d001c889c68b55f889d0c1e00329d089c10fb745f60fb7d089d0c1e00201d001c801f0c9c3</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401016" name="sink"/>
+  <symbol space="ram" offset="0x401030" name="four"/>
+  <symbol space="ram" offset="0x4010cd" name="split"/>
+</binaryimage>
+<script>
+  <com>load function four</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v2 unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function split</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v5 unsigned char</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Four bytes before" min="1" max="1">unsigned char v5; // stack - 0x9$|uint1 v5; // stack - 0x9$</stringmatch>
+<stringmatch name="One word after" min="1" max="1">^  uint4 v2; // stack - 0xc$</stringmatch>
+<stringmatch name="Its last byte updated" min="1" max="1">\(\(uint1 \*\)&amp;v2\)\[3\] \+= \(uint1\)v2;</stringmatch>
+<stringmatch name="Its first byte updated" min="1" max="1">\*\(uint1 \*\)&amp;v2 -= \(\(uint1 \*\)&amp;v2\)\[3\];</stringmatch>
+<stringmatch name="Eight bytes before" min="1" max="1">^  unsigned long v5; // stack - 0x14$</stringmatch>
+<stringmatch name="One byte after" min="1" max="1">^  uint1 v5; // stack - 0x14$</stringmatch>
+<stringmatch name="The byte after it" min="1" max="1">^  uint1 v7; // stack - 0x13$</stringmatch>
+<stringmatch name="The halfword after it" min="1" max="1">^  uint2 v8; // stack - 0x12$</stringmatch>
+<stringmatch name="The word after it" min="1" max="1">^  uint4 v9; // stack - 0x10$</stringmatch>
+<stringmatch name="Each part zeroed" min="1" max="1">v9 = 0;$</stringmatch>
+<stringmatch name="No byte is a cast of the whole after" min="1" max="1">v7 \+= 1;$</stringmatch>
+</decompilertest>

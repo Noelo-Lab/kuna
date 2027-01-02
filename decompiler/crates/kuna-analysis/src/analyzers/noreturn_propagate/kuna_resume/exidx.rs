@@ -18,6 +18,7 @@
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{Object, ObjectSection};
 
+use crate::loader::kuna_exidx::{entry, prel31};
 use super::ehframe::lsda_cover;
 use super::mem::Mem;
 use super::{Cover, Region};
@@ -28,13 +29,6 @@ const EXIDX_CANTUNWIND: u32 = 1;
 pub(super) const MALFORMED: &str = "its .ARM.exidx entry does not parse";
 const DESCRIPTORS: &str = "its EHABI compact entry carries descriptors, which kuna does not decode";
 const PERSONALITY: &str = "its EHABI compact entry names a personality routine kuna does not decode";
-
-/// The address a prel31 word at `at` points to, in the 32-bit address space:
-/// libgcc's `selfrel_offset31` adds the offset in `_uw`, so the sum wraps.
-fn prel31(word: u32, at: u64) -> u64 {
-    let offset = i64::from(((word << 1) as i32) >> 1);
-    at.wrapping_add(offset as u64) & 0xffff_ffff
-}
 
 /// The `.ARM.exidx` table: its address and bytes. `Ok(None)` when the image
 /// names none; `Err` when it names one whose bytes kuna cannot read, since the
@@ -109,12 +103,8 @@ fn entries(base: u64, data: &[u8], little: bool, mem: &Mem, regions: &mut Vec<Re
     let mut rows: Vec<(u64, u32, u64)> = Vec::with_capacity(data.len() / 8);
     for (i, pair) in data.chunks_exact(8).enumerate() {
         let at = base + 8 * i as u64;
-        let first = super::mem::word(&pair[..4], little) as u32;
-        let second = super::mem::word(&pair[4..], little) as u32;
-        if first & 0x8000_0000 != 0 {
-            return Err(MALFORMED);
-        }
-        rows.push((prel31(first, at) & !1, second, at + 4));
+        let (start, second) = entry(pair, at, little).ok_or(MALFORMED)?;
+        rows.push((start & !1, second, at + 4));
     }
     // The unwinder binary-searches the table as it lies (libgcc's
     // `search_EIT_table`, libunwind's `EHABISectionUpperBound`), so an entry's
