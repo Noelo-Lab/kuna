@@ -214,6 +214,56 @@ impl Builder<'_> {
     }
 }
 
+/// TASKING installs the vector and emits the interrupt epilogue itself. Require
+/// a local table assertion, not the default value of INTBASE or an aligned PC.
+/// Ask SLEIGH about both lanes of every executed issue, including filled slots.
+fn empty_vector(data: &Funcdata, arch: &Architecture) -> Option<u8> {
+    let entry = data.get_address();
+    let stated = arch.stated_entry_registers.get(entry)?;
+    // Flow precedes installation of the declaration on the new Funcdata.
+    let proto = arch.symboltab.function_proto_pieces_across_scopes(entry)?;
+    if !data.get_arch().tasking_c || !proto.intypes.is_empty() || proto.first_var_arg_slot != -1
+        || !proto.input_storage.is_empty() || proto.output_storage.is_some()
+        || proto.outtype.as_ref()?.get_metatype() != crate::dtype::type_metatype::TYPE_VOID
+        || arch.kuna_carmel_queues.as_ref()?.has_caller(entry.get_offset())
+    {
+        return None;
+    }
+    let translate = arch.translate();
+    let base = translate.get_register_data("intbase").ok()?;
+    let table = stated.iter().find(|reg| reg.loc == base)?.val << 11;
+    let word = u64::from(entry.get_space()?.get_word_size());
+    let offset = entry.get_offset().checked_sub(table * word)?;
+    let stride = 8 * word;
+    if offset % stride != 0 { return None; }
+    let vector = u8::try_from(offset / stride).ok()?;
+    let (mut name, mut args) = (String::new(), String::new());
+    let bytes = translate.print_assembly_into(entry, &mut name, &mut args).ok()?;
+    // ReturnSlots is part of the mnemonic; the parallel lane is the body.
+    let mut issue = name.split_whitespace().chain(args.split_whitespace());
+    if issue.next()? != "iret" || bytes as u64 != 2 * word { return None; }
+    let slots = match issue.next()? {
+        "||" => 0,
+        "{1}" => 1,
+        "{2}" => 2,
+        "{3}" => 3,
+        _ => return None,
+    };
+    if slots != 0 && issue.next()? != "||" || !issue.eq(["nop"]) { return None; }
+    for i in 1..=slots {
+        let at = entry + i64::from(i * bytes);
+        if translate.print_assembly_into(&at, &mut name, &mut args).ok()? != bytes
+            || name != "nop" || !args.split_whitespace().eq(["||", "nop"])
+        {
+            return None;
+        }
+    }
+    Some(vector)
+}
+
+pub(crate) const INTERRUPT_WARNING: &str =
+    "Interrupt return: C does not install a handler or signal its end and can open interrupts before returning.";
+
 pub(crate) fn apply(data: &mut Funcdata, arch: &Architecture) -> KunaResult<()> {
     let place = |name| {
         let r = arch.translate().get_register_data(name).ok()?;
@@ -228,9 +278,10 @@ pub(crate) fn apply(data: &mut Funcdata, arch: &Architecture) -> KunaResult<()> 
     if changes.is_empty() { return Ok(()); }
     if let Some(latch) = place("insideException") {
         if data.obank().iter_alive().any(|id| written(data, id, latch).is_some()) {
-            data.warning_header(
-                "Interrupt return: C does not install a handler or signal its end and can open interrupts before returning.",
-            );
+            data.carmel_empty_vector = empty_vector(data, arch);
+            if data.carmel_empty_vector.is_none() {
+                data.warning_header(INTERRUPT_WARNING);
+            }
         }
     }
     let pipeline = Pipeline { mask, ready, young };

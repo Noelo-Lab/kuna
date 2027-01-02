@@ -1704,6 +1704,14 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
         if !arch.ppc32_pic_imports.is_empty() {
             crate::kuna_ppc32piccalls::clear_stale_warnings(&mut arch.commentdb, &func_addr);
         }
+        // The survey can publish an ordinary-return warning before the
+        // asserted interrupt declaration is available to the final drive.
+        if data.carmel_empty_vector.is_some() {
+            use crate::p2_lift::kuna_returnbranch::kuna_carmelmask::INTERRUPT_WARNING;
+            arch.commentdb.retain_comments(|c| c.func_addr != func_addr
+                || c.tp != crate::architecture::comment_type::warningheader
+                || c.text.strip_prefix("WARNING: ") != Some(INTERRUPT_WARNING));
+        }
         if arch.mapped_flow_boundary_image {
             crate::kuna_mappedflowboundary::clear_stale_warnings(&mut arch.commentdb, &func_addr);
         }

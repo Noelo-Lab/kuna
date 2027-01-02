@@ -635,6 +635,8 @@ pub struct Funcdata {
     /// (`kuna_slotbarrier::seed`).
     pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
     pub(crate) kuna_loopkeep: crate::p4_calls::kuna_loopkeep::Kept,
+    /// An empty TASKING handler at a stated interrupt table entry.
+    pub(crate) carmel_empty_vector: Option<u8>,
     /// (kuna `carmelc tasking`) Mode registers assumed zero at the entry, until it is
     /// known whether a live statement depends on them.
     pub(crate) kuna_assumed_modes:
@@ -1306,6 +1308,7 @@ impl Funcdata {
             spontaneous_indirects: false,
             atomic_reads: Default::default(),
             kuna_loopkeep: Default::default(),
+            carmel_empty_vector: None,
             kuna_assumed_modes: Default::default(),
             kuna_loop_targets: Default::default(),
             kuna_late_marks: None,
@@ -5973,6 +5976,7 @@ impl Funcdata {
         self.stack_frame_published = None;
         self.spontaneous_indirects = false;
         self.kuna_loopkeep = Default::default();
+        self.carmel_empty_vector = None;
         self.kuna_assumed_modes = Default::default();
         self.callee_memory.clear();
         self.clear_blocks();

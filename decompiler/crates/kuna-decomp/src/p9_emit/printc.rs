@@ -3172,7 +3172,10 @@ impl PrintC {
         } else {
             None
         };
-        if let Some(plan) = atomic_return {
+        if self.tasking_interrupt(fd).is_some() {
+            // The compiler's interrupt epilogue owns both the latch and the mask.
+            self.emit_comment_group(fd, None);
+        } else if let Some(plan) = atomic_return {
             crate::kuna_renderfault::check(fd.get_address().get_offset());
             if let Some(block) = fd.obank().get(plan.atomic).and_then(|op| op.get_parent()) {
                 self.commsorter.setup_block_list(fd.bblocks_ref().block(block).get_index());
@@ -3540,6 +3543,16 @@ impl PrintC {
         }
     }
 
+    /// A later storage override can replace the prototype seen during flow.
+    fn tasking_interrupt(&self, fd: &Funcdata) -> Option<u8> {
+        let vector = fd.carmel_empty_vector?;
+        let proto = fd.get_func_proto();
+        (self.out_lang == crate::kuna_lang::OutLang::C && proto.has_store()
+            && proto.num_params() == 0 && !proto.is_dotdotdot()
+            && proto.get_output_type()?.get_metatype() == crate::dtype::type_metatype::TYPE_VOID)
+            .then_some(vector)
+    }
+
     fn emit_prototype_declaration_c(
         &mut self,
         fd: &Funcdata,
@@ -3573,6 +3586,10 @@ impl PrintC {
         self.emit.tag_type(&ret_type, SyntaxHighlight::TypeColor, markup);
         self.emit.end_return_type(idret);
         self.emit.spaces(1, 0);
+        if let Some(vector) = self.tasking_interrupt(fd) {
+            self.emit.print(&format!("_interrupt({vector})"), SyntaxHighlight::KeywordColor);
+            self.emit.spaces(1, 0);
+        }
         let id1g = self.emit.open_group();
         // emitSymbolScope(fd->getSymbol()): Ghidra mode's display name is bare.
         if let Some(remote) = arch.remote_scope.as_ref() {

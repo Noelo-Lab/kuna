@@ -10,7 +10,7 @@ const fn f(name: &'static str, at: usize, words: &'static str, prototype: &'stat
     Function { name, at, words, prototype }
 }
 
-const FUNCTIONS: [Function; 26] = [
+const FUNCTIONS: [Function; 35] = [
     // a0l = *r0; return, and the same one issue later
     f("reader", 0x0, "00a4b1 00d82b", "int reader(int *a)"),
     f("late_reader", 0x2, "00ec2b 00ec2b 00a4b1 00d82b", "int late_reader(int *a)"),
@@ -65,6 +65,16 @@ const FUNCTIONS: [Function; 26] = [
     f("over_saves", 0x146, "0d0080 0043c6 00ec2b 00ec2b 903f2b 00ec2b e0382b 00ec2b 000080 0043c6 00d82b 00ec2b", "int over_saves(int *a,int b,int c,int d)"),
     // callabs(a1) {3}, with *r0 = a0l in the last slot
     f("young_pointer", 0x162, "16cb2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 005031 00ec2b 00d82b 00ec2b", "int young_pointer(int *a,int b,int (*g)(int *))"),
+    f("empty_irq", 0x170, "10d82b 00ec2b", "void empty_irq(void)"),
+    f("delayed_irq", 0x178, "16d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b", "void delayed_irq(void)"),
+    f("slot_irq", 0x180, "12d82b 00ec2b 005031 00ec2b", "void slot_irq(void)"),
+    f("other_table", 0x188, "10d82b 00ec2b", "void other_table(void)"),
+    f("with_arg", 0x190, "10d82b 00ec2b", "void with_arg(int n)"),
+    // goto dispatch {3} ends just before adjacent_irq, not in it.
+    f("tail_vector", 0x198, "100080 0098cf 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b", "void tail_vector(void)"),
+    f("adjacent_irq", 0x1a0, "16d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b", "void adjacent_irq(void)"),
+    f("dispatch", 0x1a8, "080080 0082cf 00d82b 00ec2b", "void dispatch(void)"),
+    f("called_irq", 0x1b0, "10d82b 00ec2b", "void called_irq(void)"),
 ];
 
 /// The project header and C of all functions in one dialect.
@@ -79,7 +89,7 @@ fn export_with(dialect: &str, asserts: &[&str]) -> (String, String, String) {
 }
 
 fn export_modes(dialect: &str, asserts: &[&str], dynamic: bool) -> (String, String, String) {
-    let mut bytes = vec![0u8; 3 * 0x16c];
+    let mut bytes = vec![0u8; 3 * 0x1b2];
     for function in &FUNCTIONS {
         let words: String = function.words.split_whitespace().collect();
         for (i, pair) in words.as_bytes().chunks(2).enumerate() {
@@ -126,8 +136,32 @@ fn portable() -> &'static (String, String) {
 
 /// The signature with its remarks, and the body.
 fn text<'c>(c: &'c str, name: &str) -> &'c str {
-    let start = c.find(&format!(" {name}(")).unwrap_or_else(|| panic!("no {name}: {c}"));
+    let (_, c) = c.split_once(&format!("// Function: {name} ")).unwrap_or_else(|| panic!("no {name}: {c}"));
+    let start = c.find(&format!(" {name}(")).unwrap();
     c[start..].split_once("\n}\n").unwrap().0
+}
+
+#[test]
+fn only_empty_vectors_in_a_stated_table_use_the_interrupt_epilogue() {
+    let assertions = ["entry-register empty_irq intbase 0", "entry-register delayed_irq intbase 0",
+        "entry-register slot_irq intbase 0", "entry-register other_table intbase 1", "entry-register with_arg intbase 0",
+        "entry-register adjacent_irq intbase 0", "entry-register called_irq intbase 0"];
+    let (header, c, _) = export_with("tasking", &assertions);
+    for (name, number) in [("empty_irq", 46), ("delayed_irq", 47), ("adjacent_irq", 52)] {
+        let declaration = format!("void _interrupt({number}) {name}(void)");
+        assert!(header.contains(&declaration) && c.contains(&declaration), "{declaration}: {}", text(&c, name));
+        let body = text(&c, name);
+        assert!(!body.contains("_enable") && !body.contains("insideException") && !body.contains("Interrupt return"), "{body}");
+        assert!(text(&tasking().1, name).contains("insideException"));
+    }
+    assert_eq!(c.matches("_interrupt(").count(), 3);
+    assert!(text(&c, "tail_vector").contains("dispatch("));
+    assert!(text(&c, "dispatch").contains("called_irq("));
+    assert!(text(&c, "called_irq").contains("insideException"));
+    assert!(text(&c, "slot_irq").contains("insideException"));
+    let (header, c, _) = export_with("portable", &assertions);
+    assert!(!header.contains("_interrupt(") && !c.contains("_interrupt("));
+    assert!(text(&c, "empty_irq").contains("insideException"));
 }
 
 /// The one-issue-old store or pointer reaches a reader in its first issue.

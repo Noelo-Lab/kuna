@@ -385,6 +385,16 @@ next issue is `disi` beside a load. The load follows the interrupts that enter
 between the two, but reads the word from before the store. It is printed inside
 the new section, and the store after it.
 `tests/stages/kuna-carmel-interrupt-mask.xml` shows a critical section.
+
+An empty vector can use TASKING's interrupt epilogue instead. State a
+`void handler(void)` prototype and `entry-register handler intbase 0` for a
+table at CODE zero. Vector `n` starts at `(intbase << 11) + 8*n` in words.
+`kuna_carmelmask.rs (empty_vector)` requires an `iret` beside a `nop`,
+with only parallel NOPs in any filled slots inside the vector, and no
+known caller. The declaration and definition then use `_interrupt(n)`.
+Portable C keeps the explicit effects. A table-wide default alone does
+not identify a handler.
+
 An exported project declares the volatile mask in the header and defines
 it once in the C file, also when only that function is selected.
 `tests/stages/kuna-carmel-repeat-ports.xml` shows a pending port write

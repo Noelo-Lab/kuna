@@ -130,7 +130,9 @@ enum Target { Known(u64), Unknown, Loop }
 
 /// Flow ends a function in front of the next one with a halt, not with a return address.
 fn is_cut(data: &Funcdata, id: OpId) -> bool {
-    data.obank().get(id).filter(|op| op.code() == OpCode::CPUI_RETURN).and_then(|op| op.get_in(0))
+    // A recovered tail call also ends in RETURN 1, but has no halt flag.
+    // It does not fall through to the next function (often another vector).
+    data.obank().get(id).filter(|op| op.code() == OpCode::CPUI_RETURN && op.get_halt_type() != 0).and_then(|op| op.get_in(0))
         .and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_constant())
 }
 
@@ -147,6 +149,10 @@ impl Queues {
     /// The values of `ecfg` (0) or `pacfg` (1) that the known callers of each function pass.
     pub(crate) fn passed(&self, register: usize) -> impl Iterator<Item = (u64, &[u64])> {
         self.passed.iter().map(move |(&at, values)| (at, values[register].as_slice()))
+    }
+
+    pub(crate) fn has_caller(&self, entry: u64) -> bool {
+        self.passed.contains_key(&entry)
     }
 
     /// Does everything in flight land at a call of the function at `entry`, and at its returns?
