@@ -3763,6 +3763,34 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn string_ranges_match_bytewise_primary_references() {
+        let mut index = empty();
+        let edge = |from, to, secondary| Xref {
+            from,
+            to,
+            secondary,
+            kind: XrefKind::Read,
+            instruction: "".into(),
+        };
+        index.refs = vec![
+            edge(1, 0, None),
+            edge(4, 8, None),
+            edge(2, 10, None),
+            edge(7, 10, None),
+            edge(4, 11, None),
+            edge(5, 12, None),
+            edge(8, u64::MAX - 1, None),
+            edge(9, u64::MAX, None),
+            edge(6, 10, Some(1)),
+        ];
+        for (addr, len) in [(0u64, 1), (8, 4), (9, 0), (9, 3), (13, 9), (u64::MAX - 2, 8)] {
+            let range = addr..addr.saturating_add(len);
+            let by_byte = range.clone().flat_map(|at| index.refs_to(at)).map(|r| r.from);
+            assert!(index.refs_into(range).map(|r| r.from).eq(by_byte));
+        }
+    }
+
     /// Only `$a`, `$t`, `$d` and their `.`-suffixed forms are mapping symbols,
     /// and a `$` name with a multi-byte character after it is read without
     /// slicing through that character.
