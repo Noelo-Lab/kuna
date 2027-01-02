@@ -528,6 +528,8 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             | "regionstructure"
                             | "regionlooprefine"
                             | "loopcontinue"
+                            // The console joins switch_extent and switch_stable_byte.
+                            | "switchextent"
                             | "regionedgeorder"
                             | "regionfalseclause"
                             | "condfold"

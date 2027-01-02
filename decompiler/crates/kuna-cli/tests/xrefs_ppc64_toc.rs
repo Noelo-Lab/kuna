@@ -96,14 +96,26 @@ fn word(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&word);
 }
 
+#[derive(Clone, Copy)]
 enum Bypass {
     Branch(u32),
     LocalEntry(u8, Option<u64>),
+    Replace(usize, u32),
+    SplitAddress,
+    ByteDomain,
+    Interior,
 }
 
 /// Move the table and cases together into the padding at the end of
 /// .text. Make room for three words around the compare and branch.
 fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>) -> Vec<u64> {
+    let query = |args: &[&str]| selector_query(image, before, after, bypass, args);
+    let doc = query(&[]);
+    assert_eq!(doc["xrefs"], query(&["--option", "switchextent", "off"])["xrefs"]);
+    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+}
+
+fn selector_query(image: &str, before: &[u32], after: &[u32], bypass: Option<Bypass>, options: &[&str]) -> Value {
     let (start, cases, addend) = if image == ELF_V1 { (0x340, 0x380, 0x2ac) } else { (0x338, 0x370, 0x298) };
     let jump = start + 0x28;
     let address = format!("{jump:#x}");
@@ -124,6 +136,32 @@ fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Byp
         word(b, start + 24, 0x7929_1764); // sldi r9,r9,2
         word(b, start + 28, 0x7d2a_4aaa); // lwax r9,r10,r9
         match bypass {
+            Some(Bypass::Replace(offset, insn)) => word(b, start + offset, insn),
+            Some(Bypass::ByteDomain) => {
+                assert_eq!(image, ELF_V1);
+                // Extend .text and its segment for 256 entries and four arms.
+                word(b, 0x40 + 36, 0x77c);
+                word(b, 0x40 + 44, 0x77c);
+                word(b, 0x1210 + 5 * 64 + 36, 0x77c - 0x340);
+                word(b, cmp, 0x2809_00ff); // cmplwi r9,255
+                word(b, cmp + 4, 0x4181_0424); // bgt 0x76c
+                for i in 0..256 {
+                    word(b, jump + 4 + i * 4, 0x400 + (i % 4) as u32 * 4);
+                }
+                for at in (0x76c..0x77c).step_by(4) {
+                    word(b, at, 0x4e80_0020); // blr
+                }
+            }
+            Some(Bypass::SplitAddress) => {
+                // Both images have r2 = 0x9f00. Finish the address started
+                // by addis r10,r2,-1 before the second lbz.
+                word(b, start + 20, 0x394a_0000 | (jump + 4 + 0x6100) as u32); // addi r10,r10,lo
+                word(b, start + 24, 0x7969_1764); // sldi r9,r11,2
+            }
+            Some(Bypass::Interior) => {
+                assert_eq!(image, ELF_V1);
+                word(b, 0xefc, (cmp + 8) as u32); // unnamed .opd word at the reload
+            }
             Some(Bypass::Branch(opcode)) => {
                 // A case reaches the compare without executing the load.
                 let at = cases + 12 + 0x2c;
@@ -144,14 +182,77 @@ fn selector_cases(image: &str, before: &[u32], after: &[u32], bypass: Option<Byp
         }
     };
     let args = ["--from", &address, "--kind", "jump"];
-    let doc = patched_switch(image, change, &args);
-    let off = patched_switch(image, change, &[&args[..], &["--option", "switchextent", "off"]].concat());
-    assert_eq!(doc["xrefs"], off["xrefs"]);
-    doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect()
+    patched_switch(image, change, &[&args[..], options].concat())
 }
 
 const LOAD_WORD: u32 = 0x8123_0000; // lwz r9,0(r3)
 const LOAD_BYTE: u32 = 0x8923_0000; // lbz r9,0(r3)
+
+const STABLE: &[&str] = &["--option", "switchextent", "stable-byte"];
+
+#[test]
+fn toc_switch_reloading_a_byte_requires_explicit_stability() {
+    for (image, first) in [(ELF_V1, 0x38c), (ELF_V2, 0x37c)] {
+        let reload = |options: &[&str]| selector_query(image, &[LOAD_BYTE], &[LOAD_BYTE], None, options);
+        for value in ["on", "off"] {
+            assert_eq!(reload(&[STABLE, &["--option", "switchextent", value]].concat())["count"], 0);
+        }
+        let doc = reload(STABLE);
+        let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+        assert_eq!(targets, (0..6).map(|i| first + i * 16).collect::<Vec<_>>());
+        assert_eq!(doc["coverage"]["unread_tables_count"], 0);
+        // The first case cannot corroborate the extent of a truncated read.
+        assert_eq!(reload(&[STABLE, &["--option", "jumptablemax", "5"]].concat())["count"], 0);
+    }
+}
+
+#[test]
+fn stable_byte_includes_the_last_byte_value() {
+    let cases = |limit| selector_query(ELF_V1, &[LOAD_BYTE], &[LOAD_BYTE], Some(Bypass::ByteDomain),
+        &[STABLE, &["--option", "jumptablemax", limit]].concat());
+    assert_eq!(cases("255")["count"], 0);
+    let doc = cases("256");
+    let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+    assert_eq!(targets, [0x76c, 0x770, 0x774, 0x778]);
+}
+
+#[test]
+fn stable_byte_needs_the_same_address_and_a_complete_inline_table() {
+    for image in [ELF_V1, ELF_V2] {
+        let query = |load, after: &[u32], change| selector_query(image, &[load], after, change, STABLE)["count"].clone();
+        // The reload can use another register and overlap TOC address setup.
+        let other = 0x8963_0000; // lbz r11,0(r3)
+        let split = Some(Bypass::SplitAddress);
+        let doc = selector_query(image, &[LOAD_BYTE], &[0x3d42_ffff, other], split, STABLE);
+        let first = if image == ELF_V1 { 0x38c } else { 0x37c };
+        let targets: Vec<_> = doc["xrefs"].as_array().unwrap().iter().map(|r| r["to_address"].as_u64().unwrap()).collect();
+        assert_eq!(targets, (0..6).map(|i| first + i * 16).collect::<Vec<_>>());
+        assert_eq!(query(LOAD_BYTE, &[0x3d42_0000, other], split), 0); // wrong high half
+        let shift = Some(Bypass::Replace(24, 0x7969_1764)); // sldi r9,r11,2
+        assert_eq!(query(LOAD_BYTE, &[0x3c62_0001, other], shift), 0); // addis overwrites r3
+        assert_eq!(query(LOAD_WORD, &[LOAD_WORD], None), 0);
+        assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE + 1], None), 0);
+        assert_eq!(query(LOAD_BYTE, &[0x8924_0000], None), 0); // another pointer
+        assert_eq!(query(0x8929_0000, &[0x8929_0000], None), 0); // lbz r9,0(r9)
+        assert_eq!(query(LOAD_BYTE, &[0x9883_0000, LOAD_BYTE], None), 0); // intervening stb
+        // The default may share the first case, with other arms following it.
+        let branch = if image == ELF_V1 { 0x4181_0044 } else { 0x4181_003c };
+        assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE], Some(Bypass::Replace(8, branch))), 6);
+        for change in [
+            Bypass::Branch(0x4800_0000), // case jumps past the first load
+            Bypass::Replace(4, 0x2809_0004), // five claimed entries, six present
+            Bypass::Replace(8, 0x4181_0030), // default inside the table
+            Bypass::Replace(8, 0x4181_7ffc), // default outside the code section
+            Bypass::Replace(44, 0), // first delta targets the table
+            Bypass::Replace(64, 3), // bad last delta
+        ] {
+            assert_eq!(query(LOAD_BYTE, &[LOAD_BYTE], Some(change)), 0, "{image}");
+        }
+    }
+    assert_eq!(selector_query(ELF_V1, &[LOAD_BYTE], &[LOAD_BYTE], Some(Bypass::Interior), STABLE)["count"], 0);
+    assert_eq!(selector_query(ELF_V2, &[LOAD_BYTE], &[LOAD_BYTE],
+        Some(Bypass::LocalEntry(4, None)), STABLE)["count"], 0);
+}
 
 #[test]
 fn toc_switch_uses_a_single_load_to_bound_a_wide_scale() {

@@ -976,6 +976,8 @@ pub struct Architecture {
     /// at the next jump table its function dispatches through
     /// (`p2_lift/kuna_switchextent.rs`, and the Listing's AArch64 table read).
     pub switch_extent: bool,
+    /// PowerPC64 xrefs only. The user guarantees stability between two byte reads.
+    pub switch_stable_byte: bool,
     /// (kuna) When a `BRANCHIND` whose destination is a select over constant
     /// addresses is recovered (`p2_lift/kuna_constselectjump.rs`).
     pub const_select_jump: crate::kuna_constselectjump::ConstSelectMode,
@@ -3148,6 +3150,7 @@ impl Architecture {
             ptrauth_trap: false, // (kuna) option ptrauthtrap; reset_defaults sets the shipped default (on)
             switch_modulo_bound: false,
             switch_extent: false, // (kuna) option switchextent; reset_defaults sets the shipped default (on)
+            switch_stable_byte: false,
             const_select_jump: crate::kuna_constselectjump::ConstSelectMode::Off,
             highslice_guard: false,
             switch_guard_bound: false,
@@ -3593,6 +3596,7 @@ impl Architecture {
         self.ptrauth_trap = true; // (kuna) drop arm64e pointer-auth failure checks; inert unless a brk #0xc47x trap's guard is the return-address bit test, 0/675 datatests
         self.switch_modulo_bound = false; // (kuna) default: upstream byte-identical (GH-9191)
         self.switch_extent = true; // (kuna) a table with no range check ends at the function's next table; inert where a guard bounds it, 0/675 datatests
+        self.switch_stable_byte = false;
         self.const_select_jump = crate::kuna_constselectjump::ConstSelectMode::Reentry; // (kuna) option constselectjump default `reentry`: only a single-target jump its own target code re-enters with another local constant; 0/675 datatest assertions move
         self.highslice_guard = false;
         self.switch_guard_bound = false; // (kuna) default: upstream byte-identical (angr opt-in)

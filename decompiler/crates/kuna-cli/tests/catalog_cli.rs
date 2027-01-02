@@ -286,6 +286,8 @@ fn a_ppc64_word_guard_is_searchable_by_instruction_and_symptom() {
         "PPC64",
         "ppc64",
         "cmplwi",
+        "lbz",
+        "stable-byte",
         "PowerPC64",
         "bctr",
         "jump-as-call",

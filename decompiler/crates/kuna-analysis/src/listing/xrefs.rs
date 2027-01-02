@@ -1945,7 +1945,7 @@ fn descend_once(
             if toc.is_some() && !insn_queue.is_empty()
                 && cap.ops().last().is_some_and(|op| op.opcode == OpCode::CPUI_BRANCHIND)
                 && toc.as_ref().zip(pool.as_ref()).is_some_and(|(toc, p)| {
-                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries).is_some()
+                    kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries, arch.switch_stable_byte).is_some()
                 })
             {
                 toc_jumps.push_back((vma, mode));
@@ -2270,7 +2270,7 @@ fn descend_once(
                             toc.as_ref().and_then(|toc| {
                                 // A user focus can seed a walk, but it is
                                 // not evidence of an incoming ABI argument.
-                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries)?;
+                                let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &toc_entries, arch.switch_stable_byte)?;
                                 if toc.descriptors.range(site.first + 4..=site.jump).next().is_some() { return None; }
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;

@@ -13080,8 +13080,23 @@ if it writes neither the selector nor r2. The straight run must then
 start at the load. A call or jump to the comparison invalidates the
 proof. So does an ELFv2 local entry anywhere after the load through
 the dispatch, even without a visible call. A move can carry the
-checked value to the shift. A reload, even from the same address,
+checked value to the shift. By default a reload, even from the same address,
 cannot.
+
+For reference queries, `switchextent stable-byte` explicitly assumes
+the two reads of a byte return the same value throughout the image.
+It recognizes `lbz`, `cmplwi`, `bgt`, then another `lbz` with the same
+base and displacement. The first load must preserve the base. One
+`nop` or TOC `addis` preserving the pointer may follow the branch.
+The two loads may write different registers. Both the default `on`
+and `off` continue to refuse this pattern.
+
+The table must follow `bctr` immediately. All entries must fit within
+`jumptablemax` and target code after the table. Up to three alignment
+nops may separate the table from its earliest case. The default must
+reach that case or later code in the same executable section. Other
+cases can follow the default. These checks corroborate the layout.
+They cannot establish the stability of shared or device memory.
 
 With `switchextent` on (the default), the walk also accepts GCC's inline
 table immediately after `bctr` when the word comparison checks an incoming

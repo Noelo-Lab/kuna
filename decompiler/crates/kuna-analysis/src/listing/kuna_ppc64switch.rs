@@ -26,6 +26,7 @@ pub(super) struct Dispatch {
     pub(super) source: Reference,
     pub(super) guard: u64,
     pub(super) inferred: bool,
+    reload_default: Option<u64>,
 }
 
 fn rt(w: u32) -> usize { (w >> 21 & 31) as usize }
@@ -51,6 +52,33 @@ fn selector_load(guard: u64, selector: usize, count: usize, pool: &PoolImage) ->
     }
 }
 
+/// With the user's stability guarantee, match lbz, cmplwi, bgt,
+/// [addis or nop], lbz. GCC may change the destination register or
+/// schedule the high half of the table address before the second load.
+/// Return the guard target so we can exclude a branch into the table.
+fn byte_reload(pool: &PoolImage, guard: u64, cmp: u32, at: u64, load: u32) -> Option<u64> {
+    let original = pool.word32_at(guard.checked_sub(4)?)? as u32;
+    let base = ra(load);
+    if original >> 26 != 34 || rt(original) != ra(cmp) || rt(original) == 2
+        || base == 0 || base == rt(original) || original & 0x1f_ffff != load & 0x1f_ffff
+        || cmp & 0x60_0000 != 0 || cmp & 0xffff > 255
+    {
+        return None;
+    }
+    let branch = pool.word32_at(guard + 4)? as u32;
+    // The caller has already checked the branch and its condition field.
+    if branch >> 26 != 16 { return None; }
+    match at - guard {
+        8 => {}
+        12 => {
+            let mid = pool.word32_at(guard + 8)? as u32;
+            if mid != 0x6000_0000 && (mid >> 26 != 15 || ra(mid) != 2 || rt(mid) == base) { return None; }
+        }
+        _ => return None,
+    }
+    (guard + 4).checked_add_signed(branch as i16 as i64)
+}
+
 #[derive(Clone, Copy)]
 enum Value {
     Other,
@@ -63,7 +91,7 @@ enum Value {
 impl Dispatch {
     /// Match the register flow of lwax, add, mtctr, bctr. Either input of
     /// the indexed load can be the base, but the add must use it again.
-    pub(super) fn at(jump: u64, pool: &PoolImage, toc: &Toc, seeds: &BTreeSet<u64>) -> Option<Self> {
+    pub(super) fn at(jump: u64, pool: &PoolImage, toc: &Toc, seeds: &BTreeSet<u64>, stable_byte: bool) -> Option<Self> {
         let word = |back| pool.word32_at(jump.checked_sub(back)?).map(|w| w as u32);
         if word(0)? != 0x4e80_0420 { return None; }
         let (mtctr, add, lwax) = (word(4)?, word(8)?, word(12)?);
@@ -89,6 +117,7 @@ impl Dispatch {
             regs[ra(cmp)] = Value::Selector;
             let mut checked = false;
             let mut inferred = false;
+            let mut reload_default = None;
             for at in (first + 4..jump - 12).step_by(4) {
                 let w = word(jump - at)?;
                 let (s, a) = (rt(w), ra(w));
@@ -96,6 +125,11 @@ impl Dispatch {
                 match w >> 26 {
                     // bgt crN,default. Its GT bit must belong to this compare.
                     16 if !checked && w & 0xff83_0003 == 0x4181_0000 && (cmp >> 23 & 7) == (w >> 18 & 7) => checked = true,
+                    34 if stable_byte && checked && s != 2 && !seeds.contains(&guard) => {
+                        reload_default = Some(byte_reload(pool, guard, cmp, at, w)?);
+                        first = guard - 4;
+                        regs[s] = Value::Selector;
+                    }
                     15 if s != 2 && a == 2 => regs[s] = Value::High(toc.value.wrapping_add_signed(imm << 16)),
                     14 if s != 2 && a != 0 => {
                         let high = match regs[a] {
@@ -143,7 +177,7 @@ impl Dispatch {
             }
             let Value::Base(source) = regs[base] else { return None };
             return (checked && matches!(regs[index], Value::Offset))
-                .then_some(Self { jump, count, first, source, guard, inferred });
+                .then_some(Self { jump, count, first, source, guard, inferred, reload_default });
         }
         None
     }
@@ -157,13 +191,15 @@ impl Dispatch {
         max_entries: usize,
         extent: bool,
     ) -> Option<Vec<u64>> {
+        // Only a complete table can corroborate the reload's extent.
+        if self.reload_default.is_some() && self.count > max_entries { return None; }
         let (_, addr, kind) = self.source;
         let table = if kind == XrefKind::Read { image.word(file, addr)? } else { addr };
         let end = table.checked_add(self.count as u64 * 4)?;
         if table % 4 != 0 || self.count < MIN_ENTRIES { return None; }
-        // Only an assumed argument width needs an inline table and
-        // the extent option.
-        if self.inferred && (!extent || self.jump.checked_add(4) != Some(table)) { return None; }
+        if (self.inferred || self.reload_default.is_some()) && (!extent || self.jump.checked_add(4) != Some(table)) {
+            return None;
+        }
         if !kuna_dynrelocs::protected(file, table, end, None)
             || elfv1::writes_into(&image.relocs, table, end)
         {
@@ -175,6 +211,17 @@ impl Dispatch {
             to % 4 != 0 || (table..end).contains(to) || (self.first + 4..=self.jump).contains(to)
                 || (self.inferred && *to == self.first)
         }) { return None; }
+        if let Some(default) = self.reload_default {
+            // Check the entire inline extent against the first case, allowing
+            // up to three alignment nops. Never read past the user's ceiling.
+            let start = *cases.iter().min()?;
+            if start.checked_sub(end)? > 12 || default < start
+                || !exec.iter().any(|&(lo, hi)| lo <= self.jump && self.jump < hi && default < hi)
+                || (end..start).step_by(4).any(|at| pool.word32_at(at) != Some(0x6000_0000))
+            {
+                return None;
+            }
+        }
         // A one-word ceiling still needs a valid first target. Keep the
         // stated count, but do not walk a run below the reader's minimum.
         if cases.len() < MIN_ENTRIES { cases.clear(); }
