@@ -1,0 +1,38 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/unsetarg_avx_pe_x86_64.obj",
+    "binary_sha256": "646b0664059049f1e8a9f807731143ad933853513ffb84c9ef6ccbdb368bf235",
+    "binary_size": 490,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/unsetarg_avx_pe_x86_64.obj",
+    "selector": "odd",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void even\\(struct_[01] \\*a0\\)",
+      "  even\\(a0\\);"
+    ],
+    "stdout_absent": [
+      "even\\(a0,"
+    ]
+  },
+  "notes": "odd and even call each other, so one of them prints its call before the other has a recovered list, and the callee's body alone says what it takes. even zeroes xmm2 with vxorpd, which SLEIGH lifts as a copy of xmm2 and a xor with that copy. That is no use of the product odd leaves there (kuna_unsetarg.rs), so the call does not gain the unset rdx and the product."
+}

@@ -95,6 +95,7 @@ mod fixups;
 mod provenance;
 pub(crate) mod raw_pcode;
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -168,6 +169,8 @@ pub(crate) struct DisArgs {
     /// `--follow`: decode from every address the range's own branches name, not
     /// only from one end (`kuna_console::disasm::walk`).
     pub(crate) follow: bool,
+    /// Direct call site -> assumed no-return destination, in displayed CODE units.
+    noreturn: BTreeMap<u64, u64>,
     pub(crate) json: bool,
     pub(crate) options: Vec<(String, String)>,
     /// `--define-function <start[-end][=name] | @file>` (repeatable): declared
@@ -327,28 +330,37 @@ fn load_target(
     bounded: bool,
 ) -> Result<(ConsoleProgram, Region), String> {
     let options = mode_options_for_binary(args.mode.as_deref(), &args.binary, args.options.clone())?;
-    if args.raw_base.is_some() {
-        let load = load_args(args, options);
-        let prog = load_program(&load, DriverDefaults::RawView)?;
-        let region = resolve_region(&prog, args)?;
-        return Ok((prog, region));
-    }
-    if bounded {
-        let load = load_args(args, windowed_options(&options, &args.options));
-        let prog = load_program(&load, DriverDefaults::Inventory)?;
-        if let Ok(region) = resolve_region(&prog, args) {
-            let section = section_flags_at(&prog, region.start);
+    resolve_from(args, want, bounded, |windowed| load_view(args, &options, windowed))
+}
+
+fn load_view(
+    args: &DisArgs,
+    options: &[(String, String)],
+    windowed: bool,
+) -> Result<ConsoleProgram, String> {
+    let options = if windowed { windowed_options(options, &args.options) } else { options.to_vec() };
+    let defaults = if args.raw_base.is_some() { DriverDefaults::RawView } else { DriverDefaults::Inventory };
+    load_program(&load_args(args, options), defaults)
+}
+
+/// Apply the same discovery fallback to owned programs and cached batch views.
+fn resolve_from<P: std::borrow::Borrow<ConsoleProgram>>(
+    args: &DisArgs,
+    want: ViewRequest,
+    bounded: bool,
+    mut load: impl FnMut(bool) -> Result<P, String>,
+) -> Result<(P, Region), String> {
+    if bounded && args.raw_base.is_none() {
+        let prog = load(true)?;
+        if let Ok(region) = resolve_region(prog.borrow(), args) {
+            let section = section_flags_at(prog.borrow(), region.start);
             if windowed_answer_is_final(&region, section, want) {
                 return Ok((prog, region));
             }
         }
     }
-
-    // The inventory bundle: this surface enumerates entries to resolve a name
-    // and to bound a function, and decompiles nothing.
-    let load = load_args(args, options);
-    let prog = load_program(&load, DriverDefaults::Inventory)?;
-    let region = resolve_region(&prog, args)?;
+    let prog = load(false)?;
+    let region = resolve_region(prog.borrow(), args)?;
     Ok((prog, region))
 }
 
@@ -1305,15 +1317,47 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<DisArgs, String> {
     parse_args_for(argv, "disassemble")
 }
 
+fn require_raw_operand(spec: &str) -> Result<(), String> {
+    if split_range(spec.trim()).is_none() {
+        parse_addr(spec).map_err(|e| format!("--raw-image requires a numeric address or range: {e}"))?;
+    }
+    Ok(())
+}
+
+fn take_contract(
+    argv: &[String],
+    i: &mut usize,
+    noreturn: &mut BTreeMap<u64, u64>,
+) -> Result<(), String> {
+    let mut address = || {
+        let value = take(argv, i, "--noreturn")?;
+        value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"))
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .ok_or_else(|| format!("--noreturn expects 0xSITE 0xTARGET, got {value:?}"))
+    };
+    let (site, target) = (address()?, address()?);
+    if noreturn.insert(site, target).is_some() {
+        return Err(format!("duplicate --noreturn site 0x{site:x}"));
+    }
+    Ok(())
+}
+
 /// [`parse_args`] for another command sharing this command line, which the
 /// missing-operand errors name.
 pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, String> {
+    parse_options(argv, command, false)
+}
+
+/// A batch supplies the binary and shared options here, then one operand per walk.
+fn parse_options(argv: &[String], command: &str, batch: bool) -> Result<DisArgs, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut by_address = false;
     let mut view: Option<ViewRequest> = None;
     let mut count: Option<usize> = None;
     let mut bytes: Option<u64> = None;
     let mut follow = false;
+    let mut noreturn = BTreeMap::new();
     let mut json = false;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut func_decls: Vec<crate::funcdecl::FuncDecl> = Vec::new();
@@ -1334,6 +1378,9 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
             "--as" => view = Some(parse_view(&take(argv, &mut i, "--as")?)?),
             "--json" => json = true,
             "--follow" => follow = true,
+            "--noreturn" if command == "raw-pcode" => {
+                take_contract(argv, &mut i, &mut noreturn)?;
+            }
             "--count" => count = Some(parse_positive(&take(argv, &mut i, a)?, a)? as usize),
             "--bytes" => bytes = Some(parse_positive(&take(argv, &mut i, a)?, a)?),
             "--option" => options.push(crate::args::take_option(argv, &mut i)?),
@@ -1362,13 +1409,22 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         i += 1;
     }
 
+    if !noreturn.is_empty() && !follow {
+        return Err("--noreturn requires raw-pcode --follow".into());
+    }
     if positional.len() > 2 {
         return Err(format!("unexpected argument {:?}", positional[2]));
     }
     let mut it = positional.into_iter();
     let binary = it.next().ok_or_else(|| format!("{command} requires <binary>"))?;
-    let spec =
-        it.next().ok_or_else(|| format!("{command} requires <name|0xaddr|0xstart-0xend>"))?;
+    let spec = if batch {
+        if it.next().is_some() || count.is_some() || bytes.is_some() || by_address || !noreturn.is_empty() {
+            return Err("put each entry, --count, --bytes, --addr and --noreturn after --walk".into());
+        }
+        String::new()
+    } else {
+        it.next().ok_or_else(|| format!("{command} requires <name|0xaddr|0xstart-0xend>"))?
+    };
     if raw_image {
         if target.as_deref().is_none_or(|value| value.trim().is_empty()) {
             return Err("--raw-image requires --target <SLEIGH-language-id>".into());
@@ -1379,8 +1435,8 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         if slice.is_some() {
             return Err("--slice does not apply to --raw-image input".into());
         }
-        if split_range(spec.trim()).is_none() {
-            parse_addr(&spec).map_err(|e| format!("--raw-image requires a numeric address or range: {e}"))?;
+        if !batch {
+            require_raw_operand(&spec)?;
         }
     } else if !raw_regions.is_empty() {
         return Err("--raw-region requires --raw-image".into());
@@ -1395,6 +1451,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         count,
         bytes,
         follow,
+        noreturn,
         json,
         options,
         func_decls,
@@ -1722,6 +1779,7 @@ mod tests {
             count,
             bytes,
             follow: false,
+            noreturn: BTreeMap::new(),
             json: false,
             options: Vec::new(),
             func_decls: Vec::new(),

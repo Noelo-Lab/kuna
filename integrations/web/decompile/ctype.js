@@ -189,6 +189,24 @@ export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map(), s
   return sized ? Number(sized[1]) : null;
 }
 
+/**
+ * What changing the local `name` of `size` bytes to `type`, of `next` bytes, does
+ * to the variables around it, or that it cannot apply: `storage` is where the
+ * declaration says the local is kept (`rax`, `stack - 0x18`, `entry−0x18`). Empty when the size
+ * stays the same or is unknown.
+ */
+export function resizeNote({ name, size, type, next, storage = '' }) {
+  if (!size || !next || next === size) return '';
+  const bytes = (n) => `${n} byte${n === 1 ? '' : 's'}`;
+  const sizes = `${name} takes ${bytes(size)} and ${normalizeType(type)} takes ${next}`;
+  if (!/\bstack\b|^entry/.test(storage)) {
+    return `${sizes}. Only a variable on the stack can change its size, so this change will not apply. Pick a type of the same size.`;
+  }
+  return next > size
+    ? `${sizes}: it will also cover the ${bytes(next - size)} after it, and the variables there become part of it.`
+    : `${sizes}: the other ${bytes(size - next)} become variables of their own where the code uses them.`;
+}
+
 const RUST_SIZE = new Map([['i8', 1], ['u8', 1], ['bool', 1], ['i16', 2], ['u16', 2], ['i32', 4], ['u32', 4], ['f32', 4], ['char', 4],
   ['i64', 8], ['u64', 8], ['f64', 8], ['i128', 16], ['u128', 16]]);
 

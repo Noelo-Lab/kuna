@@ -1935,6 +1935,31 @@ impl BlockGraph {
         self.self_identify(ident);
     }
 
+    /// During an ordered batch, the parent pointers identify live components.
+    /// Append each fold in the usual order and remove consumed ids once at the end.
+    fn identify_fold(&mut self, root: BlockId, ident: BlockId, nodes: &[BlockId], defer: bool) {
+        if defer {
+            for &n in nodes {
+                debug_assert_eq!(self.arena[n].parent, Some(root));
+                self.attach_component(ident, n);
+            }
+            self.self_identify(ident);
+        } else {
+            self.identify_internal(root, ident, nodes);
+        }
+        self.add_block(root, ident);
+    }
+
+    pub(crate) fn finish_deferred_folds(&mut self, root: BlockId) {
+        let mut list = std::mem::take(&mut self.arena[root].list);
+        list.retain(|&id| self.arena[id].parent == Some(root));
+        if let [only] = list.as_slice() {
+            // add_block normally sees an empty parent at the final fold.
+            self.arena[root].index = self.arena[*only].index;
+        }
+        self.arena[root].list = list;
+    }
+
     /// Clear a set of properties from all edges in the graph
     /// (C++ `BlockGraph::clearEdgeFlags`, `block.cc:966`).
     fn clear_edge_flags(&mut self, graph_id: BlockId, fl: uint4) {
@@ -2865,6 +2890,12 @@ impl BlockGraph {
     /// Build a new BlockList collapsing the given components
     /// (C++ `BlockGraph::newBlockList`, `block.cc:1761`).
     pub fn new_block_list(&mut self, graph_id: BlockId, nodes: &[BlockId]) -> KunaResult<BlockId> {
+        self.new_block_list_in_pass(graph_id, nodes, false)
+    }
+
+    pub(crate) fn new_block_list_in_pass(
+        &mut self, graph_id: BlockId, nodes: &[BlockId], defer: bool,
+    ) -> KunaResult<BlockId> {
         let back = *nodes.last().expect("newBlockList: empty nodes");
         let outforce = self.arena[back].size_out();
         let mut out0: Option<BlockId> = None;
@@ -2872,8 +2903,7 @@ impl BlockGraph {
             out0 = Some(self.arena[back].get_out(0));
         }
         let ret = self.arena.insert(FlowBlock::new_kind(BlockKind::Ls));
-        self.identify_internal(graph_id, ret, nodes);
-        self.add_block(graph_id, ret);
+        self.identify_fold(graph_id, ret, nodes, defer);
         self.force_output_num(ret, outforce);
         if self.arena[ret].size_out() == 2 {
             self.force_false_edge(ret, out0.expect("newBlockList: out0"))?;
@@ -2984,12 +3014,17 @@ impl BlockGraph {
         tc: BlockId,
         fc: BlockId,
     ) -> BlockId {
+        self.new_block_if_else_in_pass(graph_id, cond, tc, fc, false)
+    }
+
+    pub(crate) fn new_block_if_else_in_pass(
+        &mut self, graph_id: BlockId, cond: BlockId, tc: BlockId, fc: BlockId, defer: bool,
+    ) -> BlockId {
         let ret = self.arena.insert(FlowBlock::new_kind(BlockKind::If {
             gototype: block_flags::f_goto_goto,
             gototarget: None,
         }));
-        self.identify_internal(graph_id, ret, &[cond, tc, fc]);
-        self.add_block(graph_id, ret);
+        self.identify_fold(graph_id, ret, &[cond, tc, fc], defer);
         self.force_output_num(ret, 1);
         ret
     }
@@ -3716,6 +3751,12 @@ impl BlockGraph {
     /// control-flow (C++ `BlockGraph::calcForwardDominator`, `block.cc:1958`).
     /// Assumes the blocks are in reverse post-order (reflected in `index`).
     pub fn calc_forward_dominator(&mut self, graph_id: BlockId, rootlist: &[BlockId]) {
+        if !kuna_dag_dominators::calculate(self, graph_id, rootlist) {
+            self.calc_forward_dominator_iterative(graph_id, rootlist);
+        }
+    }
+
+    fn calc_forward_dominator_iterative(&mut self, graph_id: BlockId, rootlist: &[BlockId]) {
         let listlen = self.arena[graph_id].list.len();
         if listlen == 0 {
             return;
@@ -4382,6 +4423,8 @@ pub fn pcodeop_compare_order(
     }
     0
 }
+
+mod kuna_dag_dominators;
 
 #[cfg(test)]
 mod tests;
