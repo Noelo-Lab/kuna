@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l += a1l; *r0 = a0l. Change the mode contract without reloading the image. -->
+<bytechunk space="CODE" offset="0x0">020212 00ec2b 005031 00ec2b 00d82b 00ec2b</bytechunk>
+<symbol space="CODE" offset="0x0" name="store_sum"/>
+</binaryimage>
+<script>
+  <com>option carmelc tasking</com>
+  <com>parse line extern int store_sum(int *p,int a,int b,int c);</com>
+  <com>load function store_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option carmeldynamicecfg on</com>
+  <com>load function store_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Carmel dynamic ECFG: default assumes zero" min="1" max="1">assumes ecfg = 0 at entry</stringmatch>
+<stringmatch name="Carmel dynamic ECFG: runtime store shift" min="1" max="1">ecfg &gt;&gt; 5 &amp; 1</stringmatch>
+<stringmatch name="Carmel dynamic ECFG: runtime arithmetic limit" min="1" max="1">ecfg &amp; 4</stringmatch>
+</decompilertest>

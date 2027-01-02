@@ -4080,7 +4080,7 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     if arch.tasking_c && crate::kuna_wordc::applies(arch) {
-        return crate::kuna_wordc::tasking_prelude();
+        return crate::kuna_wordc::tasking_prelude(arch.carmel_dynamic_ecfg);
     }
     let mut out = String::new();
     out.push_str("/* kuna recompile prelude (generated): core scalar typedefs */\n");

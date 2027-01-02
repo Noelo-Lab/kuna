@@ -112,6 +112,7 @@ const CONTRACT: Edges = Edges {
 #[derive(Default)]
 pub(crate) struct Queues {
     edges: BTreeMap<u64, Edges>,
+    dynamic_ecfg: bool,
     /// The functions that are printed.
     printed: BTreeSet<u64>,
     /// The values of the mode registers that known callers pass, by function.
@@ -134,7 +135,14 @@ fn is_cut(data: &Funcdata, id: OpId) -> bool {
 }
 
 impl Queues {
-    fn at(&self, entry: u64) -> Edges { self.edges.get(&entry).copied().unwrap_or(CONTRACT) }
+    fn at(&self, entry: u64) -> Edges {
+        let mut edges = self.edges.get(&entry).copied().unwrap_or(CONTRACT);
+        if self.dynamic_ecfg {
+            edges.modes[0] = None;
+            edges.assumed[0] = false;
+        }
+        edges
+    }
 
     /// The values of `ecfg` (0) or `pacfg` (1) that the known callers of each function pass.
     pub(crate) fn passed(&self, register: usize) -> impl Iterator<Item = (u64, &[u64])> {
@@ -164,7 +172,9 @@ impl Queues {
     ) -> bool {
         let (at, to) = edge;
         if calls.entry(to).or_default().insert(at, modes) == Some(modes) { return false; }
-        let modes = calls[&to].values().copied().reduce(join).unwrap();
+        // Keep the actual values in `calls` to check explicit entry assertions.
+        let mut modes = calls[&to].values().copied().reduce(join).unwrap();
+        if self.dynamic_ecfg { modes[0] = None; }
         let edges = self.edges.entry(to).or_insert(CONTRACT);
         edges.assumed = [false; 2];
         if handlers.contains(&to) || visits.get(&to).is_some_and(|&n| n > MAX_VISITS) || edges.modes == modes { return false; }
@@ -578,7 +588,7 @@ pub(crate) fn survey(
     arch: &Architecture, mut lift: impl FnMut(&Address) -> Option<Funcdata>, open: impl Fn(&Address) -> Vec<Address>,
     deep: impl Fn(&Address) -> Vec<u64>,
 ) -> Queues {
-    let mut queues = Queues::default();
+    let mut queues = Queues { dynamic_ecfg: arch.tasking_c && arch.carmel_dynamic_ecfg, ..Queues::default() };
     let (Some(groups), Some(operands), Some(code)) = (groups(arch), Operands::new(arch), arch.manage().get_default_code_space())
     else { return queues };
     let place = |name| {

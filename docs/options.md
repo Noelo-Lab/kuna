@@ -718,6 +718,8 @@ Three tiers:
 | return (x ^ y) + (x & y) * 2; or another long sum of AND, OR, XOR and NOT terms where the source has one addition, subtraction, xor or multiplication | [`mba`](#mba----auto--on--off-default-auto) |
 | a value has a key or a stack address added and taken away again | [`mba`](#mba----auto--on--off-default-auto) |
 | --deobfuscate devirtualize prints other arithmetic than the virtual machine's handlers compute | [`mba`](#mba----auto--on--off-default-auto) |
+| Carmel products have the wrong scale | [`carmeldynamicecfg`](#carmeldynamicecfg----off--on-default-off) |
+| firmware switches ECFG between calls | [`carmeldynamicecfg`](#carmeldynamicecfg----off--on-default-off) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2622,6 +2624,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Set `on` (`--mba`) when the output holds long sums of bitwise terms that hide a plain operation (Tigress EncodeArithmetic, O-MVLL, OLLVM substitution); the detection of virtual machines stays on beside it. Set `off` with `--deobfuscate devirtualize` to see the recovered program's arithmetic as it was respelled, or when the simplification makes a large recovered body slow. Leave `auto` on code that is not obfuscated: compilers do not write such sums, so there is nothing to gain.
 - **Where / provenance:** P3/simplification-quiescence · kuna · structure-recovery · deobfuscate-mba
 - **Example:** `option mba on`
+
+### `carmeldynamicecfg` -- off | on, default `off`
+
+- **Symptoms:** Carmel products have the wrong scale; firmware switches ECFG between calls.
+- **What it does:** Carmel TASKING C: read ecfg at function entry instead of assuming zero or specializing to known callers. An explicit entry-register value still wins. PACFG and pipeline rules are unchanged.
+- **When to flip:** Enable for firmware called in different arithmetic modes, including through pointers. Supply the original mode in the C variable ecfg and run the rebuilt processor with hardware ECFG zero. Portable C already reads the mode.
+- **Where / provenance:** P2/lifting · kuna · opt-in-tool · kuna-carmel-dynamic-ecfg
+- **Example:** `option carmeldynamicecfg on`
 
 ## Analysis & loader passes
 

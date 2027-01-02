@@ -75,6 +75,10 @@ fn export(dialect: &str) -> (String, String) {
 
 /// The same with more directives, and what the export said on stderr.
 fn export_with(dialect: &str, asserts: &[&str]) -> (String, String, String) {
+    export_modes(dialect, asserts, false)
+}
+
+fn export_modes(dialect: &str, asserts: &[&str], dynamic: bool) -> (String, String, String) {
     let mut bytes = vec![0u8; 3 * 0x16c];
     for function in &FUNCTIONS {
         let words: String = function.words.split_whitespace().collect();
@@ -98,6 +102,7 @@ fn export_with(dialect: &str, asserts: &[&str]) -> (String, String, String) {
             "--assert".into(), format!("prototype {name} {prototype}"),
         ]);
     }
+    if dynamic { argv.extend(["--option", "carmeldynamicecfg", "on"].map(String::from)); }
     argv.extend(asserts.iter().flat_map(|spec| ["--assert".to_string(), spec.to_string()]));
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let (stdout, stderr, status) = common::run_kuna(&argv);
@@ -205,6 +210,19 @@ fn a_mode_comes_from_the_callers() {
         let c = text(c, name);
         assert!(c.contains("ecfg = 0xd;") && c.contains("ecfg = 0;"), "{name}: {c}");
     }
+}
+
+#[test]
+fn runtime_arithmetic_mode_includes_entries_with_one_known_caller_mode() {
+    let (header, c, _) = export_modes("tasking", &[], true);
+    assert!(header.contains("Read ecfg at entry") && !header.contains("ecfg = 0 and pacfg"));
+    for name in ["alone", "sum", "twice", "handler"] {
+        let body = text(&c, name);
+        assert!(body.contains("ecfg & 4") && !body.contains("sets ecfg"), "{body}");
+    }
+    let (_, c, _) = export_modes("tasking", &["entry-register alone ecfg 0"], true);
+    let body = text(&c, "alone");
+    assert!(!body.contains("ecfg &") && !body.contains("0x7fff"), "{body}");
 }
 
 /// `sum`, `twice` and `saves` have a caller that passes 13, so 0 is no value of theirs.

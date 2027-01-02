@@ -5601,6 +5601,12 @@ A queue that is not empty at a call or return is compared with the code behind i
 issues as an old word lasts (`sees`). If the other side can read the word before it lands, that queue stays explicit on both
 sides, for every caller of the function, and both carry a warning that begins with `Pipeline:`. The shared words hold real zeros on all
 other edges. A read of memory counts for any address. An unknown count counts as set.
+For firmware with additional callers in different arithmetic modes, use
+`--option carmeldynamicecfg on` with `carmelc tasking`. Supply the mode in
+`ecfg` at entry. Even a single known caller that sets ECFG does not establish
+its value for other calls. Explicit `entry-register` values and instructions
+that set ECFG still apply. PACFG and the pipeline contract do not change.
+
 The mode registers follow the calls in the same way. Where all known callers agree on a value the
 function starts with it, and a value other than zero is stated once: `every known caller sets ecfg = 0xd at
 entry`. Where they differ, the registers stay in the C. A function without a known caller starts with zero.

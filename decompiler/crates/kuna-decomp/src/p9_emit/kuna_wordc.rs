@@ -136,9 +136,10 @@ pub(crate) fn prelude(general: &str) -> String {
 }
 
 /// Do not let another compiler silently accept code selected for ccarm.
-pub(crate) fn tasking_prelude() -> String {
+pub(crate) fn tasking_prelude(dynamic_ecfg: bool) -> String {
+    let mode = if dynamic_ecfg { "Read ecfg at entry unless explicitly stated. Assume pacfg = 0" } else { "ecfg = 0 and pacfg = 0" };
     format!(
-        "{GUARD}{CCARM}{CONTRACT}#else\n#error \"TASKING C requires ccarm; use --option carmelc portable for other compilers\"\n#endif\n{}",
+        "{GUARD}{CCARM}{CONTRACT}{mode}{MODE_RULES}#else\n#error \"TASKING C requires ccarm; use --option carmelc portable for other compilers\"\n#endif\n{}",
         crate::kuna_extports::DECLARATIONS,
     )
 }
@@ -153,7 +154,8 @@ const CONTRACT: &str = "\
    - Hardware loops: a callee brings back the loop level and registers it was given.\n   \
    - A long argument or result, unsigned too, is extended by its sign to 40 bits. The compiler\n     \
      relies on it, but does not always extend a sum. This C does.\n   \
-   - ecfg = 0 and pacfg = 0 at entry. If the known callers set another value, that value is used\n     \
+   - ";
+const MODE_RULES: &str = " at entry. If the known callers set another value, that value is used\n     \
      and the function says \"every known caller sets\"; if they differ, the C reads the register.\n     \
      \"assumes\" marks a function whose text depends on a value that no known caller proves.\n     \
      \"calls an unknown function with\" marks a call through a pointer with other values. The\n     \

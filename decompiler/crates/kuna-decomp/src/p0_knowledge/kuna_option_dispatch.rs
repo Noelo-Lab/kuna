@@ -37,6 +37,23 @@ kuna_options! { self, p1;
         self.set_print_language_checked(p1)?;
         Ok(format!("Output language set to {}", self.print().get_name()))
     },
+    "carmeldynamicecfg" => {
+        let dynamic = on_or_off(p1)?;
+        if self.carmel_dynamic_ecfg != dynamic {
+            self.carmel_dynamic_ecfg = dynamic;
+            if self.archid.starts_with("Carmel:") {
+                self.kuna_carmel_queues = None;
+                self.refuted_entry_registers = None;
+                // A console re-decompile replaces the IR but keeps published comments.
+                self.commentdb.retain_comments(|c| {
+                    c.tp != crate::architecture::comment_type::warningheader
+                        || !(c.text.starts_with("WARNING: assumes ecfg = ")
+                            || c.text.starts_with("WARNING: every known caller sets ecfg = "))
+                });
+            }
+        }
+        Ok(format!("Carmel arithmetic mode at entry: {}", if dynamic { "runtime" } else { "caller contract" }))
+    },
     "carmelc" => {
         self.tasking_c = match p1 {
             "portable" => false,
