@@ -156,6 +156,31 @@ fn a_hexagon_elf_needs_no_target() {
 }
 
 #[test]
+fn a_linked_xtensa_elf_needs_no_target() {
+    let linked = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/movsp_xtensa.elf");
+    let listing = successful(run("disassemble", &linked, &["0x10000", "--count", "1"]));
+    assert!(listing.contains("movsp") && listing.contains("a3, a2"), "{listing}");
+    let automatic = successful(run("decompile", &linked, &["0x10000"]));
+    assert!(automatic.contains("return a0;"), "{automatic}");
+    let explicit = successful(run("decompile", &linked, &["0x10000", "--target", "Xtensa:LE:32:default"]));
+    assert_eq!(automatic, explicit);
+    // Only a linked image is selected; an explicit target still opens the others.
+    let mut bytes = std::fs::read(&linked).unwrap();
+    let path = common::scratch_file("xtensa-target", "elf");
+    for kind in [object::elf::ET_NONE, object::elf::ET_REL, object::elf::ET_CORE] {
+        bytes[16..18].copy_from_slice(&kind.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let refused = run("decompile", &path, &["0x10000"]);
+        assert!(!refused.status.success(), "type {kind}");
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains("pass an explicit --target"), "type {kind}: {error}");
+        let chosen = successful(run("decompile", &path, &["0x10000", "--target", "Xtensa:LE:32:default"]));
+        assert!(chosen.contains("return a0;"), "type {kind}: {chosen}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn default_target_matches_automatic_elf_and_pe_loading() {
     let code: Vec<u8> = [0xe3a00007u32, 0xe12fff1e]
         .into_iter()
