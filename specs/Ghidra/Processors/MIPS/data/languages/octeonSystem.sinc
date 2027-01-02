@@ -1,0 +1,143 @@
+# System register writes return the value accepted by the implementation.
+# A port may mask bits or have additional effects (e.g. Compare acknowledges
+# the timer). Never replace the readback with the attempted write.
+define pcodeop octeon_cp0_write;
+define pcodeop octeon_entryhi_write;
+define pcodeop octeon_memctl_write;
+define pcodeop octeon_tlbr_hi;
+define pcodeop octeon_tlbwi;
+define pcodeop octeon_tlbwr;
+define pcodeop octeon_ehb;
+define pcodeop octeon_wait;
+define pcodeop octeon_cache;
+define pcodeop octeon_pref;
+define pcodeop octeon_pref_block;
+define pcodeop octeon_synci;
+
+OctSystem: RD0 is RD0 & (((rd<14 | rd=23) & sel=0) | ((rd=9 | rd=11) & (sel=6 | sel=7))) { export RD0; }
+
+:mfc0 oct_rt, OctSystem is $(AMODE) & prime=16 & copop=0 & oct_rt & OctSystem & zero6=0 {
+    local value:8 = OctSystem;
+    oct_rt = sext(value:4);
+}
+:dmfc0 oct_rt, OctSystem is $(AMODE) & prime=16 & copop=1 & oct_rt & OctSystem & zero6=0 {
+    oct_rt = OctSystem;
+}
+
+# Status and the saved PCs have dedicated constructors. EntryHi can change
+# the active ASID even without an explicit TLB write.
+OctControl: RD0 is RD0 & (((rd<10 | rd=11 | rd=13 | rd=23) & sel=0) | (rd=9 & (sel=6 | sel=7)) | (rd=11 & sel=6)) { export RD0; }
+:mtc0 RTsrc, OctControl is $(AMODE) & prime=16 & copop=4 & RTsrc & OctControl & oct_cpr & sel & zero6=0 {
+    OctControl = octeon_cp0_write(oct_cpr:1, sel:1, RTsrc);
+}
+:dmtc0 RTsrc, OctControl is $(AMODE) & prime=16 & copop=5 & RTsrc & OctControl & oct_cpr & sel & zero6=0 {
+    OctControl = octeon_cp0_write(oct_cpr:1, sel:1, RTsrc);
+}
+:mtc0 RTsrc, "EntryHi" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=10 & sel=0 & zero6=0 {
+    EntryHi = octeon_entryhi_write(RTsrc);
+}
+:dmtc0 RTsrc, "EntryHi" is $(AMODE) & prime=16 & copop=5 & RTsrc & rd=10 & sel=0 & zero6=0 {
+    EntryHi = octeon_entryhi_write(RTsrc);
+}
+
+# CVMMemCtl controls access to the local scratch region. RDHWR 31 and CP0
+# register 9, select 6 sample the same 64-bit counter, distinct from Count.
+:mtc0 RTsrc, "CVMMemCtl" is $(AMODE) & prime=16 & copop=4 & RTsrc & rd=11 & sel=7 & zero6=0 {
+    CVMMemCtl = octeon_memctl_write(RTsrc);
+}
+:dmtc0 RTsrc, "CVMMemCtl" is $(AMODE) & prime=16 & copop=5 & RTsrc & rd=11 & sel=7 & zero6=0 {
+    CVMMemCtl = octeon_memctl_write(RTsrc);
+}
+:rdhwr oct_rt, rd_hw is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd_hw & rd!=4 & rd!=31 {
+    oct_rt = getHWRegister(rd_hw);
+}
+:rdhwr oct_rt, "CVMCount" is $(AMODE) & prime=0x1f & rs=0 & sa=0 & fct=0x3b & oct_rt & rd=31 {
+    oct_rt = CVMCount;
+}
+
+:deret is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=0x1f {
+    local target:8 = DEPC;
+    Debug = Debug & ~0x40000000;
+    JXWritePC(target);
+    return[target];
+}
+:ehb is $(AMODE) & prime=0 & rs=0 & rt=0 & rd=0 & sa=3 & fct=0 {
+    octeon_ehb();
+}
+:wait is $(AMODE) & prime=16 & fct=0x20 & copfill & bit25=1 {
+    octeon_wait(copfill:4);
+}
+
+:tlbp is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=8 {
+    Index = TLB_probe_for_matching_entry(EntryHi);
+}
+:tlbr is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=1 {
+    local slot:8 = Index;
+    EntryHi = octeon_tlbr_hi(slot);
+    EntryLo0 = TLB_read_indexed_entryLo0(slot);
+    EntryLo1 = TLB_read_indexed_entryLo1(slot);
+    PageMask = TLB_read_indexed_entryPageMask(slot);
+}
+:tlbwi is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=2 {
+    octeon_tlbwi(Index, EntryHi, EntryLo0, EntryLo1, PageMask);
+}
+:tlbwr is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=6 {
+    octeon_tlbwr(Random, EntryHi, EntryLo0, EntryLo1, PageMask);
+}
+
+# Take the effective address, not the contents of the addressed location.
+:cache op, oct_atomic_addr is $(AMODE) & prime=0x2f & oct_atomic_addr & op {
+    octeon_cache(oct_atomic_addr, op:1);
+}
+:pref hint, oct_atomic_addr is $(AMODE) & prime=0x33 & hint & oct_atomic_addr {
+    octeon_pref(oct_atomic_addr, hint:1);
+}
+# The discard and prepare-for-store commands can affect a whole block.
+:pref hint, oct_atomic_addr is $(AMODE) & prime=0x33 & hint & (hint=29 | hint=30) & oct_atomic_addr {
+    octeon_pref_block(oct_atomic_addr, hint:1);
+}
+:synci oct_atomic_addr is $(AMODE) & prime=1 & oct_atomic_addr & synci=0x1f {
+    octeon_synci(oct_atomic_addr);
+}
+
+# Only doubleword CP2 transfers are defined on Octeon. The full port can
+# select a command or a result. Never synthesize a read to perform a write.
+define pcodeop octeon_cp2_read64;
+define pcodeop octeon_cp2_write64;
+:dmfc2 oct_rt, immed is $(AMODE) & prime=18 & copop=1 & oct_rt & immed {
+    oct_rt = octeon_cp2_read64(immed:2);
+}
+:dmtc2 RTsrc, immed is $(AMODE) & prime=18 & copop=5 & RTsrc & immed {
+    octeon_cp2_write64(immed:2, RTsrc);
+}
+
+@ifdef OCTEON3
+# Guest state is separate from root CP0. Hardware owns the selected guest
+# register bank, TLB and privilege checks. Keep the guest TLB function field.
+define pcodeop octeon_guest_cp0_read;
+define pcodeop octeon_guest_cp0_write;
+define pcodeop octeon_guest_tlb;
+define pcodeop octeon_hypcall;
+:mfgc0 oct_rt, oct_cpr, sel is $(AMODE) & prime=16 & copop=3 & oct_rt & oct_cpr & zero6=0 & sel {
+    local value:8 = octeon_guest_cp0_read(oct_cpr:1, sel:1);
+    oct_rt = sext(value:4);
+}
+:dmfgc0 oct_rt, oct_cpr, sel is $(AMODE) & prime=16 & copop=3 & oct_rt & oct_cpr & zero6=0x20 & sel {
+    oct_rt = octeon_guest_cp0_read(oct_cpr:1, sel:1);
+}
+:mtgc0 RTsrc, oct_cpr, sel is $(AMODE) & prime=16 & copop=3 & RTsrc & oct_cpr & zero6=0x40 & sel {
+    octeon_guest_cp0_write(oct_cpr:1, sel:1, RTsrc);
+}
+:dmtgc0 RTsrc, oct_cpr, sel is $(AMODE) & prime=16 & copop=3 & RTsrc & oct_cpr & zero6=0x60 & sel {
+    octeon_guest_cp0_write(oct_cpr:1, sel:1, RTsrc);
+}
+:tlbgr is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=9 { octeon_guest_tlb(9:1); }
+:tlbgwi is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=10 { octeon_guest_tlb(10:1); }
+:tlbginv is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=11 { octeon_guest_tlb(11:1); }
+:tlbginvf is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=12 { octeon_guest_tlb(12:1); }
+:tlbgwr is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=14 { octeon_guest_tlb(14:1); }
+:tlbgp is $(AMODE) & prime=16 & bit25=1 & copfill=0 & fct=16 { octeon_guest_tlb(16:1); }
+:hypcall oct_hyp is $(AMODE) & prime=16 & bit25=1 & oct_hyp_zero=0 & oct_hyp & sa=0 & fct=40 {
+    octeon_hypcall(oct_hyp:2);
+}
+@endif

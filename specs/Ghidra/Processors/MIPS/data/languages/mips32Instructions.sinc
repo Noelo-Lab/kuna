@@ -99,14 +99,17 @@
 }
 
 # 1011 11bb bbbo oooo iiii iiii iiii iiii
+@ifndef OCTEON
 :cache op, OFF_BASER6           is $(AMODE) & ((prime=0x2F & REL6=0) | (prime=0x1F & REL6=1 & fct=0x25 & bit6=0)) & OFF_BASER6 & op {
     cacheOp(op:1, OFF_BASER6); 
 }
+@endif
 
 :cachee op, OFF_BASER6           is $(AMODE) & prime=0x1F & fct=0x1B & bit6=0 & OFF_BASER6 & op {
     cacheOp(op:1, OFF_BASER6); 
 }
 
+@ifndef OCTEON
 :cfc0 RT, RD0                is $(AMODE) & prime=0x10 & copop=2 & RT & RD0 & bigfunct=0 {
     RT = sext( RD0:$(SIZETO4) );
 }
@@ -116,6 +119,7 @@
     tmp:4 = getCopControlWord( 2:1, immed:4 );
     RT = sext(tmp);
 }
+@endif
 
 # Special case of ADDU
 # 0000 0000 0000 0000 dddd d000 0010 0001
@@ -144,6 +148,7 @@ define pcodeop special2;
 @endif
 
 # 0100 101c cccc cccc cccc cccc cccc cccc
+@ifndef OCTEON
 :cop2 cofun                     is $(AMODE) & prime=0x12 & bit25=1 & cofun {
     arg:4 = cofun;
     copFunction(2:1, arg);
@@ -161,6 +166,7 @@ define pcodeop special2;
 :deret                          is $(AMODE) & prime=0x10 & bit25=1 & copfill=0x0 & fct=0x1F {
     return[DEPC];
 }
+@endif
 
 # 0100 0001 011t tttt 0110 0000 0000 0000
 :di                             is $(AMODE) & prime=0x10 & mfmc0=0x0B & rd=0x0C & fct2=0x0 & bit5=0x0 & zero3=0x0 & rt=0x0 {
@@ -172,8 +178,10 @@ define pcodeop special2;
 }
 
 # 0000 0000 0000 0000 0000 0000 1100 0000
+@ifndef OCTEON
 :ehb                            is $(AMODE) & prime=0x0 & rs=0x0 & rt=0x0 & rd=0x0 & fct2=0x3 & fct=0x0 {
-} 
+}
+@endif
 
 # 0100 0001 011t tttt 0110 0000 0010 0000
 :ei                             is $(AMODE) & prime=0x10 & mfmc0=0x0B & rd=0x0C & fct2=0x0 & bit5=0x01 & zero3=0x0 & rt=0x0 {
@@ -186,11 +194,11 @@ define pcodeop special2;
 
 # MIPS R3000 and prior only, replaced with ERET in R4000 and later
 # 0100 0010 0000 0000 0000 0000 0001 0000
+@ifndef OCTEON
 :rfe                           is $(AMODE) & prime=0x10 & fct=0x10 & bit25=1 & copfill=0  {
     local currentStatus = Status;
     Status = (currentStatus & 0xfffffff0) | ((currentStatus & 0x3c) >> 2);
 }
-@ifndef OCTEON
 # 0100 0010 0000 0000 0000 0000 0001 1000
 :eret                           is $(AMODE) & prime=0x10 & fct=0x18 & bit25=1 & copfill=0  {
 	JXWritePC(EPC);
@@ -432,6 +440,7 @@ define pcodeop special2;
 }
 
 # 0100 1000 000t tttt iiii iiii iiii iiii
+@ifndef OCTEON
 :mfc2 RT, immed                 is $(AMODE) & prime=0x12 & copop=0 & RT & immed {
     tmp:4 = getCopReg(2:1, immed:4);
     RT = sext( tmp );
@@ -442,6 +451,7 @@ define pcodeop special2;
     tmp:4 = getCopReg(2:1, immed:4);
     RT = sext(tmp >> 32);
 }
+@endif
 
 # Special case of ADDIU
 # 0010 0100 000t tttt iiii iiii iiii iiii
@@ -465,6 +475,7 @@ define pcodeop special2;
 }
 
 # 0100 1000 100t tttt iiii iiii iiii iiii
+@ifndef OCTEON
 :mtc2 RTsrc, immed              is $(AMODE) & prime=0x12 & copop=4 & RTsrc & immed {
     setCopReg(2:1, immed:4, RTsrc);
 }
@@ -484,6 +495,7 @@ define pcodeop special2;
     val:8 = (zext(tmp) << 32) + zext(low);
     setCopReg(2:1, arg, val);
 }
+@endif
 
 :nal             				is $(AMODE) & REL6=0 & prime=1 & cond=0x10 & zero21=0 {
 	delayslot(1);
@@ -511,18 +523,22 @@ define pcodeop special2;
 	wait();
 }
 
+@ifndef OCTEON
 :pref hint, OFF_BASE            is $(AMODE) & prime=0x33 & hint & OFF_BASE {
     prefetch(OFF_BASE, hint:1); 
 }
+@endif
 
 :prefe hint, OFF_BASER6         is $(AMODE) & prime=0x1F & fct=0x23 & bit6=0 & OFF_BASER6 & hint {
     prefetch(OFF_BASER6, hint:1); 
 }        
 
 # 0111 1100 000t tttt dddd d000 0011 1011
+@ifndef OCTEON
 :rdhwr RT, rd_hw                is $(AMODE) & prime=0x1F & rs=0 & fct2=0 & fct=0x3B & RT & rd_hw & rd!=4 {
     RT = getHWRegister(rd_hw);
 }
+@endif
 
 # 0111 1100 000t tttt dddd d000 0011 1011
 :rdhwr RT, rd_hw, sel_0608      is $(AMODE) & REL6=1 & prime=0x1F & rs=0 & spec2=0 & fct=0x3B & RT & rd_hw & rd=4 & sel_0608 {
@@ -710,8 +726,10 @@ define pcodeop SYNC;
 @endif
 
 # 0000 01bb bbb1 1111 iiii iiii iiii iiii
+@ifndef OCTEON
 :synci OFF_BASE                 is $(AMODE) & prime=1 & OFF_BASE & synci=0x1F  {
 }
+@endif
 
 # 0000 00cc cccc cccc cccc cccc cc00 1100
 :syscall                        is $(AMODE) & prime=0 & fct=0xC & breakcode {
@@ -750,6 +768,7 @@ define pcodeop SYNC;
     <done>
 }
 
+@ifndef OCTEON
 :tlbinv		is $(AMODE) & prime=0x10 & bit25=1 & copfill=0x00 & fct=0x03 {
     TLB_invalidate(Index, EntryHi);
 }
@@ -776,6 +795,7 @@ define pcodeop SYNC;
 :tlbwr          is $(AMODE) & prime=0x10  & bit25=1 & copfill=0x00 & fct=0x06 {
     TLB_write_random_entry(Random, EntryHi, EntryLo0, EntryLo1, PageMask);
 }
+@endif
 
 # 0000 00ss ssst tttt cccc cccc cc11 0010
 :tlt RSsrc, RTsrc               is $(AMODE) & prime=0 & fct=0x32 & RSsrc & RTsrc & code {
@@ -800,10 +820,12 @@ define pcodeop SYNC;
 }
 
 # 0100 001c cccc cccc cccc cccc cc10 0000
+@ifndef OCTEON
 :wait                           is $(AMODE) & prime=0x10 & fct=0x20 & copfill & bit25=1  {
     tmp:4 = copfill; 
     wait(tmp); 
 }
+@endif
 
 # 0100 0001 110t tttt dddd d000 0000 0000
 :wrpgpr  RD, RTsrc              is $(AMODE) & prime=0x10 & format=0xE & RTsrc & RD & bigfunct=0  {
@@ -884,6 +906,7 @@ define pcodeop SYNC;
 }
 
 # 0100 1001 000c cc00 iiii iiii iiii iiii
+@ifndef OCTEON
 :bc2f Rel16                     is $(AMODE) & REL6=0 & prime=0x12 & copop=8 & cc=0 & nd=0 & tf=0 & Rel16 {
     tmp:1 = getCopCondition(2:1, 0:1); 
     delayslot(1); 
@@ -935,6 +958,7 @@ define pcodeop SYNC;
     delayslot(1); 
     goto Rel16; 
 }
+@endif
 
 # 0101 00ss ssst tttt iiii iiii iiii iiii
 :beql RSsrc, RTsrc, Rel16       is $(AMODE) & REL6=0 & prime=0x14 & RSsrc & RTsrc & Rel16 {

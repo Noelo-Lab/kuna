@@ -2853,10 +2853,11 @@ lowering) and applied by
 | `function <start>[-<end>][=<name>]` | `function bounds` | P1, the `--define-function` spelling |
 | `typedef <C declaration>` | `parse line` | P5 type-propagation |
 | `prototype <func> <C declaration>` | `map prototype` | P4 prototype-source |
+| `keeps <func> <register>...` | `map keeps` | P4 prototype-source |
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
-| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
+| `entry-register <func\|*> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -3165,7 +3166,8 @@ first reading applies; the second would only undo or chain the earlier rename
 onto a name another local still prints. A second directive on a local the batch
 already mapped edits that Symbol rather than mapping another, and it keeps the
 register's width, so `type rc char *` on a 4-byte register is still `Storage is
-4 bytes, the stated type is 8`. Different-width register locals whose storage overlaps --
+4 bytes, the stated type is 8, and only a stack local with a slot of its own can
+change its width`. Different-width register locals whose storage overlaps --
 `char *s; // rax` and a later `uint4 v1; // eax` -- can receive distinct
 Symbols when their definition identities distinguish them. The second pass
 retains both values instead of folding the narrower value into `s._0_4_`.
@@ -4791,7 +4793,12 @@ covers and goes first, which is the entry `tracked_value` returns and the one wh
 `ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
 stands for what the storage already holds and is not printed
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
-(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+(restates_shared_storage)`); a write by one of the function's instructions is. Values stated
+with `*` are in `Architecture::assumed_entry_registers` and join the snapshot of every entry
+(`at_entry`), in nested drives too, because they hold for the caller's calls as well. A value of the
+function's own replaces their bytes, and where it is left out so are they
+(`decompiler/crates/kuna-console/src/kuna_entryregister.rs (without_own)`). The C opens with a
+comment that states them (`file_comment`). The copy of
 the function that recovers where an indirect jump goes keeps the register it returns through
 as an input (`returned_through`): a return is recognized by that input, not by its value.
 For the same reason `returnbranch` does not read a RETURN whose register still holds, or
@@ -5233,6 +5240,38 @@ index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
 
+### ARM exception index lookup
+
+The `arm-unwind` CLI and exception resumption share the ELF32 PREL31 and
+row decoder in `decompiler/crates/kuna-analysis/src/loader/kuna_exidx.rs`.
+The CLI checks an allocated SHT_ARM_EXIDX section or a PT_ARM_EXIDX
+segment. When both exist, their addresses, offsets and extents must
+agree. Bytes must be file-backed by one load segment. The lookup checks
+at most 4096 program headers, 65536 section headers, 1048576 symbols
+and 131072 rows. Section names are optional. Nonzero header counts
+require table offsets. ARM attributes are limited to 1 MiB. A missing
+dynamic symbol section permits lookup via a 64 KiB dynamic segment,
+using the SysV or GNU hash table to bound the count. At most 16 MiB
+per table is read from its file-backed load.
+It checks the entire index in order, rejects duplicate or descending
+normalized starts and keeps the selected row's original Thumb bit.
+The last interval ends at 2³². A terminal cantunwind sentinel bounds the
+preceding recipe without creating a function.
+
+The lookup requires executable backing for the query, including an
+executable section when section headers exist. With only program headers,
+an executable mapping can contain non-code bytes. This is a metadata
+query, independent of instruction analysis. The PC and start must be word-aligned.
+Both the queried PC and the start of a recipe require executable
+backing. ARM attributes can exclude A32. The current mapping symbol
+takes precedence over the function tag. An extended symbol section
+index leaves the mode unsupported.
+With no mode evidence the recipe describes metadata only. Short-form instructions are read most
+significant byte first regardless of file byte order. Finish may be
+implicit. Unsupported operations stop the recipe without a final delta.
+The exception analyses retain their original source selection, coverage
+and handling of duplicate rows.
+
 ### Emulating byte ranges
 
 `MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
@@ -5268,6 +5307,26 @@ the lifts into basic blocks, and reports indirect, out-of-window, overlapping,
 over-budget and undecodable paths; its completeness flag is scoped to that
 bounded walk and does not prove all dynamic execution paths.
 
+A raw-pcode `--follow --noreturn 0xSITE 0xTARGET` contract binds only to a
+reached lift ending in one direct CALL into the image's mapped code space.
+The site and destination are in displayed code units. Any other call or
+unconditional transfer in the lift makes the binding ambiguous. Suppress
+only the implicit return edge. Keep external conditional branches and
+relative skips to the end, even when they also reach the next address.
+Report the assumption on this walk. It leaves other walks and the
+decompiler's flow unchanged.
+
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.
+
+For `xrefs --batch` and `raw-pcode --batch`, the CLI emits one ordered JSON
+result per request as it finishes. A batch owns the image and scopes decode
+context to each lookup. Raw walks share one program per load policy,
+retaining the bounded load and its full-inventory fallback. Each gets its
+own window, limits, contracts and work queue. Reference queries share the
+inventory and data-pointer map. The ordinary reference walk considers
+executable seeds before any focus request, even if they fail to decode.
+Reuse its index only when every candidate is such a seed. Otherwise build
+a private focused index so another query cannot add code, alter ownership
+or supply evidence for a call outside executable sections.

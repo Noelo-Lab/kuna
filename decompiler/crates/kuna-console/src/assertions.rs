@@ -17,6 +17,7 @@
 //!
 //! ```text
 //!   prototype <func> <C declaration>       parse line extern    P4 prototype-source
+//!   keeps <func> <register>...             map keeps            P4 prototype-source
 //!   param [<func>::]<i> <storage> <decl>   map param            P4 prototype-source
 //!   return [<func>::]<storage> <decl>      map return           P4 prototype-source
 //!   name [<func>::]<symbol> <newname>      rename               P9 naming-policy
@@ -27,7 +28,7 @@
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
 //!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
-//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
+//!   entry-register <func|*> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -132,9 +133,11 @@ pub enum Body {
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
-    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// `entry-register <func|*> <register> <value>` — what the register holds each
     /// time the function is entered.
     EntryRegister { func: String, register: String, value: u64 },
+    /// `keeps <func> <register>...` — registers every return leaves as the call had them.
+    Keeps { func: String, registers: Vec<String> },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -172,8 +175,8 @@ pub enum Body {
     Bytes { addr: u64, data: Vec<u8> },
 }
 
-/// What became of one directive.  `status` is `applied` or `rejected`; a
-/// rejection always carries a `detail` naming the reason.
+/// What became of one directive.  `status` is `applied`, `skipped` or `rejected`; the
+/// last two always carry a `detail` naming the reason.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub directive: String,
@@ -211,6 +214,7 @@ impl Body {
             Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
             Body::EntryRegister { .. } => ("entry-register", "P1", "environment-binding"),
+            Body::Keeps { .. } => ("keeps", "P4", "prototype-source"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
@@ -232,7 +236,7 @@ impl Body {
     /// The function this directive names, when it names one.
     fn qualifier(&self) -> Option<&str> {
         match self {
-            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } => Some(func.as_str()),
+            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } | Body::Keeps { func, .. } => Some(func.as_str()),
             Body::Param { func, .. }
             | Body::Return { func, .. }
             | Body::Comment { func, .. }
@@ -312,6 +316,13 @@ impl Directive {
             fatal: false,
             warnings: Vec::new(),
         }
+    }
+
+    /// The outcome of a directive about the inside of `func`, a function the program has
+    /// and this run does not decompile. That is no fault of the directive.
+    pub fn skipped(&self, func: &str) -> Outcome {
+        let detail = format!("{func} is in the program, but this run does not decompile it");
+        Outcome { status: "skipped", ..self.rejected(detail) }
     }
 
     /// The outcome of a directive the pipeline took and then refused
@@ -553,7 +564,56 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
         };
         prog.set_assertion_outcome(i, outcome);
     }
+    settle_qualified(prog, &directives);
     crate::kuna_dataname::settle(prog);
+}
+
+/// Settles the directives qualified with a function (`<func>::`), once every directive
+/// that can name one has run. One for a function the program does not have is rejected.
+/// One about the inside of a function waits for the run to decompile it.
+fn settle_qualified(prog: &mut ConsoleProgram, directives: &[Directive]) {
+    for (i, directive) in directives.iter().enumerate() {
+        let Some(func) = directive.body.qualifier().filter(|_| directive.body.is_function_scoped()) else { continue };
+        let outcome = match find_function(prog, func) {
+            Err(detail) => directive.rejected(format!("{detail}{}", naming_hint(directives, func))),
+            Ok(_) if directive.body.cross_function_prototype().is_some() => continue,
+            Ok(name) if name != func => directive.rejected(format!("the function {func} is called {name} here: write `{name}::`")),
+            Ok(_) => directive.skipped(func),
+        };
+        prog.set_assertion_outcome(i, outcome);
+    }
+}
+
+/// The name of the function that `func` finds. A generated name (`sub_401000`) for an
+/// address in the image stands for a function that a later decompile can still find.
+pub(crate) fn find_function(prog: &ConsoleProgram, func: &str) -> Result<String, String> {
+    let later = || {
+        let digits = func.strip_prefix("sub_").or_else(|| func.strip_prefix("FUN_"))?;
+        prog.vma_is_mapped(u64::from_str_radix(digits, 16).ok()?).then_some(())
+    };
+    match resolve_proto_target(prog, func)? {
+        ProtoTarget::At(_, name) => Ok(name),
+        ProtoTarget::Named(_) if prog.has_symbol_spelled(func) || later().is_some() => Ok(func.to_string()),
+        ProtoTarget::Named(_) => Err(format!("no function is named {func:?}")),
+    }
+}
+
+/// How to name the function, where a prototype given by address declares it as `func`.
+pub fn naming_hint(directives: &[Directive], func: &str) -> String {
+    let entry = directives.iter().find_map(|d| match &d.body {
+        Body::Prototype { func: entry, decl } if entry != func && declares(decl, func) => Some(entry),
+        _ => None,
+    });
+    entry.map_or(String::new(), |entry| {
+        format!(" (the prototype of {entry} does not give it that name, `function {entry}={func}` does)")
+    })
+}
+
+/// Is `name` the function that the C declaration `decl` declares?
+fn declares(decl: &str, name: &str) -> bool {
+    decl.split_once('(').is_some_and(|(head, _)| {
+        head.trim_end().strip_suffix(name).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
 }
 
 pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
@@ -578,6 +638,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::EntryRegister { func, register, value } => {
             crate::kuna_entryregister::apply(prog, func, register, *value)
         }
+        Body::Keeps { func, registers } => crate::kuna_keeps::apply(prog, func, registers),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name, crate::engine::NameSource::Declared)
@@ -1473,18 +1534,21 @@ pub fn has_symbol_scoped(prog: &ConsoleProgram, name: &str, single: bool) -> boo
 /// `name v2 credbuf` then `type v2 char[16]` retypes `credbuf`.  An identifier
 /// that output does not contain may name what an earlier directive renamed a
 /// local to (`crate::kuna_hightarget` has both rules).
+///
+/// A directive in `refused` keeps the outcome it has ([`replayed_batch`]).
 pub fn apply_symbol_scoped(
     prog: &mut ConsoleProgram,
     fd: &mut Funcdata,
     name: &str,
     single: bool,
+    refused: &std::collections::BTreeSet<usize>,
 ) -> Option<Vec<Expected>> {
     let _load = prog.arch().load_scope();
     let directives = prog.local_directives();
     let mut applied_any = false;
     let mut touched: Vec<(usize, kuna_decomp::database::SymbolId, Option<Rc<Datatype>>)> = Vec::new();
     for (i, directive) in directives.iter() {
-        if !directive.body.is_symbol_scoped() || !binds_to(&directive.body, name, single) {
+        if !directive.body.is_symbol_scoped() || !binds_to(&directive.body, name, single) || refused.contains(&i) {
             continue;
         }
         let outcome = match apply_one_symbol_scoped(prog, fd, &directive.body) {
@@ -1533,11 +1597,13 @@ fn apply_one_symbol_scoped(
 /// each touched local declared under its final name, with the last type a
 /// directive gave it, and the directives that answer for it.
 pub struct Expected {
-    directives: Vec<usize>,
+    pub(crate) directives: Vec<usize>,
     printed: String,
     name: String,
     retype: Option<Rc<Datatype>>,
     parameter: bool,
+    /// The stack bytes a resized local had or has.
+    pub(crate) resized: Option<(i64, i64)>,
 }
 
 /// The [`Expected`] of each local the `touched` directives (index, Symbol,
@@ -1574,6 +1640,10 @@ pub fn expected_locals(
                     name,
                     retype: retype.clone(),
                     parameter: lm.symbol_category(*symbol) == kuna_decomp::database::symbol_category::FUNCTION_PARAMETER,
+                    resized: directive.resized.and_then(|width| {
+                        let (_, at, size, _) = lm.named_symbol_storage().into_iter().find(|(other, ..)| other == symbol)?;
+                        Some(kuna_decomp::kuna_framelayout::extent(&at, width, size))
+                    }),
                 },
             )),
         }
@@ -1601,6 +1671,73 @@ pub fn verify_printed(prog: &mut ConsoleProgram, fd: &Funcdata, code: &str, expe
             Shown::AppliedAs(note) => Outcome { detail: Some(note), ..directive.applied() },
         };
         prog.set_assertion_outcome(i, outcome);
+    }
+}
+
+/// The directives a replay `fd` does not show as expected, with the reasons. The caller
+/// decompiles again without them, so that a refused directive leaves the C as it is without it.
+/// A `type` goes before the `name`s stated for the same local, which may hold without it.
+pub fn unshown(
+    arch: &kuna_decomp::architecture::Architecture,
+    fd: &Funcdata,
+    expected: &[Expected],
+    is_type: impl Fn(usize) -> bool,
+) -> Vec<(usize, String)> {
+    if expected.is_empty() || arch.print().out_lang() != kuna_decomp::kuna_lang::OutLang::C {
+        return Vec::new();
+    }
+    let budget = kuna_decomp::decompile_drive::RenderBudget::enter(arch, fd);
+    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (print, text) = kuna_decomp::printc::PrintC::document_of(arch, fd);
+        kuna_decomp::kuna_resizedlocal::keep_declared(fd, &print);
+        check_document(arch, &print, fd, &text, expected)
+    }));
+    let Ok(shown) = shown else { return Vec::new() };
+    if budget.error().is_some() {
+        return Vec::new();
+    }
+    let mut refused: Vec<(usize, String)> = shown
+        .into_iter()
+        .filter_map(|(i, shown)| match shown {
+            Shown::Refused(reason) => Some((i, reason)),
+            Shown::AppliedAs(_) => None,
+        })
+        .collect();
+    if refused.iter().any(|(i, _)| is_type(*i)) {
+        refused.retain(|(i, _)| is_type(*i));
+    }
+    refused
+}
+
+/// The decompile `fd` of a batch [`apply_symbol_scoped`] applied to a function laid out as
+/// `before`, for [`crate::kuna_resizecheck::settle`].
+pub(crate) fn replayed_batch(
+    prog: &ConsoleProgram,
+    before: kuna_decomp::kuna_framelayout::Layout,
+    fd: &Funcdata,
+    expected: &[Expected],
+    refused: &std::collections::BTreeSet<usize>,
+) -> crate::kuna_resizecheck::Run {
+    let directives = prog.local_directives();
+    let body = |i: usize| directives.all.get(i).map(|d| &d.body);
+    let applied = |i: usize| prog.assertion_outcomes().get(i).is_some_and(|outcome| outcome.status == "applied");
+    // A `type` or `isolate` that left no Symbol to check.
+    let lays_out = directives.iter().any(|(i, d)| match &d.body {
+        Body::Isolate { .. } => !refused.contains(&i) && applied(i),
+        Body::Type { .. } => !refused.contains(&i) && applied(i) && !expected.iter().any(|local| local.directives.contains(&i)),
+        _ => false,
+    });
+    let is_type = |i: usize| matches!(body(i), Some(Body::Type { .. }));
+    crate::kuna_resizecheck::Run::of(prog.arch(), before, fd, expected, is_type, lays_out)
+}
+
+/// Give each directive of `prog` in `refused` its outcome.
+pub(crate) fn refuse(prog: &mut ConsoleProgram, refused: Vec<(usize, String)>) {
+    let directives = prog.local_directives();
+    for (i, reason) in refused {
+        if let Some(directive) = directives.all.get(i) {
+            prog.set_assertion_outcome(i, directive.refused(reason));
+        }
     }
 }
 
@@ -1640,7 +1777,17 @@ pub fn check_printed(
     if arch.print().out_lang() != kuna_decomp::kuna_lang::OutLang::C {
         return Vec::new();
     }
-    let print = arch.print();
+    check_document(arch, arch.print(), fd, code, expected)
+}
+
+/// [`check_printed`] for the C `code` that `print` printed.
+fn check_document(
+    arch: &kuna_decomp::architecture::Architecture,
+    print: &kuna_decomp::printc::PrintC,
+    fd: &Funcdata,
+    code: &str,
+    expected: &[Expected],
+) -> Vec<(usize, Shown)> {
     let declared = print.declared_locals();
     let mut taken: std::collections::HashSet<kuna_decomp::context::HighVariableId> = std::collections::HashSet::new();
     let mut found: Vec<Option<(String, String)>> = vec![None; expected.len()];

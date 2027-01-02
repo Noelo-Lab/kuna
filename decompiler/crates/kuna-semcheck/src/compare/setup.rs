@@ -102,14 +102,15 @@ pub(crate) fn tracked(prog: &ConsoleProgram, fd: &Funcdata, env: &mut Env) -> Ve
     }
     // Last, over the bytes of everything above, as the function's own decompile
     // has them. A jump to the value the return register then holds is the return.
-    if let Some(stated) = arch.stated_entry_registers.get(entry) {
+    let stated = kuna_decomp::kuna_entryregister::at_entry(arch, entry, true);
+    if !stated.is_empty() {
         let mut known = out.iter()
             .filter_map(|&(sp, offset, size, val)| {
                 let space = Some(Rc::clone(arch.manage().get_space(sp)?));
                 Some(TrackedContext { loc: VarnodeData { space, offset, size }, val })
             })
             .collect();
-        kuna_decomp::kuna_entryregister::merge(&mut known, stated);
+        kuna_decomp::kuna_entryregister::merge(&mut known, &stated);
         if let Some(st) = ret.filter(|st| env.ret_addr.is_some() && st.space.get_type() != spacetype::IPTR_SPACEBASE) {
             let held = VarnodeData { space: Some(Rc::clone(&st.space)), offset: st.off, size: st.size };
             env.ret_addr = Some(tracked_value(&known, &held));

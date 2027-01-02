@@ -29,7 +29,7 @@ import { createHover } from './hover.js';
 import { createSync } from './sync.js';
 import { Session, cliCommand, TEXT_LIMITS, directiveTextProblem, declarationProblem } from './session.js';
 import {
-  validateIdent, validateCType, parseSignature, parseRustSignature, buildPrototype, typeSize, knownTypes, normalizeType,
+  validateIdent, validateCType, parseSignature, parseRustSignature, buildPrototype, typeSize, resizeNote, knownTypes, normalizeType,
 } from './ctype.js';
 import { hashBytes, sessionKey, SessionStore } from './persist.js';
 import { entryOffset, bare, addrHex as hexAddr, AddressUnits, BYTES, wordOf } from './addr.js';
@@ -2652,12 +2652,9 @@ async function retypeSelected() {
     note: param ? 'This is an input of the function; changing it updates the signature.' : varSummary(target.name),
     fields: [{ name: 'type', label: 'Type (in C, like int or char *)', value: current, list: typeOptions(), validate: validateCType }],
     submitLabel: 'Change type',
-    warn: (v) => {
-      const next = typeSize(v.type, sizeModel());
-      return size && next && next !== size
-        ? `${target.name} takes ${size} bytes and ${normalizeType(v.type)} takes ${next}, so this change will not apply. Pick a type of the same size.`
-        : '';
-    },
+    warn: (v) => resizeNote({
+      name: target.name, size, type: v.type, next: typeSize(v.type, sizeModel()), storage: describeVar(target.name).raw,
+    }),
   });
   if (!res || normalizeType(res.type) === normalizeType(current)) return;
   const type = normalizeType(res.type);

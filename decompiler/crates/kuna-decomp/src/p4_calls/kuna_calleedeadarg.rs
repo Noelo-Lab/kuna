@@ -123,13 +123,14 @@
 //! Default-**on**: this only ever REMOVES an argument, and only against a decoded
 //! body that contradicts it. Flip `off` to restore the pre-option rendering.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use kuna_base::address::Address;
+use kuna_base::address::{calc_mask, Address};
 use kuna_base::marshal::ElementId;
 use kuna_base::space::spacetype;
 use kuna_base::types::{int4, uint4};
+use kuna_num::opbehavior::{FloatFormatProvider, OpBehavior};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 
@@ -301,9 +302,17 @@ pub struct CalleeEntryDead {
     prefix_read_bytes: ByteSet,
     /// The register bytes some read saves, as a variadic's register save does: it
     /// stores them alone or as the highest register of a store, or copies them into
-    /// a temporary the instruction then stores. An alignment pad is left out. Kept
-    /// when the walk is abandoned. Read by [`Self::saves_low_byte`].
+    /// a temporary the instruction then stores. An alignment pad is left out, and a
+    /// byte written behind a loop as in [`Self::used_read_bytes`]. Kept when the walk
+    /// is abandoned. Read by [`Self::saves_low_byte`].
     saved_read_bytes: ByteSet,
+    /// [`Self::consumed_read_bytes`] without the reads that do not show the callee
+    /// using what it was handed: those whose value reaches nothing outside the
+    /// instruction ([`ops_that_need_values`]), and those of a byte an instruction
+    /// wrote behind a loop of its own, which [`skip_end`] does not credit (x86
+    /// `bsf r8,rdx` counts zero bits in one). Kept when the walk is abandoned. Read
+    /// by [`Self::uses_low_byte`] and [`Self::used_low_byte_before_giving_up`].
+    used_read_bytes: ByteSet,
     /// Did the walk cover every path with nothing abandoned?
     complete: bool,
 }
@@ -465,6 +474,19 @@ impl CalleeEntryDead {
     /// `[addr, addr+size)` ([`Self::saved_read_bytes`]) before writing it?
     pub fn saves_low_byte(&self, addr: &Address, size: int4) -> bool {
         self.low_byte(addr, size).is_some_and(|b| self.saved_read_bytes.contains(&b))
+    }
+
+    /// Does the body demonstrably use the value it is handed in the LOW byte of
+    /// `[addr, addr+size)` ([`Self::used_read_bytes`]), on a finished walk? A push,
+    /// a store and an instruction that only names the register do not. Read by
+    /// [`crate::p4_calls::kuna_sharedslot`] and [`crate::p4_calls::kuna_unsetarg`].
+    pub fn uses_low_byte(&self, addr: &Address, size: int4) -> bool {
+        self.answers() && self.low_byte(addr, size).is_some_and(|b| self.used_read_bytes.contains(&b))
+    }
+
+    /// [`Self::uses_low_byte`] of a walk that gave up, on the paths it had decoded by then.
+    pub fn used_low_byte_before_giving_up(&self, addr: &Address, size: int4) -> bool {
+        !self.complete && !self.undecodable && self.low_byte(addr, size).is_some_and(|b| self.used_read_bytes.contains(&b))
     }
 
     /// The register byte that holds the least significant byte of
@@ -858,6 +880,7 @@ impl CalleeEntryDead {
             &mut self.stored_below_bytes,
             &mut self.stored_top_bytes,
             &mut self.cond_written,
+            &mut self.used_read_bytes,
         ];
         for set in sets {
             set.shrink_to_fit();
@@ -963,6 +986,7 @@ impl CalleeEntryDead {
             undecodable: false,
             prefix_read_bytes: ByteSet::new(),
             saved_read_bytes: ByteSet::new(),
+            used_read_bytes: ByteSet::new(),
             stops_at_user_ops: false,
             ignores_flags: false,
             past_user_op: false,
@@ -1565,6 +1589,9 @@ impl kuna_sleigh::translate::PcodeEmit for EntryEmit {
 struct Frame {
     at: Address,
     written: ByteSet,
+    /// Bytes written behind a loop inside their own instruction, which
+    /// [`Self::written`] lacks. See [`CalleeEntryDead::used_read_bytes`].
+    looped: ByteSet,
     pushed: Pushed,
     stored: Stored,
     flags: FlagPath,
@@ -1868,6 +1895,7 @@ fn probe_once<T: kuna_sleigh::translate::Translate + ?Sized>(
     let start = vec![Frame {
         at: entry.clone(),
         written: ByteSet::new(),
+        looped: ByteSet::new(),
         pushed: Pushed::default(),
         stored: Stored::default(),
         flags: FlagPath::default(),
@@ -1991,7 +2019,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
             bitinsert::forget(&mut emit, &reg, res.reg_idx);
         }
         let skip = if follow { Some(&mut found) } else { None };
-        let paths = (frame.pushed, frame.stored, frame.flags);
+        let paths = (frame.looped, frame.pushed, frame.stored, frame.flags);
         match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first, through) {
             // The path that skips a predicated write goes first: it has the
             // smaller written set, so the one that ran it is a superset where
@@ -2023,6 +2051,14 @@ fn skip_end(op: &RawOp, k: usize, len: usize) -> usize {
         .and_then(|v| k.checked_add(usize::try_from(v.offset).ok()?))
         .filter(|&end| end > k && end <= len)
         .unwrap_or(usize::MAX)
+}
+
+/// Does the internal branch `op`, the instruction's op `k`, go back in the instruction?
+fn branches_back(op: &RawOp, k: usize) -> bool {
+    let Some(v) = op.ins.first() else { return false };
+    let unused = 64 - 8 * v.size.clamp(1, 8);
+    let by = ((v.offset << unused) as i64) >> unused;
+    v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT) && by < 0 && by.unsigned_abs() <= k as u64
 }
 
 /// Count a user op whose instruction then only computes and returns, and keep
@@ -2074,6 +2110,7 @@ fn end_at_return(
                 .map(|(t, w)| Frame {
                     at: t.clone(),
                     written: w.clone(),
+                    looped: ByteSet::new(),
                     pushed: Pushed::default(),
                     stored: Stored::default(),
                     flags: FlagPath::default(),
@@ -2139,6 +2176,328 @@ pub(crate) fn compares_with_itself(op: &RawOp) -> bool {
     )
 }
 
+/// What one byte of a varnode holds inside an instruction: a constant, or byte `.1` of the
+/// value op `.0` wrote, or of the register or temporary nothing in the instruction wrote
+/// before (`None`, then its space and offset). `inverted` for its complement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Constant(u8),
+    Value { from: (Option<usize>, int4, u64), inverted: bool },
+}
+
+/// What the `i`-th least significant byte of `v` holds where op `k` of the instruction reads
+/// it, followed back through the copies, extensions, truncations and complements before it.
+fn held(ops: &[RawOp], mut k: usize, v: &VarnodeData, i: u32) -> Held {
+    let (mut v, mut i, mut inverted) = (v, i, false);
+    let constant = |b: u8, inverted: bool| Held::Constant(if inverted { !b } else { b });
+    loop {
+        let space = v.space.as_ref();
+        if space.is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT) {
+            return constant(if i < 8 { (v.offset >> (8 * i)) as u8 } else { 0 }, inverted);
+        }
+        let at = |v: &VarnodeData, i: u32| {
+            let big = v.space.as_ref().is_some_and(|s| s.is_big_endian());
+            v.offset + u64::from(if big { v.size - 1 - i } else { i })
+        };
+        let byte = at(v, i);
+        let writes = |o: &RawOp| {
+            o.out.as_ref().is_some_and(|w| slot(w).0 == slot(v).0 && (w.offset..w.offset + u64::from(w.size)).contains(&byte))
+        };
+        let Some(j) = ops[..k].iter().rposition(writes) else {
+            return Held::Value { from: (None, slot(v).0, byte), inverted };
+        };
+        let (op, out) = (&ops[j], ops[j].out.as_ref().expect("the op writes the byte"));
+        let n = (0..out.size).find(|&n| at(out, n) == byte).unwrap_or(0);
+        let Some(from) = op.ins.first() else { return Held::Value { from: (Some(j), 0, u64::from(n)), inverted } };
+        i = match op.opc {
+            OpCode::CPUI_COPY => n,
+            OpCode::CPUI_INT_NEGATE => {
+                inverted = !inverted;
+                n
+            }
+            OpCode::CPUI_INT_ZEXT if n < from.size => n,
+            OpCode::CPUI_INT_ZEXT => return constant(0, inverted),
+            OpCode::CPUI_SUBPIECE if op.ins.len() == 2 && op.ins[1].offset + u64::from(n) < u64::from(from.size) => {
+                op.ins[1].offset as u32 + n
+            }
+            _ => return Held::Value { from: (Some(j), 0, u64::from(n)), inverted },
+        };
+        (v, k) = (from, j);
+    }
+}
+
+/// Is the result of op `k` of the instruction the same whatever its registers hold?
+/// [`is_value_erasing`] and [`compares_with_itself`] answer for a register the op names twice.
+/// An instruction may copy one operand aside first (`vxorps xmm2,xmm2,xmm2` is `t = xmm2`, then
+/// `xmm2 ^ t` in each lane) or complement it (`pandn xmm2,xmm2`), so the operands are followed
+/// back to what they hold. Not where the instruction branches inside itself and may have skipped
+/// a write.
+fn result_is_fixed(emit: &EntryEmit, k: usize) -> bool {
+    let op = &emit.ops[k];
+    if is_value_erasing(op) || compares_with_itself(op) {
+        return true;
+    }
+    let [a, b] = op.ins.as_slice() else { return false };
+    let each = |test: &dyn Fn(Held, Held) -> bool| {
+        !emit.internal_flow && a.size == b.size && (0..a.size).all(|i| test(held(&emit.ops, k, a, i), held(&emit.ops, k, b, i)))
+    };
+    let opposite = |x: Held, y: Held| {
+        matches!((x, y), (Held::Value { from: f, inverted: p }, Held::Value { from: g, inverted: q }) if f == g && p != q)
+    };
+    match op.opc {
+        OpCode::CPUI_INT_XOR
+        | OpCode::CPUI_INT_SUB
+        | OpCode::CPUI_INT_LESS
+        | OpCode::CPUI_INT_SLESS
+        | OpCode::CPUI_INT_LESSEQUAL
+        | OpCode::CPUI_INT_SLESSEQUAL
+        | OpCode::CPUI_INT_EQUAL
+        | OpCode::CPUI_INT_NOTEQUAL
+        | OpCode::CPUI_INT_SBORROW => each(&|x, y| x == y),
+        OpCode::CPUI_INT_AND => each(&|x, y| x == Held::Constant(0) || y == Held::Constant(0) || opposite(x, y)),
+        OpCode::CPUI_INT_OR => each(&|x, y| x == Held::Constant(0xff) || y == Held::Constant(0xff) || opposite(x, y)),
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// The engine's evaluator of each op-code ([`zero_products`]). It knows no float format, so
+    /// it declines the float ops.
+    static EVALUATORS: Vec<Option<Rc<dyn OpBehavior>>> = {
+        struct NoFloats;
+        impl FloatFormatProvider for NoFloats {
+            fn get_float_format(&self, _size: i32) -> Option<&kuna_num::float::FloatFormat> {
+                None
+            }
+        }
+        let mut table = Vec::new();
+        let none: Rc<dyn FloatFormatProvider> = Rc::new(NoFloats);
+        kuna_num::opbehavior::register_instructions(&mut table, &none);
+        table
+    };
+}
+
+/// The value of an op whose inputs all hold the constants `values`, if it fits 8 bytes and the
+/// engine's evaluator gives one.
+fn evaluated(op: &RawOp, out: u32, values: &[u64]) -> Option<u64> {
+    // A load from the constant space gives the address itself.
+    if op.opc == OpCode::CPUI_LOAD {
+        let space = op.ins[0].space.as_ref()?;
+        return values.get(1).copied().filter(|_| space.get_index() as u64 == op.ins[0].offset);
+    }
+    // Wider than 8 bytes, only what an evaluator of 8 bytes still gets right: a value is then
+    // one whose upper bytes are zero.
+    let widens = op.opc == OpCode::CPUI_INT_SEXT && op.ins[0].size <= 8;
+    let bitwise = matches!(
+        op.opc,
+        OpCode::CPUI_COPY
+            | OpCode::CPUI_INT_ZEXT
+            | OpCode::CPUI_INT_AND
+            | OpCode::CPUI_INT_OR
+            | OpCode::CPUI_INT_XOR
+            | OpCode::CPUI_SUBPIECE
+    );
+    let narrow = out <= 8 && op.ins.iter().all(|v| v.size <= 8);
+    if !narrow && !widens && !bitwise {
+        return None;
+    }
+    let (size, of) = (out as i32, op.ins[0].size as i32);
+    let n = EVALUATORS.with(|table| {
+        let behavior = table.get(op.opc as usize)?.as_ref().filter(|b| !b.is_special())?;
+        match *values {
+            [a] if behavior.is_unary() => behavior.evaluate_unary(size, of, a).ok(),
+            [a, b] if !behavior.is_unary() => behavior.evaluate_binary(size, of, a, b).ok(),
+            _ => None,
+        }
+    })?;
+    (!widens || out <= 8 || n >> 63 == 0).then_some(n & calc_mask(size))
+}
+
+/// Which ops of the instruction multiply or mask a value with zero, so that the value does not
+/// count, where constants of the instruction compute the zero. x86 selects lane 0 of an unmasked
+/// EVEX `vmovsd` or `vcvtss2sd`, and every lane of `vcvtps2ph`, with a mask of all ones:
+/// `new * bit + old * !bit`. None where the instruction branches inside itself and may have
+/// skipped a write.
+fn zero_products(emit: &EntryEmit) -> Vec<bool> {
+    let mut zeros = vec![false; emit.ops.len()];
+    let drops = |op: &RawOp| matches!(op.opc, OpCode::CPUI_INT_MULT | OpCode::CPUI_INT_AND);
+    let literal = |v: &VarnodeData| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    let starts = |op: &RawOp| op.out.is_some() && op.ins.iter().all(literal) || drops(op) && op.ins.iter().any(literal);
+    if emit.internal_flow || !emit.ops.iter().any(drops) || !emit.ops.iter().any(starts) {
+        return zeros;
+    }
+    let byte = |v: &VarnodeData, i: u32| {
+        let big = v.space.as_ref().is_some_and(|s| s.is_big_endian());
+        (slot(v).0, v.offset.wrapping_add(u64::from(if big { v.size - 1 - i } else { i })))
+    };
+    let mut known: BTreeMap<(int4, u64), u8> = BTreeMap::new();
+    for (k, op) in emit.ops.iter().enumerate() {
+        let Some(out) = op.out.as_ref() else { continue };
+        let value = |v: &VarnodeData| {
+            if literal(v) {
+                return Some(v.offset & calc_mask(v.size as i32));
+            }
+            (0..v.size).rev().try_fold(0u64, |n, i| (n >> 56 == 0).then_some(n << 8 | u64::from(*known.get(&byte(v, i))?)))
+        };
+        zeros[k] = drops(op) && op.ins.iter().any(|v| value(v) == Some(0));
+        let result = if zeros[k] {
+            Some(0)
+        } else {
+            op.ins.iter().map(value).collect::<Option<Vec<u64>>>().and_then(|values| evaluated(op, out.size, &values))
+        };
+        if let Some(n) = result {
+            known.extend((0..out.size).map(|i| (byte(out, i), n.checked_shr(8 * i).unwrap_or(0) as u8)));
+        } else {
+            let (space, first) = (slot(out).0, out.offset);
+            let last = first.saturating_add(u64::from(out.size.max(1)) - 1);
+            while let Some((&b, _)) = known.range((space, first)..=(space, last)).next() {
+                known.remove(&b);
+            }
+        }
+    }
+    zeros
+}
+
+/// The op of the instruction the branch `op`, its op `k`, goes to inside it.
+fn internal_target(op: &RawOp, k: usize) -> Option<usize> {
+    let v = op.ins.first().filter(|v| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT))?;
+    let unused = 64 - 8 * v.size.clamp(1, 8);
+    usize::try_from(k as i64 + (((v.offset << unused) as i64) >> unused)).ok()
+}
+
+/// The bytes whose values still reach something at one point of an instruction: an effect of
+/// the instruction or what it leaves in a register (`kept`), or an operand of a user op and
+/// nothing else so far (`named`).
+#[derive(Clone, Default, PartialEq)]
+struct Reaching {
+    kept: ByteSet,
+    named: ByteSet,
+}
+
+/// Which ops of the instruction need the values they read: those whose result can still reach
+/// something outside the instruction, a register it leaves written, memory or a branch.
+///
+/// The ops are walked backwards from each way out, so a temporary carries a register only up to
+/// the op that overwrites it. An AVX-512 instruction copies its old destination aside for its
+/// mask, and with `{z}` overwrites the copy with zero. An op whose result is fixed needs nothing
+/// ([`result_is_fixed`], [`zero_products`]). The target of an indirect branch or call is needed,
+/// though [`skip_input`] calls it no data read. A user op may not need its operands: compilers
+/// set every bit of a vector register or clear it from itself (`vpcmpeqd ymm1,ymm1,ymm1`), and
+/// `vsqrtsd xmm1,xmm1,xmm0` keeps the upper lane of one that may hold nothing. So an operand
+/// that reaches only user ops, directly or through moves, is not needed either.
+///
+/// Every op counts where the instruction is too long, or loops too often, to tell.
+fn ops_that_need_values(emit: &EntryEmit) -> Vec<bool> {
+    const MOST_OPS: usize = 4096;
+    const MOST_ROUNDS: usize = 8;
+    let ops = &emit.ops;
+    let bytes = |v: &VarnodeData| {
+        let (space, first) = (slot(v).0, v.offset);
+        (0..u64::from(v.size)).map(move |b| (space, first.wrapping_add(b)))
+    };
+    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
+    let left = Reaching { kept: left_written(ops), named: ByteSet::new() };
+    let mut needs = vec![true; ops.len()];
+    if ops.len() > MOST_OPS {
+        return needs;
+    }
+    let zeros = zero_products(emit);
+    let reads = |op: &RawOp, i: usize| {
+        let target = i == 0 && matches!(op.opc, OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN);
+        target || !skip_input(op.opc, i)
+    };
+    let mut entered: HashMap<usize, Reaching> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH))
+        .filter_map(|(k, o)| Some((internal_target(o, k).filter(|&t| t < ops.len())?, Reaching::default())))
+        .collect();
+    for _ in 0..MOST_ROUNDS {
+        let mut settled = true;
+        let mut live = left.clone();
+        for (k, op) in ops.iter().enumerate().rev() {
+            let target = || internal_target(op, k).and_then(|t| entered.get(&t)).unwrap_or(&left).clone();
+            let other = match op.opc {
+                OpCode::CPUI_BRANCH => {
+                    live = target();
+                    None
+                }
+                OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => {
+                    live = left.clone();
+                    None
+                }
+                OpCode::CPUI_CBRANCH => Some(target()),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => Some(left.clone()),
+                _ => None,
+            };
+            if let Some(mut other) = other {
+                live.kept.append(&mut other.kept);
+                live.named.append(&mut other.named);
+            }
+            let moves = matches!(
+                op.opc,
+                OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_NEGATE | OpCode::CPUI_SUBPIECE
+            );
+            let (mut kept, mut named) = (op.out.is_none() || op.opc == OpCode::CPUI_LOAD, false);
+            for b in op.out.iter().flat_map(bytes) {
+                kept |= live.kept.remove(&b);
+                named |= live.named.remove(&b);
+            }
+            if op.opc == OpCode::CPUI_CALLOTHER {
+                (kept, named) = (false, true);
+            } else if (kept || named) && (zeros[k] || result_is_fixed(emit, k)) {
+                (kept, named) = (false, false);
+            } else if named && !moves {
+                kept = true;
+            }
+            needs[k] = kept;
+            if kept || named {
+                let into = if kept { &mut live.kept } else { &mut live.named };
+                let read = op.ins.iter().enumerate().filter(|(i, v)| reads(op, *i) && !of(v, spacetype::IPTR_CONSTANT));
+                into.extend(read.flat_map(|(_, v)| bytes(v)));
+            }
+            if let Some(before) = entered.get_mut(&k).filter(|before| **before != live) {
+                settled = false;
+                *before = live.clone();
+            }
+        }
+        if settled {
+            return needs;
+        }
+    }
+    vec![true; ops.len()]
+}
+
+/// The bytes the ops of an instruction write outside its temporaries, which it may leave
+/// written. Not a register it only sets a copy of its old destination aside in, before it
+/// overwrites that: x86 uses `ZmmMask`, which no program names, for each AVX-512 instruction.
+/// One it read first is a real one (`xchg rax,r8` copies `r8` to `rax` and overwrites `r8`).
+fn left_written(ops: &[RawOp]) -> ByteSet {
+    let of = |v: &VarnodeData, kind: spacetype| v.space.as_ref().is_some_and(|s| s.get_type() == kind);
+    let meets = |a: &VarnodeData, b: &VarnodeData| {
+        slot(a).0 == slot(b).0 && a.offset < b.offset + b.size as u64 && b.offset < a.offset + a.size as u64
+    };
+    let mut left = ByteSet::new();
+    for (k, op) in ops.iter().enumerate() {
+        let Some(out) = op.out.as_ref().filter(|v| !of(v, spacetype::IPTR_INTERNAL)) else { continue };
+        let first = Held::Value { from: (None, slot(out).0, out.offset), inverted: false };
+        let aside = op.opc == OpCode::CPUI_COPY
+            && !ops[..k].iter().any(|o| o.ins.iter().any(|v| meets(v, out)))
+            && op.ins.first().is_some_and(|from| {
+                let over = (k + 1..ops.len()).find(|&j| ops[j].out.as_ref().is_some_and(|w| meets(w, from)));
+                over.is_some_and(|j| held(ops, j + 1, &VarnodeData { size: 1, ..from.clone() }, 0) != first)
+            });
+        for b in (0..u64::from(out.size)).map(|b| (slot(out).0, out.offset.wrapping_add(b))) {
+            if aside {
+                left.remove(&b);
+            } else {
+                left.insert(b);
+            }
+        }
+    }
+    left
+}
+
 /// Run one decoded instruction's p-code against the incoming written set.
 ///
 /// Records every read-before-write into `res`, and returns the frames the walk
@@ -2150,7 +2509,7 @@ fn step_instruction(
     res: &mut CalleeEntryDead,
     emit: &EntryEmit,
     written: ByteSet,
-    (mut pushed, mut stored, mut flags): (Pushed, Stored, FlagPath),
+    (mut looped, mut pushed, mut stored, mut flags): (ByteSet, Pushed, Stored, FlagPath),
     at: &Address,
     len: i32,
     skip: Option<&mut Vec<Frame>>,
@@ -2161,6 +2520,7 @@ fn step_instruction(
 ) -> Option<Vec<Frame>> {
     let mut cur = written;
     let mut skipped_to = 0;
+    let mut left_at = 0;
     let mut targets: Vec<Address> = Vec::new();
     let mut before: Vec<ByteSet> = Vec::new();
     let mut taken: Vec<FlagPath> = Vec::new();
@@ -2200,6 +2560,7 @@ fn step_instruction(
     let mut temps = Temps::default();
     let mut this_push = ByteSet::new();
     let mut moved = 0;
+    let mut needs: Option<Vec<bool>> = None;
     for (k, op) in emit.ops.iter().enumerate() {
         let pushing = push.as_ref().is_some_and(|(_, ks)| ks.contains(&k));
         // Reads. `cur` holds no write an instruction that branches inside itself
@@ -2230,17 +2591,22 @@ fn step_instruction(
                 }
                 let highest = stored_top.map_or(true, |top| off + v.size as u64 > top);
                 if (stored && highest) || (!pushing && copied_to_store(emit, k)) {
-                    let unwritten = (off..off + v.size as u64).filter(|b| !base.contains(&(idx, *b)));
+                    let unwritten = (off..off + v.size as u64)
+                        .filter(|b| !base.contains(&(idx, *b)) && !looped.contains(&(idx, *b)));
                     res.saved_read_bytes.extend(unwritten.map(|b| (idx, b)));
                 }
                 if !formal && !(stored && multi_store) {
                     let consumed = !stored && !pushing && !copied_to_store(emit, k);
+                    let used = consumed && needs.get_or_insert_with(|| ops_that_need_values(emit))[k];
                     let into = if stored { &mut res.stored_read_bytes } else { &mut res.live_read_bytes };
                     for b in off..off + v.size as u64 {
                         if !base.contains(&(idx, b)) {
                             into.insert((idx, b));
                             if consumed {
                                 res.consumed_read_bytes.insert((idx, b));
+                                if used && !looped.contains(&(idx, b)) {
+                                    res.used_read_bytes.insert((idx, b));
+                                }
                             }
                             if paired {
                                 res.paired_read_bytes.insert((idx, b));
@@ -2292,6 +2658,7 @@ fn step_instruction(
                                     return Some(vec![Frame {
                                         at: Address::new(Rc::clone(sp), at.get_offset().wrapping_add(len as u64)),
                                         written: after,
+                                        looped: ByteSet::new(),
                                         pushed: Pushed::default(),
                                         stored: Stored::default(),
                                         flags: FlagPath::default(),
@@ -2433,7 +2800,15 @@ fn step_instruction(
         // `r1`, and then ors a value into it where the mode is privileged.
         // AArch64's `sdiv` writes its result past the end of the skip.
         if emit.internal_flow && matches!(op.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH) {
-            skipped_to = skipped_to.max(skip_end(op, k, emit.ops.len()));
+            let end = skip_end(op, k, emit.ops.len());
+            skipped_to = skipped_to.max(end);
+            if !branches_back(op, k) {
+                left_at = left_at.max(end);
+            }
+        } else if k < skipped_to && k >= left_at {
+            for o in op.out.iter().filter(|o| slot(o).0 == res.reg_idx) {
+                looped.extend((o.offset..o.offset + o.size as u64).map(|b| (res.reg_idx, b)));
+            }
         }
         if k >= skipped_to {
             if let Some(o) = &op.out {
@@ -2464,13 +2839,14 @@ fn step_instruction(
         .map(|(t, flags)| Frame {
             at: t,
             written: before.next().unwrap_or_else(|| cur.clone()),
+            looped: looped.clone(),
             pushed: pushed.clone(),
             stored: stored.clone(),
             flags,
         })
         .collect();
     if !ends_flow {
-        next.push(Frame { at: at + len as i64, written: cur, pushed, stored, flags });
+        next.push(Frame { at: at + len as i64, written: cur, looped, pushed, stored, flags });
     }
     Some(next)
 }

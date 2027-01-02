@@ -161,11 +161,12 @@ fn an_isolated_parameter_is_not_reused_for_a_later_value() {
 }
 
 #[test]
-fn a_name_no_local_has_and_another_function_are_rejected() {
+fn a_name_no_local_has_is_rejected_and_another_function_is_skipped() {
     for (_, report, _) in both("reuse", &["isolate v9"], &[]) {
         assert!(report.contains("No symbol named: v9"), "{report}");
     }
     for (_, report, _) in both("reuse", &["isolate triple::a0", "format is_rwx::0x1460 oct"], &[]) {
-        assert_eq!(report.matches("rejected").count(), 2, "{report}");
+        assert!(!report.contains("rejected"), "{report}");
+        assert!(report.contains("note: 2 --assert") || report.matches("\"skipped\"").count() == 2, "{report}");
     }
 }
