@@ -1,0 +1,18 @@
+<decompilertest>
+<binaryimage arch="ARM:LEBE:32:v7LEInstruction">
+<!-- A32, little-endian instructions and big-endian data.
+     cps #26; cpsie if, #26; cpsid if, #26; setend be; mov r0, #7; bx lr -->
+<bytechunk space="ram" offset="0x1000">1a0002f1 da000af1 da000ef1 000201f1 0700a0e3 1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x1000" name="hyp_masks"/>
+</binaryimage>
+<script>
+  <com>load function hyp_masks</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="ARM CPS: each mode request survives" min="3" max="3">requestHypMode\(\);</stringmatch>
+<stringmatch name="ARM CPS: enable both interrupts" min="2" max="2">enable(IRQ|FIQ)interrupts\(\);</stringmatch>
+<stringmatch name="ARM CPS: disable both interrupts" min="2" max="2">disable(IRQ|FIQ)interrupts\(\);</stringmatch>
+<stringmatch name="ARM CPS: reaches SETEND BE" min="1" max="1">setEndianState\(1\);</stringmatch>
+<stringmatch name="ARM CPS: reaches the return" min="1" max="1">return 7;</stringmatch>
+</decompilertest>

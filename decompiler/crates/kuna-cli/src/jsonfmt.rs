@@ -29,6 +29,15 @@ pub enum Json {
     Object(Vec<(String, Json)>),
 }
 
+/// An address as the `key` number and its `key` + `suffix` string, `0x`-prefixed
+/// hexadecimal, which is what an address argument reads; `null` in both for none.
+pub(crate) fn address_fields(key: &str, suffix: &str, value: Option<u64>) -> [(String, Json); 2] {
+    [
+        (key.to_string(), value.map_or(Json::Null, |v| Json::Number(v.to_string()))),
+        (format!("{key}{suffix}"), value.map_or(Json::Null, |v| Json::Str(format!("{v:#x}")))),
+    ]
+}
+
 /// Render `v` exactly as CPython's `json.dumps(v, indent=2)` would (ASCII-safe
 /// string escaping, `", "`/`": "` item/key separators collapsed to the indent
 /// form: items separated by `,\n`, keys by `": "`).

@@ -108,10 +108,12 @@ impl AnalysisPass for VftableShapePass {
         let in_rodata = |v: u64| rodata.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
         let itanium = itanium_abi(ctx.file, ctx.bytes);
         let kept = installed(&walker, &refs, &tables, ptr, &in_rodata, itanium);
-        for table in &tables {
-            if kept.contains(&table.base) && !named.contains(&table.base) {
-                emit(table, ptr, &mut out);
-            }
+        let kept: Vec<&Table> = tables.iter().filter(|t| kept.contains(&t.base) && !named.contains(&t.base)).collect();
+        for table in &kept {
+            emit(table, ptr, &mut out);
+        }
+        if !kept.is_empty() {
+            out.vftables = super::kuna_vftabletypes::declare(ctx, &kept, ptr);
         }
         out
     }
@@ -132,9 +134,9 @@ impl Run {
 
 /// One recovered table: its address and slot targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Table {
-    base: u64,
-    slots: Vec<u64>,
+pub(super) struct Table {
+    pub(super) base: u64,
+    pub(super) slots: Vec<u64>,
 }
 
 /// A section the loader maps readable, initialized and neither writable nor

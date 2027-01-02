@@ -114,6 +114,9 @@ pub struct PriorNames {
     /// The storage and width of each isolated stack local and parameter
     /// (`crate::kuna_isolated`).
     pub isolated: BTreeSet<(Address, int4)>,
+    /// The storage and width of each stack local a `type` directive gave a
+    /// scalar of another width (`crate::kuna_resizedlocal`).
+    pub resized: BTreeSet<(Address, int4)>,
 }
 
 /// Each varnode's matched local, by an index into the names seen so far.
@@ -340,7 +343,9 @@ pub fn tallies(fd: &mut Funcdata) -> Vec<(HighVariableId, BTreeMap<String, (usiz
 /// The number each local keeps, assigned over the whole function: strongest
 /// evidence first (most register and stack instances, then temporaries), so a
 /// local holding a few pieces of another variable cannot take its number
-/// before the variable itself. A renamed local's number goes to no one.
+/// before the variable itself. A renamed local's number goes to no one, and
+/// the number of a stack local a `type` directive resized only to its Symbol:
+/// the values its bytes are cut from held most of the variable.
 pub fn assign_numbers(
     fd: &Funcdata,
     tallies: &[(HighVariableId, BTreeMap<String, (usize, usize)>)],
@@ -361,7 +366,7 @@ pub fn assign_numbers(
     }
     options.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut assigned: BTreeMap<HighVariableId, int4> = BTreeMap::new();
-    let mut taken: BTreeSet<int4> = BTreeSet::new();
+    let mut taken: BTreeSet<int4> = prior.resized.iter().filter_map(|local| prior.symbols.get(local)).copied().collect();
     for (_, i, high) in options {
         if !assigned.contains_key(&high) && taken.insert(i) {
             assigned.insert(high, i);
@@ -968,8 +973,9 @@ pub fn is_name_only(fd: &Funcdata, sym: crate::database::SymbolId) -> bool {
 pub fn carry(fd: &Funcdata) -> PriorNames {
     let prior = fd.kuna_prior_names();
     let isolated = crate::kuna_isolated::carried(fd);
+    let resized = crate::kuna_resizedlocal::carried(fd);
     if prior.is_empty() && fd.kuna_directive_symbols().is_empty() {
-        return PriorNames { isolated, ..Default::default() };
+        return PriorNames { isolated, resized, ..Default::default() };
     }
     let angr = fd.get_arch().name_style_angr;
     let mut next = PriorNames {
@@ -992,6 +998,7 @@ pub fn carry(fd: &Funcdata) -> PriorNames {
             .collect(),
         merged_names: Default::default(),
         isolated,
+        resized,
     };
     for (name, (op, shape, place)) in fd.kuna_name_snapshot().iter().cloned() {
         record(&mut next.ops, op, &name);
