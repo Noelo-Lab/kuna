@@ -278,3 +278,34 @@ fn search_returns_compact_matches_and_keeps_full_json_rows() {
     assert!(missing.status.success());
     assert_eq!(missing.stdout, b"[]\n");
 }
+
+#[test]
+fn a_ppc64_word_guard_is_searchable_by_instruction_and_symptom() {
+    let catalog = Catalog::isolated();
+    for query in [
+        "PPC64",
+        "ppc64",
+        "cmplwi",
+        "PowerPC64",
+        "bctr",
+        "jump-as-call",
+        "low word",
+    ] {
+        let text = catalog.run(&["--search", query]);
+        succeeds(&text);
+        let text = String::from_utf8(text.stdout).unwrap();
+        assert!(
+            text.lines().any(|line| line.starts_with("switchextent ")),
+            "{query}: {text}"
+        );
+
+        let json = catalog.run(&["--search", query, "--json"]);
+        succeeds(&json);
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&json.stdout).unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r["option"] == "switchextent")
+            .unwrap_or_else(|| panic!("missing switchextent for {query}"));
+        assert_eq!(row["default"], "on");
+    }
+}

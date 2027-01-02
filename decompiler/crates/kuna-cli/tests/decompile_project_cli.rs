@@ -32,7 +32,7 @@ fn specs() -> String {
 }
 
 #[test]
-fn word_addressed_tail_uses_the_assembly_address_and_the_c_name() {
+fn word_addressed_data_has_one_address_in_the_c_and_the_tail() {
     // MVO R0,4; JR R5; HLT; two DATA words.
     let tmp = tempfile::tempdir().unwrap();
     let image = tmp.path().join("store.bin");
@@ -52,8 +52,8 @@ fn word_addressed_tail_uses_the_assembly_address_and_the_c_name() {
         let (c, _, asm, _) = artifacts(&dir, "store.bin");
         let body = std::fs::read_to_string(c).unwrap();
         let listing = std::fs::read_to_string(asm).unwrap();
-        assert!(body.contains("dat_8 = "), "{body}");
-        assert!(listing.contains("dat_8:  ; 0x4\n  00000004: 12 34 56 78"), "{listing}");
+        assert!(body.contains("dat_4 = "), "{body}");
+        assert!(listing.contains("dat_4:  ; 0x4\n  00000004: 12 34 56 78"), "{listing}");
     }
 }
 

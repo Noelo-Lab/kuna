@@ -62,15 +62,21 @@ pub mod kuna_reloadarg; // (kuna) a register reloaded from the caller's frame is
 pub mod kuna_directalias; // (kuna) a direct access at a known stack offset aliases only the bytes it touches
 pub mod kuna_returnuncomputed;
 pub mod kuna_spillargtrial;
+pub mod kuna_heldvalue; // (kuna) which value a register holds before heritage folds the frame
+pub mod kuna_siblingspill; // (kuna `spillargtrial sibling`) a spilled argument another call through the pointer passes
 pub mod kuna_stackaddrargtrial;
+pub mod kuna_sharedslot; // (kuna) the register of a shared argument slot the callee reads holds the argument
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
 pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes that the caller also tests
+pub mod kuna_unsetarg; // (kuna) an argument register the caller leaves unset and the callee ignores keeps its place
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
 mod kuna_leftover;
 pub mod kuna_passthrough; // (kuna) a register forwarded untouched to a callee that reads it is a parameter
+pub mod kuna_mayread;
+pub mod kuna_pushedentry; // (kuna) an entry register pushed as an argument a call takes, not a reserved slot
 pub mod kuna_pltlocal; // (kuna) a call through a PLT stub bound to the image's own definition calls that definition
 pub mod kuna_mixedtailret; // (kuna) a value returned beside a claimed tail-call result is returned too
 pub mod kuna_cachereturn; // (kuna) a return register holding one memory cell's value on every path is the return value

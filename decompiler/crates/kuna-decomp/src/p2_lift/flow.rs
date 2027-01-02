@@ -737,6 +737,12 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// Only flat PPC32 images carry the distinction between an inferred
+    /// entry and one the caller asserted for the shared-loop check.
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        None
+    }
+
     /// (kuna `funcboundflow`) How far past the fall-through `next` the
     /// function's literal pool starts, from the extents the analysis tier
     /// proved ([`kuna_pool_pad`](crate::kuna_funcboundflow::kuna_pool_pad));
@@ -921,6 +927,9 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// this flow follow, or a pushed address is the one target
     /// ([`Self::take_pushed_jump`]).
     applied_branch_overrides: std::collections::BTreeSet<Address>,
+    /// A shared loop admitted by fall-through must retain its back edge
+    /// even though its entry stays in the function inventory.
+    shared_loops: std::collections::BTreeSet<Address>,
     lr_branches: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>,
     /// [`FlowEnvironment::pushed_jumps`] of this function, asked at its first
     /// computed jump or return, and again after more jump tables are recovered.
@@ -1041,6 +1050,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             flowoverride_present,
             loader_transfers_present,
             applied_branch_overrides: std::collections::BTreeSet::new(),
+            shared_loops: std::collections::BTreeSet::new(),
             lr_branches: None,
             pushed_jumps: None,
             pushed_budget: crate::kuna_pushedjump::FLOW_BUDGET,
@@ -2198,6 +2208,9 @@ following this call as a branch"
     fn tail_call_kind(&self, op: OpId, previous: Option<OpId>, dest: &Address) -> Option<&'static str> {
         let branch = self.data.obank().get(op).expect("tail_call_kind: stale op");
         let site = branch.get_addr();
+        if site == dest && self.shared_loops.contains(site) {
+            return None;
+        }
         if branch.code() == OpCode::CPUI_BRANCH
             && previous.and_then(|p| self.data.obank().get(p)).is_some_and(|p| {
                 p.get_addr() == site && matches!(p.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND)
@@ -2514,11 +2527,10 @@ truncating the fall-through here"
                 Some(t) if t > next => Some((next.clone(), t)),
                 _ => None,
             };
-            if self.is_funcbound_fallthru(&next) {
+            if self.is_funcbound_fallthru(&next) && !self.admit_shared_loop(curaddr, &next) {
                 // (kuna funcboundflow) Fall-through has reached the entry of the
-                // next function -- the callee just executed (an unnamed static
-                // `exit`/`abort`/`die()` wrapper kuna could not prove no-return)
-                // must be no-return.  Plant a no-return artificial RETURN and
+                // next function. The preceding call may be no-return, but
+                // the boundary alone cannot prove that. Plant an artificial RETURN and
                 // stop, instead of decoding the next function's body into this
                 // one (the cross-function merge bug).  Mirrors the noreturn-call
                 // halt in `check_for_flow_modification`; the halt is appended
@@ -2639,6 +2651,28 @@ truncating the fall-through here"
             pad,
             pad.is_some_and(|pad| pad == 0 || self.env.funcbound_padding_run(next, pad as int4)),
         )
+    }
+
+    fn admit_shared_loop(&mut self, site: &Address, next: &Address) -> bool {
+        let Some(raw) = self.env.raw_ppc32() else { return false };
+        if self.flowoverride_present || self.data.get_size() > 0 {
+            return false;
+        }
+        let Some(op) = self.dead_tail() else { return false };
+        let Some(call) = self.data.obank().get(op) else { return false };
+        if call.get_addr() != site || call.code() != OpCode::CPUI_CALL || self.data.num_calls() == 0 {
+            return false;
+        }
+        // setup_call_specs appends the current call. Never search the
+        // caller's earlier calls or infer a destination from a symbol name.
+        let spec = self.data.get_call_specs(self.data.num_calls() - 1);
+        if spec.get_op() != op
+            || !raw.returns_to_loop(&self.data, site, next, spec.get_entry_address())
+        {
+            return false;
+        }
+        self.shared_loops.insert(next.clone());
+        true
     }
 
     /// (kuna `funcboundflow`) Should a fall-through to `next` be truncated because
@@ -3235,6 +3269,7 @@ truncating the fall-through here"
         let mut load_bypasses = BTreeMap::new();
         let mut open_indexed = BTreeSet::new();
         let mut guarded_indexed = BTreeSet::new();
+        let mut word_guarded = None;
         let mut bypass_budget = KUNA_BYPASS_REPLAY_BUDGET;
         loop {
             loop {
@@ -3266,6 +3301,11 @@ truncating the fall-through here"
                     }
                     let num = self.data.get_jump_table(jt_idx as int4).num_entries();
                     let table = self.data.get_jump_table(jt_idx as int4);
+                    if self.data.get_arch().ppc64_switch {
+                        if let Some(blocks) = table.kuna_ppc64_guard_blocks() {
+                            word_guarded = Some((indop, blocks));
+                        }
+                    }
                     let loaded = (num > 0 && table.kuna_reads_table_entries() && !table.is_override())
                         .then(|| self.table_load_suffix(indop)).flatten();
                     for i in 0..num {
@@ -3299,9 +3339,19 @@ truncating the fall-through here"
                         }
                     }
                 }
-                if !provisional.is_empty() || !load_bypasses.is_empty() {
+                if !provisional.is_empty() || !load_bypasses.is_empty() || word_guarded.is_some() {
                     new_edges.extend(crate::kuna_indirectreturn::reentry_edges(
                         &self.data, mark, |to| self.target(to).ok(), |op| self.fallthru_op(op)));
+                }
+                // The PPC64 argument assumption applies only to the two
+                // entry blocks. A newly decoded edge into either can bring
+                // a different register value, even via the compare itself.
+                if let Some((jump, blocks)) = &word_guarded {
+                    if new_edges.iter().any(|&(_, to)| {
+                        self.data.obank().get(to).is_some_and(|op| blocks.in_range(op.get_addr(), 1))
+                    }) {
+                        open_indexed.insert(*jump);
+                    }
                 }
                 let dispatches: std::collections::BTreeSet<OpId> = provisional.iter().copied()
                     .filter(|&op| self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND)

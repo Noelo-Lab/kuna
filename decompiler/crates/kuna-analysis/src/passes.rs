@@ -211,7 +211,7 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // `sub_<addr>` inside a body it cannot see — `eh_frame_full`'s landing pads,
         // `aif`'s gap starts and the prologue patterns all do it on ordinary C++
         // output. Registered always (the facts are computed + stashed at load).
-        // Inert on any image without `.eh_frame` FDEs. LAST of the entry passes: it
+        // PPC32 ELF symbol bounds inform only the PC-read check. LAST of the entry passes: it
         // constrains what the others emit, and the suppression is applied to the
         // fully merged entry set (the deferred Listing consumers included).
         Box::new(crate::entry::kuna_fdeinterior::FdeInteriorPass),
