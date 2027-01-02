@@ -273,6 +273,7 @@ pub fn run_region_structurer(
             let mut inner = RegionStructurer::new(data.sblocks_mut(), region.graph)
                 .with_complex_blocks(inner_complex)
                 .with_condfold_sets(inner_condfold)
+                .with_switch_maps(switch_blocks.clone(), switch_case_edges.clone())
                 .with_cyclic_loops(loop_refine, inner_loops, inner_addresses)
                 .with_edge_order(edge_order)
                 .with_false_clause(false_clause)

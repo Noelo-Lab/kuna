@@ -4667,8 +4667,10 @@ impl Architecture {
         ctx.stack_alloc = self.stack_alloc;
         ctx.stack_alloc_scopes = self.stack_alloc
             && self.print.out_lang() == crate::kuna_lang::OutLang::C;
-        ctx.stack_alloc_stacked_varargs = self.archid.starts_with("AARCH64")
-            && crate::kuna_formatstring::target_vararg_abi(self) == crate::kuna_formatstring::VarargAbi::Nothing;
+        ctx.stack_alloc_stacked_varargs = match self.archid.split(':').next() {
+            Some("AARCH64") => crate::kuna_formatstring::target_vararg_abi(self) == crate::kuna_formatstring::VarargAbi::Nothing,
+            family => matches!(family, Some("Hexagon" | "tricore")),
+        };
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan

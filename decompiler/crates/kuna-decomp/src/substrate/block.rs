@@ -3096,6 +3096,8 @@ impl BlockGraph {
         let scope = self.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
         self.identify_internal(graph_id, scope, body);
         self.add_block(graph_id, scope);
+        // The body is no switch itself, though one in it may leave the scope.
+        self.arena[scope].clear_flag(block_flags::f_switch_out);
         self.arena[scope].set_flag(block_flags::f_stack_scope);
         self.set_start_block(scope, body[0]);
         scope

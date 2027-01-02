@@ -4182,7 +4182,9 @@ fn collapse_once(
             .with_loop_cond(loop_cond)
             .with_nested_exit(nested_exit)
             .with_complex_blocks(inner_complex)
-            .with_condfold_sets(inner_condfold);
+            .with_condfold_sets(inner_condfold)
+            .with_switch_blocks(switch_blocks.clone())
+            .with_switch_case_edges(switch_case_edges.clone());
         let result = inner.collapse_all();
         cc += inner.get_change_count() + 1;
         flips.extend(inner.take_pending_flips());
@@ -4854,7 +4856,7 @@ impl StackScopeRegion {
 /// Pin proved native lifetimes before either structurer folds their interiors.
 pub(crate) fn seed_stack_scope_regions(data: &mut Funcdata) -> KunaResult<Vec<StackScopeRegion>> {
     let sroot = data.sblocks_root();
-    let mut regions = Vec::with_capacity(data.kuna_stack_scopes.len());
+    let mut scopes = Vec::with_capacity(data.kuna_stack_scopes.len());
     for index in 0..data.kuna_stack_scopes.len() {
         let (allocation, end) = data.kuna_stack_scopes[index];
         if data.obank().get(allocation).is_none_or(|op| op.is_dead()) {
@@ -4868,19 +4870,30 @@ pub(crate) fn seed_stack_scope_regions(data: &mut Funcdata) -> KunaResult<Vec<St
         if body[0] == end {
             return Err(KunaError::lowlevel("Native stack lifetime boundary merged into its body"));
         }
+        scopes.push(body);
+    }
+    // A lifetime nested in another is a node of the outer region.
+    scopes.sort_by_key(Vec::len);
+    let mut regions: Vec<StackScopeRegion> = Vec::with_capacity(scopes.len());
+    for body in scopes {
         let mut region = StackScopeRegion { graph: sroot, blocks: body };
         let mut nodes = Vec::with_capacity(region.blocks.len());
         let mut first = 0;
-        for &copy in data.sblocks_ref().block(sroot).get_list() {
-            let Some(native) = data.sblocks_ref().block(copy).get_copy() else { continue };
-            if region.contains(&native) {
-                if native == region.blocks[0] {
-                    first = nodes.len();
-                }
-                nodes.push(copy);
+        let mut held = 0;
+        for &node in data.sblocks_ref().block(sroot).get_list() {
+            let inner = regions.iter().find(|inner| inner.graph == node);
+            let (head, size) = match (inner, data.sblocks_ref().block(node).get_copy()) {
+                (Some(inner), _) if inner.blocks.iter().all(|block| region.contains(block)) => (inner.blocks[0], inner.blocks.len()),
+                (None, Some(native)) if region.contains(&native) => (native, 1),
+                _ => continue,
+            };
+            if head == region.blocks[0] {
+                first = nodes.len();
             }
+            nodes.push(node);
+            held += size;
         }
-        if nodes.len() != region.blocks.len() {
+        if held != region.blocks.len() {
             return Err(KunaError::lowlevel("Native stack lifetime region has no intact block mirror"));
         }
         nodes.swap(0, first);

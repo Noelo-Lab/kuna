@@ -161,6 +161,9 @@ callee takes, and that saving the upper context keeps no argument or result.
 
 `kuna-tricore-context-external.xml` checks the same call where the callee is unknown: it passes what
 it would without the save and the restore.
+`kuna-tricore-saved-pairs.xml` checks that D8-D15 values written as a pair stay known across
+ordinary calls, including a pair whose upper half is rewritten before the call.
+`kuna-tricore-fast-call.xml` checks `FCALL` against ordinary `CALL` and branches in repeated helpers.
 `kuna-xtensa-movsp.xml` checks that Xtensa `MOVSP` writes its source to its destination, for
 a destination other than A1 and for the stack pointer GCC moves to make room for `alloca`.
 `kuna-tricore-saved-pairs.xml` checks that D8-D15 values written as a pair stay known across
