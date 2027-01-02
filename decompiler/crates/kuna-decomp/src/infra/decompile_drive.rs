@@ -562,7 +562,7 @@ impl FlowEnvironment for ArchFlowEnv {
         if !arch.archid.starts_with("PowerPC:") {
             return false;
         }
-        crate::p2_lift::kuna_ppcpcread::is_pc_capture(fd, op, &arch.kuna_function_bodies,
+        crate::p2_lift::kuna_ppcpcread::is_pc_capture(fd, op, &arch.archid, &arch.kuna_function_bodies,
             |dest| self.query_call(dest).is_some())
     }
 

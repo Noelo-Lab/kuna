@@ -1262,6 +1262,7 @@
     "data:ELFUNWIND #1: the PC read is never kept as a call",
     "data:ELFUNWIND #2: the body is never cut short",
     "data:ELFUNWIND #3: the owned body is included",
+    "data:ELFUNWIND #4: the second LR read supplies the literal base",
     "data:EMPTYSTRCONST #1: the blob pointer keeps its address instead of becoming an empty literal",
     "data:EMPTYSTRCONST #2: an ordinary short literal beside it is untouched",
     "data:EMPTYSTRCONST #3: a GENUINE empty literal, one that sits inside a run of string data, keeps its quotes",

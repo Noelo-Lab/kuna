@@ -87,6 +87,10 @@ fn stage_image_matches_authored_bytes() {
         include_bytes!("fixtures/ppc-pc-read.elf").as_slice(),
         fixture::stage_image()
     );
+    assert_eq!(
+        include_bytes!("fixtures/ppc-split-read.elf").as_slice(),
+        fixture::split_read_image()
+    );
 }
 
 #[test]
@@ -393,5 +397,131 @@ fn pc_read_through_a_branch_to_a_shared_lr_read() {
         std::fs::remove_file(path).unwrap();
         assert_eq!(status, 0, "{out}\n{err}");
         assert!(out.contains("return a0 * 3 + 7;") && !out.contains("halt_baddata"), "little={little}: {out}");
+    }
+}
+
+/// The branch at 0x1004 is a PC read only when its target consumes the
+/// inline data and cannot return into it. Check the actual call and
+/// instruction ranges, even when the arithmetic simplifies identically.
+fn pc_body(little: bool, code: &[u32]) -> serde_json::Value {
+    let path = common::scratch_file("ppc-pc-flow", "elf");
+    std::fs::write(&path, fixture::image_with_code(little, code)).unwrap();
+    let (out, err, status) = common::run_kuna(&[
+        "decompile", path.to_str().unwrap(), "bump", "--mode", "fast", "--json", "--tokens",
+    ]);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(status, 0, "{out}\n{err}");
+    let mut doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    doc["functions"][0].take()
+}
+
+fn covers(f: &serde_json::Value, pc: u64) -> bool {
+    f["ranges"].as_array().unwrap().iter().any(|r| {
+        r["start"].as_u64().unwrap() <= pc && pc < r["end"].as_u64().unwrap()
+    })
+}
+
+fn calls_helper(f: &serde_json::Value) -> bool {
+    f["tokens"].as_array().unwrap().iter().any(|t| t["address"] == 0x1004 && t["kind"] == "function")
+}
+
+#[test]
+fn a_load_in_the_last_slot_still_needs_a_return_check() {
+    for little in [false, true] {
+        for delay in [30, 31, 32] {
+            // mflr r0; bcl; b continuation; mflr r9; ...; lwz r10,0(r9).
+            // The two functions differ only after the load.
+            let delta = 4 * (delay + 6);
+            let mut code = vec![0x7c08_02a6, 0x429f_0009, 0x4800_0000 | delta, 0x7d28_02a6];
+            code.extend(std::iter::repeat_n(0x3863_0001, delay as usize));
+            code.push(0x8149_0000);
+            for resumes in [true, false] {
+                let end = if resumes {
+                    [0x4e80_0020, 0x6000_0000, 0x6000_0000] // blr; nop; nop
+                } else {
+                    [0x7143_00ff, 0x7c08_03a6, 0x4e80_0020] // andi. r3,r10,255; mtlr r0; blr
+                };
+                let tail = [0x3863_0001, 0x7c08_03a6, 0x4e80_0020]; // addi r3,r3,1; mtlr r0; blr
+                let f = pc_body(little, &[&code[..], &end, &tail].concat());
+                let call = resumes || delay == 32;
+                let text = f["code"].as_str().unwrap();
+                assert_eq!(calls_helper(&f), call, "{delay} {little}: {text}");
+                assert_eq!(covers(&f, 0x100c), !call, "{text}");
+                assert_eq!(covers(&f, 0x1008 + u64::from(delta)), call, "{text}");
+                assert!(text.contains(if call { "+ 1" } else if delay == 31 { "0x94" } else { "0x90" }), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_lr_read_can_supply_the_load() {
+    check_literal(&[0x7d08_02a6, 0x7d28_02a6], &[]); // mflr r8; mflr r9
+}
+
+#[test]
+fn a_temporary_lr_value_is_overwritten_before_return() {
+    // li r9,1; mtlr r9; mflr r10
+    check_literal(&[0x7d28_02a6], &[0x3920_0001, 0x7d28_03a6, 0x7d48_02a6]);
+}
+
+#[test]
+fn source_fields_leave_the_literal_base_alone() {
+    check_literal(&[0x7d28_02a6, 0x6128_0001], &[]); // ori r8,r9,1
+    check_literal(&[0x7d28_02a6, 0x7d09_5214], &[]); // add r8,r9,r10
+}
+
+#[test]
+fn a_string_load_can_end_before_the_literal_base() {
+    check_literal(&[0x7d28_02a6, 0x7d03_24aa], &[]); // lswi r8,r3,4
+    for little in [false, true] {
+        let f = pc_body(little, &literal(&[0x7d28_02a6, 0x7d03_2caa], &[])); // five bytes reach r9
+        assert!(calls_helper(&f), "{}", f["code"]);
+    }
+}
+
+fn literal(before: &[u32], after: &[u32]) -> Vec<u32> {
+    [
+        &[0x7d88_02a6, 0x429f_0009, 7][..], // save caller LR in r12; bcl over 7
+        before, &[0x8069_0000], after, // lwz r3,0(r9)
+        &[0x7d88_03a6, 0x4e80_0020], // mtlr r12; blr
+    ].concat()
+}
+
+fn check_literal(before: &[u32], after: &[u32]) {
+    for little in [false, true] {
+        let f = pc_body(little, &literal(before, after));
+        assert!(!calls_helper(&f) && f["code"].as_str().unwrap().contains("return 7;"), "{}", f["code"]);
+    }
+}
+
+/// The caller's LR is back from r12 before the jump, and a call replaces it.
+/// Neither leaves the read address in LR.
+#[test]
+fn a_call_or_a_jump_after_the_load_does_not_make_the_read_a_call() {
+    for after in [
+        &[0x7d49_03a6, 0x4e80_0421][..],             // mtctr r10; bctrl
+        &[0x7d88_03a6, 0x7d49_03a6, 0x4e80_0420][..], // mtlr r12; mtctr r10; bctr
+    ] {
+        for little in [false, true] {
+            let f = pc_body(little, &literal(&[0x7d28_02a6], after));
+            let text = f["code"].as_str().unwrap();
+            assert!(!calls_helper(&f) && !text.contains("halt_baddata") && covers(&f, 0x1014), "{text}");
+            assert!(!covers(&f, 0x1008), "{text}");
+        }
+    }
+}
+
+#[test]
+fn two_pc_reads_can_reach_one_load() {
+    for little in [false, true] {
+        let f = pc_body(little, &literal(&[
+            0x2c03_0000, 0x4182_000c, // cmpwi r3,0; beq shared
+            0x429f_0009, 9,           // bcl over 9
+            0x7d28_02a6,              // shared: mflr r9
+        ], &[]));
+        let text = f["code"].as_str().unwrap();
+        assert!(!calls_helper(&f) && !text.contains("halt_baddata") && covers(&f, 0x1020), "{text}");
+        assert!(!covers(&f, 0x1008) && !covers(&f, 0x1018), "{text}");
     }
 }
