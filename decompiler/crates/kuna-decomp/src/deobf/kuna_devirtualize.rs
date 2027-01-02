@@ -68,6 +68,7 @@ use super::kuna_deobf::{Deobfuscator, Engage};
 use crate::architecture::Architecture;
 use crate::fspec::{effect_type, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
+use crate::varnode::varnode_flags;
 
 /// The technique's name in `option deobfuscate`.
 pub const NAME: &str = "devirtualize";
@@ -333,6 +334,23 @@ impl<'a> ArchTarget<'a> {
     pub fn highest_mapped(&self) -> u64 {
         self.sections.iter().map(|s| s.end).max().unwrap_or(0)
     }
+
+    pub(super) fn synthetic_base(&self, room: u64) -> u64 {
+        let highest = self.ram.get_highest();
+        let align = 0x1000_0000u64;
+        let mut base = (self.highest_mapped() / align + 2) * align;
+        if self.ptr_size() == 8 {
+            base = base.max(1u64 << 48);
+        }
+        if base.saturating_add(room) > highest {
+            base = highest.saturating_sub(room).saturating_sub(align) / align * align;
+        }
+        base
+    }
+
+    pub(super) fn code_space(&self) -> Rc<AddrSpace> {
+        Rc::clone(&self.ram)
+    }
 }
 
 impl SymImage for ArchTarget<'_> {
@@ -461,6 +479,24 @@ impl SymTarget for ArchTarget<'_> {
     fn file_data(&self, addr: u64) -> bool {
         self.section_of(addr).is_some_and(|s| s.flags & (section_flags::CODE | section_flags::NOLOAD | section_flags::UNALLOC) == 0)
     }
+    fn holds_fixed_bytes(&self, addr: u64, size: u32) -> bool {
+        let last = addr.saturating_add(size.max(1) as u64 - 1);
+        let declared = |addr: u64| {
+            let property = self.arch.symboltab.get_property(&Address::new(Rc::clone(&self.ram), addr));
+            property & (varnode_flags::readonly | varnode_flags::volatil) == varnode_flags::readonly
+        };
+        if declared(addr) && declared(last) {
+            return true;
+        }
+        let frozen_after_loading = self.section_of(addr).is_some_and(|s| s.name.starts_with(".data.rel.ro") && last < s.end);
+        let mut word = [0u8; 8];
+        let pointer = &mut word[..self.ptr_size() as usize];
+        frozen_after_loading
+            && size == pointer.len() as u32
+            && self.read_bytes(addr, pointer)
+            && word != [0; 8]
+            && self.section_of(u64::from_le_bytes(word)).is_some()
+    }
     fn noreturn_function(&self, addr: u64) -> bool {
         self.arch.symboltab.function_is_no_return_across_scopes(&Address::new(Rc::clone(&self.ram), addr))
     }
@@ -560,9 +596,16 @@ fn string_constants(target: &ArchTarget<'_>, overlay: &PcodeOverlay) -> Vec<(u64
 /// Minimum entropy (bits/byte) of a 256-byte window for a VPC fetch (the paper's 5.0).
 const BYTECODE_ENTROPY: f64 = 5.0;
 
+pub(super) fn past_all_registers(arch: &Architecture) -> u64 {
+    let mut regs = std::collections::BTreeMap::new();
+    arch.translate().get_all_registers(&mut regs);
+    let top = regs.keys().map(|v| v.offset + v.size as u64).max().unwrap_or(0x1000);
+    (top + 0xfff) & !0xfff
+}
+
 /// The register facts for the supported ISAs (x86-64 and x86): the
 /// Microsoft x64 convention on a Windows image, the System V one elsewhere.
-fn abi_for(arch: &Architecture, target: &ArchTarget<'_>) -> Option<Abi> {
+pub(super) fn abi_for(arch: &Architecture, target: &ArchTarget<'_>) -> Option<Abi> {
     let t = arch.translate();
     let reg = |n: &str| t.probe_register_varnode(n.as_bytes()).map(|v| (v.offset, v.size as u8));
     let (sp, ptr) = reg("RSP").or_else(|| reg("ESP"))?;
@@ -857,18 +900,8 @@ pub fn devirtualize(arch: &Architecture, entry: u64) -> Result<DevirtProgram, St
     let unique = Rc::clone(m.get_unique_space().ok_or("no unique space")?);
     let register = Rc::clone(m.get_space_by_name("register").ok_or("no register space")?);
     let stride = 0x2000u64;
-    let highest = ram.get_highest();
-    let need = (cfg.nodes.len() as u64 + 1) * stride;
-    let align = 0x1000_0000u64;
-    let mut syn_base = (target.highest_mapped() / align + 2) * align;
-    if ptr == 8 {
-        syn_base = syn_base.max(1u64 << 48);
-    }
-    if syn_base.saturating_add(need) > highest {
-        syn_base = highest.saturating_sub(need).saturating_sub(align) / align * align;
-    }
     let conf = EmitConfig {
-        syn_base,
+        syn_base: target.synthetic_base((cfg.nodes.len() as u64 + 1) * stride),
         stride,
         ram,
         const_space,
@@ -890,12 +923,7 @@ pub fn devirtualize(arch: &Architecture, entry: u64) -> Result<DevirtProgram, St
         call_arg_bytes: if ptr == 8 { 0xa8 } else { 0x44 },
         call_home_bytes: if ptr == 8 && target.teb.is_some() { 0x20 } else { 0 },
         eliminate_dead: std::env::var("KUNA_DEVIRT_NO_DCE").is_err(),
-        slot_base: {
-            let mut regs = std::collections::BTreeMap::new();
-            arch.translate().get_all_registers(&mut regs);
-            let top = regs.keys().map(|v| v.offset + v.size as u64).max().unwrap_or(0x1000);
-            (top + 0xfff) & !0xfff
-        },
+        slot_base: past_all_registers(arch),
         pure_userops: target
             .userops
             .iter()

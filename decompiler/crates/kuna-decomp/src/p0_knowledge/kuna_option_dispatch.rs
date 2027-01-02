@@ -418,6 +418,7 @@ kuna_options! { self, p1;
     "deobfuscate" => {
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
         self.deobf_bodies.clear();
+        self.deobf_withdrawn.clear();
         Ok(self.deobfuscate.describe())
     },
     "mba" => {

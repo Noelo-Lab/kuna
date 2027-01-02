@@ -312,6 +312,7 @@ kuna decompile ./sparc.elf main --option returnpair single
 kuna decompile ./a.out main --language rust
 kuna decompile ./protected.exe main --deobfuscate off
 kuna decompile ./obfuscated.elf check --mba
+kuna decompile ./flattened.elf check --deobfuscate deflatten
 ```
 
 Drives `decomp_dbg` as a subprocess and captures `print C` via `openfile write`, so
@@ -330,8 +331,12 @@ obfuscator (VMProtect, Themida, Tigress Virtualize) with the Pushan algorithm
 devirtualize:`. `mba` rewrites mixed boolean-arithmetic as the shorter
 expression it is proven equal to, `(x ^ y) + (x & y) * 2` as `x + y`, with the
 two passes of GreySynth (CCS 2026). `mba` also cancels a stack address or a key
-that a protector adds into its arithmetic and takes away again. An unknown
-technique is an error that lists the known ones.
+that a protector adds into its arithmetic and takes away again. `deflatten`
+removes the dispatcher of control-flow flattening (OLLVM, Tigress Flatten), so
+that a loop over a `switch` on a state variable prints as the `if`s and loops it
+was made from. `auto` never runs it. It leaves a function as it is where it cannot
+follow the state everywhere, and the header says why, after `warn: deflatten:`. An
+unknown technique is an error that lists the known ones.
 
 `mba` is opt-in: it runs only when asked for, so the default output has none of it.
 

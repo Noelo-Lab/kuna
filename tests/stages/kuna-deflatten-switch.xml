@@ -1,0 +1,22 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1f3e" readonly="true">554889e5897ddc8975d8c745fc01000000c745e802000000c745f803000000c745f400000000c745f000000000c745ecd4e6fe3c817decbaeaf6f60f8486010000817decbaeaf6f677ea817dec2daa14c20f84a3020000817dec2daa14c277d4817decc89f1f8a0f8439010000817decc89f1f8a77be817deca9c35d740f844e010000817deca9c35d7477a8817decd00a77630f84eb000000817decd00a77637792817dec39b09e480f842d010000817dec39b09e480f8778ffffff817decd4e6fe3c742c817decd4e6fe3c0f8762ffffff817dec22b4251a0f8410010000817dec16974d2f0f8425010000e943ffffff8b45fc83e00f83f807777089c0488d148500000000488d05411100008b04024898488d15351100004801d0ffe08b45e8c1e8058945f8eb488b45d82145f8eb408b45dc83c80d8945f8eb35c745f801000000eb2cc745f800000000eb238b45e83145f8eb1b8b45d883c0018945f8eb108b45e883f0078945f8eb058345f80590c745f400000000c745ecd00a7763e9820100008b45f883e00783c0023945f47307b8c89f1f8aeb05b8baeaf6f68945ece9600100008b45d80fb6c03d871300007607b8a9c35d74eb05b839b09e488945ece93f0100008b45dcf7d8e93a0100008b45dc83f00de92f010000c745f000000000c745ec22b4251ae9170100008b45dc83e00783c0023945f07307b816974d2feb05b82daa14c28945ece9f50000008b45e883e00f83f804775289c0488d148500000000488d05411000008b04024898488d15351000004801d0ffe08b45dc8945fceb2d8b45dc2145fceb258b45dcc1e8048945fceb1a8b45dc0faf45d88945fceb0ec745fc00000000eb058345fc05908b45f883e00f83f806776a89c0488d148500000000488d05f30f00008b04024898488d15e70f00004801d0ffe08b45fc34ff8945f8eb438b55f889d0c1e00829d08945f8eb348b45fcc1e8088945f8eb298b45fc0945f8eb218b45fc8945f8eb19c745f800000000eb108b45e883c0018945f8eb058345f805908345f001c745ec22b4251aeb0c8345f401c745ecd00a776390e929fdffff5dc3</bytechunk>
+<symbol space="ram" offset="0x1f3e" name="inner"/>
+<bytechunk space="ram" offset="0x318c" readonly="true">d0eeffffdbeeffffe3eeffffeeeefffff7eeffff00efffff08efffff13efffff</bytechunk>
+<bytechunk space="ram" offset="0x31ac" readonly="true">d0efffffd8efffffe0efffffebeffffff7efffff</bytechunk>
+<bytechunk space="ram" offset="0x31c0" readonly="true">1ef0ffff28f0ffff37f0ffff42f0ffff4af0ffff52f0ffff5bf0ffff</bytechunk>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern unsigned int inner(unsigned int a, unsigned int b);</com>
+<com>option deobfuscate deflatten</com>
+<com>lo fu inner</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="deflatten removes a dispatcher whose states hold switches" min="1" max="1">inner\(.*deflatten: dispatcher removed</stringmatch>
+<stringmatch name="deflatten leaves only the switch on an unknown value" min="1" max="1">switch\(</stringmatch>
+<stringmatch name="deflatten keeps the rows of that switch" min="7" max="7">^ +(case [0-6]|default):</stringmatch>
+<stringmatch name="deflatten prints the bounds of both loops around the switch" min="2" max="2">^ +(for|while) ?\(.* &amp; 7\) \+ 2</stringmatch>
+</decompilertest>
