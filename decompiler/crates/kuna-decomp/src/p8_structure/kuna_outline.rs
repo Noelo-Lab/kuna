@@ -113,6 +113,7 @@ use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyRes
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::p4_calls::fspec::FuncCallSpecs;
+use crate::p8_structure::kuna_outlinetwin::TwinParams;
 use crate::p7_regions::kuna_regiongraph::{
     kuna_subgraph_between_nodes, KunaIncrementalDominators, KunaNodeId, KunaNodePool,
     KunaNodeSet, KunaRegionGraph, NodeKind,
@@ -139,12 +140,25 @@ pub struct OutlineSpec {
     pub runs: Vec<OutlineRun>,
     /// `report[:<min_ops>[:<min_agreement>]]`: list each function's inlined
     /// copies of another function's body ([`crate::p8_structure::kuna_outlinetwin`]).
-    pub report: Option<crate::p8_structure::kuna_outlinetwin::TwinParams>,
+    pub report: Option<TwinParams>,
+    /// `twin[@<entry>][:<min_ops>[:<min_agreement>]]`: print one call where a
+    /// region repeats its twin ([`crate::p8_structure::kuna_outlinecall`]).
+    pub twin: Option<TwinCalls>,
+}
+
+/// Which regions `outline twin` turns into calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TwinCalls {
+    /// The one twin to call, or any.
+    pub entry: Option<uintb>,
+    /// The thresholds of the match.
+    pub params: TwinParams,
 }
 
 impl OutlineSpec {
-    /// Parse `off`, `report[:<min_ops>[:<min_agreement>]]` or
-    /// `<fn>:<head>-<exit>[;<fn>:<head>-<exit>...]` (a report may join the runs).
+    /// Parse `off`, `report[:<min_ops>[:<min_agreement>]]`,
+    /// `twin[@<entry>][:<min_ops>[:<min_agreement>]]` or
+    /// `<fn>:<head>-<exit>[;<fn>:<head>-<exit>...]` (the forms join with `;`).
     ///
     /// The function entry is part of the grammar because an option value is global
     /// to the run: it is applied once and every function is then decompiled under
@@ -162,12 +176,19 @@ impl OutlineSpec {
         }
         let mut runs = Vec::new();
         let mut report = None;
+        let mut twin = None;
         for part in t.split(';') {
             if part.is_empty() {
                 continue;
             }
             if part == "report" || part.starts_with("report:") {
-                report = Some(parse_report(part)?);
+                report = Some(parse_thresholds(part)?);
+                continue;
+            }
+            if let Some(rest) = part.strip_prefix("twin").filter(|r| r.is_empty() || r.starts_with(['@', ':'])) {
+                let (at, _) = rest.split_once(':').unwrap_or((rest, ""));
+                let entry = at.strip_prefix('@').map(parse_hex).transpose()?;
+                twin = Some(TwinCalls { entry, params: parse_thresholds(part)? });
                 continue;
             }
             let (fnpart, region) = part.split_once(':').ok_or_else(|| {
@@ -182,15 +203,15 @@ impl OutlineSpec {
                 exit: parse_hex(exitpart)?,
             });
         }
-        if runs.is_empty() && report.is_none() {
+        if runs.is_empty() && report.is_none() && twin.is_none() {
             return Err(KunaError::lowlevel("outline: no region in the value"));
         }
-        Ok(OutlineSpec { runs, report })
+        Ok(OutlineSpec { runs, report, twin })
     }
 
-    /// True when neither a region nor a report was requested.
+    /// True when no region, report or twin was requested.
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty() && self.report.is_none()
+        self.runs.is_empty() && self.report.is_none() && self.twin.is_none()
     }
 
     /// The run that applies to the function entered at `entry`, if any.
@@ -199,11 +220,11 @@ impl OutlineSpec {
     }
 }
 
-/// `report`, `report:<min_ops>` or `report:<min_ops>:<min_agreement>`.
-fn parse_report(part: &str) -> KunaResult<crate::p8_structure::kuna_outlinetwin::TwinParams> {
-    let mut params = crate::p8_structure::kuna_outlinetwin::TwinParams::default();
+/// The `:<min_ops>[:<min_agreement>]` a `report` or a `twin` may end in.
+fn parse_thresholds(part: &str) -> KunaResult<TwinParams> {
+    let mut params = TwinParams::default();
     let mut fields = part.split(':').skip(1);
-    let bad = || KunaError::lowlevel("outline: expected report[:<min_ops>[:<min_agreement>]]");
+    let bad = || KunaError::lowlevel("outline: expected report or twin[@<entry>], then [:<min_ops>[:<min_agreement>]]");
     if let Some(ops) = fields.next() {
         params.min_ops = ops.parse::<usize>().map_err(|_| bad())?.max(1);
     }
@@ -847,6 +868,7 @@ impl OptionOutline {
         }
         let n = spec.runs.len();
         let msg = match (&spec.report, n) {
+            _ if spec.twin.is_some() => "Calls armed for regions that repeat another function".to_string(),
             (Some(r), 0) => format!(
                 "Outline report armed (twins of at least {} ops, {}% agreement)",
                 r.min_ops, r.min_agreement
@@ -924,6 +946,12 @@ mod tests {
         let s = OutlineSpec::parse("report:30;0x1000:0x1008-0x1020").unwrap();
         assert_eq!(s.report.unwrap().min_ops, 30);
         assert_eq!(s.runs.len(), 1);
+        let s = OutlineSpec::parse("twin@0x1230:30;report").unwrap();
+        assert_eq!(s.twin, Some(TwinCalls { entry: Some(0x1230), params: TwinParams { min_ops: 30, min_agreement: 85 } }));
+        assert_eq!(s.report, Some(TwinParams::default()));
+        assert_eq!(OutlineSpec::parse("twin").unwrap().twin.unwrap().entry, None);
+        assert!(OutlineSpec::parse("twins").is_err());
+        assert!(OutlineSpec::parse("twin@").is_err());
         assert!(OutlineSpec::parse("report:x").is_err());
         assert!(OutlineSpec::parse("report:10:101").is_err());
         assert!(OutlineSpec::parse("report:10:90:1").is_err());

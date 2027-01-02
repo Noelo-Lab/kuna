@@ -184,7 +184,7 @@ fn inspect(path: &str, pc: u64) -> Result<Value, String> {
     {
         return Err("expected a linked ELF32 ARM executable or shared object".into());
     }
-    let mut doc = json!({"pc":pc,"pc_hex":format!("{pc:#x}"),
+    let mut doc = json!({"binary":path,"pc":pc,"pc_hex":format!("{pc:#x}"),
         "byte_order":if endian==Endianness::Little {"little"} else {"big"}});
     if let Err(reason) = lookup(&bytes, header, pc, &mut doc) {
         doc["status"] = json!("malformed");
@@ -193,13 +193,59 @@ fn inspect(path: &str, pc: u64) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// The same lookup for a terminal: the covering record, then its recipe.
+fn text(doc: &Value) -> String {
+    let show = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let mut out = format!("# pc {}: {}", show(&doc["pc_hex"]), show(&doc["status"]));
+    if let Some(reason) = doc["reason"].as_str() {
+        out.push_str(&format!(" ({reason})"));
+    }
+    if let Some(mode) = doc["mode"].as_str() {
+        out.push_str(&format!(", mode {mode}"));
+    }
+    out.push('\n');
+    let (table, record) = (&doc["table"], &doc["record"]);
+    if table.is_object() {
+        out.push_str(&format!(
+            "table {}, {} bytes, from {}\n",
+            show(&table["address"]), table["size"], show(&table["source"]),
+        ));
+    }
+    if record.is_object() {
+        out.push_str(&format!(
+            "record {} covers {}..{}, descriptor {} ({} start)\n",
+            show(&record["reference"]["place"]), show(&record["start_hex"]), show(&record["end_hex"]),
+            show(&record["descriptor"]), show(&doc["relation"]),
+        ));
+    }
+    for (name, field) in [("external entry", "external"), ("personality", "personality")] {
+        if let Some(target) = doc[field]["target"].as_str() {
+            out.push_str(&format!("{name} {target}\n"));
+        }
+    }
+    for op in doc["recipe"]["operations"].as_array().into_iter().flatten() {
+        let at = &op["vsp_before"];
+        out.push_str(&match op["kind"].as_str() {
+            Some("pop") => {
+                let registers: Vec<_> = op["registers"].as_array().into_iter().flatten().map(show).collect();
+                format!("  vsp+{at}: pop {}\n", registers.join(", "))
+            }
+            Some("advance") => format!("  vsp+{at}: advance to vsp+{}\n", op["vsp_after"]),
+            Some("finish") => format!("  vsp+{at}: finish, pc from lr\n"),
+            _ => format!("  vsp+{at}: unsupported, bytes left {}\n", show(&op["remaining"])),
+        });
+    }
+    out
+}
+
 pub(crate) fn run(argv: &[String]) -> i32 {
     if argv.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
         eprintln!(
-            "{USAGE}\n--json emits {{pc,pc_hex,status,byte_order,mode?,table?,record?,relation?,recipe?,reason?}}."
+            "{USAGE}\n--json emits {{binary,pc,pc_hex,status,byte_order,mode?,table?,record?,relation?,recipe?,reason?}}."
         );
         return 0;
     }
+    let json = argv.iter().any(|s| s == "--json");
     let args: Vec<_> = argv.iter().filter(|s| *s != "--json").collect();
     if args.len() != 2 || args[0].starts_with('-') {
         eprintln!("{USAGE}");
@@ -212,7 +258,8 @@ pub(crate) fn run(argv: &[String]) -> i32 {
         return 2;
     };
     match inspect(args[0], u64::from(pc)) {
-        Ok(doc) => crate::output::emit_with_status(&(doc.to_string() + "\n"), 0),
+        Ok(doc) if json => crate::output::emit_with_status(&(doc.to_string() + "\n"), 0),
+        Ok(doc) => crate::output::emit_with_status(&text(&doc), 0),
         Err(e) => {
             eprintln!("error: {e}");
             1

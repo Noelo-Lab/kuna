@@ -955,14 +955,31 @@ width maps a locked symbol over the variable's storage at its use point, and
 can split or merge the variable. A new name that is a C keyword or a type's
 name (`name v6 int`, `name v6 uint4`) is `rejected`. A `name` or `type` whose
 local the output does not then declare under that name, or with that type, is
-reported refused (`fatal`), with the reason, never `applied`: the C came back
-without it. A local the printer had to suffix, because the name already belongs
+reported refused (`fatal`), with the reason, never `applied`: the function is
+decompiled again without it, and the C is what the other directives give. So is a
+`type` that gives a stack local another width and would change another local with
+it, or move an index from one to another; the reason says which. A local the printer had to suffix, because the name already belongs
 to another identifier (`name v7 score` prints `score_1` when the program has a
 function `score`), is `applied`, with a detail saying what it was printed as,
 and later directives reach it by that name (`name score_1 total`). A `type`
-that gives a stack local a scalar of another width is `rejected` before it
-applies (`Storage is 32 bytes, the stated type is 8`); a structure, union or
-array may grow or narrow it, within the stack. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
+can change the width of a local kept on the stack. A wider scalar covers the
+locals after it, whose uses become uses of its bytes; a narrower one leaves the
+other bytes to the locals the code uses there:
+
+```bash
+kuna decompile ./app sum --assert 'type v5 unsigned char'
+#   unsigned char v5;  // stack - 0x14        (was: unsigned long v5;)
+#   unsigned char v7;  // stack - 0x13
+#   unsigned short v8; // stack - 0x12
+```
+
+It is `rejected`, with the reason, before it applies where the C could not show
+it: a local in a register; a narrower scalar for a local whose address is
+taken, or that indexes a stack buffer; a wider one that would cover a parameter, a saved register, the return
+address, part of a local or a local another directive names. A structure, union
+or array may grow or narrow a stack local whether or not its address is taken,
+within the stack. The locals a narrower type leaves are named by the next
+decompile, so the same command cannot also `name` one of them. Two independently retyped whole-frame locals may not cover the same stack bytes: that would emit separate C objects and lose their alias. Declare one aggregate or union covering the shared storage instead. A whole scalar local keeps its explicitly stated type even when a merged storage instance retains a weaker recovered type. If coalescing drops the direct Symbol binding, a matching type-locked member must still confirm the carried declaration type.
 
 ```bash
 kuna decompile ./graphy sub_1005350 --json --assert 'type v6 unsigned long *'
@@ -1568,8 +1585,9 @@ bound leaves a correct body one annotation short and you can see which. A refuse
 `flow` override leaves C that describes a different control-flow graph than the one
 you asked for and looks exactly like the C you wanted. A `name` or `type` that bound
 but whose local the replayed C does not then declare under that name or with that
-type leaves C that may already be reshaped by it, under the names you meant to
-replace. Both are reported as the run's verdict.
+type, or whose new width would change the rest of the frame, is undone, and the C you get is the one without it. Both are reported as the
+run's verdict. Finding which of many new widths to undo decompiles the function several times: where a large
+function needs too many, the widths not yet checked are undone too, and the reason asks for fewer at once.
 
 **Order matters, and so does scoping.** Directives are applied in the order given:
 `type v2 char[16]` then `name v2 credbuf` retypes and then renames, where the
@@ -2452,18 +2470,24 @@ its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
 ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
-Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
-Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
-can print fewer arguments than `decompile-all` does until `usercall` is named.
-Only a named value is refused or warned about: each is refused alongside
-`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
-has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+Microsoft's linker wrote (it has a Rich header) `usercall` is the default of that
+run and of a selection (below); every other run and image defaults to `on`. Only a
+named value is refused or warned about: each is refused alongside `--jobs N`, and
+`decompile-project --stream` and `decompile-graph` warn that it has no effect. A
+selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
-direct callees from the image's call graph, so `kuna decompile` runs in process
-when either value is named (`--raw`, `--regions`, `--kassert` and
-`--decomp-dbg` are refused with it), and an address selection keeps the
-preset's function discovery. A whole-binary run outside the callee-first order
-(`--option protoorder off`) says on stderr that it decides nothing.
+direct callees from the image's call sites. Each selected function is decided by
+itself, with the result it has when it is selected alone, and may spend 1,000
+instructions on it, its second decompile and its callees' counted: a larger
+function or callee keeps the output of `on`, so `kuna decompile f` can print
+fewer arguments than `decompile-all` does. Only the functions something is
+decided for are decompiled again. `kuna decompile` decides by default in every `--mode`, in
+text and in `--json`, with `--assert` and `--types` too; `--kassert` alone keeps
+`on`. When either value is named it runs in process (`--raw`, `--regions`,
+`--kassert` and `--decomp-dbg` are refused with it), and an address selection
+keeps the preset's function discovery, which costs more. A whole-binary run
+outside the callee-first order (`--option protoorder off`) says on stderr that it
+decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order
@@ -3616,7 +3640,8 @@ kuna arm-unwind library.so 0x1a30
 ```
 
 Use a hexadecimal link-time PC in an ARM ELF32 executable or shared
-object. This read-only query emits JSON. The file is limited to 256 MiB
+object. This read-only query prints the covering record and its recipe, or
+with `--json` the document described here. The file is limited to 256 MiB
 and the index to 1 MiB. The query needs no compiler spec or function
 symbols. Usage errors exit 2, file and format errors exit 1. A lookup
 result exits 0, including an absent or malformed index.
@@ -3657,6 +3682,7 @@ saved word is intact, or where a function returns.
 ```bash
 kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
+kuna xrefs ./a.out --json --batch --to authenticate --to 0x1030 --to main
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
 kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
@@ -3668,6 +3694,13 @@ sites, branches, and data references — and `--from` returns what the target
 references: its callees, the functions it tail-jumps to, and the data it touches.
 The two directions and the per-row `kind` mirror the DecLib CLI's
 `xref_to`/`xref_from`, so an agent that knows one knows this.
+
+Use `--batch --json` with one or more `--to` requests on the same object
+image. The ISA, slice, target, mode, options and kind filter apply to
+every lookup. Use a fixed dyld cache selection (`--image` with all required
+images or `--follow-images 0`). This mode rejects `--from` and Intel HEX.
+A lookup that needs a scoped PPC32 PIC import proof reports an item error
+and must be run separately. See [batch results](#batch-results) below.
 
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
@@ -4222,6 +4255,46 @@ byte below it was lifted), `complete`, `instruction_count`, `notes`, `issues` an
 `message`) and `unsupported_pcode_flow` (a relative branch that leaves the
 lift); `complete` means the bounded walk met none of them, not that every
 runtime path is proven. A decode error exits `1` with the graph already built.
+
+If a direct call will never return, add `--noreturn 0xSITE 0xTARGET` to
+`--follow`. For example, `--noreturn 0x10008 0x10010` stops the path through
+the call at 0x10008 to 0x10010. Other calls to 0x10010 still fall through.
+A skipped conditional call and a separate branch can still reach the next
+instruction. The callee need only be mapped in this image, even outside
+the window. Its behavior is your assumption.
+
+Use hex code addresses in the same units as the instruction addresses.
+Repeat once per distinct site. Duplicate sites, bad syntax or omitting
+`--follow` exit 2. Each site must be reached and lifted within the budget,
+with one direct `CALL` as its last op and no competing transfer except
+conditional branches. An indirect call, unmatched site or destination, or
+unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
+appear in the text header and in a JSON `assumptions` array sorted by site
+(`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
+is absent without contracts.
+
+For several walks, put the image, `--follow --json` and shared load options
+(including ISA, slice, language, mode, definitions and raw image mapping)
+before `--batch`. Start each request with `--walk` and a name, address or
+range. Only that walk gets its `--addr`, `--count`, `--bytes` and `--noreturn`
+flags. A Thumb pointer changes the context for one walk.
+
+```bash
+kuna raw-pcode ./a.out --follow --json --batch --walk main --count 8 --walk 0x401000 --bytes 32
+```
+
+### Batch results
+
+Both commands stream a JSON object with a `results` array in request order,
+including duplicates. Choose a member explicitly with `--member NAME` for
+multi-object archives. Each item has a zero-based `index`, the original
+`request` operand, numeric `status`, an `error` string or null, and `result`
+containing the single-query JSON. A failed lookup has a null result. A
+decode error keeps its partial graph. Diagnostics also go to stderr.
+Image-wide hints appear once per load. The process exits 0 if all requests
+succeed, or 1 after reporting all items if any fail. A shared input error
+can prevent the entire batch.
+Invalid command syntax exits 2 before any answers are written.
 
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 

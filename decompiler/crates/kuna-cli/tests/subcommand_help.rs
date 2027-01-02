@@ -119,7 +119,7 @@ fn every_json_surface_names_its_root_in_help() {
         ("disassemble", "{binary,"),
         ("raw-pcode", "{binary,"),
         ("read", "{binary,"),
-        ("arm-unwind", "{pc,"),
+        ("arm-unwind", "{binary,"),
         ("xrefs", "{binary,"),
         ("strings", "{binary,"),
         ("crypto", "{binary,"),

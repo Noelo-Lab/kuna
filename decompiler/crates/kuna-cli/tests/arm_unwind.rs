@@ -139,6 +139,23 @@ fn reject_partial_unsorted_duplicate_and_reserved_starts() {
 }
 
 #[test]
+fn text_names_the_record_and_its_recipe() {
+    let path = common::scratch_file("arm-unwind-text", "elf");
+    std::fs::write(&path, image(true)).unwrap();
+    let (out, err, status) = common::run_kuna(&["arm-unwind", path.to_str().unwrap(), "0x10004"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(
+        out,
+        "# pc 0x10004: compact, mode unknown\n\
+         table 0x10018, 16 bytes, from segment\n\
+         record 0x10018 covers 0x10000..0x10014, descriptor 0x8001a8b0 (earlier start)\n\
+         \x20 vsp+0: advance to vsp+8\n\
+         \x20 vsp+8: pop r4, lr\n\
+         \x20 vsp+16: finish, pc from lr\n"
+    );
+}
+
+#[test]
 fn incomplete_and_non_arm_records_are_distinct() {
     let mut bytes = image(true);
     put(&mut bytes, 156, 0x8001c980);

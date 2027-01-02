@@ -3165,7 +3165,8 @@ first reading applies; the second would only undo or chain the earlier rename
 onto a name another local still prints. A second directive on a local the batch
 already mapped edits that Symbol rather than mapping another, and it keeps the
 register's width, so `type rc char *` on a 4-byte register is still `Storage is
-4 bytes, the stated type is 8`. Different-width register locals whose storage overlaps --
+4 bytes, the stated type is 8, and only a stack local with a slot of its own can
+change its width`. Different-width register locals whose storage overlaps --
 `char *s; // rax` and a later `uint4 v1; // eax` -- can receive distinct
 Symbols when their definition identities distinguish them. The second pass
 retains both values instead of folding the narrower value into `s._0_4_`.
@@ -5300,6 +5301,26 @@ the lifts into basic blocks, and reports indirect, out-of-window, overlapping,
 over-budget and undecodable paths; its completeness flag is scoped to that
 bounded walk and does not prove all dynamic execution paths.
 
+A raw-pcode `--follow --noreturn 0xSITE 0xTARGET` contract binds only to a
+reached lift ending in one direct CALL into the image's mapped code space.
+The site and destination are in displayed code units. Any other call or
+unconditional transfer in the lift makes the binding ambiguous. Suppress
+only the implicit return edge. Keep external conditional branches and
+relative skips to the end, even when they also reach the next address.
+Report the assumption on this walk. It leaves other walks and the
+decompiler's flow unchanged.
+
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.
+
+For `xrefs --batch` and `raw-pcode --batch`, the CLI emits one ordered JSON
+result per request as it finishes. A batch owns the image and scopes decode
+context to each lookup. Raw walks share one program per load policy,
+retaining the bounded load and its full-inventory fallback. Each gets its
+own window, limits, contracts and work queue. Reference queries share the
+inventory and data-pointer map. The ordinary reference walk considers
+executable seeds before any focus request, even if they fail to decode.
+Reuse its index only when every candidate is such a seed. Otherwise build
+a private focused index so another query cannot add code, alter ownership
+or supply evidence for a call outside executable sections.

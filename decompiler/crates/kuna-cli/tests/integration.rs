@@ -341,6 +341,10 @@ mod avr_hex;
 
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
+#[path = "raw_noreturn.rs"]
+mod raw_noreturn;
+#[path = "batch_queries.rs"]
+mod batch_queries;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;
@@ -460,6 +464,8 @@ mod guardfold_round_trip;
 mod errtail_round_trip;
 #[path = "voidtailloop_round_trip.rs"]
 mod voidtailloop_round_trip;
+#[path = "outline_twin_round_trip.rs"]
+mod outline_twin_round_trip;
 #[path = "looplead_round_trip.rs"]
 mod looplead_round_trip;
 
@@ -958,6 +964,8 @@ mod x87_empty_return;
 mod windows_stack_argument_alignment;
 #[path = "windows_types.rs"]
 mod windows_types;
+#[path = "vftable_types.rs"]
+mod vftable_types;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
