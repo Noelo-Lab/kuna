@@ -176,6 +176,11 @@ access still sees the step. Two reads on the right still chain when the
 left side stops or uses another pointer. An in-place change steps as a
 write, so a paired read sees the old address.
 See `tests/stages/kuna-carmel-movepred.xml`.
+
+A conditional move initializes its own result at operand sampling, before
+either gate can suppress the write. A loop through a delay slot therefore
+needs no incoming value for the lane temporary. See
+`tests/stages/kuna-carmel-loop-guard.xml`.
 A sum of two DATA operands tracks each pointer separately, including
 when its partner reads both pointers again. More than two word reads
 from one DATA zone (address bit 15) in one issue signal `dataPortError(2)`.

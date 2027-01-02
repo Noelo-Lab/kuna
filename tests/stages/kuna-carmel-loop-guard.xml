@@ -18,6 +18,18 @@ fdff80 804ec0 ee0080 0082cf 00ec2b 00ec2b 00ec2b 00ec2b
 025031 00ec2b 00d82b 00ec2b
 </bytechunk>
 <symbol space="CODE" offset="0x3600" name="choose_word"/>
+<!-- A loop branch with three slots. The middle slot copies A3L to A1L
+     only on CE2. No value from a previous issue can supply that copy. -->
+<bytechunk space="CODE" offset="0x0">
+001080 8042c6 003c2c 00ec2b 000080 8042c6 008aad 1a9231
+0e84b1 229431 1c86b1 409631 05008f 212191 0808bd 088231
+249a20 349a20 030090 e2e0cd 05008f 4642c2 c000a0 f1e2cd
+585028 00ec2b da1128 349a20 21ac21 00ec2b 63ac21 00ec2b
+185e28 00ec2b 82002b 00ec2b 288231 12026e 06f0b0 4e1f2b
+f00080 e0e6cd 07d030 27aa31 098231 17026a 621f2b 00ec2b
+005031 203431 00002b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="conditional_loop"/>
 </binaryimage>
 <script>
   <com>option carmelc tasking</com>
@@ -30,9 +42,14 @@ fdff80 804ec0 ee0080 0082cf 00ec2b 00ec2b 00ec2b 00ec2b
   <com>load function choose_word</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>parse line extern void conditional_loop(void);</com>
+  <com>load function conditional_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="Carmel loop guard: call stays in the loop" min="1" max="1">add_pair\(</stringmatch>
 <stringmatch name="Carmel loop guard: discarded padding needs no provider" min="0" max="0">callGuard0\(</stringmatch>
 <stringmatch name="Carmel loop guard: no preceding issue scratch input" min="0" max="0">rightResult</stringmatch>
+<stringmatch name="Carmel loop guard: conditional loop lifted" min="1" max="1">void conditional_loop\(</stringmatch>
 </decompilertest>

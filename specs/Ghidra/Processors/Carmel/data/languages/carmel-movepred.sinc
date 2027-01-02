@@ -21,12 +21,12 @@ LatePair: "" is rightSide=1 & latePorts=2 & unknownPorts=3 & skwHighCode<12 unim
 with Word : ($(HALF_MOVES) | $(HISTORY_MOVES) | $(WIDE_MOVES) | $(PART_LOADS) | $(LONG_MOVES) | $(WORD_STORES) | $(UNSIGNED_MOVES) | $(DIVIDE_STEPS)) {
     :Move is pred=0 & Move { build Move; }
     :MoveGate Move is pred=1 & MoveGate & Move & Result {
-        # Clear only this side's temporary before any phase can sample
-        # a source into it. A suppressed move has no prior issue input.
-        Result = 0;
         build MoveGate;
         build Move;
      <<SAMPLED>>
+        # The default section runs after COMMIT, too late for this issue.
+        # A suppressed lane must not carry scratch through a loop.
+        Result = 0;
         build MoveGate;
         if ((gateHistory & MoveGate) == 0) goto <done>;
         build Move;

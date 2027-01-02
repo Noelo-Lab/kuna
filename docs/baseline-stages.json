@@ -1609,6 +1609,7 @@
     "data:Carmel loop fetch: the two blocks use the same count and three slots",
     "data:Carmel loop fetch: the two sequential nops leave a counted loop",
     "data:Carmel loop guard: call stays in the loop",
+    "data:Carmel loop guard: conditional loop lifted",
     "data:Carmel loop guard: discarded padding needs no provider",
     "data:Carmel loop guard: no preceding issue scratch input",
     "data:Carmel loop level: a load of lc 2 behind a load meets the old level",
