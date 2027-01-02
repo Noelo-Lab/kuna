@@ -2718,6 +2718,18 @@ arguments into `r0`/`r1` returns them as a register pair, a MIPS wrapper returns
 the syscall number it loaded into `v0`, and a test of the result tests the
 argument instead.
 
+On AArch64 NSO images `auto` uses the selected Horizon service table.
+The SVC immediate selects the service; there is no Linux `x8` input.
+A recognized call reads its declared register slots, excluding output
+pointers saved by the wrapper. A non-void call defines `x0`. Each additional
+result, `svc_result(status, register_index)`, defines a fresh register value
+from that same call before any wrapper stores. It is not a second trap.
+The kernel clears every other register in `x0`..`x17` on return. That zero is
+visible to a later read, but it is a clobber to argument and return recovery:
+it is neither an argument of a later call nor half of a returned pair.
+Unknown immediates retain the opaque instruction rather than acquiring
+Linux argument registers. `off` disables this rewrite.
+
 Not every handler returns a result. A bare-metal RTOS uses the same instruction
 for a context switch or a privilege change and preserves every register, and its
 compiler keeps live values in the result register across it: FreeRTOS's Cortex-M

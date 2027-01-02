@@ -746,6 +746,8 @@ pub struct Architecture {
     /// FACT, not an option: written once at `load file` and the thing `option
     /// syscallregs auto` tests.  The XML `<binaryimage>` bootstrap never sets it.
     pub image_os_userland: bool,
+    /// Register ABI selected by the NSO loader, independent of the ELF userland probe.
+    pub horizon_svc: Option<crate::kuna_syscallregs::HorizonLookup>,
     /// (kuna) Did the loader identify the image as an ELF built for Linux (an
     /// `EI_OSABI` of System V or GNU with no other system's ABI-tag note)?  A
     /// FACT, not an option: written once at `load file` and the thing `option
@@ -3068,6 +3070,7 @@ impl Architecture {
             segment_defs: Vec::new(),
             syscall_regs: crate::kuna_syscallregs::SyscallRegsMode::Off, // (kuna) option syscallregs; reset_defaults sets the shipped default
             image_os_userland: false, // (kuna) a load-time fact; set by the console's `load file`
+            horizon_svc: None,
             image_linux_elf: false, // (kuna) a load-time fact; set by the console's `load file`
             x86_dynamic_elf: false,
             image_apple: false, // (kuna) a load-time fact; set by the console's `load file`
@@ -4718,8 +4721,11 @@ impl Architecture {
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
         ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
-        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
+        if ctx.syscall_regs_family == Some(crate::kuna_syscallregs::SyscallFamily::AArch64) {
+            ctx.horizon_svc = self.horizon_svc;
+        }
+        ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland || ctx.horizon_svc.is_some());
         ctx.syscall_regs_userops =
             crate::kuna_syscallregs::userop_ids(&self.userops, ctx.syscall_regs_family);
         ctx.peb_names = self.peb_names.fires(
@@ -5884,7 +5890,7 @@ impl Architecture {
             BUILTIN_KERNEL_BUG, BUILTIN_KERNEL_WARN, BUILTIN_MEMCMP, BUILTIN_MEMCPY, BUILTIN_MEMSET,
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
-            BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
+            BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SVC_RESULT, BUILTIN_SYSCALL_ERROR,
             BUILTIN_STRCAT, BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE,
             BUILTIN_WCSCPY, BUILTIN_WCSLEN, BUILTIN_WCSNCPY,
         };
@@ -5915,8 +5921,9 @@ impl Architecture {
             userops.register_builtin(BUILTIN_WCSNCPY, &adapter)?;
             // (kuna GH-9230/1537) the constant-fill recovery CALLOTHER.
             userops.register_builtin(BUILTIN_MEMSET, &adapter)?;
-            // (kuna syscallregs) the MIPS/PowerPC system-call failure flag.
+            // (kuna syscallregs) secondary registers written by the kernel.
             userops.register_builtin(BUILTIN_SYSCALL_ERROR, &adapter)?;
+            userops.register_builtin(BUILTIN_SVC_RESULT, &adapter)?;
             // (kuna strlenscan) the length an inline `repnz scasb` computes.
             userops.register_builtin(BUILTIN_STRLEN, &adapter)?;
             // (kuna kernelbug) the Linux `__bug_table` trap statements.

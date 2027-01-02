@@ -28,6 +28,14 @@ pub(crate) fn wrappers(text: &[u8]) -> Vec<(usize, &'static str, &'static str)> 
     services::wrappers(text, switch2())
 }
 
+pub fn svc_lookup() -> kuna_decomp::kuna_syscallregs::HorizonLookup {
+    if switch2() {
+        |id| services::registers(id, true)
+    } else {
+        |id| services::registers(id, false)
+    }
+}
+
 /// The initial B skips the MOD0 pointer. Its target can be CRT startup,
 /// not necessarily nnMain, so supply an address without guessing a name.
 pub(crate) fn startup_target(file: &object::File) -> Option<u64> {

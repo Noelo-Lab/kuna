@@ -2414,6 +2414,12 @@ impl Funcdata {
                         }
                         res = false;
                     }
+                    // (kuna) `syscallregs` — `svc_result(status, n)` names the trap
+                    // it belongs to. Its value is the kernel's, so the status
+                    // stays free to be the return value.
+                    OpCode::CPUI_CALLOTHER if crate::kuna_syscallregs::is_error_flag(self, op) => {
+                        continue;
+                    }
                     OpCode::CPUI_COPY => {
                         let out = o.get_out();
                         let out_internal = out
@@ -3376,6 +3382,12 @@ impl AncestorRealistic {
                     }
                 }
                 AncestorCmd::PopSolid
+            }
+            // (kuna syscallregs) so is the zero a Horizon kernel leaves.
+            OpCode::CPUI_COPY
+                if self.trial_killed_by_call && crate::kuna_syscallregs::is_cleared_register(fd, op) =>
+            {
+                AncestorCmd::PopFail
             }
             OpCode::CPUI_COPY => {
                 let out_internal = fd
