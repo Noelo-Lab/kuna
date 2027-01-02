@@ -38,5 +38,6 @@
 </script>
 <stringmatch name="Carmel word clobber: only the unchanged low word survives" min="1" max="1"> = 5 &gt;&gt; </stringmatch>
 <stringmatch name="Carmel word clobber: keep both void calls" min="2" max="2">^ +(high|both)\(\);$</stringmatch>
-<stringmatch name="Carmel word clobber: retain a candidate call result" min="1" max="1"> = .*infer\(.*&gt;&gt; </stringmatch>
+<stringmatch name="Carmel word clobber: retain a candidate call result" min="1" max="1">^  v[0-9]+ = infer\(\);$
+^  .* = \(int2\)SUB84\(v[0-9]+,4\) &gt;&gt; \(ecfg &gt;&gt; 5 &amp; 1\);$</stringmatch>
 </decompilertest>

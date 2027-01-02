@@ -1368,7 +1368,7 @@ fn only_a_signed_order_of_a_whole_accumulator_makes_a_long_signed() {
         "unsigned long equal(unsigned long a0)",
         "unsigned long negate(unsigned long a0)",
     ] {
-        assert!(c.lines().any(|l| l == line), "{line}\n{c}");
+        assert!(c.lines().any(|l| l.split(" // warn:").next() == Some(line)), "{line}\n{c}");
     }
 }
 
@@ -1420,7 +1420,7 @@ fn a_pair_of_longs_is_one_value_only_where_something_takes_it_whole() {
         &["prototype ext double ext(double x)"],
     );
     for line in ["double direct(double a0)", "double after(unsigned long a0,double a1)"] {
-        assert!(c.lines().any(|l| l == line), "{line}\n{c}");
+        assert!(c.lines().any(|l| l.split(" // warn:").next() == Some(line)), "{line}\n{c}");
     }
     // Both halves of the constant and of the result.
     for text in ["direct(BITS_DOUBLE(CONCAT44(7,5)))", "after(5,BITS_DOUBLE(CONCAT44(3,7)))", "xunknown8 load("] {

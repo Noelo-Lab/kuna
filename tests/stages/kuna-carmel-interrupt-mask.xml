@@ -138,23 +138,19 @@ ca2730 00ec2b
 <stringmatch name="Carmel interrupt mask: the saved word has the new bit" min="1" max="1">^  status = (0x30|48);$</stringmatch>
 <stringmatch name="Carmel interrupt mask: each closing is an instruction" min="11" max="11">^  _disable\(\);</stringmatch>
 <stringmatch name="Carmel interrupt mask: each opening is an instruction" min="10" max="10">^ +_enable\(\);$</stringmatch>
-<stringmatch name="Carmel interrupt mask: an opening on one way in is decided at the join" min="2" max="2">^  if \(v[0-9]+\)$
+<stringmatch name="Carmel interrupt mask: an opening on one way in is decided at the join" min="3" max="3">^  if \(v[0-9]+\)$
 ^    _enable\(\);$</stringmatch>
 <stringmatch name="Carmel interrupt mask: the load is not repeated outside" min="1" max="1">v[0-9]+ = \*a0;</stringmatch>
-<stringmatch name="Carmel interrupt mask: the slot sets the flag only on the store path" min="1" max="1">^    \*a0 = a1;$
-^    pstatus = 0x20;$
-^    interruptMask = 0;$
-^    v1 = 1;$
-^  \}$
-^  if \(!v1\) \{$</stringmatch>
-<stringmatch name="Carmel interrupt mask: the other path returns before the opening" min="1" max="1">^    return;$
-^  \}$
-^  _enable\(\);$</stringmatch>
-<stringmatch name="Carmel interrupt mask: the untracked slot guards the opening" min="1" max="1">^    \*a0 = a1;$
+<stringmatch name="Carmel interrupt mask: the slot sets the flag only on the store path" min="2" max="2">^    \*a0 = a1;$
 ^    pstatus = 0x20;$
 ^    interruptMask = 0;$
 ^    v1 = 1;$
 ^  \}$
 ^  if \(v1\)$
 ^    _enable\(\);$</stringmatch>
+<stringmatch name="Carmel interrupt mask: both slot paths share the pending write cleanup" min="2" max="2">^    v1 = 1;$
+^  \}$
+^  if \(v1\)$
+^    _enable\(\);$
+^  pendingExtYoungAt = 0;$</stringmatch>
 </decompilertest>

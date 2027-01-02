@@ -664,8 +664,8 @@ fn the_locals_of_a_type_share_a_line_in_tasking_c() {
     }
 }
 
-/// The machine shifts by up to 63. C has no shift by the width of its operand or more,
-/// so a count that can be that large prints as a call, and a masked one does not.
+/// The machine shifts by up to 63. Counts through 31 can use an unsigned long,
+/// but a count that can reach 32 needs a helper even before truncation.
 #[test]
 fn a_shift_by_the_width_or_more_prints_as_a_call() {
     const N: u32 = 0x2bec00;
@@ -680,10 +680,15 @@ fn a_shift_by_the_width_or_more_prints_as_a_call() {
         ]
     };
     for dialect in ["portable", "tasking"] {
-        for mask in [0xf, 0x10, 0x11, 0x1f, 0x3f] {
+        for mask in [0xf, 0x10, 0x11, 0x1f, 0x20, 0x3f] {
             let c = export_ready(&shift(mask), &facts, dialect);
-            assert_eq!(c.contains("SHL"), mask >= 0x10, "{mask:#x}: {c}");
-            assert_eq!(c.contains("<< (gj &"), mask < 0x10, "{mask:#x}: {c}");
+            let operation = match mask {
+                0..=15 => "(gi & 0xffU) << (gj &",
+                16..=31 => "(unsigned long)(gi & 0xff) << ",
+                _ => "SHL4((unsigned long)(gi & 0xff),",
+            };
+            assert!(c.contains(operation), "{mask:#x}: {c}");
+            assert_eq!(c.contains("SHL"), mask >= 32, "{mask:#x}: {c}");
         }
     }
 }
