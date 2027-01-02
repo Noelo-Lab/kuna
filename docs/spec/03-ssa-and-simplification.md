@@ -1370,7 +1370,11 @@ do nothing, and removing that block drops it with the mark (an irreducible loop
 of two such blocks lost every store that way), and an `addrforce` join merged a
 register and two globals into one variable. `ActionDeadCode` then keeps the
 marked writes and everything they read. No operation is added, so nothing new
-prints and no block changes. `off` deletes those stores, as upstream does.
+prints and no block changes. When a later constant branch removes the last
+exit, the loop loses the RETURN that kept those stores live. After pruning,
+`kuna_haltloopguard.rs (after_pruning)` checks the affected cycles and marks
+the global values reaching their heads through joins and dominating writes.
+A loop that still has an exit keeps the usual RETURN guards.
 
 **LOAD/STORE guards.** Ranges in the stack space can be aliased by indexed
 LOADs/STOREs (`stack[i]`). Once per space per function

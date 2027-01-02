@@ -7170,6 +7170,8 @@
     "data:lane divide trial #2: the call passes both and the constant",
     "data:larger objects preserve incoming rather than synthetic definitions",
     "data:late logical bindings never emit an undefined frame name",
+    "data:late loop exit: only the nonzero flag spins",
+    "data:late loop exit: publish before spinning and before returning",
     "data:later incarnation retains its independent named call view",
     "data:ldd and ldda take the odd register from the second word",
     "data:ldd to the pair at g0 loads g1",
