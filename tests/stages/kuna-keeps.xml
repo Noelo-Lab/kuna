@@ -13,6 +13,7 @@
 <symbol space="ram" offset="0x1030" name="other"/>
 </binaryimage>
 <script>
+  <com>option unsetreads off</com>
   <com>map keeps helper RDX</com>
   <com>lo fu caller</com>
   <com>decompile</com>

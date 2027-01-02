@@ -3608,6 +3608,7 @@ impl PrintC {
                 c.tp == comment_type::warningheader && &c.func_addr == func_addr
             })
             .map(|c| c.text.clone())
+            .chain(arch.unset_reads.then(|| crate::kuna_unsetreads::warning(fd, arch)).flatten())
             .collect();
         for text in headers {
             // (kuna compactc) A structuring note is left out in either style.
@@ -15307,7 +15308,7 @@ type DeclTypeOverride = (String, String, Option<(String, int4)>, Option<std::rc:
 /// (mapped, in-scope) storage member - the C++ symbol's `getFirstWholeMap()`
 /// storage - else instance 0.  Shared by the type-name/comment path and the
 /// array-declarator fallback (GH-9184) so both anchor on the same Varnode.
-fn decl_rep_varnode(
+pub(crate) fn decl_rep_varnode(
     fd: &Funcdata,
     high: crate::context::HighVariableId,
 ) -> Option<crate::context::VarnodeId> {

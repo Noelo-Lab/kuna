@@ -1252,6 +1252,9 @@ Three tiers:
 | the code after a wait loop is missing and the function never returns | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
 | a test of a stack variable after a lock-prefixed or store-exclusive instruction is missing, with the branch it guards | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
 | a stack variable passed to another thread or to the kernel is replaced by the constant last stored in it | [`slotbarrier`](#slotbarrier----off--sync--poll-default-poll) |
+| a local is declared and read but never assigned | [`unsetreads`](#unsetreads----on--off-default-on) |
+| the result of a call is lost and a register variable is read in its place | [`unsetreads`](#unsetreads----on--off-default-on) |
+| a function reads an uninitialized variable the disassembly sets | [`unsetreads`](#unsetreads----on--off-default-on) |
 
 ## Toggleable transforms
 
@@ -3680,6 +3683,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** Leave `poll` on. Set `off` to compare with upstream, or when a function full of barriers rereads variables that you know no other thread sees. Set `sync` when a waiting loop that you know to be endless prints a condition.
 - **Where / provenance:** P3/heritage-guard · kuna · correctness-fix · escaped-slot-barrier
 - **Example:** `option slotbarrier off`
+
+### `unsetreads` -- on | off, default `on`
+
+- **Symptoms:** a local is declared and read but never assigned; the result of a call is lost and a register variable is read in its place; a function reads an uninitialized variable the disassembly sets.
+- **What it does:** Name the locals a function reads and never sets in one header warning, `Read but never set: v3 (r0), v9 (stack - 0x20)`. Such a local stands for a value the analysis lost: a call's result it did not connect, a register argument with no parameter, a stack slot a callee filled through its neighbour's address. The body looks complete all the same. Not named are parameters, globals, a local whose address is printed, and a register that is neither an argument register nor destroyed by a call when the function only adds a constant to it or loads through it (a GOT or TOC base, a thread pointer). JSON output lists the line under `warnings` with the kind `unset-read`. No other text changes.
+- **When to flip:** Leave it on: without the line such a value is wrong with no sign of it. When it appears, look at the named register or slot in the disassembly at its first use: usually a callee's result or an argument is missing, and stating the prototype (`--assert "prototype ..."`) repairs it. Set it off to compare text with a build that does not have the line.
+- **Where / provenance:** P9/warning-style · kuna · correctness-fix · kuna-unsetreads
+- **Example:** `option unsetreads off`
 
 ## Programmatic use
 

@@ -90,6 +90,7 @@ pub mod kuna_swiftstrobj; // (kuna) a Swift string object is not a pointer to th
 pub mod kuna_renderfault; // (kuna) test-only: panic one function's render partway through
 pub mod kuna_truncarg;
 pub mod kuna_pointerargs; // (kuna) a scalar's address passed to a character-pointer parameter
+pub mod kuna_unsetreads; // (kuna `unsetreads`) the header line naming locals that are read and never set
 pub mod kuna_functionwarnings; // (kuna) the analysis warnings a render wrote, where the engine recorded them
 pub mod kuna_castimplied; // (kuna) casts C's own conversions already perform
 pub mod kuna_signedchar; // (kuna) a signed byte read through plain `char` where plain `char` is unsigned
