@@ -579,6 +579,200 @@ class JvmTests(unittest.TestCase):
         self.assertTrue(report.blocking)
 
 
+class UnmatchedTests(unittest.TestCase):
+    def groups(self, report):
+        self.assertEqual(sum(g.before for g in report.unmatched), report.summary()["unmatched_before"])
+        self.assertEqual(sum(g.after for g in report.unmatched), report.summary()["unmatched_after"])
+        return {(g.reason, g.callee): g for g in report.unmatched}
+
+    def test_same_location_different_target_is_only_a_hint(self):
+        for old, new, reason in [("(*fp)", "copy", "indirect_to_named"), ("copy", "(*fp)", "named_to_indirect"),
+                                 ("copy", "write", "changed_target")]:
+            a = CompareTests.repeated((old + "(x);", [16]))
+            b = CompareTests.repeated((new + "();", [16]))
+            r = aritydiff.compare("img", a, b)
+            self.assertFalse(r.evaluated or r.lost or r.gained or r.returns)
+            groups = self.groups(r)
+            left, right = ("(*)" if name == "(*fp)" else name for name in (old, new))
+            self.assertEqual(set(groups), {(reason, left), (reason, right)})
+            self.assertEqual((groups[reason, left].before, groups[reason, left].after), (1, 0))
+            self.assertEqual(groups[reason, right].head_examples[0]["other_callee"], left)
+            self.assertEqual(groups[reason, left].base_examples[0]["addresses"], ["0x10"])
+
+    def test_unique_instruction_in_a_wider_line_is_only_a_hint(self):
+        old = CompareTests.repeated(("(*fp)(a);", [4, 8]))
+        new = CompareTests.repeated(("copy(a, b);", [8]))
+        for a, b, reason in [(old, new, "indirect_to_named"), (new, old, "named_to_indirect")]:
+            r = aritydiff.compare("img", a, b)
+            self.assertEqual({k for k, _ in self.groups(r)}, {reason})
+            self.assertEqual(r.evaluated, 0)
+            self.assertFalse(r.gained or r.lost)
+        for ambiguous in (CompareTests.repeated(("copy(a);", [8, 12])),
+                          CompareTests.repeated(("copy(a);", [8]), ("other();", [4]))):
+            r = aritydiff.compare("img", old, ambiguous)
+            self.assertNotIn("indirect_to_named", {k for k, _ in self.groups(r)})
+
+    def test_ambiguous_overlaps_do_not_strengthen_a_target_hint(self):
+        a = CompareTests.repeated(("a();", [4, 8]))
+        for extra in ("c();", "c(); d();"):
+            b = CompareTests.repeated(("b();", [4]), (extra, [8]))
+            for old, new in ((a, b), (b, a)):
+                r = aritydiff.compare("img", old, new)
+                self.assertEqual(r.evaluated, 0)
+                self.assertEqual({reason for reason, _ in self.groups(r)}, {"missing_callee"})
+
+    def test_only_unmatched_occurrences_explain_missing_locations(self):
+        a = CompareTests.repeated(("f();", [4]), ("f();", [8]))
+        b = CompareTests.repeated(("f();", [4]), ("f();", []))
+        for old, new in ((a, b), (b, a)):
+            r = aritydiff.compare("img", old, new)
+            self.assertEqual(r.evaluated, 1)
+            self.assertEqual(set(self.groups(r)), {("missing_address", "f")})
+        single = CompareTests.repeated(("f();", [4]))
+        r = aritydiff.compare("img", a, single)
+        self.assertEqual(set(self.groups(r)), {("missing_occurrence", "f")})
+
+    def test_target_hint_always_shows_the_shared_instruction(self):
+        a = CompareTests.repeated(("a();", [4, 8, 12, 16]))
+        b = CompareTests.repeated(("b();", [16]))
+        for old, new in ((a, b), (b, a)):
+            r = aritydiff.compare("img", old, new)
+            for (reason, _), group in self.groups(r).items():
+                self.assertEqual(reason, "changed_target")
+                example, = group.base_examples + group.head_examples
+                self.assertIn("0x10", example["addresses"])
+                self.assertLessEqual(len(example["addresses"]), 3)
+
+    def test_target_hints_prefer_exact_tokens_to_shared_line_locations(self):
+        def image(name, duplicate=False):
+            tokens = [{"text": "{ "}, {"kind": "function", "text": name, "address": 16},
+                      {"text": "(); "}, {"kind": "function", "text": "g"}, {"text": "(); }"}]
+            if duplicate:
+                tokens[3]["address"] = 16
+            caller = record("0x1", "{ " + name + "(); g(); }")
+            caller["0x1"].update(tokens=tokens, line_mappings=[{"line_number": 1, "addresses": [16, 32]}])
+            return caller
+
+        for duplicate, reason in ((False, "changed_target"), (True, "missing_callee")):
+            r = aritydiff.compare("img", image("a"), image("b", duplicate))
+            self.assertEqual(r.evaluated, 1)
+            self.assertEqual(set(self.groups(r)), {(reason, "a"), (reason, "b")})
+
+    def test_paired_occurrences_do_not_make_a_partial_overlap_a_repeat(self):
+        a = CompareTests.repeated(("f();", [4]), ("f();", [8, 12]))
+        b = CompareTests.repeated(("f();", [4]), ("f();", [12, 16]))
+        r = aritydiff.compare("img", a, b)
+        self.assertEqual(r.evaluated, 1)
+        self.assertEqual(set(self.groups(r)), {("ambiguous_location", "f")})
+
+    def test_only_actual_owners_are_affected_by_a_contested_address(self):
+        a = CompareTests.repeated(("a(); g();", [4, 8]))
+        a["0x1"]["tokens"] = [{"text": "{\na(); "}, {"kind": "function", "address": 8, "text": "g"},
+                             {"text": "();\n}"}]
+        b = CompareTests.repeated(("b();", [4]), ("g(); h();", [8]))
+        for old, new in ((a, b), (b, a)):
+            r = aritydiff.compare("img", old, new)
+            self.assertEqual(r.evaluated, 1)
+            groups = self.groups(r)
+            self.assertEqual(set(groups), {("changed_target", "a"), ("changed_target", "b"),
+                                           ("missing_callee", "h")})
+            group = groups["changed_target", "a"]
+            example, = group.base_examples + group.head_examples
+            self.assertEqual(example["addresses"], ["0x4"])
+
+    def test_shared_locations_do_not_imply_target_changes(self):
+        a = CompareTests.repeated(("a(); b();", [8]))
+        b = CompareTests.repeated(("c(); b();", [8]))
+        r = aritydiff.compare("img", a, b)
+        self.assertEqual(r.evaluated, 1)
+        self.assertEqual(set(self.groups(r)), {("missing_callee", "a"), ("missing_callee", "c")})
+
+    def test_repeats_with_and_without_location_evidence(self):
+        a = CompareTests.repeated(("f(1); f(2);", [4]), ("g(); g();", []), ("h();", [8]))
+        b = CompareTests.repeated(("f(); f(1);", [4]), ("g(); g();", []), ("h();", [16]))
+        proto = record("0x2", "void f(void) {}")
+        r = aritydiff.compare("img", a | proto, b | proto)
+        groups = self.groups(r)
+        self.assertEqual(groups["ambiguous_repeat", "f"].before, 2)
+        self.assertEqual(groups["missing_address", "g"].after, 2)
+        self.assertEqual(groups["no_shared_address", "h"].before, 1)
+        self.assertTrue(r.blocking)
+        self.assertEqual(r.lost[0].verdict, "review")
+        self.assertEqual(r.evaluated, 0)
+
+    def test_examples_are_limited_across_callers_not_per_caller(self):
+        images = {}
+        for i in range(20):
+            images.update(record(hex(i), "{ f(); f(); }"))
+        r = aritydiff.compare("img", images, images)
+        group, = self.groups(r).values()
+        self.assertEqual((group.before, group.after), (40, 40))
+        self.assertEqual((len(group.base_examples), len(group.head_examples)), (3, 3))
+        self.assertIn("0x0", group.base_examples[0]["function"])
+        self.assertNotEqual(group.base_examples[0], group.base_examples[1])
+
+    def test_each_side_uses_its_own_caller_name(self):
+        a = record("0x1", "{ g(); g(); }", name="old")
+        b = record("0x1", "{ g(); g(); }", name="new")
+        r = aritydiff.compare("img", a, b)
+        group, = self.groups(r).values()
+        self.assertEqual(group.base_examples[0]["function"], "old @ 0x1")
+        self.assertEqual(group.head_examples[0]["function"], "new @ 0x1")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            aritydiff._print(r, True)
+        self.assertIn("missing_address g 2 -> 2", out.getvalue())
+        self.assertIn("head new @ 0x1", out.getvalue())
+
+    def test_failed_caller_and_inconclusive_line_overlap(self):
+        a = CompareTests.repeated(("f(1);", [4, 8, 12, 16]))
+        b = CompareTests.repeated(("f();", [8, 12, 16, 20]))
+        r = aritydiff.compare("img", a, b)
+        g = self.groups(r)["ambiguous_location", "f"]
+        self.assertEqual(g.base_examples[0]["addresses"], ["0x4", "0x8", "0xc"])
+        self.assertTrue(r.blocking)
+        failed = aritydiff.compare("img", a, record("0x1", "", error="timeout"))
+        self.assertEqual(self.groups(failed)["caller_failed", "f"].before, 1)
+        self.assertTrue(failed.blocking)
+        self.assertEqual(self.groups(aritydiff.compare("img", {}, {})), {})
+
+    def test_repeats_at_disjoint_locations_are_not_ambiguous(self):
+        a = CompareTests.repeated(("f(1);", [4]), ("f(1);", [8]))
+        b = CompareTests.repeated(("f(1);", [4]), ("f(1);", [12]))
+        r = aritydiff.compare("img", a, b)
+        self.assertEqual(r.evaluated, 1)
+        self.assertEqual(self.groups(r)["no_shared_address", "f"].after, 1)
+
+    def test_method_identity_and_failures_are_preserved(self):
+        row = JvmTests.method("run", "void run() { g(); g(); }")
+        by_method = aritydiff.functions(json.dumps({"functions": [row]}))
+        r = aritydiff.compare("app.jar", by_method, by_method)
+        g = self.groups(r)["ambiguous_repeat", "g"]
+        self.assertIn("C.run ()V", g.head_examples[0]["function"])
+        r = aritydiff.compare("app.jar", by_method, {})
+        self.assertEqual(self.groups(r)["missing_caller", "g"].before, 2)
+        self.assertTrue(r.blocking)
+
+    def test_failed_comparison_accounts_for_known_calls_only(self):
+        helper = CommandTests()
+        status, report, _ = helper.run_diff(record("0x1", "{ f(); }"), RuntimeError("bad"),
+                                            "--base-target", "a", "--head-target", "b")
+        self.assertEqual(status, 1)
+        self.assertEqual((report["base_target"], report["head_target"]), ("a", "b"))
+        group, = report["unmatched"]
+        self.assertEqual((group["reason"], group["before"], group["after"]), ("run_failed", 1, 0))
+        self.assertEqual(report["evaluated"], 0)
+
+    def test_reordered_matches_are_excluded_from_examples(self):
+        a = CompareTests.repeated(("f(1);", [4]), ("f(2);", [8]), ("f(3);", [12]))
+        b = CompareTests.repeated(("f(3);", [12]), ("f(1);", [4]))
+        r = aritydiff.compare("img", a, b)
+        self.assertEqual(r.evaluated, 2)
+        group, = self.groups(r).values()
+        self.assertEqual(group.base_examples[0]["addresses"], ["0x8"])
+        self.assertEqual((group.before, group.after), (1, 0))
+        self.assertTrue(r.blocking)
+
+
 class BatchTests(unittest.TestCase):
     def test_chunk_boundaries_and_projection(self):
         class Chunks(io.StringIO):
