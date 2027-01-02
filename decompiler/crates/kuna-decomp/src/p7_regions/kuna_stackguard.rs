@@ -165,6 +165,11 @@ fn ptr_is_fs_canary(ptr: VarnodeId, data: &Funcdata) -> bool {
     }
 }
 
+/// What peeling `op` takes off a walk's depth: nothing for a `slotbarrier` guard.
+fn peel_cost(data: &Funcdata, op: OpId) -> int4 {
+    int4::from(!crate::p3_dataflow::kuna_slotbarrier::is_slot_guard(data, op))
+}
+
 /// Does `vn` ultimately derive from a LOAD of the canary slot?
 /// (C++ `derivesFromCanaryLoad`, `kuna_stackguard.cc:60`).
 ///
@@ -205,7 +210,7 @@ fn derives_from_canary_load(
         || oc == OpCode::CPUI_INDIRECT
     {
         let in0 = dop.get_in(0).expect("derivesFromCanaryLoad: peel in0");
-        return derives_from_canary_load(in0, depth - 1, seen, data);
+        return derives_from_canary_load(in0, depth - peel_cost(data, def), seen, data);
     }
     if oc == OpCode::CPUI_SUBPIECE {
         let in1 = dop.get_in(1).expect("derivesFromCanaryLoad: subpiece in1");
@@ -281,7 +286,7 @@ fn collect_canary_slots(
         | OpCode::CPUI_INT_SEXT
         | OpCode::CPUI_INDIRECT => collect_canary_slots(
             in0.expect("collectCanarySlots: peel in0"),
-            depth - 1,
+            depth - peel_cost(data, def),
             seen,
             data,
             slots,

@@ -225,6 +225,15 @@ bytes and its PC write preserves interworking. Other PC loads retain their
 existing branch behavior; an explicitly prepared LR retains the indirect-call
 form. This is a SLEIGH correctness repair, without an inference option.
 
+On the A32 v7 and v8 targets, including BE8, `CPS #26` names Hyp mode.
+The lift emits `requestHypMode()` and continues at the next word. The
+request is opaque because the image supplies neither the current privilege
+level nor the availability of Hyp. CPS can retain Hyp when already there,
+but cannot enter it from another mode (Arm DDI 0406, B9, restrictions on
+updates to CPSR.M). The mode operand itself changes no interrupt masks.
+`CPSIE` and `CPSID` with this operand also emit the existing operations
+for the selected A, I and F bits.
+
 The 16-bit Thumb `stmia Rn!,{list}` always writes the base back, adding four
 bytes per listed register, and disassembles with the `!`. Upstream gave it
 `ldmia`'s rule, which skips the writeback when `Rn` is in the list, so after
@@ -488,6 +497,20 @@ loop decompiles to its single conditional store instead of a loop that tests
 an uninitialized reservation flag. The generic constructor takes precedence
 for ordinary encodings in every PowerPC language, the ISA languages included.
 This is a SLEIGH correctness repair, without an inference option.
+
+LoongArch `ll.w` and `ll.d` set the link flag (`LLbit`). `sc.w` and `sc.d` write the
+flag to `rd` and store the value `rd` held only while it is set, so a retry loop
+decompiles to its single store and a lone `sc` returns whether it stored. This is a
+SLEIGH correctness repair, without an inference option.
+
+The other LoongArch constructors follow Volume 1 of the reference manual as well.
+`fmax`, `fmin`, `fmaxa` and `fmina` return the number when one operand is a NaN;
+their NaN test is a branch of its own behind the comparison, because
+`RuleIgnoreNan` drops a test joined to it. `fcmp.cne` and `fcmp.sne` are false for
+unordered operands. `fmadd`, `fmsub`, `fnmadd` and `fnmsub` read `fa` as a register.
+`movcf2gr` clears the bits above the flag, `amswap_db.w` sign-extends the old word,
+`ldle.d` loads eight bytes, and `bytepick.w`, `bytepick.d`, `revh.2w` and `revh.d`
+place each byte as the manual does. These are SLEIGH correctness repairs too.
 
 The generic 64-bit PowerPC constructors (the languages without the `IS_ISA`
 instruction set, including e500) decode extended opcode 21 of primary opcode

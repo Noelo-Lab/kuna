@@ -1129,7 +1129,7 @@ impl ConsoleProgram {
     }
 
     /// The loaded image's file name, as the loader reports it.
-    fn image_path(&self) -> String {
+    pub fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
     }
 
@@ -8563,6 +8563,9 @@ fn commit_analysis_output(
     //     function Swift already hinted keeps that one.
     commit_input_hints(prog, code_space, &out.objc_self_hints);
     commit_input_hints(prog, code_space, &out.itanium_this_hints);
+    if let Some(vftables) = &out.vftables {
+        prog.arch_mut().loader_vftables = Some(Rc::clone(vftables));
+    }
 
     // 7d. (kuna `swiftmetadata`) Each local Swift enum's case count by its
     //     metadata accessor: the bound of the table its `switch` indexes

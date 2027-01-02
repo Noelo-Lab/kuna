@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-arm-cps-hyp.xml` checks A32 CPS in BE8. The Hyp requests and
+selected interrupt masks survive lifting, and flow reaches SETEND and
+the return in the same function.
+
 `kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
 ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
 and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
@@ -46,6 +50,23 @@ half only. The assembly recipe is in the same fixtures directory.
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
 
+`kuna-slotbarrier-x64.xml`, `-aarch64.xml` and `-riscv.xml` check option
+`slotbarrier` (default `poll`) on a local whose address was handed out. A loop
+that waits for it behind a `dmb` or `fence` keeps its test by default and with
+`sync`, and the failure path of a compare-and-swap on it, `lock cmpxchg` or
+`lr.w`/`sc.w`, keeps its call. A loop with no barrier keeps its test only by
+default. `off` prints the loops endless and drops the call. An AES instruction or
+a counter read between a store and a read changes nothing, and neither does an
+atomic add beside a local whose address never escapes, or is only kept in
+another local.
+
+`kuna-slotbarrier-wait-riscv.xml` and `-wait-x64.xml` check the same option on
+what surrounds such a wait. An acquire load, `lw` with a `fence` behind it, keeps
+the first test of its loop; a result stored next to the flag is read again behind
+the wait; a flag cleared by a wider store is still polled; and a flag tested
+behind a `lock add` on another object keeps the test. A pointer that a call
+filled in, followed to count down a reference, prints the same in every pass.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
@@ -56,6 +77,23 @@ more, so their LSLs keep the `n < 32u ? x << n : 0` guard. `needed` guards the
 unbounded 32-bit count as well, `never` drops the 64-bit shifts' guards,
 `always` restores all three 32-bit guards, and with `armconstshift on` a
 guard-free shift of a signed literal keeps its unsigned conversion.
+
+`kuna-resizelocal-x86_64.xml`, `-aarch64.xml`, `-arm.xml` and `-mipsbe.xml` check a `retype`
+that changes a stack local's width in gcc -O0 code: four adjacent bytes a loop updates
+become one word, each update a use of its byte, and a slot written whole becomes a byte
+whose neighbours are the locals the code uses there. The big-endian case checks that byte
+0 is the most significant. The source is `resizelocal_x86_64.c` in the fixtures directory.
+`kuna-resizelocal-crossing-x86_64.xml` and `-crossing-ppc.xml` narrow a local to two bytes
+where another two-byte store crosses its new end: each side of the store keeps its byte.
+`kuna-resizelocal-index.xml` resizes locals beside indexed arrays in clang code, where the
+constant of an index is folded into the local before the array: a resize that leaves the index in
+the array holds, one that would move it to another local is undone, and so is a type no variable
+is left to show. `kuna-resizelocal-array.xml` resizes a local of a gcc frame with an array of
+records, which keeps its extent.
+
+`kuna-lockedalias-ppc.xml` retypes locals in a realigned PowerPC frame, once at the same
+width and once at twice the width. The address the call takes is known only after the
+frame's alignment folds, and the stores that only the call reads stay.
 
 `kuna-elfv1-symbolextent.xml` checks that the gap walk (`aif`) names no function
 inside the code of a sized PowerPC64 ELFv1 symbol, 28 or 24 bytes long, in both byte
@@ -2511,6 +2549,12 @@ the high four bytes on a big-endian target.
 use the flag of the condition code they name, so selects and branches on several codes keep
 their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
 case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6). A NaN test before `c.ule` stays (#9).
+
+`kuna-loongarchvalues.xml` checks the values of eight LoongArch instructions: `fmax.d`
+returns the number beside a NaN, `fmadd.d` adds its third register, `fcmp.cne.d` is false
+for unordered operands and `movcf2gr` returns the flag alone, `bytepick.d` and `revh.d`
+place every byte, `ldle.d` loads eight, an `ll.d`/`sc.d` retry loop is one store, and
+`sc.w` returns whether it stored.
 
 `kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
 the loop inside it apart. Before, the condition waited for that loop and was printed as a
