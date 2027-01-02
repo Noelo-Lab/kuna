@@ -2650,3 +2650,9 @@ call: it stays one local, and its other members are read from it after the call.
 the address of the other member alone, the slot stays as it was.
 
 `kuna-copiedrecord-a64.xml` checks the same record on AArch64.
+
+
+`kuna-callorder.xml` checks that a local or memory that a call may change is read in a statement behind
+the call, and that a read through the call's own result stays in the call's statement.
+
+`kuna-callorder-a64.xml` checks the same on AArch64.

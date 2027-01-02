@@ -66,7 +66,7 @@ fn trie_names_list_and_select_on_a_stripped_dylib() {
         let c = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
         assert!(
-            c.contains("return _audit_exported_function(a0) + _audit_exported_data;"),
+            c.contains("v1 = _audit_exported_function(a0);") && c.contains("return v1 + _audit_exported_data;"),
             "{name}: the callee and the global read by name:\n{c}"
         );
 
