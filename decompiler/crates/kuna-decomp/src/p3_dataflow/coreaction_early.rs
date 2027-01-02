@@ -645,8 +645,10 @@ impl Action for ActionVarnodeProps {
                         self.base.count += 1;
                     }
                 } else if is_volatile {
-                    if data.replace_volatile(vn).unwrap_or(false) {
-                        self.base.count += 1;
+                    match data.replace_volatile(vn) {
+                        Ok(changed) => self.base.count += int4::from(changed),
+                        // (kuna) The access stays an ordinary one, which may move or repeat.
+                        Err(_) => data.warning_header_once("An access to volatile memory is printed as an ordinary one"),
                     }
                 }
             } else if (nz_mask & consume) == 0 && (vn_size as usize) <= std::mem::size_of::<uintb>() {

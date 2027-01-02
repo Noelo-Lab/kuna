@@ -5991,6 +5991,11 @@ physical frame writes held by the P6 policy retain that hold across this pass (c
 hold that dead-code elimination immediately reinstates would prevent the main
 loop from converging; ordinary temporary holds keep their existing release rule.
 
+An access to volatile memory becomes an operation of its own. Where that is not
+possible, because a stored value was read without a load or one sample has
+several readers, the access stays an ordinary one and the function gets one
+warning for it (`coreaction_early.rs (ActionVarnodeProps)`).
+
 
 A physical stack LOAD lowered by `RuleLoadVarnode` retains its original read
 block and byte range. Indexed frame LOAD guards also
