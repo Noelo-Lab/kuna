@@ -6725,9 +6725,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   one name. A table whose constructors were all inlined into their callers, with
   no out-of-line destructor storing it, has no installer and stays unnamed, and
   a table followed by one no instruction materializes absorbs it (and is refused
-  when an absorbed slot fails the first-word test). Typing `this` through a
-  recovered table, slot names at virtual call sites and constructor and
-  destructor names for these nameless classes are not done. A C ops struct
+  when an absorbed slot fails the first-word test). Constructor and destructor
+  names for these nameless classes are not done. A C ops struct
   stored in an object's first field, whose functions take that object, is a
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
@@ -6737,6 +6736,17 @@ every other binary's pass list is byte-identical to before the pass existed):
   second parameter). The pass reads the Listing, which `fast` mode (what `auto`
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
+
+  The same option types the objects. The pass declares one record, `vftable_t`,
+  with a code pointer `slot_0x<off>` for each slot of the longest kept table
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`),
+  and hands it to type inference with the tables' addresses. Inference decides per
+  object from what the function does with it (05-types, "An object's first word is
+  its vftable"). The tables themselves keep the symbols above and get no type.
+
+  With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
+  and destructors of a table by name, given `--option listing on` (the query's
+  default load does not build the Listing).
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),

@@ -4281,6 +4281,179 @@ offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `re
 which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
 whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 
+## vftabletypes_pe_x64.exe
+
+`vftabletypes_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`d5adf41dcff67ad2f9b2875e570d8aa34d071d49e26380cf2edcaccea9efa3ee`) is built from
+`vftabletypes_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x160000000`:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftabletypes_pe_x64.cpp /Fovftabletypes_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x160000000 \
+  /out:vftabletypes_pe_x64.exe vftabletypes_pe_x64.obj
+```
+
+(clang 21.1.8.) The vftables are `Button`'s (`0x160002010`), `Widget`'s, which is also `Panel`'s first
+(`0x160002030`), `Panel`'s second, for `Listener` (`0x160002048`), and `Leaf`'s (`0x160002060`).
+`Button::press` is at `0x160001410`, `Panel::on_event` at `0x160001460`, `Leaf::draw` at `0x1600014a0`
+and `Widget::measure` at `0x1600013e0`. `made_here` (`0x1600010c0`) constructs
+the `Button` it calls, `on_stack` (`0x160001160`) a `Panel` in its frame, and `either` (`0x1600011f0`) a
+`Button` or a `Leaf`. `rebuilt` (`0x160001270`) calls a virtual method on its parameter, then constructs
+a `Widget` in its place. `use_widget` (`0x160001080`) and `fire` (`0x1600010b0`) call through a
+parameter. `file_use` (`0x160001050`) calls through the C callback table `disk_ops` (`0x160002000`).
+Used by `tests/stages/kuna-vftabletypes.xml` and `kuna-cli/tests/vftable_types.rs`.
+
+## vftablereuse_pe_x64.exe
+
+`vftablereuse_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`30f0fb2503cd411b6075bfd14a9a3ed715baf85ca6dfc017888a61b44faf782a`) is built from
+`vftablereuse_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x170000000`. Its objects
+change class where the code around them does not show it:
+
+- `scopes` (`0x170001060`) has a `Square` (`0x170002000`) and then a `Circle` (`0x170002020`) in one stack
+  slot, and `scopes_poly` (`0x170001110`) a `Square` and a `Poly` (`0x170002030`), whose constructor
+  (`0x170001170`) branches before it stores the table.
+- `Add`'s constructor (`0x170001230`) inlines its base's: it stores `Node`'s table (`0x170002040`), then
+  after an if/else its own (`0x170002050`). `File`'s (`0x1700012e0`) has a `lock inc` between `Counted`'s
+  table (`0x170002060`) and its own (`0x170002070`). `use_add` (`0x1700011f0`) and `use_file`
+  (`0x1700012a0`) make one of each and call it.
+- `State::run` (`0x170001350`) is in one table (`0x170002090`) and calls `become_done` (`0x170001310`), which
+  builds a `Done` (`0x170002080`) in the object. `start` (`0x170001390`) calls `run` and then `name`.
+
+Used by `tests/stages/kuna-vftablereuse.xml`.
+
+## vftablecontext_pe_x64.exe, vftablecontext_od_pe_x64.exe
+
+`vftablecontext_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`b263b4262b368907cd1c177d4dd8541eaf4779a8b1286831d9c4efea682d2368`) is built from
+`vftablecontext_pe_x64.cpp` like `vftabletypes_pe_x64.exe` above, at image base `0x180000000`.
+`vftablecontext_od_pe_x64.exe` (4608 bytes, SHA-256
+`a249ee2476f48aa4d4d3b177ff248c20ee04ef01f7c59be011c30b9d8e672fa8`) is the same source
+built with `/Od` in place of `/O2`, at `0x190000000`. Its tables hold functions that run on an object
+which does not hold that table:
+
+- `stream_ops` (`0x180002050`): `sink_use` (`0x180001000`) calls it with the sink's context, a `Stream`.
+  `s_push` (`0x180001410`) and `s_flush` (`0x180001440`) call the stream's own virtual methods.
+- `conn_ops` (`0x180002000`): the context's first member points at plain data, which `c_avail`
+  (`0x180001290`), `c_title` (`0x1800012a0`) and `c_left` (`0x1800012c0`) read. `port_use` is at
+  `0x180001060`.
+- `filter_vtbl` (`0x180002020`) is a filter's interface, in its first word, and `rend_ops`
+  (`0x180002038`) its helpers, at `0x10`. `r_start` (`0x180001350`) and `r_stop` (`0x180001370`) are
+  helpers that call the interface, and `f_state` (`0x180001330`) an interface method that calls helpers.
+
+`either_word` (`0x1800010f0`) keeps the stream's vftable or the stream in one variable.
+
+In the `/Od` build `s_flush` is at `0x190001670`, `c_avail` at `0x1900013e0`, `c_title` at `0x190001400`
+and `c_left` at `0x190001450`. Used by `tests/stages/kuna-vftablecontext.xml`.
+
+## vftabledeclared_pe_x64.exe
+
+`vftabledeclared_pe_x64.exe` (14626 bytes, PE32+/x86-64, SHA-256
+`e0e8c4f11e1a494a0fe1b78b72414ff8f01c908da01195b068d2e9c6d13d3bba`) has debug info that declares a C
+interface, `Stream`, and the union that holds one. `copy_out` (`0x1a0001010`) and `put_in`
+(`0x1a0001060`) call its methods; `poke` (`0x1a0001080`) calls slot 8 of an object passed as `void *`.
+The table of `Shape`, which has no RTTI, is longer than the interface's. Built with mingw-w64 gcc 15.2
+and binutils 2.45, in the directory of the source:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -g -gdwarf-4 -gno-column-info -fdebug-prefix-map=$PWD=. \
+  -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables -ffreestanding -nostdlib \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1a0000000,--disable-dynamicbase \
+  -o vftabledeclared_pe_x64.exe vftabledeclared_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablepast_pe_x64.exe
+
+`vftablepast_pe_x64.exe` (3072 bytes, PE32+/x86-64, stripped, SHA-256
+`56095d194c30bd9b981b1ea1728d03b5c89562487edb493539b349513162ad55`): the constructor of `Packet` (`0x1b0001100`)
+stores its table and three members, then clears the 32 bytes of `body` at 0x40 with two vector stores.
+Built with mingw-w64 gcc 15.2 and binutils 2.45:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1b0000000,--disable-dynamicbase \
+  -o vftablepast_pe_x64.exe vftablepast_pe_x64.cpp -lgcc
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablewide_pe_x64.exe, vftablewide_pe_x86.exe
+
+`vftablewide_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`883c71f5f5f1358f0d76d11afa6b1b76e1a363d3597b48dce7d194313344a0de`) and `vftablewide_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`c0714100f3987864e73648bcd911e64d0c9a44ce5fb6215480d1b3a6241e68c5`), stripped, are both built from
+`vftablewide.cpp`. The constructors of `Sized` (`0x1c0001160`, `0x1d01080`) and `Named` (`0x1c0001120`,
+`0x1d010a0`) clear two members with one store of 16 or 8 bytes and then set the first. `Blank`'s
+(`0x1c00010f0`, `0x1d010c0`) only clears them. Built with mingw-w64 gcc 15.2 and binutils 2.45, and with
+clang-cl and lld-link 21:
+
+```bash
+x86_64-w64-mingw32-g++ -O2 -fno-rtti -fno-exceptions -fno-asynchronous-unwind-tables \
+  -ffreestanding -nostdlib -s \
+  -Wl,-e,start,--no-insert-timestamp,--image-base,0x1c0000000,--disable-dynamicbase \
+  -o vftablewide_pe_x64.exe vftablewide.cpp -lgcc
+
+clang-cl --target=i686-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablewide.cpp \
+  /Fovftablewide_pe_x86.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /safeseh:no /Brepro \
+  /base:0x1d00000 /out:vftablewide_pe_x86.exe vftablewide_pe_x86.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablearray_pe_x64.exe, vftablearray_pe_x86.exe
+
+`vftablearray_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
+`b287510e37ec5013abc309020ebe2469892875e9258fa9773494fade87c73ed8`) and `vftablearray_pe_x86.exe`
+(2560 bytes, PE32/i386, SHA-256
+`f54f808d8b43ddbecb6527d6005998c4276424e87ad124f7a0c7a2a77e04a8d8`), stripped, are built from
+`vftablearray.cpp` with clang-cl and lld-link 21. `Poly::set` (`0x1e0001000`, `0x1f01000`) and
+`Poly::get` (`0x1e0001030`, `0x1f01020`) index an array member behind the vftable pointer.
+
+```bash
+# x86_64, x64, 0x1e0000000; for x86: i686, x86, 0x1f00000 and /safeseh:no
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c vftablearray.cpp \
+  /Fovftablearray_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x1e0000000 \
+  /out:vftablearray_pe_x64.exe vftablearray_pe_x64.obj
+```
+
+Used by `tests/stages/kuna-vftabletypes.xml`.
+
+## vftablefill_pe_x64.exe, vftablefill_pe_x86.exe
+
+`vftablefill_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`1b878b0907454ec9cd3b5e627b362228374bc180a3c1df3c03bb26ce6bbc49e1`) and `vftablefill_pe_x86.exe`
+(3072 bytes, PE32/i386, SHA-256
+`b359c0b4114e9e5c3d448e6b45d59e78b48debf6592afaa6536e1a9f115087ac`), stripped, are built from
+`vftablefill.cpp` like `vftablearray_pe_x64.exe` above, but with `/Od` and at image bases `0x1f0000000` and
+`0x2000000`. `Filled::Filled` (`0x1f0001340`, `0x20012b0`) calls `Poly`'s constructor and then fills an
+array member in a loop. `carry` (`0x1f0001020`) indexes an array of plain structures and `fill`
+(`0x1f00010e0`) one of objects with a vftable pointer, as does `again` (`0x1f0001170`), which computes the
+element's address again for the call. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
+`tests/stages/kuna-vftabletypes.xml`.
+
+## ownvftable_x86_64
+
+`ownvftable_x86_64` (3144 bytes, ELF/x86-64, SHA-256
+`f997431023a38b6233ed3f6c2c812d1044a1e25b99b62e3207ee7d3caf454c13`) is a program whose debug info
+has a `struct vftable_t` of its own. Built with Ubuntu gcc 11.4 and binutils 2.38:
+
+```bash
+F="-O2 -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables"
+gcc $F -c ownvftable_x86_64.c -o a.o
+gcc -g $F -c ownvftable_x86_64_table.c -o b.o
+gcc -static -nostdlib -no-pie -Wl,--build-id=none -Wl,-z,noseparate-code -o ownvftable_x86_64 a.o b.o
+```
+
+Only the second file has debug info, so `take` gets the type of the table from `use_table`'s prototype.
+Used by `kuna-cli/tests/vftable_types.rs`.
+
 ## structnest_x86_64
 
 `structnest_x86_64` (16152 bytes, SHA-256

@@ -316,6 +316,25 @@ impl Kinds {
 }
 
 impl Slot {
+    /// Record one access; the widest decides what the slot holds.
+    fn note(&mut self, width: int4, ctype: Option<Rc<Datatype>>, value: Option<VarnodeId>) {
+        if width < self.width {
+            return;
+        }
+        if width > self.width {
+            self.width = width;
+            self.seen = Kinds::default();
+            self.ctype = ctype.clone();
+            self.accesses.clear();
+        }
+        if let Some(t) = ctype.as_deref() {
+            self.seen.note(t);
+        }
+        if value.is_some() {
+            self.accesses.push((ctype, value));
+        }
+    }
+
     /// The bytes are read both as a float and as something else: a union member.
     fn reinterpreted(&self) -> bool {
         self.seen.float && (self.seen.signed || self.seen.unsigned || self.seen.other)
@@ -359,6 +378,9 @@ struct Evidence {
     /// `(offset, width)` of every access the prune dropped: bytes this
     /// function touched without claiming a field for them.
     unclaimed: Vec<(intb, int4)>,
+    /// (kuna `vftableshape`) The widest access a field can hold at an offset
+    /// whose widest access no field can: one vector store clears two members.
+    narrow: BTreeMap<intb, Slot>,
     /// Offset -> `(width, value)` of every `LOAD` through this base, pruned or
     /// not: the values a nested record is measured on.
     loads: BTreeMap<intb, Vec<(int4, VarnodeId)>>,
@@ -370,6 +392,12 @@ struct Evidence {
     unit: u32,
     /// The accesses reach spaces whose addresses cover different byte counts.
     mixed_units: bool,
+    /// (kuna `vftableshape`) The word at offset 0 is a vftable's address, so the
+    /// base is an object however few of its fields are read, or however alike.
+    polymorphic: bool,
+    /// (kuna `vftableshape`) The record the base was given types a word as a
+    /// vftable pointer that is none, so the base is measured afresh.
+    released: bool,
 }
 
 impl Evidence {
@@ -396,21 +424,13 @@ impl Evidence {
     /// [`crate::kuna_fieldtype`] can read what every access of the widest width says.
     fn record_access(&mut self, off: intb, width: int4, ctype: Option<Rc<Datatype>>, value: Option<VarnodeId>) {
         let slot = self.slots.entry(off).or_default();
-        if width < slot.width {
+        if width > slot.width && lays_out(off, slot.width) && !lays_out(off, width) {
+            self.narrow.insert(off, slot.clone());
+        } else if width < slot.width && lays_out(off, width) && !lays_out(off, slot.width) {
+            self.narrow.entry(off).or_default().note(width, ctype, value);
             return;
         }
-        if width > slot.width {
-            slot.width = width;
-            slot.seen = Kinds::default();
-            slot.ctype = ctype.clone();
-            slot.accesses.clear();
-        }
-        if let Some(t) = ctype.as_deref() {
-            slot.seen.note(t);
-        }
-        if value.is_some() {
-            slot.accesses.push((ctype, value));
-        }
+        slot.note(width, ctype, value);
     }
 
     /// [`Evidence::record_access`] for an access with no value.
@@ -437,6 +457,9 @@ impl Evidence {
             slot.seen.float |= theirs.seen.float;
             slot.seen.other |= theirs.seen.other;
             slot.accesses.extend(theirs.accesses.iter().cloned());
+        }
+        for (off, theirs) in other.narrow.iter() {
+            self.narrow.entry(*off).or_insert_with(|| theirs.clone());
         }
         self.dynamic_offset |= other.dynamic_offset;
         self.integer_use |= other.integer_use;
@@ -480,12 +503,21 @@ impl Evidence {
     /// What is left is naturally aligned and power-of-two wide, and two such
     /// ranges either nest or are disjoint, so the surviving layout cannot
     /// overlap at all: one sweep in offset order decides it.
+    ///
+    /// An object with a vftable pointer keeps the member under a dropped access.
     fn prune(&mut self) {
         let mut dropped: Vec<(intb, int4)> = Vec::new();
+        let mut wide: Vec<(intb, int4)> = Vec::new();
+        if self.polymorphic {
+            for (off, s) in std::mem::take(&mut self.narrow) {
+                if let Some(w) = self.slots.get(&off).map(|w| w.width).filter(|&w| !lays_out(off, w)) {
+                    self.slots.insert(off, s);
+                    wide.push((off, w));
+                }
+            }
+        }
         self.slots.retain(|off, s| {
-            let keep = FIELD_WIDTHS.contains(&s.width)
-                && s.width as i64 % i64::from(self.unit.max(1)) == 0
-                && off.rem_euclid(s.width as intb) == 0;
+            let keep = lays_out(*off, s.width) && s.width as i64 % i64::from(self.unit.max(1)) == 0;
             if !keep {
                 dropped.push((*off, s.width));
             }
@@ -502,7 +534,14 @@ impl Evidence {
         for (off, _) in dropped.iter() {
             self.slots.remove(off);
         }
+        dropped.append(&mut wide);
         self.unclaimed = dropped;
+    }
+
+    /// Does the function access something behind the last field?
+    fn reaches_past_fields(&self) -> bool {
+        let end = self.slots.iter().next_back().map_or(0, |(o, s)| o.saturating_add(s.width as intb));
+        self.unclaimed.iter().any(|(o, _)| *o >= end)
     }
 
     /// Where the last byte this function accessed through the base ends.
@@ -521,6 +560,11 @@ impl Evidence {
         let raw = self.slots.iter().filter(|(_, s)| s.reinterpreted()).map(|(o, s)| (*o, s.width));
         self.unclaimed.iter().copied().chain(raw).map(|(o, w)| (clamp(o), w)).collect()
     }
+}
+
+/// Can a field of a C structure hold `width` bytes at `off`?
+fn lays_out(off: intb, width: int4) -> bool {
+    FIELD_WIDTHS.contains(&width) && off.rem_euclid(width as intb) == 0
 }
 
 /// Bytes per address in the space the `LOAD` or `STORE` `op` accesses. Constants
@@ -1046,7 +1090,7 @@ fn fields_for(
                 _ => types.get_base(*width, type_metatype::TYPE_UNKNOWN).ok()?,
             }
         };
-        fields.push(TypeField::new(i as int4, *off, format!("field_0x{off:x}"), ct));
+        fields.push(TypeField::new(i as int4, *off, crate::kuna_vftabletype::field_name(*off, &ct), ct));
     }
     Some((fields, size))
 }
@@ -1096,9 +1140,14 @@ fn synthesize(data: &mut Funcdata) -> bool {
     // (kuna `structmerge flow`) The values the function returns as one base.
     let flows = data.get_arch().struct_merge.flows() && data.get_arch().struct_synth.locals();
     let family = if flows { returned::family(data, &raw) } else { None };
+    let vftables = crate::kuna_vftabletype::Plan::of(data);
     for (base, e) in by_creation(data, &raw) {
-        let mut e = e.pruned();
+        let mut e = e.clone();
         let (mut bases, mut returned) = (vec![*base], false);
+        e.polymorphic = vftables.field(*base, 0).is_some();
+        e.prune();
+        let mistyped = vftables.mistyped(data, *base);
+        e.released = !mistyped.is_empty();
         if !accepts(data, *base, &e, &raw) {
             let Some(f) = family.as_ref().filter(|f| f.base == *base) else {
                 if flows {
@@ -1119,6 +1168,13 @@ fn synthesize(data: &mut Funcdata) -> bool {
             };
             for (slot, p) in e.slots.values_mut().zip(chosen) {
                 slot.pointer = p;
+            }
+        }
+        for (off, slot) in e.slots.iter_mut().filter(|(_, s)| s.width == ptrsize) {
+            if let Some(p) = vftables.field(*base, *off) {
+                slot.pointer = Some(p);
+            } else if mistyped.contains(off) {
+                *slot = Slot { width: slot.width, ..Slot::default() };
             }
         }
         let Some((mut fields, size)) = fields_for(types.as_ref(), &e) else { continue };
@@ -1170,7 +1226,7 @@ fn synthesize(data: &mut Funcdata) -> bool {
         installs.extend(bases.into_iter().map(|vn| (vn, Rc::clone(&ptr))));
     }
 
-    let mut changed = false;
+    let mut changed = release_mistyped(data, &vftables, &installs.iter().map(|i| i.0).collect::<Vec<_>>());
     for (vn, ct) in installs {
         let prior = data
             .vbank()
@@ -1183,6 +1239,25 @@ fn synthesize(data: &mut Funcdata) -> bool {
             if let Some(((addr, size), prior)) = prior {
                 data.kuna_note_headless_prior(addr, size, prior);
             }
+        }
+    }
+    changed
+}
+
+/// (kuna `vftableshape`) Take a record that types a word as a vftable pointer
+/// that is none off every base no record of its own (`measured`) replaces.
+fn release_mistyped(data: &mut Funcdata, vftables: &crate::kuna_vftabletype::Plan, measured: &[VarnodeId]) -> bool {
+    let Some(types) = data.get_arch().types_rc() else { return false };
+    let ptrsize = types.get_size_of_pointer();
+    let mut changed = false;
+    let Ok(word) = types.get_base(ptrsize, type_metatype::TYPE_UINT) else { return false };
+    for base in vftables.bases() {
+        if measured.contains(&base) || vftables.mistyped(data, base).is_empty() {
+            continue;
+        }
+        let Ok(ct) = types.get_type_pointer(ptrsize, Rc::clone(&word), 1) else { continue };
+        if data.vbank().get(base).is_some_and(|v| !v.is_type_lock() && v.get_size() == ptrsize) {
+            changed |= data.vn_update_type_locked(base, ct, true, false);
         }
     }
     changed
@@ -1586,7 +1661,7 @@ fn accepts_record(data: &Funcdata, ct: &Datatype, e: &Evidence, lone: bool, head
     if ct.get_metatype() != type_metatype::TYPE_PTR {
         return false;
     }
-    if points_at_named_composite(ct) {
+    if points_at_named_composite(ct) && !e.released {
         return false;
     }
     accepts_layout(data, e, lone, headless)
@@ -1601,6 +1676,9 @@ fn accepts_layout(data: &Funcdata, e: &Evidence, lone: bool, headless: bool) -> 
         return false;
     }
     if lone && is_lone_field(e) {
+        return true;
+    }
+    if e.polymorphic && e.slots.contains_key(&0) && !e.reaches_past_fields() {
         return true;
     }
     // Two distinct offsets is the minimum evidence for a layout; a lone field at
@@ -1750,6 +1828,12 @@ impl Action for ActionStructSynth {
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         if !data.get_arch().struct_synth.fires() || self.fired {
+            if data.get_arch().vftables.is_some() && data.has_type_recovery_started() && !data.is_type_recovery_exceeded() {
+                let vftables = crate::kuna_vftabletype::Plan::of(data);
+                if release_mistyped(data, &vftables, &[]) {
+                    self.base.count += 1;
+                }
+            }
             return 0;
         }
         if !self.requested && wants_settle_pass(data) {
