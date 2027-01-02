@@ -340,6 +340,11 @@ pub trait MergeContext: HighContext {
     fn vn_is_implied(&self, vn: VarnodeId) -> bool;
     /// `vn->isSpacebase()`.
     fn vn_is_spacebase(&self, vn: VarnodeId) -> bool;
+    /// (kuna) Does `vn` load a pointer to a number from a field with a stated type
+    /// ([`crate::kuna_fieldpointer`])?
+    fn vn_loads_number_pointer(&self, _vn: VarnodeId) -> bool {
+        false
+    }
     /// `vn->isProtoPartial()`.
     fn vn_is_proto_partial(&self, vn: VarnodeId) -> bool;
     /// `vn->isAnnotation()`.
@@ -1653,6 +1658,7 @@ impl Merge {
                     let h1 = ctx.vn_high(vn1).expect("merge_opcode: vn1 no high");
                     let h2 = ctx.vn_high(vn2).expect("merge_opcode: vn2 no high");
                     if Self::merge_test_required(ctx, h1, h2)
+                        && !crate::kuna_fieldpointer::parts(ctx, h1, vn2)
                         && !crate::kuna_fputruncviews::keeps_highs_apart(ctx, h1, h2)
                         && !crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, h1, h2)
                         && !crate::p6_variables::kuna_slotloadorder::keeps_apart(ctx, h1, h2)
@@ -1919,7 +1925,8 @@ impl Merge {
             // (kuna) The entry stack pointer has no variable to assign. A join
             // copies it, so its own value keeps a name and a type.
             let frame = opcode == OpCode::CPUI_MULTIEQUAL && ctx.vn_is_spacebase(in_vn) && ctx.vn_is_input(in_vn);
-            if frame || !Self::merge_test_required(ctx, high_out, high_in) {
+            let parts = opcode == OpCode::CPUI_MULTIEQUAL && crate::kuna_fieldpointer::parts(ctx, high_out, in_vn);
+            if frame || parts || !Self::merge_test_required(ctx, high_out, high_in) {
                 self.trim_op_input(ctx, op, i)?;
             } else {
                 for &jhigh in &earlier {

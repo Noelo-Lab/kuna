@@ -1,7 +1,9 @@
 //! Command dispatch for the kuna CLI.
 
 mod args;
+mod batch;
 mod android_calls;
+mod arm_unwind;
 mod armember;
 mod blobs;
 mod bsim;
@@ -12,6 +14,7 @@ mod cryptosig;
 mod decompile;
 mod docs;
 mod decompile_all;
+mod decompile_asm;
 mod decompile_project;
 mod decompile_graph;
 mod disassemble;
@@ -65,6 +68,7 @@ const COMMANDS: &[(&str, CommandHandler)] = &[
     ("disassemble", disassemble::run),
     ("raw-pcode", disassemble::raw_pcode::run),
     ("read", disassemble::run_read),
+    ("arm-unwind", arm_unwind::run),
     ("xrefs", xrefs::run),
     ("strings", strings::run),
     ("crypto", crypto::run),
@@ -90,9 +94,25 @@ fn main() -> ExitCode {
     }
     let sub = args[1].as_str();
     match sub {
-        paths::DECOMP_DBG_SUBCOMMAND => return kuna_console::consolemain::main(args[1..].to_vec()),
+        paths::DECOMP_DBG_SUBCOMMAND => {
+            kuna_console::kuna_registerargs::set_decider(decompile_all::decide_printed);
+            return kuna_console::consolemain::main(args[1..].to_vec());
+        }
         paths::SLACOMP_SUBCOMMAND => return kuna_slacomp::slacompmain::main(args[1..].to_vec()),
         _ => {}
+    }
+    // A load option inside a walk must not select an image or an archive
+    // member for the entire batch before the raw-pcode parser sees it.
+    if sub == "raw-pcode" {
+        if let Some(split) = args.iter().position(|arg| arg == "--batch") {
+            if let Some(flag) = args[split + 1..].iter().find(|arg| {
+                arg.starts_with("--") && !matches!(arg.as_str(),
+                    "--walk" | "--addr" | "--count" | "--bytes" | "--noreturn" | "--help")
+            }) {
+                eprintln!("error: unexpected --walk option {flag}");
+                return ExitCode::from(2);
+            }
+        }
     }
     if let Some(code) = managed::dispatch(managed::ENGINES, sub, &args[2..]) {
         return ExitCode::from(code as u8);
@@ -118,7 +138,10 @@ fn main() -> ExitCode {
         }
     };
     loadtime::export_image_selection(&rest);
-    followimages::apply(sub, &mut rest, follow_limit);
+    if let Err(e) = followimages::apply(sub, &mut rest, follow_limit) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     let rest = rest.as_slice();
     runtime_hints::note_for_invocation(sub, rest);
     let code = match sub {
@@ -174,6 +197,7 @@ fn usage() {
          kuna raw-pcode <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--count N] [--bytes N] [--follow] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
          kuna disassemble <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--as code|data|auto] [--count N] [--bytes N] [--json] [--mode auto|reliable|aggressive|fast] [--option N V]... [--define-function S[-E][=N]|@FILE]... [--slice ARCH] [--target T] [--sleighpath D] [--raw-image --target T --base ADDRESS]\n\
          kuna read <binary> [--isa auto|arm|thumb] <name|0xaddr|0xstart-0xend> [--addr] [--bytes N] [--count N] [--json] [--raw-image --target T --base ADDRESS]   # the hexdump view of the same target\n\
+         kuna arm-unwind <elf> <0xpc> [--json]\n\
          kuna decompile|decompile-all|decompile-project|functions <class|jar|dir> ...   # JVM inputs: the JVM engine (`kuna docs jvm`, `kuna catalog --engine jvm`)\n\
          kuna docs [<topic>] [--json] [--all]\n\
          kuna install-skill [--agent claude|codex|opencode|all] [--project | --dir DIR] [--force] [--print]\n\

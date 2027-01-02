@@ -170,7 +170,7 @@ pub mod addl_flags {
 /// Number of inline `OpId` slots a `descend` list keeps before spilling to the
 /// heap.  Most varnodes have very few reads; this just trims allocations and
 /// has no semantic effect (order and contents match the C++ `list` exactly).
-type DescendVec = SmallVec<[OpId; 2]>;
+pub(crate) type DescendVec = SmallVec<[OpId; 2]>;
 
 // ---------------------------------------------------------------------------
 // Comparator keys (ADR 0002): transcribe VarnodeCompareLocDef / DefLoc exactly
@@ -2114,6 +2114,23 @@ impl VarnodeBank {
     /// Erase `op` from `vn`'s descend list (C++ `vn->eraseDescend(op)`).
     pub fn erase_descend(&mut self, vn: VarnodeId, op: OpId) {
         self.arena[vn].erase_descend(op);
+        self.note_cover_dirty(vn);
+    }
+
+    /// Full replacement owns the reader list until it restores any unconsumed reads.
+    pub(crate) fn take_readers(&mut self, vn: VarnodeId) -> Option<DescendVec> {
+        Some(std::mem::take(&mut self.arena.get_mut(vn)?.descend))
+    }
+
+    pub(crate) fn restore_readers(&mut self, vn: VarnodeId, readers: DescendVec) {
+        debug_assert!(self.arena[vn].descend.is_empty());
+        self.arena[vn].descend = readers;
+    }
+
+    /// As in erase_descend, mark each removal in order even when the list is detached.
+    pub(crate) fn note_detached_read(&mut self, vn: VarnodeId) {
+        self.arena[vn].bump_dirty_gen();
+        self.arena[vn].mark_cover_dirty();
         self.note_cover_dirty(vn);
     }
     /// Clear `vn`'s descend list entirely (C++ `vn->destroyDescend()`).

@@ -5,11 +5,11 @@
 //!
 //! The walk can discover new edges into the dispatch or a foreign r2.
 //! Keep the exact base reference we relied on. The completed walk must
-//! still have that reference and a straight run from the check to bctr.
+//! still have that reference and a straight run through the guard to bctr.
 
 use std::collections::BTreeSet;
 
-use object::{Object, ObjectSection, ObjectSegment};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
 
 use super::kuna_poolref::PoolImage;
 use super::kuna_ppc64toc::Toc;
@@ -31,6 +31,25 @@ pub(super) struct Dispatch {
 fn rt(w: u32) -> usize { (w >> 21 & 31) as usize }
 fn ra(w: u32) -> usize { (w >> 16 & 31) as usize }
 fn rb(w: u32) -> usize { (w >> 11 & 31) as usize }
+
+/// A word compare can guard a wider shift when the selector came
+/// from a zero-extending load. GCC may set the default result with
+/// li between them. A second load, even at the same address, gives
+/// no proof about the value checked by the compare.
+fn selector_load(guard: u64, selector: usize, count: usize, pool: &PoolImage) -> Option<(u64, usize)> {
+    let mut at = guard.checked_sub(4)?;
+    let mut w = pool.word32_at(at)? as u32;
+    if w >> 26 == 14 && ra(w) == 0 && rt(w) != selector && rt(w) != 2 {
+        at = at.checked_sub(4)?;
+        w = pool.word32_at(at)? as u32;
+    }
+    if rt(w) != selector || selector == 2 { return None; }
+    match w >> 26 {
+        32 => Some((at, count)), // lwz
+        34 => Some((at, count.min(256))), // lbz
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Value {
@@ -65,7 +84,7 @@ impl Dispatch {
             if cmp >> 26 != 10 { continue; } // cmplwi / cmpldi
             let guard = jump - back;
             let mut first = guard;
-            let count = (cmp & 0xffff) as usize + 1;
+            let mut count = (cmp & 0xffff) as usize + 1;
             let mut regs = [Value::Other; 32];
             regs[ra(cmp)] = Value::Selector;
             let mut checked = false;
@@ -94,19 +113,27 @@ impl Dispatch {
                         let bits = scaled_bits(w)?;
                         if count as u64 > 1 << bits { return None; }
                         if cmp & (1 << 21) == 0 && bits > 32 {
-                            // cmplwi does not check the high half. GCC uses
-                            // sldi on an incoming unsigned int, extended by
-                            // the ABI. Do not assume this of a working GPR.
-                            if inferred || !(3..=10).contains(&ra(cmp)) { return None; }
-                            inferred = true;
-                            // Prefer the global entry even if a call has
-                            // already named the ELFv2 local entry.
-                            if let Some(entry) = guard.checked_sub(8).filter(|at| seeds.contains(at))
-                                .filter(|_| matches!(word(back + 8).map(|w| w >> 16), Some(0x3c4c | 0x3c40))
-                                    && word(back + 4).map(|w| w >> 16) == Some(0x3842))
+                            // Extend the straight-run check to the defining load.
+                            if let Some((load, entries)) = selector_load(guard, ra(cmp), count, pool)
+                                .filter(|_| !seeds.contains(&guard))
                             {
-                                first = entry;
-                            } else if !seeds.contains(&guard) { return None; }
+                                first = load;
+                                count = entries;
+                            } else {
+                                // cmplwi does not check the high half. GCC uses
+                                // sldi on an incoming unsigned int, extended by
+                                // the ABI. Do not assume this of a working GPR.
+                                if inferred || !(3..=10).contains(&ra(cmp)) { return None; }
+                                inferred = true;
+                                // Prefer the global entry even if a call has
+                                // already named the ELFv2 local entry.
+                                if let Some(entry) = guard.checked_sub(8).filter(|at| seeds.contains(at))
+                                    .filter(|_| matches!(word(back + 8).map(|w| w >> 16), Some(0x3c4c | 0x3c40))
+                                        && word(back + 4).map(|w| w >> 16) == Some(0x3842))
+                                {
+                                    first = entry;
+                                } else if !seeds.contains(&guard) { return None; }
+                            }
                         }
                         regs[a] = Value::Offset;
                     }
@@ -134,8 +161,8 @@ impl Dispatch {
         let table = if kind == XrefKind::Read { image.word(file, addr)? } else { addr };
         let end = table.checked_add(self.count as u64 * 4)?;
         if table % 4 != 0 || self.count < MIN_ENTRIES { return None; }
-        // A 32-bit comparison followed by a wider scale is an inference
-        // even at entry. Require an inline table and the extent option.
+        // Only an assumed argument width needs an inline table and
+        // the extent option.
         if self.inferred && (!extent || self.jump.checked_add(4) != Some(table)) { return None; }
         if !kuna_dynrelocs::protected(file, table, end, None)
             || elfv1::writes_into(&image.relocs, table, end)
@@ -162,7 +189,18 @@ fn scaled_bits(w: u32) -> Option<u32> {
     (w & 0xf81f == 0x1008 && mb < 62).then(|| 62 - mb)
 }
 
-/// Index the possible writes once, only for images with a dispatch.
+/// A local entry can bypass the defining load even without a visible
+/// call. Unlike folding a function into its global entry, ruling out
+/// the proof must not depend on symbol sizes or competing names.
+pub(super) fn local_entries(file: &object::File) -> BTreeSet<u64> {
+    file.symbols().chain(file.dynamic_symbols()).filter_map(|sym| {
+        if sym.kind() != object::SymbolKind::Text || sym.is_undefined() { return None; }
+        let object::SymbolFlags::Elf { st_other, .. } = sym.flags() else { return None };
+        sym.address().checked_add(super::kuna_ppclocalentry::local_entry_offset(st_other)?)
+    }).collect()
+}
+
+/// Index possible writes once, on the first dispatch or mapped entry offset.
 pub(super) struct Image {
     relocs: elfv1::WordRelocations,
     relro: Option<(u64, u64)>,
@@ -210,5 +248,20 @@ impl Image {
         let stored = if file.is_little_endian() { u64::from_le_bytes(bytes.try_into().ok()?) }
             else { u64::from_be_bytes(bytes.try_into().ok()?) };
         elfv1::relocated_word(&self.relocs, at, stored)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_byte_selector_cannot_reach_case_256() {
+        for (load, entries) in [(0x8923_0000u32, 256), (0x8123_0000, 257)] { // lbz or lwz r9,0(r3)
+            let bytes = load.to_be_bytes();
+            let pool = PoolImage::from_ranges(vec![(0, 4, &bytes)], 8, false).unwrap();
+            assert_eq!(selector_load(4, 9, 257, &pool), Some((0, entries)));
+            assert_eq!(selector_load(4, 9, 6, &pool), Some((0, 6)));
+        }
     }
 }

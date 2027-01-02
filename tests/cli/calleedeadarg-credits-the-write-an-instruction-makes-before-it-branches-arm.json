@@ -28,12 +28,12 @@
     },
     "stdout_matches": [
       "  return ticks\\(\\) \\+ \\(int\\)a0;",
-      "unsigned int ticks\\(void\\)"
+      "^int ticks\\(void\\)$"
     ],
     "stdout_absent": [
       "ticks\\(v\\d+\\)"
     ]
   },
   "notes": "mrs r0, IPSR clears r0 and then, where the mode is privileged, ors a value into it. The or was read as ticks taking the r0 an earlier call left.",
-  "probe_id": "p-05f54727c748"
+  "probe_id": "p-cc4baab3e25b"
 }

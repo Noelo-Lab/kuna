@@ -17,6 +17,7 @@
 //!
 //! ```text
 //!   prototype <func> <C declaration>       parse line extern    P4 prototype-source
+//!   keeps <func> <register>...             map keeps            P4 prototype-source
 //!   param [<func>::]<i> <storage> <decl>   map param            P4 prototype-source
 //!   return [<func>::]<storage> <decl>      map return           P4 prototype-source
 //!   name [<func>::]<symbol> <newname>      rename               P9 naming-policy
@@ -27,7 +28,7 @@
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
 //!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
-//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
+//!   entry-register <func|*> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -132,9 +133,11 @@ pub enum Body {
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
-    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// `entry-register <func|*> <register> <value>` — what the register holds each
     /// time the function is entered.
     EntryRegister { func: String, register: String, value: u64 },
+    /// `keeps <func> <register>...` — registers every return leaves as the call had them.
+    Keeps { func: String, registers: Vec<String> },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -172,8 +175,8 @@ pub enum Body {
     Bytes { addr: u64, data: Vec<u8> },
 }
 
-/// What became of one directive.  `status` is `applied` or `rejected`; a
-/// rejection always carries a `detail` naming the reason.
+/// What became of one directive.  `status` is `applied`, `skipped` or `rejected`; the
+/// last two always carry a `detail` naming the reason.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub directive: String,
@@ -211,6 +214,7 @@ impl Body {
             Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
             Body::EntryRegister { .. } => ("entry-register", "P1", "environment-binding"),
+            Body::Keeps { .. } => ("keeps", "P4", "prototype-source"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
@@ -232,7 +236,7 @@ impl Body {
     /// The function this directive names, when it names one.
     fn qualifier(&self) -> Option<&str> {
         match self {
-            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } => Some(func.as_str()),
+            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } | Body::Keeps { func, .. } => Some(func.as_str()),
             Body::Param { func, .. }
             | Body::Return { func, .. }
             | Body::Comment { func, .. }
@@ -312,6 +316,13 @@ impl Directive {
             fatal: false,
             warnings: Vec::new(),
         }
+    }
+
+    /// The outcome of a directive about the inside of `func`, a function the program has
+    /// and this run does not decompile. That is no fault of the directive.
+    pub fn skipped(&self, func: &str) -> Outcome {
+        let detail = format!("{func} is in the program, but this run does not decompile it");
+        Outcome { status: "skipped", ..self.rejected(detail) }
     }
 
     /// The outcome of a directive the pipeline took and then refused
@@ -553,7 +564,56 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
         };
         prog.set_assertion_outcome(i, outcome);
     }
+    settle_qualified(prog, &directives);
     crate::kuna_dataname::settle(prog);
+}
+
+/// Settles the directives qualified with a function (`<func>::`), once every directive
+/// that can name one has run. One for a function the program does not have is rejected.
+/// One about the inside of a function waits for the run to decompile it.
+fn settle_qualified(prog: &mut ConsoleProgram, directives: &[Directive]) {
+    for (i, directive) in directives.iter().enumerate() {
+        let Some(func) = directive.body.qualifier().filter(|_| directive.body.is_function_scoped()) else { continue };
+        let outcome = match find_function(prog, func) {
+            Err(detail) => directive.rejected(format!("{detail}{}", naming_hint(directives, func))),
+            Ok(_) if directive.body.cross_function_prototype().is_some() => continue,
+            Ok(name) if name != func => directive.rejected(format!("the function {func} is called {name} here: write `{name}::`")),
+            Ok(_) => directive.skipped(func),
+        };
+        prog.set_assertion_outcome(i, outcome);
+    }
+}
+
+/// The name of the function that `func` finds. A generated name (`sub_401000`) for an
+/// address in the image stands for a function that a later decompile can still find.
+pub(crate) fn find_function(prog: &ConsoleProgram, func: &str) -> Result<String, String> {
+    let later = || {
+        let digits = func.strip_prefix("sub_").or_else(|| func.strip_prefix("FUN_"))?;
+        prog.vma_is_mapped(u64::from_str_radix(digits, 16).ok()?).then_some(())
+    };
+    match resolve_proto_target(prog, func)? {
+        ProtoTarget::At(_, name) => Ok(name),
+        ProtoTarget::Named(_) if prog.has_symbol_spelled(func) || later().is_some() => Ok(func.to_string()),
+        ProtoTarget::Named(_) => Err(format!("no function is named {func:?}")),
+    }
+}
+
+/// How to name the function, where a prototype given by address declares it as `func`.
+pub fn naming_hint(directives: &[Directive], func: &str) -> String {
+    let entry = directives.iter().find_map(|d| match &d.body {
+        Body::Prototype { func: entry, decl } if entry != func && declares(decl, func) => Some(entry),
+        _ => None,
+    });
+    entry.map_or(String::new(), |entry| {
+        format!(" (the prototype of {entry} does not give it that name, `function {entry}={func}` does)")
+    })
+}
+
+/// Is `name` the function that the C declaration `decl` declares?
+fn declares(decl: &str, name: &str) -> bool {
+    decl.split_once('(').is_some_and(|(head, _)| {
+        head.trim_end().strip_suffix(name).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
 }
 
 pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
@@ -578,6 +638,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::EntryRegister { func, register, value } => {
             crate::kuna_entryregister::apply(prog, func, register, *value)
         }
+        Body::Keeps { func, registers } => crate::kuna_keeps::apply(prog, func, registers),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name, crate::engine::NameSource::Declared)

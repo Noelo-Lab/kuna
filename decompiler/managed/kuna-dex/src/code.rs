@@ -1165,29 +1165,10 @@ impl<'d, 'a> Method<'d, 'a> {
                 moved.push((k, u, d.id));
             }
         }
-        loop {
-            let absorbed: BTreeSet<usize> = moved.iter().map(|m| m.0).collect();
-            let source = |m: &Self, mut v: u32| {
-                while let Some(&(k, _, _)) = moved.iter().find(|x| x.2 == v) {
-                    v = m.ops[k].uses[0].val;
-                }
-                v
-            };
-            let bad = moved.iter().position(|&(k, u, d)| {
-                let v = source(self, d);
-                let (reg, start) = match self.def_op[v as usize] {
-                    usize::MAX => (self.params[v as usize].0, k),
-                    at => (self.ops[at].def.as_ref().expect("def").reg, at.max(k)),
-                };
-                let c = self.cat[v as usize];
-                (start + 1..u).any(|j| !absorbed.contains(&j) && self.ops[j].def.as_ref().is_some_and(|x| x.reg == reg && self.cat[x.id as usize] == c))
-            });
-            match bad {
-                Some(i) => {
-                    moved.remove(i);
-                }
-                None => break,
-            }
+        // Adjacent copies have no intervening write. Reuse the last-user
+        // scratch space for the source of each value in longer live ranges.
+        if moved.iter().any(|&(k, u, _)| k + 1 < u) {
+            self.reject_clobbered_moves(&mut moved, &mut user);
         }
         for &(k, u, d) in &moved {
             let src = self.ops[k].uses[0].clone();
@@ -1202,6 +1183,31 @@ impl<'d, 'a> Method<'d, 'a> {
             o.def = None;
             o.uses.clear();
             o.rel = Rel::None;
+        }
+    }
+
+    fn reject_clobbered_moves(&self, moved: &mut Vec<(usize, usize, u32)>, source: &mut [usize]) {
+        for &(k, _, _) in moved.iter() {
+            let input = self.ops[k].uses[0].val as usize;
+            source[input] = input;
+        }
+        loop {
+            let absorbed: BTreeSet<usize> = moved.iter().map(|m| m.0).collect();
+            let bad = moved.iter().position(|&(k, u, d)| {
+                // Every forwarded move precedes its sole user in this block.
+                // Its source has therefore already been resolved this round.
+                let v = source[self.ops[k].uses[0].val as usize];
+                source[d as usize] = v;
+                let (reg, start) = match self.def_op[v] {
+                    usize::MAX => (self.params[v].0, k),
+                    at => (self.ops[at].def.as_ref().expect("def").reg, at.max(k)),
+                };
+                let c = self.cat[v];
+                (start + 1..u).any(|j| !absorbed.contains(&j) && self.ops[j].def.as_ref().is_some_and(|x| x.reg == reg && self.cat[x.id as usize] == c))
+            });
+            let Some(i) = bad else { break };
+            let (_, _, d) = moved.remove(i);
+            source[d as usize] = d as usize;
         }
     }
 
@@ -1624,4 +1630,70 @@ impl Flow {
 pub fn resolve(m: Mask, wide: bool) -> Option<Mask> {
     let m = if wide { m & W } else { m & (N | L) };
     [I, J, F, D, L].into_iter().find(|&c| m & c != 0)
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    fn descriptor(dex: &Dex, ty: &[u8]) -> u32 {
+        (0..=u16::MAX as u32).find(|&i| dex.type_desc(i).ok() == Some(ty)).unwrap()
+    }
+
+    #[test]
+    fn forwards_chains_from_the_last_copy_kept_across_a_clobber() {
+        let dex = Dex::parse(include_bytes!("../../kuna-jvm/fixtures/dex/release.dex")).unwrap();
+        let int = descriptor(&dex, b"I");
+        let debug = DebugInfo::default();
+        // Alternate v0/v1. After each move either leave the registers alone,
+        // reuse the parameter v3, or overwrite the other temporary.
+        for mut pattern in 0..3usize.pow(5) {
+            let mut raw = vec![0x12, 0x12]; // const/4 v2, 1
+            let mut src = 3u8;
+            let mut copies = Vec::new();
+            for i in 0..5 {
+                let dst = (i % 2) as u8;
+                let clobber = [None, Some(3), Some(1 - dst)][pattern % 3];
+                pattern /= 3;
+                copies.push((raw.len() / 2, dst, clobber));
+                raw.extend([1, dst | (src << 4)]);
+                src = dst;
+                if let Some(reg) = clobber {
+                    raw.extend([0x7b, reg | 0x20]); // neg-int vReg, v2
+                }
+            }
+            raw.extend([0x0f, src]);
+            let code = CodeItem { registers: 4, ins: 1, outs: 0, debug_off: 0, insns: &raw, tries: vec![] };
+            let m = Method::new(&dex, &code, &debug, true, Proto { ret: int, params: vec![int] }, true).unwrap();
+            let mut source = 3u8;
+            for &(k, dst, clobber) in &copies {
+                if clobber == Some(source) {
+                    assert_eq!(m.ops[k].kind, Kind::Plain);
+                    assert_eq!(m.ops[k].uses[0].reg, u32::from(source));
+                    source = dst;
+                } else {
+                    assert_eq!(m.ops[k].kind, Kind::Absorbed);
+                }
+            }
+            assert_eq!(m.ops.last().unwrap().uses[0].reg, u32::from(source));
+        }
+    }
+
+    #[test]
+    fn wide_copies_stop_at_a_named_local() {
+        let dex = Dex::parse(include_bytes!("../../kuna-jvm/fixtures/dex/release.dex")).unwrap();
+        let long = descriptor(&dex, b"J");
+        let proto = Proto { ret: long, params: vec![long] };
+        // move-wide v0, p0; move-wide v2, v0; return-wide v2
+        let code = CodeItem { registers: 6, ins: 2, outs: 0, debug_off: 0, insns: &[4, 0x40, 4, 2, 0x10, 2], tries: vec![] };
+        let mut debug = DebugInfo::default();
+        {
+            let m = Method::new(&dex, &code, &debug, true, proto.clone(), true).unwrap();
+            assert_eq!(m.ops[2].uses[0].reg, 4);
+        }
+        debug.locals.push(crate::Local { reg: 0, start: 1, end: 3, name: 0, ty: long, sig: crate::dex::NO_INDEX });
+        let m = Method::new(&dex, &code, &debug, true, proto, true).unwrap();
+        assert_eq!(m.ops[0].kind, Kind::Plain);
+        assert_eq!(m.ops[2].uses[0].reg, 0);
+    }
 }

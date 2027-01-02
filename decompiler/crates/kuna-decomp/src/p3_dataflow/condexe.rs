@@ -470,6 +470,10 @@ impl ConditionalExecution {
                 let def_ref = fd.obank().get(def_op).expect("resolveIblockRead: stale defOp");
                 if def_ref.code() == OpCode::CPUI_MULTIEQUAL && def_ref.get_parent() == Some(iblock) {
                     op = def_op;
+                } else {
+                    // (kuna) A value from before the block reaches the read on either side. C++
+                    // throws here, when the branch of the block is already gone.
+                    return Ok(vn);
                 }
             } else {
                 return Ok(vn);
@@ -774,12 +778,6 @@ impl Action for ActionConditionalExe {
     /// The control loop (the round/`changethisround` fixpoint over the basic
     /// blocks) is reproduced exactly; `count += numhits` lands on
     /// [`ActionBase::count`].
-    ///
-    /// STUB(opSetOutput / W6): a successful trial whose `condexe.execute()` then
-    /// surfaces the documented stub `Err` cannot abort an `apply` that returns a
-    /// bare `int4`; such an execute degrades to "no change made this trial" (the
-    /// hit is not counted and the round does not loop on it).  This is the only
-    /// faithful adaptation possible until `opSetOutput` lands; recorded as a loss.
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         if data.has_unreachable_blocks() {
             // Conditional execution elimination logic may not work with unreachable blocks
@@ -802,9 +800,13 @@ impl Action for ActionConditionalExe {
                     // condexe.execute() now succeeds (the W6 resolve_typeop stub is
                     // closed); a residual Err still degrades to "no change this
                     // trial" rather than aborting the bare-int4 apply.
-                    if condexe.execute(data).is_ok() {
-                        numhits += 1; // Adjust dataflow succeeded
-                        changethisround = true;
+                    match condexe.execute(data) {
+                        Ok(()) => {
+                            numhits += 1; // Adjust dataflow succeeded
+                            changethisround = true;
+                        }
+                        // (kuna) The block has lost its branch by now, so this is no refusal.
+                        Err(error) => debug_assert!(false, "conditional execution stopped halfway: {error:?}"),
                     }
                 }
                 i += 1;

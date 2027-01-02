@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import Iterator, TextIO
+from typing import Iterator, Optional, TextIO
 
 _CHUNK = 64 * 1024
 _SPACE = re.compile(r"[ \t\r\n]*")
@@ -79,7 +79,7 @@ class _Reader:
         self.take("]")
 
 
-def functions(stream: TextIO) -> Iterator[dict]:
+def functions(stream: TextIO, metadata: Optional[dict] = None) -> Iterator[dict]:
     """Frame the outer object and its arrays. Let json decode each value."""
     reader = _Reader(stream)
     reader.take("{")
@@ -102,7 +102,9 @@ def functions(stream: TextIO) -> Iterator[dict]:
             for _ in reader.array():
                 pass
         else:
-            reader.value()
+            value = reader.value()
+            if metadata is not None and key in ("error", "language"):
+                metadata[key] = value
         if reader.peek() == "}":
             break
         reader.take(",")

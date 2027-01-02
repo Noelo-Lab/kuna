@@ -866,7 +866,10 @@ flows across (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepreserves.r
 (callee_preserves_range)`). The output-active arm is skipped for the same range:
 a register the callee provably never writes cannot be carrying its return value
 either, so registering an output trial for it would put the clobber straight
-back.
+back. Where the walk ends early, at a call through a pointer for one, a `keeps`
+directive can state the registers instead (`kuna_calleepreserves.rs
+(is_stated)`); every byte of the range has to be in one of them, and no other
+condition is asked (`tests/stages/kuna-keeps.xml`).
 
 Absence of a recorded write is not on its own enough to act on, and the second
 half of the test is what keeps the rule off a body that is not really a body. A
@@ -3717,7 +3720,7 @@ their full width. Ordering operations have no pointer input.
 
 **(kuna) Octeon memory effects — `option octeoneffects`, default `atomic`,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_octeoneffects.rs`.** It
-resolves the atomic, reservation and ordering operations an Octeon language
+resolves the atomic, reservation, system and ordering operations an Octeon language
 declares, unless a compiler spec injects its own p-code for one. A
 fetch-and-add, exchange, load-linked, store-conditional or cache-block zero
 accesses memory through its address operand, so under `atomic` heritage places
@@ -3727,9 +3730,20 @@ partial overlaps, through the shared helper in
 that the system-call guards also use. A guard retains preceding stores even when the
 instruction result has no scalar consumer, so a store that only a load-linked
 reads is kept, and a later read cannot reuse a value from before the update.
+Both guarded modes also retain writable memory across changes to EntryHi
+and CVMMemCtl, TLBR, TLBWI, TLBWR, guest TLB operations and hypercalls.
+CACHE and the two PREF block commands (29 discards dirty state and 30
+prepares for store) receive the same conservative treatment. Their effect
+can extend beyond a single operand or the current virtual mapping. Even
+private stack ranges retain guards. Ordinary PREF hints receive no guard.
+WAIT and SYNCI take a guard only in `ordered`. EHB resolves execution
+hazards and carries no RAM effect. None of these operations makes its first
+argument a RAM pointer for N32 truncation. Under `off` the system operations
+remain visible without the guards.
+
 Read-only image ranges are never guarded, so a GOT or `.rodata` read still
 folds as it does after an ordinary store, and only an address-tied range is
-forced: a guard on a local whose address never escapes collapses under
+forced. For the atomic families a guard on a local whose address never escapes collapses under
 `RuleIndirectCollapse`, so a spill stays a value. Cache-block zeroing is the
 exception: it can overwrite such a local through a neighboring stack address,
 so its guards survive even when that local's own address never escapes
@@ -4671,7 +4685,10 @@ satisfy the two-block merge condition
    `flags & mask` can compute the AND separately if both inputs are the
    same SSA values or equal constants. This does not extend to address-tied,
    persistent or volatile inputs, or inputs defined by a marker such as
-   MULTIEQUAL. Two polls of the same address need not read the same value;
+   MULTIEQUAL. Two polls of the same address need not read the same value.
+   (kuna) Two conditions that mask the lowest bit out of one value match as
+   well, whatever copies and negations follow the mask (`LowBit::of`): Hexagon
+   tests a predicate as `p0 & 1` or its complement, computed anew at each jump;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
@@ -5535,6 +5552,20 @@ mask lost its reaching definition at a shared label, so the scan loop read a
 stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
+
+**entryacrosscall** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(RuleEntryAcrossCall)`, oppool1, fires on INDIRECT and MULTIEQUAL, and only for a
+register that an `entry-register` directive names. A read of the register behind a
+call gets the constant that the register had before it if every path gives the same
+one and each call on the way leaves the register alone. That needs the code of all
+that the call runs: a direct call to a local body, followed to its returns, with
+the direct calls in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(read_register_tree)`, at most 16 bodies). A body met again adds nothing, so recursion
+ends. An indirect call or jump, an import, a user operation or a longer tree proves
+nothing, and the read stays. The INDIRECT stays too: the callee may read what
+this function wrote to the register, so that write is live. A register the convention
+kills gets an INDIRECT that carries its value, not a creation, on the same proof.
 
 **trivialshift** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs

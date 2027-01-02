@@ -1500,6 +1500,21 @@ definition turned into a copy that was propagated away: on ARM32 and PowerPC32
 // r4` and was refused. Adding no range at all would instead drop the frame
 variables a `char *` pointer was the only one to lay out, renumbering them.
 
+A pointer to a sized record can still point at one element of an array.
+For example, `probe` holds `&frame[1]` in a saved register. Retyping that
+register to `Sized *`, where `Sized` wraps a single `int`, used to split
+the `int` array and leave a following rename with no array to name.
+For a fixed interior address on an element boundary in a single prior
+array, `gather_open` keeps the element as its frame hint when the one
+ordinary field fills the record and matches the element after resolving
+typedefs. The definition must give that stack address, even if a later
+use adds a variable index (`kuna_endptrbound.rs (fixed_stack_address)`).
+A subscript through that pointer contributes the same frame hint when
+its stride is one element and its base is the same retyped definition.
+The pointer keeps the requested type and prints `(Sized *)&frame[1]`.
+A record with distinct fields can still change the layout, even at the
+same width.
+
 The type also changes which operations the analysis builds, so the first
 decompile's keys can miss the retyped variable's instances, and the naming pass
 falls back to the lock: an instance no key matches but that carries the locked

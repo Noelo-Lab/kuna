@@ -2512,6 +2512,8 @@ impl Action for ActionOutputPrototype {
         let out_type = data
             .high_get_type(trial0)
             .unwrap_or_else(|| Rc::new(crate::dtype::Datatype::new(1, crate::dtype::type_metatype::TYPE_UNKNOWN)));
+        // (kuna `signedness`) A function that returns a negative number returns a signed one.
+        let out_type = crate::kuna_resultsign::result_type(data, out_type);
         let pieces = crate::fspec::ParameterPieces { addr: out_addr, type_: Some(out_type), flags: 0 };
         data.get_func_proto_mut().set_output(&pieces);
         0
