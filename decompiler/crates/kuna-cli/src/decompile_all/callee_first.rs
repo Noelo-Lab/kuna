@@ -176,6 +176,8 @@ pub(crate) fn decompile_callee_first(
     if let Some(before) = returned {
         super::return_units::follow(prog, &targets, &plan, &base, &mut slots, &before);
     }
+    // A stub's last decompile can return more than the one its callers saw.
+    reads.settle_tests(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_gottailcall = Default::default();
@@ -270,6 +272,7 @@ impl VoidReads {
             let mut redo = kuna_decomp::kuna_voidret::due(prog.arch_mut());
             redo.extend(kuna_decomp::kuna_voidret::withdrawals(prog.arch_mut()));
             redo.extend(kuna_decomp::kuna_voidret::stale_readers(prog.arch(), &self.stamp_of, &mut self.owed));
+            redo.extend(kuna_decomp::kuna_voidret::extension::misread(prog.arch_mut()));
             if redo.is_empty() {
                 redo = kuna_decomp::kuna_gottailcall::due(prog.arch_mut());
             }
@@ -277,6 +280,40 @@ impl VoidReads {
                 break;
             }
             self.redo_in_plan_order(prog, targets, plan, base, slots, &redo);
+        }
+    }
+
+    /// Decompile again every caller that uses too much of a result, now that the other rounds
+    /// are over (`kuna_decomp::kuna_voidret::extension`), until none is left. If one cannot
+    /// be, its C says so.
+    fn settle_tests(
+        &mut self,
+        prog: &mut ConsoleProgram,
+        targets: &[FunctionEntry],
+        plan: &[(usize, bool)],
+        base: &kuna_console::project::DecompileOptions,
+        slots: &mut ResultStore,
+    ) {
+        use kuna_decomp::kuna_voidret::extension;
+        extension::look_at_all(prog.arch_mut());
+        loop {
+            let redo = extension::misread(prog.arch_mut());
+            if redo.is_empty() {
+                break;
+            }
+            self.redo_in_plan_order(prog, targets, plan, base, slots, &redo);
+        }
+        let left = extension::left_wrong(prog.arch());
+        if left.is_empty() {
+            return;
+        }
+        for (index, target) in targets.iter().enumerate() {
+            let Some(k) = vote_key(target) else { continue };
+            for (_, callee) in left.iter().filter(|(caller, _)| *caller == k) {
+                let name = targets.iter().find(|t| vote_key(t) == Some(*callee)).map_or("a callee", |t| t.name.as_str());
+                let text = format!("the result of {name} is wider than what the binary uses of it here");
+                slots.warn(index, &text);
+            }
         }
     }
 
