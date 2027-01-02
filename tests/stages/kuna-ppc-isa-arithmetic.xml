@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:64:A2ALT">
+<!--
+  gcc 15 -O2 -mcpu=power7, PowerPC64: __builtin_divwe, __builtin_divweu,
+  __builtin_divdeu and x - trunc(x). Then authored assembly: lxsdx, lxsdx,
+  xsadddp for a[i] + b[i], and xscvdpspn, mfvsrwz for the bits of a float.
+  P2 SLEIGH correctness repair without an option. The word divides divided
+  0 by 0, divdeu divided r3 by r4 as 64-bit values, friz gave an integer, and
+  the scalar VSX operands were the half of the register f0-f31 do not name.
+-->
+<bytechunk space="ram" offset="0x10000">7c6323567c6307b44e8000207c632316786300204e8000207c6323124e800020fc000b50fc2100284e80002078a51f247c032c987c242c98f02009004e800020f0000c2c7c0300e64e800020</bytechunk>
+<symbol space="ram" offset="0x10000" name="high_quotient"/>
+<symbol space="ram" offset="0x1000c" name="high_unsigned_quotient"/>
+<symbol space="ram" offset="0x10018" name="high_long_quotient"/>
+<symbol space="ram" offset="0x10020" name="fraction"/>
+<symbol space="ram" offset="0x1002c" name="add_elements"/>
+<symbol space="ram" offset="0x10040" name="float_bits"/>
+</binaryimage>
+<script>
+  <com>load function high_quotient</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_unsigned_quotient</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_long_quotient</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fraction</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function add_elements</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function float_bits</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="PPC ISA arithmetic #1: divwe divides the word shifted up by 32" min="1" max="1">return \(int4\)\(\(int8\)\(\(uint8\)a0 &lt;&lt; 0x20\) / a1\);</stringmatch>
+<stringmatch name="PPC ISA arithmetic #2: divweu divides without a sign" min="1" max="1">return \(\(uint8\)a0 &lt;&lt; 0x20\) / \(uint8\)a1 &amp; 0xffffffff;</stringmatch>
+<stringmatch name="PPC ISA arithmetic #3: divdeu is not a0 / a1" min="1" max="1">return divdeuOp\(a0,a1\);</stringmatch>
+<stringmatch name="PPC ISA arithmetic #4: friz gives a float" min="1" max="1">return a0 - FLOAT_TRUNC\(a0\);</stringmatch>
+<stringmatch name="PPC ISA arithmetic #5: xsadddp returns its sum in f1" min="1" max="1">return \*\(float8 \*\)\(a0 \+ a2 \* 8\) \+ \*\(float8 \*\)\(a1 \+ a2 \* 8\);</stringmatch>
+<stringmatch name="PPC ISA arithmetic #6: xscvdpspn converts f1" min="1" max="1">return \(float4\)a0;</stringmatch>
+</decompilertest>

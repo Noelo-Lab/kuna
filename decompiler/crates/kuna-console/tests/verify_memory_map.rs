@@ -973,3 +973,31 @@ fn raw_views_resolve_code_banks_and_data_in_their_own_units() {
         assert_ne!(flags(data, 0x100) & varnode_flags::readonly, 0);
     }
 }
+
+/// A range is divided at the edges of the regions, in the map of its own space:
+/// CODE at the same offsets lends no byte, and neither does decoder padding. The
+/// zeros of a zero-filled region are readable but come from no file.
+#[test]
+fn byte_runs_keep_the_part_a_memory_holds() {
+    use kuna_base::address::Address;
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(0x100, [0x5a; 0x20]).executable(true))
+        .region(LoadRegion::bytes(0x110, [0x5b; 2]))
+        .entry(LoadEntry::new(0x100))
+        .data_region("mem", LoadRegion::bytes(0x202, [1, 2]).writable(true))
+        .data_region("mem", LoadRegion::bytes(0x204, [3]))
+        .data_region("mem", LoadRegion::zero_filled(0x208, 4));
+    let prog = Bootstrap::new(&specs()).target("avr8:LE:16:default:gcc").memory_map("avr", &map).unwrap();
+    let runs = |space: &str, at, size, backed| -> Vec<(usize, usize, Option<Vec<u8>>)> {
+        let space = prog.arch().manage().get_space_by_name(space).unwrap().clone();
+        prog.byte_runs(&Address::new(space, at), size, backed).into_iter().map(|r| (r.start, r.size, r.bytes)).collect()
+    };
+    let held = vec![(0, 2, None), (2, 3, Some(vec![1, 2, 3])), (5, 3, None)];
+    assert_eq!(runs("mem", 0x200, 8, true), held);
+    assert_eq!(runs("mem", 0x200, 8, false), held);
+    assert_eq!(runs("mem", 0x202, 3, true), [(0, 3, Some(vec![1, 2, 3]))]);
+    assert_eq!(runs("mem", 0x208, 4, true), [(0, 4, None)]);
+    assert_eq!(runs("mem", 0x208, 4, false), [(0, 4, Some(vec![0; 4]))]);
+    assert_eq!(runs("mem", 0xfffe, 2, true), [(0, 2, None)]);
+    assert_eq!(runs("code", 0x21e, 8, false), [(0, 4, Some(vec![0x5a, 0x5a, 0x5b, 0x5b])), (4, 4, None)]);
+}

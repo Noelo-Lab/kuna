@@ -1,0 +1,69 @@
+<!--
+  Kuna regression on the stack pointer fixtures from #1536 and #1537.
+  P0: retype the register holding &frame[1] and rename the array.
+  P6 frame layout, funcdata_spacebase.rs gather_open. A record wrapping
+  one element split the array. Only the pointer declarations (#1, #4)
+  survived. Keeping the element as the frame hint restores the named
+  arrays (#2, #5) and the casts of their addresses (#3, #6), including
+  a typedef on the ARM field. Always on. The source is retypestackptr.c
+  in kuna-analysis/tests/fixtures.
+  The inline ARM case copies probe's instructions with its last load
+  changed to ldr r3,[r4,r6,lsl #2]. It reads the indexed element via
+  the saved pointer. Check the initial array (#7), the renamed array
+  and cast (#8, #9) and the read through the record field (#10).
+-->
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v8:default">
+  <bytechunk space="ram" offset="0x1150" readonly="true">1eff2fe1</bytechunk>
+  <symbol space="ram" offset="0x1150" name="consume"/>
+  <bytechunk space="ram" offset="0x115c" readonly="true">
+    0030a0e370402de918d04de20060a0e104408de200308de5
+    04308de508308de50c308de510308de514308de50400a0e1
+    efffffeb0400a0e1edffffeb0400a0e1ebffffeb0400a0e1
+    e9ffffeb0d00a0e1e7ffffeb00009de5063194e7030080e0
+    060080e018d08de27080bde8
+  </bytechunk>
+  <symbol space="ram" offset="0x115c" name="indexed"/>
+</binaryimage>
+<script>
+  <com>parse line struct Entry { int4 field; };</com>
+  <com>load function indexed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v1 Entry *</com>
+  <com>rename v2 items</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/retypestackptr_arm_le32</com>
+  <com>read symbols</com>
+  <com>parse line typedef int4 Elem;</com>
+  <com>parse line struct Sized { Elem field; };</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>retype v1 Sized *</com>
+  <com>rename v2 frame</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/retypestackptr_ppc32</com>
+  <com>read symbols</com>
+  <com>parse line struct Sized { int4 field; };</com>
+  <com>load function probe</com>
+  <com>decompile</com>
+  <com>retype v2 Sized *</com>
+  <com>rename v1 frame</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Array element retype #1" min="1" max="1">Sized \*v1; // r4</stringmatch>
+<stringmatch name="Array element retype #2" min="1" max="1">int4 frame \[6\]; // stack - 0x28</stringmatch>
+<stringmatch name="Array element retype #3" min="1" max="1">v1 = \(Sized \*\)&amp;frame\[1\];</stringmatch>
+<stringmatch name="Array element retype #4" min="1" max="1">Sized \*v2; // r29</stringmatch>
+<stringmatch name="Array element retype #5" min="1" max="1">int4 frame \[11\]; // stack - 0x38</stringmatch>
+<stringmatch name="Array element retype #6" min="1" max="1">v2 = \(Sized \*\)&amp;frame\[1\];</stringmatch>
+<stringmatch name="Array element retype #7" min="1" max="1">int4 v2 \[6\];</stringmatch>
+<stringmatch name="Array element retype #8" min="1" max="1">int4 items \[6\];</stringmatch>
+<stringmatch name="Array element retype #9" min="1" max="1">v1 = \(Entry \*\)&amp;items\[1\];</stringmatch>
+<stringmatch name="Array element retype #10" min="1" max="1">v1\[a0\]\.field</stringmatch>
+</decompilertest>

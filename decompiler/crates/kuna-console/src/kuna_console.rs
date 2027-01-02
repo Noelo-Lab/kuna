@@ -208,7 +208,8 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "callarrayextent" => on_off(conf.call_array_extent),
         "stackstruct" => on_off(conf.stack_struct),
         "globalarrayanchor" => on_off(conf.global_array_anchor),
-        "opaquepredicate" => on_off(conf.opaque_predicate),
+        "opaquepredicate" => conf.opaque_predicate.as_str(),
+        "mba" => conf.mba.as_str(),
         "boolbranch" => if conf.bool_ret_tree { "tree" } else if conf.bool_ret { "return" } else if conf.bool_branch_keep { "keep" } else { "fold" },
         "passthrough" => if !conf.pass_through { "off" } else if conf.pass_through_imports { "on" } else { "bodies" },
         "memsetrecover" => on_off(conf.memset_recover),
@@ -285,6 +286,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // (kuna `bejoin`) Three-valued, so it reports its own token.
         "bejoin" => conf.be_join.as_str(),
         "bejoinpass" => conf.be_join_pass.as_str(),
+        "slotbarrier" => conf.slot_barrier.as_str(),
         "octeoneffects" => conf.octeon_effects.as_str(),
         "sparcstructret" => on_off(conf.sparc_struct_return),
         "arraystride" => on_off(conf.recover_array_stride),
@@ -1682,6 +1684,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(IfcKunaQuality), &["quality"]);
     status.register_com(Box::new(IfcKunaFunctions), &["functions"]);
     status.register_com(Box::new(IfcCallwidePrepare), &["callwide", "prepare"]);
+    status.register_com(Box::new(crate::kuna_registerargs::IfcRegistersDecide), &["registers", "decide"]);
     status.register_com(Box::new(IfcKunaRegionTree), &["region", "tree"]);
     status.register_com(Box::new(IfcKunaRegionBlocks), &["region", "blocks"]);
     status.register_com(Box::new(IfcKunaRegionWalk), &["region", "walk"]);

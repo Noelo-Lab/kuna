@@ -1117,6 +1117,7 @@ fn descend_once(
         return Ok(empty());
     };
 
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
     let coverage = super::ExecutableCoverage::from_view(view);
     let exec = &coverage.ranges;
     // A relocatable object is laid out synthetically by the loader, so the raw
@@ -1282,7 +1283,9 @@ fn descend_once(
     let mut toc_rows = kuna_ppc64toc::Pending::default();
     let mut toc_dispatches = Vec::new();
     let mut toc_fallthroughs = HashSet::new();
+    let mut toc_decode_gap = false;
     let toc_image = std::cell::OnceCell::new();
+    let toc_locals = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -1571,6 +1574,7 @@ fn descend_once(
                         toc_rows.reset();
                         toc_dispatches.clear();
                         toc_fallthroughs.clear();
+                        toc_decode_gap = false;
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1905,6 +1909,9 @@ fn descend_once(
             }
             let cached = frame_cache.replay(vma, translate, &code_space, &mut cap);
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
+                // A branch past an unlifted instruction can bypass the
+                // high half even when no decoded edge enters the addi.
+                toc_decode_gap |= toc.is_some() && in_range(&exec_set, vma);
                 continue; // undecodable (or zero-length): stop this path
             };
             // Finish direct paths first. A longer default path can branch
@@ -1957,6 +1964,7 @@ fn descend_once(
                     .map(|op| RawOp { opcode: op.opcode, in0: op.ins.first().cloned() }),
             );
             let mut c = classify(&raw, vma, len);
+            c.follow_pc_read(pc_reads.as_ref(), translate, &code_space, vma, seeds);
             if stub_sites.contains(&vma) {
                 c.flow = FlowType {
                     kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,
@@ -2225,6 +2233,11 @@ fn descend_once(
                                 let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;
+                                // A declared ELFv2 local entry must not bypass the load.
+                                if !site.inferred && site.first < site.guard {
+                                    let locals = toc_locals.get_or_init(|| kuna_ppc64switch::local_entries(file));
+                                    if locals.range(site.first + 4..=site.jump).next().is_some() { return None; }
+                                }
                                 let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
                                 let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
                                 Some((site, cases))
@@ -2446,6 +2459,7 @@ fn descend_once(
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
+    let mut superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
     if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
         let rows = toc_rows.finish(toc, &st.funcs, file);
@@ -2455,11 +2469,29 @@ fn descend_once(
             .map(|site| site.jump)
             .collect();
         if !rejected.is_empty() { return Err(rejected); }
+        // The same proof as a TOC switch needs stable code and a single
+        // path into the second instruction. PIC already omits these offsets.
+        if let Some(pool) = pool.as_ref().filter(|_| !displacements && !toc_decode_gap) {
+            let unbranched = |at| matches!(st.entries.at(at), kuna_switchflow::Entry::Unentered);
+            // A focus alone cannot establish the incoming value of r12.
+            let global_entry = |at| extent_entries.contains(&at) && unbranched(at) && !toc_fallthroughs.contains(&at);
+            for (half, lo) in toc_rows.entry_offsets(toc, file, pool, &mapped, global_entry) {
+                if st.funcs.contains(&half) || file.entry() == half || !unbranched(half) {
+                    continue;
+                }
+                // A query in an unflagged section skips the other functions
+                // there, including any branches they make into the pair.
+                if !in_range(&exec_set, half) || !in_range(&exec_set, half - 4) { continue; }
+                if toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).is_none() {
+                    break;
+                }
+                superseded.insert((half, lo));
+            }
+        }
         for (vma, to, kind) in rows {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
-    let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
     // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
     if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
@@ -2892,11 +2924,11 @@ impl Unread {
 
 impl State {
     fn straight(&self, site: &kuna_ppc64switch::Dispatch) -> bool {
-        // A local-entry call may start at the compare. A jump there
-        // cannot establish that the incoming argument was extended.
+        // A local-entry call may supply an ABI argument at the compare.
+        // It must never bypass a load that established the selector width.
         (site.first..=site.jump).step_by(4).all(|at| {
             self.decoded.contains(&at)
-                && (at == site.first || at == site.guard || !self.funcs.contains(&at))
+                && (at == site.first || (site.inferred && at == site.guard) || !self.funcs.contains(&at))
                 && ((at == site.first && !site.inferred)
                     || matches!(self.entries.at(at), kuna_switchflow::Entry::Unentered))
         })

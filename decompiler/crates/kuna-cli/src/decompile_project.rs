@@ -18,6 +18,8 @@
 //!
 //! * `<name>.c`   — every selected executable function (`// Function: <name> @ <addr>`
 //!   headers, exactly the `decompile-all` rendering), `#include "<name>.h"`.
+//!   Definitions of the data in memories apart from the code follow, with the
+//!   initial values the image holds.
 //! * `<name>.h`   — include-guarded recompile prelude (core scalar +
 //!   `undefined` typedefs), the user-defined type definitions
 //!   (`print_c_types`), an `extern` declaration for every global the `.c`
@@ -27,7 +29,7 @@
 //!   `<name>:` labels matching the `.c` function names, per-function
 //!   `; arg:` / `; stack:` comments mapping decompiled variables to stack
 //!   offsets, undecodable bytes as `db` lines, and a `; --- data ---` tail
-//!   listing the named globals plus every `dat_<hex>` address the `.c`
+//!   listing the named globals plus every `dat_[<SPACE>_]<hex>` address the `.c`
 //!   references, with raw bytes. A `--functions`/`--addr` export sweeps only
 //!   the selected functions' code (`kuna_console::kuna_asmscope`).
 //! * `README.md`  — binary metadata (size, arch, entry point, sections,
@@ -36,7 +38,8 @@
 //! `--layout per-function` (issue #1971) replaces `<name>.c` with one file per
 //! function, `funcs/0x<window>/0x<addr>.c`, and an `index.jsonl` whose rows name
 //! each file in `path`, so a consumer of a large export reads one function
-//! without slicing a whole-program `.c`.
+//! without slicing a whole-program `.c`. A `<name>.c` is then written only for
+//! those data definitions.
 //!
 //! `--stream` writes the same folder INCREMENTALLY — the artifacts appear
 //! before the run finishes, entry-point-first, with an `index.jsonl` per-function
@@ -62,8 +65,8 @@ use std::path::{Path, PathBuf};
 
 use kuna_console::engine::ConsoleProgram;
 use kuna_console::project::{
-    build_asm, build_c, build_header, build_selection_asm, collect_dat_addrs,
-    decompile_export_targets_watched, function_file_path, render_function_file, render_readme,
+    build_asm, build_c, build_data, build_header, build_selection_asm, collect_dat_addrs,
+    function_file_path, render_function_file, render_readme,
     BatchOutcome, FuncResult, ReadmeCounts, ReadmeFacts, ReadmeLayout, FUNCTION_FILES_DIR,
 };
 use kuna_decomp::decompile_drive::{print_c_recompile_prelude, print_c_types};
@@ -377,7 +380,8 @@ fn usage() {
          \n\
          Decompile a whole binary in one in-process load and write a project folder\n\
          (default `<binary-filename>.kuna/` next to the binary; -o DIR overrides):\n\
-         \x20 <name>.c    every selected executable function (#include \"<name>.h\")\n\
+         \x20 <name>.c    every selected executable function (#include \"<name>.h\"),\n\
+         \x20             then initial values of data outside the code space\n\
          \x20 <name>.h    recompile prelude + type definitions + globals named by\n\
          \x20             address + prototypes\n\
          \x20 <name>.asm  labeled disassembly (function labels, stack-var comments,\n\
@@ -560,16 +564,11 @@ pub(crate) fn decompile_project(
     } else {
         // (kuna `gottailcall`) A selection decompiles the export a PLT stub
         // tail-calls by itself when the selection leaves it out, as `decompile`
-        // and a narrowed `decompile-all` do (`decompile_all::decompile_entries`),
+        // and a narrowed `decompile-all` do (`decompile_all::decompile_selected`),
         // so the stub takes the export's prototype here too.
         prog.arch_mut().kuna_tail_callee_batch = !whole;
-        let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &mut |prog, targets, first| {
-            if first {
-                decompile_export_targets_watched(prog, targets, &mut landed)
-            } else {
-                kuna_console::project::decompile_export_targets(prog, targets)
-            }
-        });
+        let opts = kuna_console::project::export_options(targets.len() == 1);
+        let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &opts, &mut landed);
         prog.arch_mut().kuna_tail_callee_batch = false;
         (funcs, None)
     };
@@ -587,7 +586,10 @@ pub(crate) fn decompile_project(
 
     let header = build_header(&file_name, &prelude, &types, &results)?;
     let per_function = layout == CLayout::PerFunction;
-    let c_file = if per_function { String::new() } else { build_c(&file_name, &results) };
+    let data = build_data(&prog, &prelude, &types, &results, None, !whole);
+    // The per-function layout has a `<name>.c` only for the data.
+    let single_c = !per_function || !data.is_empty();
+    let c_file = build_c(&file_name, if per_function { &[] } else { &results }) + &data;
     let dat_addrs = collect_dat_addrs(&results);
     let asm = if whole {
         build_asm(&prog, &results, &dat_addrs, &file_name)
@@ -599,6 +601,7 @@ pub(crate) fn decompile_project(
     let facts = ReadmeFacts {
         selection: !whole,
         per_function,
+        data: !data.is_empty(),
         ..ReadmeFacts::snapshot(&binary_path, &binary_path.display().to_string(), &file_name, &prog)
     };
     let readme = render_readme(&facts, Some(ReadmeCounts::of(&results)), ReadmeLayout::Standard);
@@ -622,7 +625,7 @@ pub(crate) fn decompile_project(
         (format!("{file_name}.asm"), &asm),
         ("README.md".to_string(), &readme),
     ] {
-        if per_function && base == single {
+        if !single_c && base == single {
             continue;
         }
         let path = out_dir.join(&base);

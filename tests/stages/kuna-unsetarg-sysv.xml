@@ -1,0 +1,104 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A call keeps the place of an argument register the caller leaves unset and the
+    callee never reads, on System V as on Windows x64 (kuna_unsetarg.rs,
+    kuna-unsetarg.xml).
+
+    The raw x86-64 image is authored assembly over mix(ctx, n, src, dst), which
+    reads esi, rdx and rcx and never rdi, and third(c1, c2, n), which reads edx
+    alone. In cond, straight and two an earlier touch(buf) may have overwritten
+    rdi.
+
+    The in_ functions call one that takes its first argument alone, with rsi left
+    unset and 5 in rdx (xmm1 and xmm2 in in_ones and in_wide). None of these uses rdx, though
+    each has an instruction that names it before anything writes it:
+
+      release: push %rdx to align the stack for a call out of the image that does not
+               return
+      logged:  on one path jumps to a variadic warn, whose register save stores rdx
+      scan:    bsf (%rdi),%rdx
+      merged:  mov (%rdi),%dl; mov %rdx,8(%rdi), which keeps rdx's upper bytes
+      ones:    vpcmpeqd %ymm2,%ymm2,%ymm2 sets every bit of ymm2
+      wide:    vaddpd %zmm3,%zmm3,%zmm2, whose p-code copies the old zmm2 for a mask
+
+    so every one of those calls prints with what the callee takes.
+-->
+<bytechunk space="ram" offset="0x1000">4883ec08833d0501000000740c488d3d00010000e8c8000000488d0df4000000488d15fd000000be10000000e8bb0000000fbe05dc0000004883c408c34883ec08488d3dcc000000e894000000488d0dc0000000488d15c9000000be20000000e8870000000fbe05a80000004883c408c34883ec08488d3d98000000e860000000ba07000000e87a0000000fbe05820000004883c408c34883ec08488d0d720000004889cabe10000000e83d0000000fbe055e0000004883c408c34883ec08488d3d4e000000e816000000bf07000000e8100000000fbe05380000004883c408c3c60701c3893d25000000c385f67e1431c0448a1c024130f344881c0148ffc039f07ceec3011505000000c30f1f4000000000000000000000000000000000000000000000000000000000000000000000000000662e0f1f8400000000006690534889fbbe01000000ba02000000e8eb000000ba050000004889dfe8ee000000c74310020000005bc3534889fbbe01000000ba02000000e8c2000000ba050000004889dfe8e9000000c74310020000005bc3534889fbbe01000000ba02000000e899000000ba050000004889dfe8f1000000c74310020000005bc3534889fbbe01000000ba02000000e870000000ba050000004889dfe8d1000000c74310020000005bc3534889fbf20f104f20f20f104728e84d000000f20f1013f20f1043184889dfe8ab000000c74310020000005bc3534889fbf20f104f20f20f104728e820000000f20f1013f20f1043184889dfe88d000000c74310020000005bc38937895704c3f20f1107f20f114f08c34885ff7408c7470801000000c352ba07000000488d35acfeffffbf01000000e88e7d00004885ff7408c7470801000000c3be03000000488d3d89feffffeb0048897424d848895424e048894c24e88b4424d88907c3480fbc1748895708c38a1748895708c3f20f114708c5ed76d2c5fc115720c3f20f11470862f1e54858d362f17c48115701c3</bytechunk>
+<symbol space="ram" offset="0x1114" name="buf"/>
+<symbol space="ram" offset="0x1000" name="cond"/>
+<symbol space="ram" offset="0x1110" name="flag"/>
+<symbol space="ram" offset="0x1169" name="in_logged"/>
+<symbol space="ram" offset="0x11bb" name="in_merged"/>
+<symbol space="ram" offset="0x11e4" name="in_ones"/>
+<symbol space="ram" offset="0x1140" name="in_release"/>
+<symbol space="ram" offset="0x1192" name="in_scan"/>
+<symbol space="ram" offset="0x1211" name="in_wide"/>
+<symbol space="ram" offset="0x1272" name="logged"/>
+<symbol space="ram" offset="0x12ac" name="merged"/>
+<symbol space="ram" offset="0x10ec" name="mix"/>
+<symbol space="ram" offset="0x12b3" name="ones"/>
+<symbol space="ram" offset="0x123e" name="other"/>
+<symbol space="ram" offset="0x1244" name="others"/>
+<symbol space="ram" offset="0x9000" name="outside"/>
+<symbol space="ram" offset="0x10bb" name="plain"/>
+<symbol space="ram" offset="0x124e" name="release"/>
+<symbol space="ram" offset="0x1097" name="same"/>
+<symbol space="ram" offset="0x12a3" name="scan"/>
+<symbol space="ram" offset="0x103d" name="straight"/>
+<symbol space="ram" offset="0x1105" name="third"/>
+<symbol space="ram" offset="0x10e1" name="touch"/>
+<symbol space="ram" offset="0x10e5" name="touch2"/>
+<symbol space="ram" offset="0x1071" name="two"/>
+<symbol space="ram" offset="0x128d" name="warn"/>
+<symbol space="ram" offset="0x12c2" name="wide"/>
+</binaryimage>
+<script>
+  <com>lo fu cond</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu same</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_release</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_logged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_scan</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_merged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_ones</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="unsetarg-sysv #1: cond passes the three arguments it sets" min="1" max="1">mix\(v1,0x10,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #2: so does straight" min="1" max="1">mix\(v1,0x20,0x1124,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #3: two keeps the place of two arguments" min="1" max="1">third\(v[12],v[12],7\);</stringmatch>
+<stringmatch name="unsetarg-sysv #4: none of the three takes a parameter" min="3" max="3">int4 (cond|straight|two)\(void\)</stringmatch>
+<stringmatch name="unsetarg-sysv #5: same is unchanged" min="1" max="1">mix\(a0,0x10,buf,buf\);</stringmatch>
+<stringmatch name="unsetarg-sysv #6: plain has no argument behind the one it sets" min="1" max="1">touch2\(7\);</stringmatch>
+<stringmatch name="unsetarg-sysv #7: a push that aligns the stack is no use of rdx" min="1" max="1"> release\(a0\);</stringmatch>
+<stringmatch name="unsetarg-sysv #8: nor is a variadic function's register save" min="1" max="1"> logged\(a0\);</stringmatch>
+<stringmatch name="unsetarg-sysv #9: nor what bsf writes" min="1" max="1"> scan\(a0\);</stringmatch>
+<stringmatch name="unsetarg-sysv #9b: nor the upper bytes a byte move keeps" min="1" max="1"> merged\(a0\);</stringmatch>
+<stringmatch name="unsetarg-sysv #10: nor is a vector register set from itself" min="1" max="1">ones\(a0-&gt;field_0x18,a0\);</stringmatch>
+<stringmatch name="unsetarg-sysv #10b: or named as a destination" min="1" max="1">wide\(a0-&gt;field_0x18,a0\);</stringmatch>
+</decompilertest>

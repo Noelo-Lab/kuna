@@ -45,7 +45,7 @@ function classify(tok, next, dialect) {
   if (c === '"') return 'tok-str';
   if (c === "'") return 'tok-chr';
   if (c === '.' || (c >= '0' && c <= '9')) return 'tok-num';
-  if (/^dat_[0-9a-fA-F]+$/.test(tok)) return 'tok-glob';
+  if (/^dat_(?:[A-Za-z][A-Za-z0-9]*_)?[0-9a-fA-F]+$/.test(tok)) return 'tok-glob';
   if (dialect.keywords.has(tok)) return 'tok-kw';
   if (dialect.types.has(tok) || tok.endsWith('_t')) return 'tok-type';
   if (next === '(' || next === '!') return 'tok-fn';

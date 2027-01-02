@@ -2503,6 +2503,9 @@ impl Rule for RuleIgnoreNan {
             data.op_set_input(op, c, 0).expect("ignorenan: all const");
             return 1;
         }
+        if data.get_arch().nan_test_explicit {
+            return 0;
+        }
         let float_var = op_in(data, op, 0).expect("ignorenan: in0");
         if vn_is_free(data, float_var) {
             return 0;

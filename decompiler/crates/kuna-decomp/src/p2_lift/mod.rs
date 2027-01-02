@@ -17,6 +17,7 @@ pub mod kuna_v850indbranch;
 pub mod kuna_switchmodbound;
 pub mod kuna_switchguardbound;
 pub mod kuna_switchguardrange;
+mod kuna_ppc64guard;
 pub mod kuna_switchsharedcase;
 pub mod kuna_switchrunon; // (kuna) an unguarded jump table stops where its rows leave the function
 pub mod kuna_switchextent; // (kuna) an unguarded jump table ends at the function's next table
@@ -84,6 +85,7 @@ pub mod kuna_calleeoverride; // (kuna) a caller-stated destination for an indire
 pub mod kuna_stubtailcall; // (kuna) a loader-proven lazy-binding stub flows as a tail call
 
 pub mod kuna_ppcpcread;
+pub mod kuna_pcread; // (kuna) a call of its own return address that only reads the PC
 
 pub mod kuna_indirectreturn;
 

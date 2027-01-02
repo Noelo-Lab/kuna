@@ -1,8 +1,35 @@
 # Stage-model issue testcases
 
-`kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
-ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
-and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
+`kuna-arm-cps-hyp.xml` checks A32 CPS in BE8. The Hyp requests and
+selected interrupt masks survive lifting, and flow reaches SETEND and
+the return in the same function.
+
+`kuna-ppc64-loaded-selector.xml` checks a six-way switch on a word
+loaded from memory. It uses the ELFv1 dispatch from `selector_cases`
+in `xrefs_ppc64_toc.rs`, which checks the jump targets with and without
+`switchextent` and refuses a second load.
+
+`kuna-ppc64-entry-offset.xml` checks the load after a PowerPC64 global
+entry rewritten by the linker. On the same executable, the CLI test
+in `xrefs_ppc64_toc.rs` checks which instructions reference a mapped
+low half of the TOC offset.
+
+`kuna-ppc32-shared-loop.xml` checks a raw caller whose return site also
+has an independent caller. The loop stays in the inventory and the first
+caller reaches it. Regenerate the original fixture from the repository root
+with LLVM.
+
+```sh
+printf '%s\n' '.text' 'start: bl helper' 'park: b park' \
+  'helper: li 3,1' 'blr' 'other: bl park' |
+  llvm-mc -triple=powerpc-none-eabi -filetype=obj -o - |
+  llvm-objcopy -O binary -j .text - tests/fixtures/kuna-ppc32-shared-loop.bin
+```
+
+`kuna-ppc64-toc-switch.xml` checks that an ELFv1 low-word comparison
+bounds the full-width index of an inline table under `switchextent`.
+Turning the option off keeps the guarded computed call. The CLI tests
+check both byte orders, the six case bodies and the reference rows.
 `kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
 or store steps by two addresses. An offset of one address or an index
 scaled by four addresses is not a whole-element walk.
@@ -46,6 +73,23 @@ half only. The assembly recipe is in the same fixtures directory.
 objects, including a read-only pointer with a relocation addend, a guarded
 load, a store, a callable import and a colliding data symbol.
 
+`kuna-slotbarrier-x64.xml`, `-aarch64.xml` and `-riscv.xml` check option
+`slotbarrier` (default `poll`) on a local whose address was handed out. A loop
+that waits for it behind a `dmb` or `fence` keeps its test by default and with
+`sync`, and the failure path of a compare-and-swap on it, `lock cmpxchg` or
+`lr.w`/`sc.w`, keeps its call. A loop with no barrier keeps its test only by
+default. `off` prints the loops endless and drops the call. An AES instruction or
+a counter read between a store and a read changes nothing, and neither does an
+atomic add beside a local whose address never escapes, or is only kept in
+another local.
+
+`kuna-slotbarrier-wait-riscv.xml` and `-wait-x64.xml` check the same option on
+what surrounds such a wait. An acquire load, `lw` with a `fence` behind it, keeps
+the first test of its loop; a result stored next to the flag is read again behind
+the wait; a flag cleared by a wider store is still polled; and a flag tested
+behind a `lock add` on another object keeps the test. A pointer that a call
+filled in, followed to count down a reference, prints the same in every pass.
+
 `kuna-armshiftguard.xml` checks option `armshiftguard` (default `wide`) on
 clang -O2 Thumb code. A register LSL whose count is masked with `& 0x1f`, or is
 a four-bit field, prints the plain `1 << (pin & 0x1f)` because its count cannot
@@ -57,11 +101,43 @@ unbounded 32-bit count as well, `never` drops the 64-bit shifts' guards,
 `always` restores all three 32-bit guards, and with `armconstshift on` a
 guard-free shift of a signed literal keeps its unsigned conversion.
 
+`kuna-resizelocal-x86_64.xml`, `-aarch64.xml`, `-arm.xml` and `-mipsbe.xml` check a `retype`
+that changes a stack local's width in gcc -O0 code: four adjacent bytes a loop updates
+become one word, each update a use of its byte, and a slot written whole becomes a byte
+whose neighbours are the locals the code uses there. The big-endian case checks that byte
+0 is the most significant. The source is `resizelocal_x86_64.c` in the fixtures directory.
+`kuna-resizelocal-crossing-x86_64.xml` and `-crossing-ppc.xml` narrow a local to two bytes
+where another two-byte store crosses its new end: each side of the store keeps its byte.
+`kuna-resizelocal-index.xml` resizes locals beside indexed arrays in clang code, where the
+constant of an index is folded into the local before the array: a resize that leaves the index in
+the array holds, one that would move it to another local is undone, and so is a type no variable
+is left to show. `kuna-resizelocal-array.xml` resizes a local of a gcc frame with an array of
+records, which keeps its extent.
+
+`kuna-lockedalias-ppc.xml` retypes locals in a realigned PowerPC frame, once at the same
+width and once at twice the width. The address the call takes is known only after the
+frame's alignment folds, and the stores that only the call reads stay.
+
 `kuna-elfv1-symbolextent.xml` checks that the gap walk (`aif`) names no function
 inside the code of a sized PowerPC64 ELFv1 symbol, 28 or 24 bytes long, in both byte
 orders. It keeps a routine with no symbol, a symbol, a call target and a descriptor's
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
+
+`kuna-spilled-callback-argument.xml` checks option `spillargtrial` (default
+`sibling`) on x86-64 assembly after gcc -O2: a loop that saves `&next` around
+`in(desc, &next)` keeps the argument because the other call through the pointer
+passes it, and loses it under `off`. A cursor saved around a one-argument
+callback, one saved around a variadic callback whose other calls disagree, and
+one saved around a call through a Control Flow Guard style dispatch pointer, add
+nothing. Neither do two variadic callbacks called with one short and one long list:
+clang -O0 code whose stale `rdx` is stored to an unrelated local, and a value saved
+around `log(ctx, 1)`. A tail call `jmp rcx` takes the third argument it shares with
+the other call and not `rcx` itself. `reload` invents an argument for the
+one-argument callback. `kuna-spilled-callback-argument-arm.xml` checks the same option
+where the convention does not mark variadic calls: `log(ctx, fmt[x])` with an
+unrelated local saved in `r2` around it keeps two arguments beside
+`log(ctx, fmt[x + 1], x)`, and a spilled first argument still comes back.
 
 `kuna-selfcopysplit.xml` and `kuna-selfcopysplit-be.xml` check that an 8-byte
 move from a pointer back to itself, which covers two `int` fields, prints as one
@@ -1475,6 +1551,7 @@ writeup, not here.
 
 | `gh7451-riscvzfaflis.xml` | [GH-7451](https://github.com/NationalSecurityAgency/ghidra/issues/7451) | S1 decode-table (RISCV spec-fix, no option) | SLEIGH adds Zfa `fli.s` (constant table + `fli` pcodeop) |
 | `gh831-riscv-fpmove.xml`, `gh831-riscv32-fpmove.xml` | [Kuna #831](https://github.com/Noelo-Lab/kuna/issues/831) | P2 p-code lift (RISCV spec-fix, no option) | `fmv.x.d`/`fmv.x.w` read the FP register itself, and `fmv.x.w`/`fcvt.w*` write the integer register (sign-extended on RV64) |
+| `kuna-riscv-samereg.xml` | [Kuna #2463](https://github.com/Noelo-Lab/kuna/issues/2463) | P2 p-code lift (RISCV spec-fix, no option) | `c.jalr ra` calls the pointer that was in `ra`, and `fsrm`, `fscsr` and `fsflags` with one register twice write its old value to the CSR |
 | `kuna-ppc-byte-reverse-le.xml`, `kuna-ppc-indexed-access.xml` | [Kuna #2464](https://github.com/Noelo-Lab/kuna/issues/2464) | P2 p-code lift (PowerPC spec-fix, no option) | little-endian `lhbrx`/`lwbrx` reverse the bytes; the ISA languages' `lbarx`, `lharx`, `l*cix` and `st*cix` access the bytes their mnemonic names and leave `rA` unchanged |
 | `kuna-fcvtround-a64.xml` | [Kuna #1535](https://github.com/Noelo-Lab/kuna/issues/1535) | P2 p-code lift (AArch64 spec-fix, no option) + P5 typing of its rounding user ops (`p5_types/kuna_roundingops.rs`) | `fcvt{a,m,n,p}{s,u}` and `frint*` round in their own mode (`FLOAT_FLOOR`/`FLOAT_CEIL`/`FLOAT_ROUND`, typed `FLOAT_ROUNDEVEN`/`FLOAT_TRUNC`/`FLOAT_RINT`/`FLOAT_NEARBYINT`), so the issue's floor/ceil interpolation branch survives; `frint32/64*` zero the register bits above the result |
 | `kuna-pacflow-a64.xml` | [Kuna #1621](https://github.com/Noelo-Lab/kuna/issues/1621) | P2 p-code lift (AArch64 spec-fix, no option) | with `ShowPAC=0` a `pac*`/`aut*`/`xpac*` that writes a general register lifts to a pass-through copy (`Rd = Rd`) instead of nothing, so a function whose only write to `x0` is the signing returns its pointer instead of decompiling as `void`; the `x30`/`sp` and branch forms stay empty |
@@ -1605,6 +1682,24 @@ writeup, not here.
 | `kuna-strlenscan.xml` | gcc 9 expands `strlen` inline as `repnz scasb`, which printed as a do/while over the string and `~count - 1` (authored C, Ubuntu 20.04 gcc 9.4 -O1) | P3 simplification-quiescence, inline string length | `option strlenscan on\|off` |
 | `kuna-highbyteret.xml` | a call result read only from its second byte (`movzbl %ah,%eax`, `(u8)(f() >> 8)`) printed the call without a value and then a local that nothing assigns (hand-assembled x86-64) | P4 return recovery from call output trials (04) | default correctness fix (no option) |
 | `kuna-opaquepredicate.xml` | a branch on a comparison that is constant for every input (`x * (x + 1) & 1`, `x * x & 3`, `(x \| y) - (x & y) != (x ^ y)`) kept its dead arm (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on\|off` |
+| `kuna-opaquepredicate-auto.xml` | with `--deobfuscate mba` a branch on a comparison that is constant for every input (`x * (x + 1) & 1`) kept its dead arm unless `opaquepredicate` was set by hand (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | the default, then `option deobfuscate mba`, then `option opaquepredicate off` |
+| `kuna-opaquepredicate-realigned.xml` | in a function that realigns its stack (`and esp,-32`) a comparison of an argument's address with a local's was folded as always false, although it depends on the caller, and the arm was lost; the same test in a frame of fixed layout still folds (authored C, clang -m32 -O1) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on`, then `auto` with `option deobfuscate mba` |
+| `kuna-mba.xml` | mixed boolean-arithmetic printed as it was obfuscated: `(x ^ y) + (x & y) * 2` for `x + y`, a product split over `x & y` and `x \| y`, a second layer over the first, a masked constant (authored C, clang -O0); a sum that masks and scales without hiding anything prints alike | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-stackaddress.xml` | a value with a stack slot's address or a rolling key added and taken away again, under a 32-bit mask or beside a flipped top bit, printed with all of it although it cancels (authored C, clang -O0); a signed comparison spelled `x + k < k`, an address that would stay and the distance to a buffer rounded up to 64 (clang -O1), which depends on the caller, print alike | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-maskspread.xml` | the first function of `kuna-syscallregs-ppc-cr0.xml` with `mba` on never finished: `RuleAndDistribute` spread the tested bit over the condition register's fields and `RuleMba` joined them again | P3 simplification (10, section 10.3) | `option syscallregs on`, `option deobfuscate mba` |
+| `kuna-mba-consumed.xml` | `mba` printed `x * 9 \| 1` for a value that also depends on `x << 3`: a rewrite read in all its bits a value read only through `& 1` until then, and its stale consume mask let the next clean-up replace it by 0 (authored C, clang -O0) | P3 simplification (10, section 10.3) | `option deobfuscate mba` |
+| `kuna-mba-jumptable.xml` | with `mba` named, a switch stays a switch with its case bodies and values: an index shortened during table recovery, a row number and table address computed again before the cases have labels, a range check before the labels, and a zero polynomial on the index (authored assembly, i386) | P3 simplification (10, section 10.3), P2 jump-table recovery | the default, then `option deobfuscate mba` |
+| `kuna-mba-zerobits.xml` | `mba` printed `~(x ^ x * 3)` for a function that returns only its low byte: the clean-up took the upper bits, known to be zero before the rewrite, as not needed and dropped the operand that clears them (authored C, clang -m32 -O0) | P3 simplification (10, section 10.3) | `option deobfuscate mba` |
+| `kuna-mba-unusedparams.xml` | with `mba` on, the parameters whose reads a rewrite removed ended the argument list before the used one: `void f(void)` with a store through an unset pointer, and a returned fourth parameter printed as an unset local (authored C, clang -m32 -O1 and -O0) | P4 input-prototype recovery (04) | the default, then `option deobfuscate mba` |
+| `kuna-mba-sharedterms.xml` | a value read at two depths was opened in one place and left whole in the other, so `(p \| q) - (p & q)` over `p = a & b`, `q = c \| d` and three like it printed as they were obfuscated (authored C, clang -O0) | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-shifts.xml` | shifts and rotates printed as they were obfuscated: `((x \| y) >> 5) - ((x & y) >> 5)` for `(x ^ y) >> 5`, and a key left in a rotate, below an addition too; a shifted sum, a truncated wide shift and a byte swap print as they should (authored C, clang -O0) | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-lowbits.xml` | `mba` kept a sum whose low bit was cut off and added back, `((a + 2 * b - 1) \| 1) + ((a - 1) & 1)` for `a + 2 * b`, and one whose low bit is a masked byte; a sum with the low bit of another value stays (authored C, clang -O0) | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-opaquepredicate.xml` | `mba` printed `y + (x * x & 2)` for `y` although bit 1 of a square is never set; `opaquepredicate off` keeps the term, and `x * x & 4`, which changes, stays under every setting (authored machine code) | P3 simplification (10, section 10.3) | `option deobfuscate mba` with `option opaquepredicate auto\|on\|off` |
+| `kuna-mba-kept.xml` | `mba` printed `(x < 0x1001) - 1U & 0x16` for `~-(x < 0x1001) & 0x16`: a function that prints longer with its rewrites keeps the text it has without them, one that prints shorter keeps the rewrites (x86-64 assembly of a compiled function, and authored C, clang -O0) | P3 simplification (10, section 10.3) | `option deobfuscate mba` |
+| `kuna-mba-spelling.xml` | of two forms with equally many operations `mba` printed the longer one: `x * y + (w - x * z)`, `(x & y) * 3 + 3`, `x ^ (x \| y)` and `(x << 1 & x - 1) - x`; a constant that is not the multiplier, an array index and a function that was never obfuscated keep their form (authored C, clang -O0) | P3 simplification (10, section 10.3) | `option deobfuscate mba` |
+| `kuna-mba-nullpolynomial.xml` | a polynomial that is zero for every input, added to a value and printed with all of it: `(x * x + x) * 0x80000000`, also below an exclusive or, three consecutive values under the top bit, and two consecutive pairs under the second bit; the same sum with one bit less in the coefficient prints alike (authored C, clang -O0) | P3 simplification (10, section 10.3) | the default, then `option deobfuscate mba` |
+| `kuna-mba-devirtualize.xml` | a function recovered from a virtual machine still printed the mixed boolean-arithmetic it was respelled with, before virtualization or in the handlers afterwards (the ELF fixture `devirt_mba_x86_64`, authored C, clang -O0) | P3 simplification of a recovered body (10, section 10.3) | the default and `option mba off`, then `mba on`, `deobfuscate devirtualize` and `devirtualize,mba` |
+| `kuna-mba-activation.xml` | when `mba` runs: a respelled sum in a function that is not virtualized stays under the default, `deobfuscate auto`, `deobfuscate off` and any list with `mba off`, and prints as `x + y` under `deobfuscate mba`, `deobfuscate devirtualize` and `mba on` beside any list (authored C, clang -O0) | P3 simplification (10, section 10.1) | `option mba auto\|on\|off` with `option deobfuscate auto\|off\|mba\|devirtualize` |
 | `kuna-returnreg-lowhalf.xml` | a function that receives an argument in the register it returns in, and reads its low half (`x0`, `w0`), printed a local for the half that nothing assigned (authored C, clang -O1, AArch64) | P6 merging of address-tied storage (06) | default correctness fix (no option) |
 | `kuna-returnreg-lowhalf-x64.xml` | the low half of a call's result, tested or kept in part while the function joins its return values in the same register, printed as a local nothing assigned (`rax`, `eax`; authored C, clang -O1) | P6 merging of address-tied storage (06) | default correctness fix (no option) |
 | `kuna-signform-width.xml` | sign bits of another width than their source vanished: ored into a wider word, shifted right by 4, `v \| b` printed as `b >> 4`; cut to a byte and shifted right by 3 they printed as `return 0` (authored x86-64 bytes) | P3 simplification (03, section 3.2), `RuleSignForm` | default correctness fix (no option) |
@@ -1612,7 +1707,6 @@ writeup, not here.
 | `kuna-leftover-packformat.xml` | a call whose `format` parameter is not printf's (`PyArg_ParseTuple(args,"ii",&a,&b)`) keeps the arguments after a format without a `%` (hand-assembled x86-64) | P4 active-input-trial-scoring (04) | `argclobber` (default on) |
 | `kuna-keptarg.xml` | a function that leaves its argument in the return register on one path and calls on another printed `void` beside callers that use the result (`x0`; authored C, clang -O1, AArch64) | P4 return recovery from caller reads (04) | default correctness fix (no option) |
 | `kuna-keptarg-arm.xml` | the same functions on ARM, where every `bx lr` copies `r0` onto itself | P4 return recovery from caller reads (04) | default correctness fix (no option) |
-| `kuna-opaquepredicate-realigned.xml` | in a function that realigns its stack (`and esp,-32`) a comparison of an argument's address with a local's was folded as always false, although it depends on the caller, and the arm was lost; the same test in a frame that does not realign is still folded (hand-assembled x86) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on` |
 | `kuna-loopcondhoist-held.xml` | the condition of a loop around loops whose jumps back all became gotos printed as the statement `(!step(4));` with no jump, and the code behind it after an endless loop (hand-assembled x86-64) | P8 structuring, loop conditions in `CollapseStructure` | default correctness fix (no option) |
 | `kuna-opaquepredicate-range.xml` | a loop left with `(int)i > 4` was followed by a test `i <= 4` on the same value, and a signed test `(x \| 0x80) <= 0x7f` that no value passes kept its dead arm; a test `i <= 5` behind the same loop stays (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on` |
 | `kuna-opaquepredicate-reread.xml` | a global tested, read again and tested again keeps its second test, since another thread may write it between the reads (hand-assembled x86-64) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on\|off` |
@@ -1722,6 +1816,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-riscv64-int-float-struct.xml` | RISC-V lp64d passes and returns `struct { long a; double b; }` in a0 + fa0, `{ float, int }` in fa0 + a0 and `{ float, double }` in fa0 + fa1; riscv64-fp.cspec joined all three into a1:a0, so callees read the floating field from an unnamed fa0 and callers stored a stray a1 into it | P4 calls (riscv64-fp.cspec `float-field-struct` and `float-integer-struct` rules, `p4_calls/kuna_aggregateabi.rs` `assign_fields`) | none, one pass (strict correctness fix) |
 | `kuna-riscv32-int-float-struct.xml` | RISC-V ilp32d passes and returns the padded `struct { int a; double b; }` in a0 + fa0; riscv32-fp.cspec passed it through a pointer, so `take_id` subtracted the address of `s` | P4 calls (riscv32-fp.cspec direct-field rules) | none, one pass (strict correctness fix) |
 | `kuna-riscv-narrow-float-struct.xml` | the direct-field rules of the hard-float RISC-V models also reached soft-float (lp64) and single-float (lp64f) images, which pass `struct { long a; double b; }` in a0 + a1, so `put_ld` stored an unnamed a1 into `gd` | P4 calls (`p4_calls/kuna_riscvfloatabi.rs` `apply` drops the rules when the ELF header states a float ABI narrower than double) | none, one pass (strict correctness fix) |
+| `kuna-arrayelementretype.xml` | ARM32 and big-endian PowerPC32 `probe` keep `&frame[1]` in a saved register. Retyping it to a pointer to a record wrapping one element used to split the array and lose its name. P6 `funcdata_spacebase.rs` (`gather_open`) keeps the original element for frame layout and prints the pointer cast. | always on (`retype` directive) |
 | `kuna-opaquepointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a pointer to a bodiless `struct Opaque` added a default one-byte frame range that split the array, the copy holding the address was propagated away, and the retype was refused with `int4 *v3` printed instead. P6 frame layout under the stable-names replay (`p6_variables/funcdata_spacebase.rs` `gather_open`): a value carrying a replayed retype's lock whose pointee has no size lays its range out by the pointee it was printed with (`kuna_stablenames.rs` `printed_pointee`) | always on (`retype` directive) |
 | `kuna-stackpointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a 16-byte `Probe *` re-laid the frame as a `Probe` record, which turned the pointer's definition into a copy that was propagated into its readers: the C printed `consume(&v4)` and the retype was refused. P3 copy propagation (`p3_dataflow/ruleaction_3.rs` `RulePropagateCopy`) keeps a copy that is a definition the replayed retype's lock matched (`p6_variables/kuna_stablenames.rs` `is_retyped_definition`) | always on (`retype` directive) |
 | `kuna-poolfallthru.xml` | ARM32 `probe` (little- and big-endian) ends in a call kuna cannot prove no-return, followed by its PC-relative literal pool; the walk took the call's fall-through, decoded the constants as instructions and printed `halt_baddata(); // warn: Bad instruction` after the call. P2 flow classification (`p2_lift/kuna_funcboundflow.rs` `kuna_should_bound_at_pool`): a call's fall-through onto a literal pool the Listing's trusted loads prove (`kuna-analysis` `listing/kuna_poolextents.rs`) ends the function | `option funcboundflow off\|on` |
@@ -1823,6 +1918,8 @@ with undefined-behavior checks and exercises every case and signed boundaries.
 
 - `kuna-sparc-register-pair.xml`: a SPARC32 register pair loaded whole by `ldd` on one path and set as two 32-bit values on the other keeps a loop index and a counter as separate locals (always on; without it they fuse into one 64-bit local updated with `CONCAT44`).
 
+- `kuna-sparc64-registerpair.xml`, `kuna-sparc32-registerpair.xml`: `ldd`, `std`, `ldda` and `stda` move both registers of their pair: two zero-extended words in the 64-bit language, 8 bytes in the 32-bit one, `%g1` alone for a load to `%g0`, 0 and `%g1` for a store from it, and two 64-bit words for `ldda` with a twin ASI, immediate or in `%asi` (always on; one pass, a strict fix).
+
 - `kuna-sparc-trap-resume.xml`: a `ta 0x10` in the delay slot of `ba` lifts to the trap's `call` followed by the branch's `goto`, and a function is declared at the branch target. The `goto` is where the trap resumes, so the function prints the trap once and returns the resumed code's `3`, with no call to the declared function (always on; one pass, a strict fix).
 
 - `kuna-integer-float-rounding.xml`, `kuna-integer-float-rounding64.xml`, `kuna-integer-float-rounding-x87.xml`: an integer-to-float conversion keeps its rounding through a later float conversion or a narrower float trace (always on), while exact intermediates, x87 extended conversions and `fld1` still combine.
@@ -1914,7 +2011,10 @@ the complete emitted functions with Go pointer checks and full-array canaries.
 
 `kuna-elf-unwind-pcread.xml` checks an authored PowerPC PC-relative literal read.
 Between `mflr r9` and the literal load, `lfsux` writes f9 and updates r31.
-The complete body returns `a0 * 3 + 7`. The fixture generator is
+The complete body returns `a0 * 3 + 7`. A second image reads LR twice and
+returns 7 through the second copy, across an `ori` and a four-byte `lswi`.
+A third has the first computation and a sized function symbol but no
+unwind record. All three images are authored by
 `decompiler/crates/kuna-cli/tests/fixtures/elf_unwind_fixture.rs`.
 
 `kuna-assert-callee.xml` checks `override indirect`: an indirect call and an
@@ -2425,6 +2525,14 @@ one copies the 16 bits.
 a double to 32 bits prints as the low half of a signed 64-bit one in its own rounding mode,
 and that the signed forms stay 32-bit conversions.
 
+`kuna-ppc-vector-compare-cr6.xml` checks that a PowerPC `vcmp*.` sets CR6, so the
+`vec_all_*` and `vec_any_*` predicates test the compare instead of an uninitialized
+register, in a value and in a branch.
+
+`kuna-ppc-isa-arithmetic.xml` checks the high-half dividend of `divwe` and `divweu`, that
+`divdeu` is not a 64-bit divide, that `friz` gives a float, and that `lxsdx`, `xsadddp`
+and `xscvdpspn` use the half of the VSX register that `f0`-`f31` name.
+
 `kuna-dwarfframebase.xml` loads a clang -O0 x86-64 image whose DWARF locates the
 locals from RBP: an array and an integer have their names and types at their own
 slots, 16 bytes below where they stood when RBP was read as the call frame address.
@@ -2463,6 +2571,17 @@ both are read or neither is, and a copy that walks down is not read.
 `kuna-pointerfieldlow.xml` checks that the low four bytes of a pointer field are cast to
 an integer and the high four are shifted out of one; `kuna-pointerfieldhigh.xml` checks
 the high four bytes on a big-endian target.
+
+`kuna-mips-fp-condition-codes.xml` checks that a MIPS compare, branch and conditional move
+use the flag of the condition code they name, so selects and branches on several codes keep
+their own comparisons, including code 7 (#7). `c.ueq` (#4) and `c.ult` (#8) keep the NaN
+case, `clz` counts a 32-bit word (#5), and `drotrv` shifts left by 64 minus the amount (#6). A NaN test before `c.ule` stays (#9).
+
+`kuna-loongarchvalues.xml` checks the values of eight LoongArch instructions: `fmax.d`
+returns the number beside a NaN, `fmadd.d` adds its third register, `fcmp.cne.d` is false
+for unordered operands and `movcf2gr` returns the flag alone, `bytepick.d` and `revh.d`
+place every byte, `ldle.d` loads eight, an `ll.d`/`sc.d` retry loop is one store, and
+`sc.w` returns whether it stored.
 
 `kuna-loopcondwait.xml` checks that the condition of a loop keeps its `if` when gotos took
 the loop inside it apart. Before, the condition waited for that loop and was printed as a

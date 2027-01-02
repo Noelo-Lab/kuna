@@ -1,0 +1,111 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:octeon2:default">
+<!-- tests/fixtures/mips-cp0/system.S, GNU as -EB -64 -march=octeon2.
+     P2 retains register and device events. P3 guards the writable slot
+     at 0x2000 across translation and cache changes, even without a call. -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+4084c000 000000c0 4008c000 fca80000 4022c000 03e00008 00000000 48a47fff
+48208000 48208000 48a5ffff 4822ffff 03e00008 00000000 fc850000 bc95fff8
+049ffff8 cc800008 dc820000 03e00008 00000000 fc850000 42000002 dc820000
+03e00008 00000000 40840000 40a55000 000000c0 42000006 42000008 42000001
+42000020 40221000 03e00008 00000000 fc850000 049f0000 dc820000 03e00008
+00000000 34042000 34050007 fc850000 40a65000 dc820000 03e00008 00000000
+34042000 34050007 fc850000 42000002 dc820000 03e00008 00000000 34042000
+34050007 fc850000 bc090000 dc820000 03e00008 00000000 34042000 34050007
+fc850000 cc9e0004 dc820000 03e00008 00000000 34042000 34050007 fc850000
+cc9c0004 dc820000 03e00008 00000000 34042000 34050007 fc850000 049f0000
+dc820000 03e00008 00000000 40284806 fc880000 7c02f83b 03e00008 00000000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="debug_resume"/>
+<symbol space="ram" offset="0x101c" name="ports"/>
+<symbol space="ram" offset="0x1038" name="maintain"/>
+<symbol space="ram" offset="0x1054" name="remap"/>
+<symbol space="ram" offset="0x1068" name="issue"/>
+<symbol space="ram" offset="0x1090" name="publish"/>
+<symbol space="ram" offset="0x10a4" name="change_asid"/>
+<symbol space="ram" offset="0x10c0" name="change_tlb"/>
+<symbol space="ram" offset="0x10dc" name="change_cache"/>
+<symbol space="ram" offset="0x10f8" name="change_block"/>
+<symbol space="ram" offset="0x1114" name="hint_only"/>
+<symbol space="ram" offset="0x1130" name="ordering"/>
+<symbol space="ram" offset="0x114c" name="counter"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern long debug_resume(long x,long *out);</com>
+<com>parse line extern long ports(long x,long y);</com>
+<com>parse line extern long maintain(long *p,long x);</com>
+<com>parse line extern long remap(long *p,long x);</com>
+<com>parse line extern long issue(long slot,long high);</com>
+<com>parse line extern long publish(long *p,long x);</com>
+<com>parse line extern long change_asid(long a,long b,long hi);</com>
+<com>parse line extern long change_tlb(void);</com>
+<com>parse line extern long change_cache(void);</com>
+<com>parse line extern long change_block(void);</com>
+<com>parse line extern long hint_only(void);</com>
+<com>parse line extern long ordering(void);</com>
+<com>parse line extern long counter(long *p);</com>
+<com>lo fu debug_resume</com><com>decompile</com><com>print C</com>
+<com>lo fu ports</com><com>decompile</com><com>print C</com>
+<com>lo fu maintain</com><com>decompile</com><com>print C</com>
+<com>lo fu remap</com><com>decompile</com><com>print C</com>
+<com>lo fu issue</com><com>decompile</com><com>print C</com>
+<com>lo fu publish</com><com>decompile</com><com>print C</com>
+<com>lo fu change_asid</com><com>decompile</com><com>print C</com>
+<com>lo fu change_tlb</com><com>decompile</com><com>print C</com>
+<com>lo fu change_cache</com><com>decompile</com><com>print C</com>
+<com>lo fu change_block</com><com>decompile</com><com>print C</com>
+<com>lo fu hint_only</com><com>decompile</com><com>print C</com>
+<com>lo fu ordering</com><com>decompile</com><com>print C</com>
+<com>lo fu counter</com><com>decompile</com><com>print C</com>
+<com>option octeoneffects off</com>
+<com>lo fu change_asid</com><com>decompile</com><com>print C</com>
+<com>lo fu change_tlb</com><com>decompile</com><com>print C</com>
+<com>lo fu change_cache</com><com>decompile</com><com>print C</com>
+<com>lo fu change_block</com><com>decompile</com><com>print C</com>
+<com>option octeoneffects ordered</com>
+<com>lo fu ordering</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Octeon system DEPC word writes feed signed and full reads" min="1" max="1">DEPC = x;
+octeon_ehb\(\);
+\*out = \(int\)DEPC;
+return DEPC;</stringmatch>
+<stringmatch name="Octeon system CP2 retains commands and both discarded responses" min="1" max="1">octeon_cp2_write64\(0x7fff,x\);
+octeon_cp2_read64\(0x8000\);
+octeon_cp2_read64\(0x8000\);
+octeon_cp2_write64\(0xffff,y\);
+return octeon_cp2_read64\(0xffff\);</stringmatch>
+<stringmatch name="Octeon system hardware and CP0 counter reads sample separately" min="1" max="1">\*p = CVMCount;
+return CVMCount;</stringmatch>
+<stringmatch name="Octeon system CP0 writes expose the accepted value before a barrier" min="1" max="1">Index = octeon_cp0_write\(0,0,slot\);
+EntryHi = octeon_entryhi_write\(high\);
+octeon_ehb\(\);</stringmatch>
+<stringmatch name="Octeon system probe feeds one sampled TLBR index" min="1" max="1">Index = TLB_probe_for_matching_entry\(EntryHi\);
+v1 = Index;
+EntryHi = octeon_tlbr_hi\(v1\);
+EntryLo0 = TLB_read_indexed_entryLo0\(v1\);
+EntryLo1 = TLB_read_indexed_entryLo1\(v1\);
+PageMask = TLB_read_indexed_entryPageMask\(v1\);
+octeon_wait\(0\);
+return EntryLo0;</stringmatch>
+<stringmatch name="Octeon system cache and synchronization retain signed addresses" min="1" max="1">octeon_cache\(&amp;p\[-1\],0x15\);
+octeon_synci\(&amp;p\[-1\]\);
+octeon_pref\(&amp;p\[1\],0\);</stringmatch>
+<stringmatch name="Octeon system EntryHi can change a mapping" min="1" max="1">EntryHi = octeon_entryhi_write\(hi\);
+return dat_2000;</stringmatch>
+<stringmatch name="Octeon system indexed write can replace a mapping" min="1" max="1">octeon_tlbwi\([^;]+\);
+return dat_2000;</stringmatch>
+<stringmatch name="Octeon system cache invalidation can affect writable memory" min="1" max="1">octeon_cache\(0,9\);
+return dat_2000;</stringmatch>
+<stringmatch name="Octeon system prepare for store can reach a neighboring byte" min="1" max="1">octeon_pref_block\(0x2004,0x1e\);
+return dat_2000;</stringmatch>
+<stringmatch name="Octeon system ordinary prefetch leaves the stored value" min="1" max="1">octeon_pref\(0x2004,0x1c\);
+return 7;</stringmatch>
+<stringmatch name="Octeon system SYNCI orders writable memory in ordered mode" min="1" max="1">octeon_synci\(0x2000\);
+return dat_2000;</stringmatch>
+<stringmatch name="Octeon system SYNCI alone leaves the stored value by default" min="1" max="1">octeon_synci\(0x2000\);
+return 7;</stringmatch>
+<stringmatch name="Octeon system off leaves each operation visible without its guard" min="4" max="4">octeon_(entryhi_write|tlbwi|cache|pref_block)\([^;]+\);
+return 7;</stringmatch>
+</decompilertest>
