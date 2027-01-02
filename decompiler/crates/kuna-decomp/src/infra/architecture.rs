@@ -316,6 +316,10 @@ pub struct Architecture {
     /// Bounded ARM decode facts retained for inventory-seeded reference queries.
     pub arm_inventory_modes: Vec<(u64, u64, u32)>,
 
+    /// (kuna) By entry, the registers a function is stated to return with as they were
+    /// ([`crate::p4_calls::kuna_calleepreserves::is_stated`]).
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
+
     /// Loader register seeds, merged with live user tracking at function creation.
     pub loader_entry_tracks:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
@@ -324,6 +328,10 @@ pub struct Architecture {
     /// own decompile reads ([`crate::kuna_entryregister`]).
     pub stated_entry_registers:
         std::collections::BTreeMap<Address, kuna_sleigh::globalcontext::TrackedSet>,
+
+    /// (kuna) Register values stated for the entry of every function, where
+    /// `stated_entry_registers` states none for the same storage.
+    pub assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet,
 
     /// MIPS ELF t9 register and its entry probe: the seed value where the loader
     /// recognizes PIC setup. Probed only for an entry no seed already covers.
@@ -2909,9 +2917,11 @@ impl Architecture {
         let mut arch = Architecture {
             archid: archid.to_string(),
             input_arm_isa_override: false,
+            stated_kept_registers: Rc::default(),
             arm_inventory_modes: Vec::new(),
             loader_entry_tracks: std::collections::BTreeMap::new(),
             stated_entry_registers: std::collections::BTreeMap::new(),
+            assumed_entry_registers: kuna_sleigh::globalcontext::TrackedSet::new(),
             loader_mips_t9: None,
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
@@ -4823,6 +4833,7 @@ impl Architecture {
         ctx.loader_transfer_sites = Rc::clone(&self.loader_transfer_sites);
         ctx.loader_mips_imports = Rc::clone(&self.loader_mips_imports);
         ctx.loader_call_imports = Rc::clone(&self.loader_call_imports);
+        ctx.stated_kept_registers = Rc::clone(&self.stated_kept_registers);
         ctx.loader_glibc_imports = Rc::clone(&self.loader_glibc_imports);
         ctx.nullable_relocations = Rc::clone(&self.nullable_relocations);
         ctx.nullable_literal_values = Rc::clone(&self.nullable_literal_values);
@@ -4889,17 +4900,20 @@ impl Architecture {
                 }
             }
         }
-        // A nested drive recovers a callee for its caller, so it does not read them.
-        let stated = entry.filter(|_| self.kuna_drive_publishes())
-            .and_then(|entry| Some((entry, self.stated_entry_registers.get(entry)?)));
+        // A nested drive recovers a callee for its caller, so it does not read what
+        // was stated for that callee alone.
+        let stated = entry
+            .map(|entry| (entry, crate::kuna_entryregister::at_entry(self, entry, self.kuna_drive_publishes())))
+            .filter(|(_, stated)| !stated.is_empty());
         if let Some((entry, stated)) = stated {
             let mut track = ctx.tracked_sets.get_value(entry).clone();
-            crate::kuna_entryregister::merge(&mut track, stated);
-            // `kuna_entryregister::apply` refuses an entry that has no exclusive end.
+            crate::kuna_entryregister::merge(&mut track, &stated);
+            // `kuna_entryregister::apply` refuses to state a value for an entry that has
+            // no exclusive end; one stated for every function does not reach it.
             if let Some(stop) = entry.get_offset().checked_add(1) {
                 let end = Address::new(Rc::clone(entry.get_space().unwrap()), stop);
                 *ctx.tracked_sets.clear_range(entry, &end) = track;
-                ctx.entry_registers = stated.clone();
+                ctx.entry_registers = stated;
             }
         }
         Rc::new(ctx)

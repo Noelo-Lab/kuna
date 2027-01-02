@@ -1,0 +1,27 @@
+<decompilertest>
+<!-- kuna `map keeps`: long caller(long n) { helper(); return n + 1; } keeps n in rdx across
+     the call. The helper calls through a pointer, so its body cannot show that rdx survives.
+     A second pair of the same functions has no directive. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">4889fae808000000488d4201c3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">488b042500200000ffd0c3</bytechunk>
+<bytechunk space="ram" offset="0x1020" readonly="true">4889fae808000000488d4201c3</bytechunk>
+<bytechunk space="ram" offset="0x1030" readonly="true">488b042500200000ffd0c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="caller"/>
+<symbol space="ram" offset="0x1010" name="helper"/>
+<symbol space="ram" offset="0x1020" name="twin"/>
+<symbol space="ram" offset="0x1030" name="other"/>
+</binaryimage>
+<script>
+  <com>map keeps helper RDX</com>
+  <com>lo fu caller</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twin</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="keeps #1: the caller's value lives across the helper" min="1" max="1">return a0 \+ 1;</stringmatch>
+<stringmatch name="keeps #2: without the directive the register is unknown behind the call" min="1" max="1">rdx</stringmatch>
+</decompilertest>

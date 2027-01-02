@@ -2853,10 +2853,11 @@ lowering) and applied by
 | `function <start>[-<end>][=<name>]` | `function bounds` | P1, the `--define-function` spelling |
 | `typedef <C declaration>` | `parse line` | P5 type-propagation |
 | `prototype <func> <C declaration>` | `map prototype` | P4 prototype-source |
+| `keeps <func> <register>...` | `map keeps` | P4 prototype-source |
 | `data <addr\|[space,addr]> <C typedeclaration>` | `map address` | P5 const-pointer |
 | `data-name <addr> <name>` | `map data-name` | P9 naming-policy |
 | `import <slot> <name>` | `map import` | P1 environment-binding |
-| `entry-register <func> <register> <value>` | `map entry-register` | P1 environment-binding |
+| `entry-register <func\|*> <register> <value>` | `map entry-register` | P1 environment-binding |
 | `param [<func>::]<i> <storage> <C typedeclaration>` | `map param` | P4 prototype-source |
 | `return [<func>::]<storage> <C typedeclaration>` | `map return` | P4 prototype-source |
 | `comment [<func>::]<addr> <text>` | `comment instruction` | P9 external-refinement |
@@ -4792,7 +4793,12 @@ covers and goes first, which is the entry `tracked_value` returns and the one wh
 `ActionConstbase` leaves last. Where the storage is a variable of the program, that COPY
 stands for what the storage already holds and is not printed
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
-(restates_shared_storage)`); a write by one of the function's instructions is. The copy of
+(restates_shared_storage)`); a write by one of the function's instructions is. Values stated
+with `*` are in `Architecture::assumed_entry_registers` and join the snapshot of every entry
+(`at_entry`), in nested drives too, because they hold for the caller's calls as well. A value of the
+function's own replaces their bytes, and where it is left out so are they
+(`decompiler/crates/kuna-console/src/kuna_entryregister.rs (without_own)`). The C opens with a
+comment that states them (`file_comment`). The copy of
 the function that recovers where an indirect jump goes keeps the register it returns through
 as an input (`returned_through`): a return is recognized by that input, not by its value.
 For the same reason `returnbranch` does not read a RETURN whose register still holds, or

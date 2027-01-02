@@ -17,6 +17,7 @@
 //!
 //! ```text
 //!   prototype <func> <C declaration>       parse line extern    P4 prototype-source
+//!   keeps <func> <register>...             map keeps            P4 prototype-source
 //!   param [<func>::]<i> <storage> <decl>   map param            P4 prototype-source
 //!   return [<func>::]<storage> <decl>      map return           P4 prototype-source
 //!   name [<func>::]<symbol> <newname>      rename               P9 naming-policy
@@ -27,7 +28,7 @@
 //!   data <addr|[space,addr]> <decl>       map address          P5 const-pointer
 //!   data-name <addr> <name>                map data-name        P9 naming-policy
 //!   import <slot> <name>                   map import           P1 environment-binding
-//!   entry-register <func> <register> <value>  map entry-register  P1 environment-binding
+//!   entry-register <func|*> <register> <value>  map entry-register  P1 environment-binding
 //!   comment [<func>::]<addr> <text>        comment instruction  P9
 //!   flow [<func>::]<addr> <flowkind>       override flow        P2 flow-classification
 //!   callee [<func>::]<addr> <name|addr>    override indirect    P2 flow-classification
@@ -132,9 +133,11 @@ pub enum Body {
     Import { addr: u64, name: String },
     /// A symbolic mask tied to an exact volatile register address and width.
     MmioMask { addr: u64, size: int4, mask: u64, name: String },
-    /// `entry-register <func> <register> <value>` — what the register holds each
+    /// `entry-register <func|*> <register> <value>` — what the register holds each
     /// time the function is entered.
     EntryRegister { func: String, register: String, value: u64 },
+    /// `keeps <func> <register>...` — registers every return leaves as the call had them.
+    Keeps { func: String, registers: Vec<String> },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -211,6 +214,7 @@ impl Body {
             Body::DataName { .. } => ("data-name", "P9", "naming-policy"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
             Body::EntryRegister { .. } => ("entry-register", "P1", "environment-binding"),
+            Body::Keeps { .. } => ("keeps", "P4", "prototype-source"),
             Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
@@ -232,7 +236,7 @@ impl Body {
     /// The function this directive names, when it names one.
     fn qualifier(&self) -> Option<&str> {
         match self {
-            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } => Some(func.as_str()),
+            Body::Prototype { func, .. } | Body::EntryRegister { func, .. } | Body::Keeps { func, .. } => Some(func.as_str()),
             Body::Param { func, .. }
             | Body::Return { func, .. }
             | Body::Comment { func, .. }
@@ -578,6 +582,7 @@ pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, b
         Body::EntryRegister { func, register, value } => {
             crate::kuna_entryregister::apply(prog, func, register, *value)
         }
+        Body::Keeps { func, registers } => crate::kuna_keeps::apply(prog, func, registers),
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name, crate::engine::NameSource::Declared)

@@ -1874,6 +1874,8 @@ pub struct ArchContext {
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The entries of an ELF image's imports (`Architecture::loader_call_imports`).
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
+    /// `Architecture::stated_kept_registers`.
+    pub stated_kept_registers: Rc<std::collections::BTreeMap<Address, Vec<(Address, int4)>>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
     pub loader_glibc_imports: Rc<std::collections::BTreeMap<Address, String>>,
@@ -2302,6 +2304,7 @@ impl ArchContext {
             loader_transfer_sites: Rc::default(),
             loader_mips_imports: Rc::default(),
             loader_call_imports: Rc::default(),
+            stated_kept_registers: Rc::default(),
             loader_glibc_imports: Rc::default(),
             nullable_relocations: Rc::default(),
             nullable_literal_values: Rc::default(),

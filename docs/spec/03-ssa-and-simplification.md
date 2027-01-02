@@ -866,7 +866,10 @@ flows across (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepreserves.r
 (callee_preserves_range)`). The output-active arm is skipped for the same range:
 a register the callee provably never writes cannot be carrying its return value
 either, so registering an output trial for it would put the clobber straight
-back.
+back. Where the walk ends early, at a call through a pointer for one, a `keeps`
+directive can state the registers instead (`kuna_calleepreserves.rs
+(is_stated)`); every byte of the range has to be in one of them, and no other
+condition is asked (`tests/stages/kuna-keeps.xml`).
 
 Absence of a recorded write is not on its own enough to act on, and the second
 half of the test is what keeps the rule off a body that is not really a body. A
@@ -5535,6 +5538,20 @@ mask lost its reaching definition at a shared label, so the scan loop read a
 stale earlier compare; a constant pointer is left to `RuleLoadVarnode`, which
 also resolves the spacebase-placeholder tail that a bare COPY would drop; a
 free pointer is declined. Always on (DIV-158).
+
+**entryacrosscall** —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_entryregister.rs
+(RuleEntryAcrossCall)`, oppool1, fires on INDIRECT and MULTIEQUAL, and only for a
+register that an `entry-register` directive names. A read of the register behind a
+call gets the constant that the register had before it if every path gives the same
+one and each call on the way leaves the register alone. That needs the code of all
+that the call runs: a direct call to a local body, followed to its returns, with
+the direct calls in it (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_callkeep.rs
+(read_register_tree)`, at most 16 bodies). A body met again adds nothing, so recursion
+ends. An indirect call or jump, an import, a user operation or a longer tree proves
+nothing, and the read stays. The INDIRECT stays too: the callee may read what
+this function wrote to the register, so that write is live. A register the convention
+kills gets an INDIRECT that carries its value, not a creation, on the same proof.
 
 **trivialshift** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
