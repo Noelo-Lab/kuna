@@ -53,7 +53,9 @@
 //!   The register is a parameter only where the callee's own list states it and
 //!   its walk uses the value without also saving it (`takes_last`): clang
 //!   computes with the `va_arg` still in a register that it has just saved, and
-//!   a system-call shim moves a register that its list does not state;
+//!   a system-call shim moves a register that its list does not state. A callee
+//!   that stated no list has to use the value on a walk that finished, and the
+//!   caller to pass it in an earlier register too (`passed_twice`);
 //! * the caller set the call up as variadic (SysV's `xor %eax,%eax`): gcc saves
 //!   only the registers `va_arg` can reach, so gnulib `open_safer(char const *,
 //!   int, ...)` reads `rdx` alone;
@@ -236,9 +238,47 @@ pub(crate) fn reads_last(live: &CalleeEntryDead, last: &(Address, int4)) -> bool
 /// beside `add r1, r3, r3, lsl #1`). A use alone is no parameter either: PowerPC
 /// `subfe r10,r10,r10` reads no value, and glibc's `syscall` moves an `x7` that its
 /// list lacks.
-fn takes_last(walk: &CalleeEntryDead, stated: &[(Address, int4)], (a, s): &(Address, int4)) -> bool {
-    crate::kuna_entryreads::overlaps(stated, a, *s) && walk.prefix_reads_low_byte(a, *s) && !walk.saves_low_byte(a, *s)
+///
+/// Where the callee stated no list, the caller's value answers for it
+/// ([`passed_twice`]).
+fn takes_last(walk: &CalleeEntryDead, stated: &[(Address, int4)], last: &(Address, int4)) -> bool {
+    crate::kuna_entryreads::overlaps(stated, &last.0, last.1) && uses_last(walk, last)
 }
+
+/// Does the callee's `walk` use the value of `last` without saving it?
+fn uses_last(walk: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    walk.prefix_reads_low_byte(a, *s) && !walk.saves_low_byte(a, *s)
+}
+
+/// Does `fc` pass the value the caller wrote to `last` in another argument register as well
+/// (`lea r9,[buf]; mov r8,r9; call mix`)? The trial of `last` is refused only because
+/// `checkCallDoubleUse` counts that argument as the value's other use.
+fn passed_twice(data: &Funcdata, fc: &FuncCallSpecs, (a, s): &(Address, int4)) -> bool {
+    let Some(o) = data.obank().get(fc.get_op()) else { return false };
+    let root = |slot: int4| {
+        let mut vn = o.get_in(slot)?;
+        for _ in 0..MAX_COPIES {
+            let v = data.vbank().get(vn)?;
+            match v.get_def().and_then(|d| data.obank().get(d)) {
+                Some(d) if d.code() == OpCode::CPUI_COPY => vn = d.get_in(0)?,
+                _ => return (v.is_written() || v.is_constant()).then_some(vn),
+            }
+        }
+        None
+    };
+    let trials = || (0..fc.active_input().get_num_trials()).map(|i| fc.active_input().get_trial(i)).filter(|t| t.get_slot() >= 1);
+    let Some(own) = trials().find(|t| t.get_address() == a && t.get_size() <= *s) else { return false };
+    let Some(value) = root(own.get_slot()) else { return false };
+    let constant = |vn: VarnodeId| data.vbank().get(vn).filter(|v| v.is_constant()).map(|v| v.get_offset());
+    trials().any(|t| {
+        t.get_address() != a
+            && t.is_active()
+            && root(t.get_slot()).is_some_and(|v| v == value || constant(v).is_some_and(|c| constant(value) == Some(c)))
+    })
+}
+
+/// Copies [`passed_twice`] follows.
+const MAX_COPIES: usize = 4;
 
 /// Does the callee summary `live` store `last` beneath a higher register with
 /// the register below it not stored that way: gcc's alignment pad, not an
@@ -335,7 +375,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
         .map_or_else(Vec::new, |s| s.inputs.iter().map(|(a, size, _)| (a.clone(), *size)).collect());
     let own = data.kuna_callee_entry_dead(data.get_address()).filter(|_| !declared_fixed(data));
     let last_taken = last.as_ref().zip(data.kuna_callee_entry_dead(entry)).is_some_and(|(l, walk)| {
-        takes_last(walk, &list, l) && !own.is_some_and(|own| only_saves_last(own, l))
+        let unstated = data.kuna_protoorder_types(entry).is_none();
+        (takes_last(walk, &list, l) || (unstated && walk.is_complete() && uses_last(walk, l) && passed_twice(data, fc, l)))
+            && !own.is_some_and(|own| only_saves_last(own, l))
     });
     if let (Some(own), Some(last)) = (own, last.as_ref()) {
         if may_save_varargs(own, last) {

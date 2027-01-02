@@ -10,9 +10,22 @@
 <com>load function bump</com>
 <com>decompile</com>
 <com>print C</com>
+<com>clear architecture</com>
+<com>load file decompiler/crates/kuna-cli/tests/fixtures/ppc-split-read.elf</com>
+<com>read symbols</com>
+<com>load function bump</com>
+<com>decompile</com>
+<com>print C</com>
+<com>clear architecture</com>
+<com>load file decompiler/crates/kuna-cli/tests/fixtures/ppc-symbol-read.elf</com>
+<com>read symbols</com>
+<com>load function bump</com>
+<com>decompile</com>
+<com>print C</com>
 <com>quit</com>
 </script>
 <stringmatch name="ELFUNWIND #1: the PC read is never kept as a call" min="0" max="0">sub_100c\(</stringmatch>
 <stringmatch name="ELFUNWIND #2: the body is never cut short" min="0" max="0">halt_baddata\(\);</stringmatch>
-<stringmatch name="ELFUNWIND #3: the owned body is included" min="1" max="1">return a0 \* 3 \+ 7;</stringmatch>
+<stringmatch name="ELFUNWIND #3: the owned body is included" min="2" max="2">return a0 \* 3 \+ 7;</stringmatch>
+<stringmatch name="ELFUNWIND #4: the second LR read supplies the literal base" min="1" max="1">return 7;</stringmatch>
 </decompilertest>

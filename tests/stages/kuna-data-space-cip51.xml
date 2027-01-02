@@ -1,0 +1,15 @@
+<decompilertest>
+<binaryimage arch="8051:BE:24:cip-51">
+<!-- MOV A,30h; MOV DPTR,#201h; MOVX @DPTR,A; RET. External data outlives the
+     function on the CIP-51 as on the 8051, so the store is not dead. -->
+<bytechunk space="CODE" offset="0x100">e530900201f022</bytechunk>
+<symbol space="CODE" offset="0x100" name="keep"/>
+</binaryimage>
+<script>
+  <com>load function keep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CIP-51 external data: the store is kept" min="1" max="1">dat_EXTMEM_201 = dat_INTMEM_30;</stringmatch>
+</decompilertest>

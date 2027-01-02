@@ -44,9 +44,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kuna_console::engine::{ConsoleProgram, EntrySelector, FunctionEntry};
 use kuna_console::project::{
-    build_header_with_names, collect_dat_addrs, decompile_pulled, render_c, render_function_file, render_readme,
+    build_c, build_data, build_header_with_names, collect_dat_addrs, decompile_pulled, render_c, render_function_file, render_readme,
     render_readme_streaming, deferred_callwide_header, validate_callwide_header, AsmPhase, BatchOutcome, DecompileOptions, FuncResult, ReadmeCounts,
-    GlobalAliasNames, ReadmeFacts, ReadmeLayout, StreamPhase, StreamProgress,
+    DatNames, GlobalAliasNames, ReadmeFacts, ReadmeLayout, StreamPhase, StreamProgress,
 };
 use kuna_console::kuna_asmscope::{referenced_names, selection_spans, TailScope};
 use kuna_console::project_stream::{
@@ -643,7 +643,7 @@ struct ProjectWriter {
     pending_code_bytes: usize,
     bodies: usize,
     errors: Vec<String>,
-    dat: BTreeSet<u64>,
+    dat: DatNames,
     /// (kuna #1978) What a narrowed export's data tail keeps, gathered while
     /// each body is still in hand; `None` for a whole-image export.
     names: Option<BTreeSet<String>>,
@@ -691,7 +691,7 @@ impl ProjectWriter {
             pending_code_bytes: 0,
             bodies: 0,
             errors: Vec::new(),
-            dat: BTreeSet::new(),
+            dat: DatNames::new(),
             names: layout.selection.then(BTreeSet::new),
             protos: 0,
             protos_at_last_header: 0,
@@ -817,6 +817,21 @@ impl ProjectWriter {
             self.last_header = Instant::now();
         }
         Ok(())
+    }
+
+    /// The data definitions, once every function is in: after the functions of
+    /// `<name>.c`, or as that file in a per-function export.
+    fn write_data(&mut self, data: &str) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        match &mut self.c {
+            Some(c) => c.write_all(data.as_bytes()).map_err(|e| format!("cannot append to {}.c: {e}", self.file_name)),
+            None => {
+                let text = build_c(&self.file_name, &[]) + data;
+                write_atomic(&self.dir.join(format!("{}.c", self.file_name)), text.as_bytes())
+            }
+        }
     }
 
     /// `<name>.h`.  `types` is `None` until the run finishes: the user-defined
@@ -1094,6 +1109,10 @@ fn export(
     type_blocks.push(print_c_types(prog.arch_mut()));
     let types = jobs::merge_type_definitions(&type_blocks, jobs::STREAM_TAG);
     writer.write_header(Some(&types))?;
+    let data = build_data(
+        &prog, &writer.prelude, &types, &writer.records, Some(&writer.global_alias_names), layout.selection,
+    );
+    writer.write_data(&data)?;
     asm.write_all(render_variables_section(&writer.records).as_bytes())
         .and_then(|()| {
             let tail = match &tail_scope {
@@ -1106,7 +1125,7 @@ fn export(
         .map_err(|e| format!("cannot write {}.asm: {e}", layout.file_name))?;
 
     let counts = ReadmeCounts::of(&writer.records);
-    let facts = run.lock().facts.clone();
+    let facts = ReadmeFacts { data: !data.is_empty(), ..run.lock().facts.clone() };
     write_atomic(
         &layout.out_dir.join(README_FILE),
         render_readme(&facts, Some(counts), ReadmeLayout::Streamed).as_bytes(),
@@ -1136,7 +1155,7 @@ fn export(
             INDEX_FILE.to_string(),
         ]
         .iter()
-        .filter(|name| !layout.per_function || **name != single)
+        .filter(|name| !layout.per_function || !data.is_empty() || **name != single)
         .map(|name| {
             let size = std::fs::metadata(layout.out_dir.join(name)).map(|m| m.len()).unwrap_or(0);
             format!("{name} ({size} bytes)")
@@ -1212,8 +1231,7 @@ fn seed_indices(prog: &ConsoleProgram, args: &Args, scheduler: &Scheduler) -> Ve
             .iter()
             .chain(args.addrs.iter())
             .filter_map(|selector| match selector {
-                EntrySelector::Numeric(vma) if args.raw_image => prog.input_code_offset(*vma).ok(),
-                EntrySelector::Numeric(vma) => Some(*vma),
+                EntrySelector::Numeric(vma) => prog.input_code_offset(*vma).ok(),
                 _ => None,
             })
             .collect(),
@@ -1475,7 +1493,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
             viewed_records: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
@@ -1498,6 +1515,7 @@ mod tests {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
             read_as: Vec::new(),
+            space: None,
         };
         for shadowed in [false, true] {
             for reverse in [false, true] {

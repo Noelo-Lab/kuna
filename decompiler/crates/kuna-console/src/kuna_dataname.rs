@@ -141,7 +141,7 @@ pub(crate) fn replaced_by(vma: u64, now: Option<&String>) -> String {
 }
 
 /// Puts `symbol`, data mapped at one place, in `scope` under the name `name`,
-/// with the type and the locks it has. A symbol that cannot be put there is an
+/// with the type, the locks and the origin it has. A symbol that cannot be put there is an
 /// error before it is removed.
 pub(crate) fn respell(db: &mut Database, symbol: SymbolId, scope: ScopeId, name: &str) -> KunaResult<()> {
     let data = db.symbol(symbol);
@@ -151,9 +151,11 @@ pub(crate) fn respell(db: &mut Database, symbol: SymbolId, scope: ScopeId, name:
     };
     let addr = db.entry(data.scope, *entry).get_addr().clone();
     let locks = data.flags & (namelock | typelock);
+    let user_declared = data.user_declared;
     db.remove_symbol(symbol);
     let (moved, _) = db.add_symbol_mapped(scope, name, ty, &addr, &Address::new_invalid())?;
     db.set_attribute(moved, locks);
+    db.symbol_mut(moved).user_declared = user_declared;
     Ok(())
 }
 
@@ -243,4 +245,32 @@ fn covering(db: &Database, addr: &Address) -> Option<(SymbolId, Address)> {
     }
     let entry = entries.into_iter().min_by_key(|entry| entry.get_size())?;
     Some((entry.symbol, entry.get_addr().clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace};
+    use kuna_decomp::dtype::{type_metatype, Datatype};
+    use std::rc::Rc;
+
+    #[test]
+    fn a_respelled_symbol_keeps_its_origin() {
+        let register =
+            Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", false, 8, 1, 1, addrspace_flags::hasphysical, 0, 0));
+        let at = Address::new(register, 0xa0);
+        for user in [true, false] {
+            let mut db = Database::new(true);
+            let global = db.find_create_scope(0, "", None, 2).unwrap();
+            let ty = Rc::new(Datatype::new(8, type_metatype::TYPE_UINT));
+            let (symbol, _) = db.add_symbol_mapped(global, "state", ty, &at, &Address::new_invalid()).unwrap();
+            db.set_attribute(symbol, namelock | typelock);
+            db.symbol_mut(symbol).user_declared = user;
+            respell(&mut db, symbol, global, "mode").unwrap();
+            let (moved, _) = covering(&db, &at).unwrap();
+            assert_eq!(db.symbol(moved).get_name(), "mode");
+            assert_eq!(db.symbol(moved).user_declared, user);
+            assert_eq!(db.build_global_query().is_declared_register(&at, 8), user);
+        }
+    }
 }

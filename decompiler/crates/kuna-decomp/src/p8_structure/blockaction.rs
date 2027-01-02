@@ -3762,7 +3762,12 @@ impl ConditionalJoin {
             let multi = data.new_op(2, addr.clone());
             data.op_set_opcode(multi, crate::typeop::type_op_for(OpCode::CPUI_MULTIEQUAL));
             let size = data.vbank().get(vn1).expect("setupMultiequals: stale vn1").get_size();
-            let outvn = data.new_unique_out(size, multi).expect("setupMultiequals: newUniqueOut");
+            // (kuna `slotbarrier`) two versions of one guarded slot stay in it
+            let outvn = match crate::p3_dataflow::kuna_slotbarrier::joined_slot(data, vn1, vn2) {
+                Some(slot) => data.new_varnode_out(size, &slot, multi),
+                None => data.new_unique_out(size, multi),
+            }
+            .expect("setupMultiequals: newUniqueOut");
             data.op_set_input(multi, vn1, 0).expect("setupMultiequals: opSetInput 0");
             data.op_set_input(multi, vn2, 1).expect("setupMultiequals: opSetInput 1");
             self.mergeneed[idx].1 = Some(outvn);
@@ -4610,11 +4615,8 @@ impl ActionBlockStructure {
             data.block_basic_negate_lastop(bb);
         }
         crate::kuna_body::record_structure_flips(data, &flips);
-        if let Err(e) = collapse_res {
-            // A still-un-ported collapse sub-stub (switch/node-creation) aborts;
-            // surface it as "no change made" rather than taking down the run, the
-            // documented honest-partial-parity degradation.  See losses.
-            let _ = e;
+        data.kuna_structure_failure = collapse_res.err().map(|error| error.explain().to_string());
+        if data.kuna_structure_failure.is_some() {
             data.sblocks_mut().unfinished = true;
             return 0;
         }
@@ -4651,6 +4653,11 @@ impl Action for ActionFinalStructure {
         Some(Box::new(ActionFinalStructure { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+        if let Some(error) = data.kuna_structure_failure.take() {
+            data.warning_header(&format!(
+                "structuring failed, the control flow below may be incomplete: {error}"
+            ));
+        }
         // graph.orderBlocks(): put the residual top-level components in final
         // printing order — the entry component first, RETURN-terminated components
         // last, the rest by reverse-post-order index.  Without it a function whose

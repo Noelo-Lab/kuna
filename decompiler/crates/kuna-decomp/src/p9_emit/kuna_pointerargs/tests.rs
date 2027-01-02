@@ -13,6 +13,7 @@ fn records() -> (Record, Record) {
         ],
         calls: vec![],
         names: vec![],
+        fields: vec![],
     };
     let caller = Record {
         entry: ("ram".into(), 0x2000),
@@ -27,6 +28,7 @@ fn records() -> (Record, Record) {
             site: Site::AddressOf,
         }],
         names: vec![],
+        fields: vec![],
     };
     (caller, callee)
 }

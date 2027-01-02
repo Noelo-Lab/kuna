@@ -188,6 +188,8 @@ pub struct GlobalQuery {
     has_extra_pop: bool,
     /// Whether a host front-end built the entries (see [`GlobalQuery::from_host`]).
     host: bool,
+    /// The space, first and last offset of each register the user declared as data.
+    declared_registers: Vec<(int4, u64, u64)>,
 }
 
 /// Prototype evidence attached to an exact memory slot feeding a `CALLIND`.
@@ -322,7 +324,24 @@ impl GlobalQuery {
             name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
             host: false,
+            declared_registers: Vec::new(),
         }
+    }
+
+    /// Record the registers the user declared as data, as `(space index, first, last)`.
+    pub fn with_declared_registers(mut self, storage: Vec<(int4, u64, u64)>) -> Self {
+        self.declared_registers = storage;
+        self
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        let Some(last) = addr.get_offset().checked_add((size.max(1) - 1) as u64) else { return false };
+        addr.get_space().is_some_and(|space| {
+            self.declared_registers.iter().any(|&(index, first, end)| {
+                index == space.get_index() && first <= addr.get_offset() && last <= end
+            })
+        })
     }
 
     /// Mark a snapshot a host front-end built, whose import slots are external
@@ -930,7 +949,8 @@ pub struct ArchContext {
     /// Keep mapped global array bases separate from negative element offsets.
     pub global_array_anchor: bool,
     /// Fold comparisons proven constant for every input (`opaquepredicate`).
-    pub opaque_predicate: bool,
+    pub opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode,
+    pub deobfuscate_mba: bool,
     /// (kuna `bytestorewidth`) Mirror of `Architecture::byte_store_width`.
     pub byte_store_width: bool,
     /// (kuna `boolbranch`) Mirror of `Architecture::bool_branch_keep`.
@@ -1239,8 +1259,9 @@ pub struct ArchContext {
     pub call_overlap: int4,
     /// (kuna) predicate strength for tolerating a caller-save spill among a
     /// trial Varnode's descendants (`spillargtrial`): `0` = upstream, every
-    /// `CPUI_STORE` rejects, `1` = tolerate a store that is one half of a
-    /// spill/reload pair, `2` = tolerate any caller-frame store of the value.
+    /// `CPUI_STORE` rejects, `1` = the same, then a call through a pointer takes
+    /// back what the others through it pass, `2` = tolerate a store that is one
+    /// half of a spill/reload pair, `3` = tolerate any caller-frame store.
     /// Read by [`Funcdata::only_op_use`](crate::funcdata::Funcdata) through
     /// [`crate::p4_calls::kuna_spillargtrial::store_is_caller_save_spill`].
     pub spill_arg_trial: int4,
@@ -1436,9 +1457,16 @@ pub struct ArchContext {
     /// left out, so a spec-declared model always wins.  Read by
     /// [`ActionX64Syscall`](crate::p2_lift::kuna_x64syscall::ActionX64Syscall).
     pub x64_syscall_userops: Vec<kuna_base::types::uint4>,
+    /// (kuna `slotbarrier`) Where an escaped stack slot is guarded besides at calls.
+    pub slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode,
+    /// The barrier user operations the language declares; empty under `off`.
+    pub slot_barrier_userops: Vec<(kuna_base::types::uint4, crate::p3_dataflow::kuna_slotbarrier::Barrier)>,
     /// (kuna `octeoneffects`) Which Octeon user operations guard memory.
     pub octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode,
-    /// The Octeon atomic, reservation and ordering operations the language
+    /// The execution hazard barrier preserves register values during bounded
+    /// return-target recovery, independently of the memory guard mode.
+    pub octeon_ehb: Option<u32>,
+    /// The Octeon atomic, system, reservation and ordering operations the language
     /// declares, resolved under [`Self::octeon_effects`]. Under `off` only a
     /// load-linked or store-conditional left without its upstream fixup (ghidra
     /// mode) remains; see `kuna_octeoneffects::userop_ids`.
@@ -1655,6 +1683,9 @@ pub struct ArchContext {
     /// drop its signaling-NaN quieting
     /// ([`crate::p3_dataflow::kuna_floatquiet`]); fixtures default to off.
     pub nan_ignore_compare: bool,
+    /// (kuna) A NaN test is an instruction of its own (MIPS `c.un`), never part of an
+    /// ordered comparison's lift, so `nanignore compare` keeps it.
+    pub nan_test_explicit: bool,
     /// The data-type factory (C++ `glb->types`), shared from the real
     /// [`crate::architecture::Architecture`] through `build_arch_handle`.
     /// `ActionInferTypes` reaches `getBase`/`getTypePointer`/`down_chain` through
@@ -1692,6 +1723,8 @@ pub struct ArchContext {
     /// its function dispatches through (`option switchextent`,
     /// `p2_lift/kuna_switchextent.rs`), shared from the real architecture.
     pub switch_extent: bool,
+    /// PPC64 SysV input registers can carry extended word arguments.
+    pub ppc64_switch: bool,
     /// (kuna `lazyfuncs`) The entry starts the commit installed as names only,
     /// sorted, so the run-on cut (`kuna_switchrunon`) sees the same functions
     /// with the option on.
@@ -1873,6 +1906,9 @@ pub struct ArchContext {
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
+    /// (kuna `vftableshape`) The recovered vftables
+    /// ([`crate::kuna_vftabletype`]). `None` unless one was recovered.
+    pub vftables: Option<Rc<crate::kuna_vftabletype::VftableTypes>>,
     /// (kuna `swiftmetadata`) Each local Swift enum's case count by its
     /// metadata accessor's entry offset (`p2_lift/kuna_switchextent.rs`).
     pub swift_enum_cases: Rc<std::collections::BTreeMap<u64, u32>>,
@@ -1927,6 +1963,7 @@ impl ArchContext {
             bound_proto_models: Rc::default(),
             stated_entries: Rc::default(),
             swift_abi: None,
+            vftables: None,
             swift_enum_cases: Rc::default(),
             delphi_register: false,
             virtual_this: None,
@@ -2002,7 +2039,8 @@ impl ArchContext {
             // registered `enabled=false` is inert there — matching the gate-off
             // unit tests.
             global_array_anchor: false,
-            opaque_predicate: false,
+            opaque_predicate: crate::kuna_opaquepredicate::OpaquePredicateMode::Off,
+            deobfuscate_mba: false,
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
@@ -2149,7 +2187,10 @@ impl ArchContext {
             zext_word_writes: false,
             stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
+            slot_barrier: crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::Off,
+            slot_barrier_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
+            octeon_ehb: None,
             octeon_memory_userops: Vec::new(),
             segment_ops: Vec::new(),
             syscall_regs: false,
@@ -2214,6 +2255,7 @@ impl ArchContext {
             // enabled state at registration, not this flag.
             nan_ignore_all: false,
             nan_ignore_compare: false,
+            nan_test_explicit: false,
             types: None,
             internal_strings: None,
             max_jumptable_size: 0,
@@ -2221,6 +2263,7 @@ impl ArchContext {
             funcptr_align: 0,
             switch_modulo_bound: false, // (kuna) GH-9191 default off (upstream byte-identical)
             switch_extent: false, // (kuna) option switchextent; the real architecture carries the shipped default
+            ppc64_switch: false,
             lazy_entry_starts: Rc::default(),
             const_select_jump: crate::kuna_constselectjump::ConstSelectMode::Off, // (kuna) constant-select indirect branch; reset_defaults sets the shipped default
             highslice_guard: false,
@@ -2577,6 +2620,11 @@ impl ArchContext {
     ) -> Option<(String, int4, Option<std::rc::Rc<crate::dtype::Datatype>>)> {
         self.effective_global_query(addr)
             .and_then(|gq| gq.name_for_varnode(addr, size, usepoint))
+    }
+
+    /// Did the user declare one register symbol holding all of `addr:size`?
+    pub(crate) fn is_declared_register(&self, addr: &Address, size: int4) -> bool {
+        self.effective_global_query(addr).is_some_and(|gq| gq.is_declared_register(addr, size))
     }
 
     /// The first offset and size of the smallest global Symbol whose storage
@@ -3130,6 +3178,13 @@ impl crate::database::DatabaseArch for ArchContext {
     }
     fn name_style_angr(&self) -> bool {
         self.name_style_angr
+    }
+    fn global_data_name(&self, addr: &Address) -> String {
+        let name = crate::database::kuna_global_data_name(addr);
+        match addr.get_space().and_then(|space| crate::kuna_dataspace::qualifier(&self.manage, space)) {
+            Some(space) => name.replacen('_', &format!("_{space}_"), 1),
+            None => name,
+        }
     }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the first char of the type
     /// name (the `iVar`/`uVar`/`fVar`/`pVar` prefix), empty for a nameless type.

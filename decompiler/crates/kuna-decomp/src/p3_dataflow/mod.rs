@@ -5,6 +5,9 @@
 
 pub mod heritage;
 pub(crate) mod kuna_memoryguard;
+pub(crate) mod kuna_slotbarrier;
+pub(crate) mod kuna_slotescape;
+pub(crate) mod kuna_slotuse;
 pub mod kuna_octeoneffects;
 mod kuna_leafmemory;
 pub mod kuna_entryregister; // (kuna) register values stated for one function's entry
@@ -74,6 +77,7 @@ pub mod kuna_loopcounterstore;
 pub(crate) mod kuna_haltloopguard;
 pub mod kuna_pairrefine;
 mod kuna_pushedroom;
+pub mod kuna_resizedlocal; // (kuna `--assert`) a stack range is cut at the ends of a local a `type` directive resized
 pub mod kuna_splitstorekeep;
 pub mod kuna_pointeestorekeep;
 pub mod kuna_constspaceload;
@@ -83,6 +87,7 @@ pub mod kuna_x87truncate;
 pub(crate) mod kuna_sdivpow2;
 pub(crate) mod kuna_smodpow2;
 pub mod kuna_opaquepredicate;
+pub(crate) mod kuna_rangepredicate;
 pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
 pub(crate) mod kuna_divnarrow;
@@ -96,6 +101,7 @@ pub mod kuna_strmerge;
 pub mod kuna_repstring;
 pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
+pub(crate) mod kuna_registerdata;
 pub mod kuna_regnarrow;
 pub mod kuna_flagwidth;
 pub(crate) mod kuna_volatileload;
@@ -110,4 +116,5 @@ pub(crate) mod kuna_revisitrefine;
 pub(crate) mod kuna_revisitcalls;
 pub(crate) mod kuna_wrapsplit;
 pub(crate) mod kuna_latereaddelay;
+pub(crate) mod kuna_rulemasks;
 pub(crate) mod kuna_signform;

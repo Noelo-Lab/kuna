@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
-use kuna_base::space::spacetype::IPTR_PROCESSOR;
+use kuna_console::disasm::{mapped_before, read_mapped};
 use kuna_console::engine::{ConsoleProgram, EntrySelector, FunctionEntry};
 
 use crate::json::Obj;
@@ -38,24 +38,8 @@ impl Place {
             let offset = prog.input_address_offset(address).map_err(|e| e.explain().to_string())?;
             return Ok(Address::new(Rc::clone(space), offset));
         };
-        let space = memory_spaces(prog).find(|space| space.get_name() == name).ok_or_else(|| {
-            let known: Vec<&str> = memory_spaces(prog).map(|space| space.get_name()).collect();
-            format!("unknown memory space {name:?} (this target has: {})", known.join(", "))
-        })?;
-        let offset = address
-            .checked_mul(unit_bytes(prog, space))
-            .filter(|&offset| offset <= space.get_highest())
-            .ok_or_else(|| format!("address 0x{address:x} is outside space {name}"))?;
-        Ok(Address::new(Rc::clone(space), offset))
+        prog.input_memory_address(name, address)
     }
-}
-
-/// The target's memories, which leaves out its registers and the engine's own spaces.
-fn memory_spaces(prog: &ConsoleProgram) -> impl Iterator<Item = &Rc<AddrSpace>> {
-    let manage = prog.arch().manage();
-    (0..manage.num_spaces()).filter_map(|i| manage.get_space(i)).filter(|space| {
-        space.get_type() == IPTR_PROCESSOR && space.get_delay() != 0 && !space.is_other_space() && !space.is_overlay()
-    })
 }
 
 /// How many bytes one address of `space` counts.
@@ -66,15 +50,23 @@ pub fn unit_bytes(prog: &ConsoleProgram, space: &AddrSpace) -> u64 {
 /// On a word-addressed target, `code_unit_bytes`, the `space_unit_bytes` of
 /// each memory by name, `code_space`, the memory an address with no space is
 /// in, and `data_space`, the one data pointers are to when that is another.
+/// `type_bytes` has the sizes of the C types whose size such targets vary.
 pub fn target_units(prog: &ConsoleProgram, target: Obj) -> Obj {
     let code = prog.code_unit_bytes();
-    if prog.image_view().is_none() || (code == 1 && memory_spaces(prog).all(|s| s.get_word_size() == 1)) {
+    if prog.image_view().is_none() || (code == 1 && prog.memory_spaces().all(|s| s.get_word_size() == 1)) {
         return target;
     }
-    let spaces = memory_spaces(prog)
+    let spaces = prog.memory_spaces()
         .fold(Obj::new(), |spaces, space| spaces.num(space.get_name(), unit_bytes(prog, space)))
         .end();
-    let mut target = target.num("code_unit_bytes", code).raw("space_unit_bytes", &spaces);
+    let types = prog.arch().types();
+    let types = Obj::new()
+        .num("int", types.get_size_of_int())
+        .num("long", types.get_size_of_long())
+        .num("pointer", types.get_size_of_pointer())
+        .end();
+    let mut target =
+        target.num("code_unit_bytes", code).raw("space_unit_bytes", &spaces).raw("type_bytes", &types);
     if let Some(space) = prog.arch().manage().get_default_code_space() {
         target = target.str("code_space", space.get_name());
     }
@@ -113,43 +105,6 @@ pub fn code_addr(prog: &ConsoleProgram, object: Obj, key: &str, offset: u64) -> 
 pub fn data_addr(prog: &ConsoleProgram, object: Obj, key: &str, offset: u64) -> Obj {
     let unit = separate_data_space(prog).map_or(prog.code_unit_bytes(), |space| unit_bytes(prog, space));
     unit_addr(object, key, offset, unit)
-}
-
-/// The bytes the image holds at `at`, at most `len`, up to the first gap or
-/// the end of the space.
-pub fn read_mapped(prog: &ConsoleProgram, at: &Address, len: u64) -> Vec<u8> {
-    let Some(space) = at.get_space() else { return Vec::new() };
-    let Some(room) = space.get_highest().checked_sub(at.get_offset()) else { return Vec::new() };
-    let len = len.min(room.saturating_add(1));
-    if let Some(bytes) = prog.read_bytes_at(at, len as usize) {
-        return bytes;
-    }
-    // Whether the first n bytes are all mapped only turns false once.
-    let held = longest(len, |n| prog.read_bytes_at(at, n as usize).is_some());
-    prog.read_bytes_at(at, held as usize).unwrap_or_default()
-}
-
-/// How many bytes just below `at`, at most `len`, are mapped without a gap.
-pub fn mapped_before(prog: &ConsoleProgram, at: &Address, len: u64) -> u64 {
-    let Some(space) = at.get_space() else { return 0 };
-    longest(len.min(at.get_offset()), |n| {
-        prog.read_bytes_at(&Address::new(Rc::clone(space), at.get_offset() - n), n as usize).is_some()
-    })
-}
-
-/// The largest `n` up to `limit` that `holds`, which is true below some `n` and
-/// false above it; 0 is taken to hold.
-fn longest(limit: u64, holds: impl Fn(u64) -> bool) -> u64 {
-    let (mut lo, mut hi) = (0, limit);
-    while lo < hi {
-        let mid = hi - (hi - lo) / 2;
-        if holds(mid) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    lo
 }
 
 /// The default data space of a memory map that keeps its data

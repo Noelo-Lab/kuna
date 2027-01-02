@@ -212,6 +212,27 @@ fn not_equal(fx: &mut Fx, bl: BlockId, _p: VarnodeId, p1: VarnodeId, e: VarnodeI
 }
 
 #[test]
+fn an_indexed_use_does_not_make_the_pointer_definition_variable() {
+    let mut f = Fx::new(false);
+    let bl = f.block();
+    let base = f.stack_addr(bl, -36);
+    let i = f.register_input(0x48, 8);
+    let indexed = f.val(bl, OpCode::CPUI_INT_ADD, &[base, i], 8);
+    f.load(bl, base, 4);
+    f.load(bl, indexed, 4);
+    let mut bases = Vec::new();
+    f.fd.gather_additive_base(f.sp, &mut bases, false);
+    let at = Address::new(f.stack(), (-36i64) as u64);
+    let fixed = |vn| {
+        let ab = bases.iter().find(|b| b.base == vn).unwrap();
+        super::fixed_stack_address(&f.fd, ab.base, &at)
+    };
+    assert!(fixed(base));
+    assert!(!fixed(indexed));
+}
+
+
+#[test]
 fn a_do_while_walk_to_one_past_the_buffer_is_found() {
     let dw = do_while(START, END, 1, 1, false, not_equal);
     assert_eq!(dw.fx.walks(), vec![PointerWalk { cmp: dw.cmp, slot: 1, start: START, end: END, step: 1 }]);

@@ -721,6 +721,7 @@ impl Funcdata {
         let sroot = sb.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
         sb.root = Some(sroot);
         *self.sblocks_mut() = sb;
+        self.kuna_structure_failure = None;
     }
 
     /// Clear any jump-table information, preserving overrides
@@ -851,7 +852,7 @@ impl Funcdata {
         }
         for op in self.bb_ops(bb) {
             let o = self.obank().get(op).expect("bb_has_only_markers: stale op");
-            if o.is_marker() {
+            if o.is_marker() && !crate::p3_dataflow::kuna_slotbarrier::is_spontaneous(self, op) {
                 continue;
             }
             if o.is_branch() {
@@ -1621,6 +1622,7 @@ impl Funcdata {
             return Ok(false);
         }
 
+        crate::kuna_foldedreads::record_removed_blocks(self, &list);
         // Mark them all dead first (so the later edge/op surgery sees a consistent
         // dead/alive partition; descend2Undef skips reads inside dead blocks).
         for &bb in &list {
@@ -1709,6 +1711,16 @@ impl Funcdata {
     pub fn switch_edge(&mut self, inblock: BlockId, outbefore: BlockId, outafter: BlockId) {
         self.bblocks_mut().switch_edge(inblock, outbefore, outafter);
         self.structure_reset();
+    }
+
+    /// (kuna) A block with two ways out and no operation that chooses one. The structure would
+    /// print an `if` without a condition, and what stands below it runs on some paths only.
+    pub fn undecided_block(&self) -> Option<BlockId> {
+        (0..self.bblocks_get_size()).map(|i| self.bblocks_get_block(i)).find(|&bb| {
+            self.bblocks_ref().block(bb).size_out() == 2
+                && !self.bb_op_tail(bb).and_then(|op| self.obank().get(op))
+                    .is_some_and(|op| matches!(op.code(), OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND))
+        })
     }
 
     /// Remove a basic block splitting its control-flow into two distinct paths

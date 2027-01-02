@@ -33,7 +33,7 @@
 // can be replaced (tests run the protocol on a clock of their own). A link is
 // {send(text), sendCursor(text), sendBinary(bytes), buffered(), drain(n),
 // close(), onmessage(data, channel), onclose()}.
-import { PROTOCOL, MAX_PEERS, MAX_MESSAGE, COLORS, readMessage, limiter, randomId, utf8Length, quietly } from './wire.js';
+import { PROTOCOL, MAX_PEERS, MAX_MESSAGE, COLORS, readMessage, limiter, randomId, sameProgram, utf8Length, quietly } from './wire.js';
 import { sha256Hex } from '../../sha256.js';
 import { COUNTER_WINDOW, validOp } from './replica.js';
 
@@ -467,7 +467,7 @@ export class Group {
     const taken = new Set(this.members().map((x) => x.color));
     rec.color = COLORS.find((c) => !taken.has(c)) || COLORS[this.size() % COLORS.length];
     rec.member = true;
-    const send = m.file?.hash !== file.hash;
+    const send = !sameProgram(m.file, file);
     this.#send(rec, {
       t: 'welcome', sid: this.sid, color: rec.color, roster: this.#rosterList().filter((x) => x.peer !== rec.peer),
       file, send,

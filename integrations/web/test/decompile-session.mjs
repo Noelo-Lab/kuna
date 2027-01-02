@@ -6,11 +6,13 @@
 import assert from 'node:assert/strict';
 import { Session, stripComment, shellQuote, cliCommand, isGlobalRaw } from '../decompile/session.js';
 import {
-  validateIdent, validateCType, cDeclare, parseSignature, buildPrototype, typeSize, knownTypes, normalizeType,
+  validateIdent, validateCType, cDeclare, parseSignature, buildPrototype, typeSize, resizeNote, knownTypes, normalizeType,
 } from '../decompile/ctype.js';
-import { SessionStore, fnv1a32, hashBytes, legacyKey } from '../decompile/persist.js';
+import { SessionStore, fnv1a32, hashBytes, legacyKey, sessionKey } from '../decompile/persist.js';
 
 const checks = [];
+assert.equal(sessionKey('sha256:ab'), 'sha256:ab', 'a file that names its processor keeps its key');
+assert.notEqual(sessionKey('sha256:ab', 'avr8:LE:16:default'), sessionKey('sha256:ab', 'avr8:LE:16:default@32'));
 const MAIN = '0x1198';
 const SUM = '0x1161';
 const names = new Map([[MAIN, 'main'], [SUM, 'sum_to']]);
@@ -131,7 +133,18 @@ assert.equal(typeSize('char[16]'), 16);
 assert.equal(typeSize('undefined8'), 8);
 assert.equal(typeSize('struct mystery'), null);
 assert.ok(knownTypes({ types: [{ name: 'pair' }], typedefs: ['node'] }).includes('node'));
-checks.push('cDeclare/validate/typeSize');
+{
+  const local = (size, next, storage) => resizeNote({ name: 'v3', size, type: 'some_type', next, storage });
+  assert.equal(local(4, 4, 'stack - 0x18'), '', 'the same size says nothing');
+  assert.equal(local(null, 4, 'stack - 0x18'), '', 'an unknown size says nothing');
+  assert.equal(local(4, null, 'eax'), '');
+  assert.match(local(4, 8, 'eax'), /takes 4 bytes and some_type takes 8\. Only a variable on the stack .* will not apply/);
+  assert.match(local(4, 8), /will not apply/, 'nothing says it is on the stack');
+  assert.match(local(4, 8, 'stack - 0x18'), /also cover the 4 bytes after it, and the variables there become part of it/);
+  assert.match(local(8, 1, 'rax | stack - 0x18'), /the other 7 bytes become variables of their own/);
+  assert.doesNotMatch(local(8, 1, 'stack - 0x18'), /will not apply/);
+}
+checks.push('cDeclare/validate/typeSize/resizeNote');
 
 // ── byte runs ──────────────────────────────────────────────────────────────
 {

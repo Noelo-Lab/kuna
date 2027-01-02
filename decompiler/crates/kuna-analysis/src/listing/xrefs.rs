@@ -217,6 +217,11 @@ pub struct XrefIndex {
     /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
     /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
     called_spans: Vec<(u64, u64, u32)>,
+    /// (kuna) `picpool`: the executable sections a pointer stored in data may
+    /// name Thumb code in with bit 0 set, sorted and disjoint; empty except on
+    /// a 32-bit ARM image whose sections are the runtime ones
+    /// ([`XrefIndex::stored_pointer`]).
+    thumb_code: Vec<(u64, u64)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -587,6 +592,31 @@ impl XrefIndex {
     /// Did the walk decode an instruction at `vma`?
     pub fn is_decoded(&self, vma: u64) -> bool {
         self.decoded.contains(&vma)
+    }
+
+    /// (kuna) `picpool`: the address a pointer the image stores in its data
+    /// names, filed as the walk files the Thumb pointers it composes
+    /// (`thumb_target`). On 32-bit ARM a stored pointer to Thumb code holds
+    /// the code's address with bit 0 set, and no instruction starts at an odd
+    /// address. So an odd `v` whose even half lies in an executable section is
+    ///
+    /// - a Thumb pointer, filed at that even half, where the walk decoded an
+    ///   instruction or knows a function entry there;
+    /// - `None` where it knows neither: `v` may name Thumb code at the even
+    ///   half or a byte at `v`, and nothing the walk saw tells which. A caller
+    ///   lists such a pointer as stored and says so.
+    ///
+    /// An odd `v` whose even half lies outside the executable sections is the
+    /// address of a byte, such as a string's at an odd address. No instruction
+    /// or function entry can be there, so it is filed as stored, as is every
+    /// even `v`, and every `v` of another architecture or of an image whose
+    /// section addresses are not the runtime ones.
+    pub fn stored_pointer(&self, v: u64) -> Option<u64> {
+        let entry = v & !1;
+        if v & 1 == 0 || !in_range(&self.thumb_code, entry) {
+            return Some(v);
+        }
+        (self.decoded.contains(&entry) || self.funcs.contains(&entry)).then_some(entry)
     }
 
     /// Does a decoded direct call or branch target `vma` outside the sections the
@@ -1087,6 +1117,7 @@ fn descend_once(
         return Ok(empty());
     };
 
+    let pc_reads = kuna_decomp::kuna_pcread::Facts::new(arch);
     let coverage = super::ExecutableCoverage::from_view(view);
     let exec = &coverage.ranges;
     // A relocatable object is laid out synthetically by the loader, so the raw
@@ -1131,10 +1162,7 @@ fn descend_once(
     let split = data_space.is_some_and(|d| !Rc::ptr_eq(d, &code_space));
     let data_space = data_space.filter(|_| !split).cloned();
     let secondary_map = view.object().is_none() && (0..arch.manage().num_spaces()).any(|id| {
-        arch.manage().get_space(id).is_some_and(|s| {
-            !Rc::ptr_eq(s, &code_space) && s.get_type() == spacetype::IPTR_PROCESSOR
-                && s.get_delay() != 0 && !s.is_other_space() && !s.is_overlay()
-        })
+        arch.manage().get_space(id).is_some_and(|s| !Rc::ptr_eq(s, &code_space) && is_processor_memory(s))
     });
 
     // (kuna) `picbase`: the module's PIC base register, when the program has one
@@ -1255,7 +1283,9 @@ fn descend_once(
     let mut toc_rows = kuna_ppc64toc::Pending::default();
     let mut toc_dispatches = Vec::new();
     let mut toc_fallthroughs = HashSet::new();
+    let mut toc_decode_gap = false;
     let toc_image = std::cell::OnceCell::new();
+    let toc_locals = std::cell::OnceCell::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
     // decoded instruction ending at the key, as `(dispatch, mode, branch)`.
     let mut waiting: HashMap<u64, Vec<(u64, _, VarnodeData)>> = HashMap::new();
@@ -1544,6 +1574,7 @@ fn descend_once(
                         toc_rows.reset();
                         toc_dispatches.clear();
                         toc_fallthroughs.clear();
+                        toc_decode_gap = false;
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1878,6 +1909,9 @@ fn descend_once(
             }
             let cached = frame_cache.replay(vma, translate, &code_space, &mut cap);
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
+                // A branch past an unlifted instruction can bypass the
+                // high half even when no decoded edge enters the addi.
+                toc_decode_gap |= toc.is_some() && in_range(&exec_set, vma);
                 continue; // undecodable (or zero-length): stop this path
             };
             // Finish direct paths first. A longer default path can branch
@@ -1930,6 +1964,7 @@ fn descend_once(
                     .map(|op| RawOp { opcode: op.opcode, in0: op.ins.first().cloned() }),
             );
             let mut c = classify(&raw, vma, len);
+            c.follow_pc_read(pc_reads.as_ref(), translate, &code_space, vma, seeds);
             if stub_sites.contains(&vma) {
                 c.flow = FlowType {
                     kind: FlowKind::ComputedJump, is_jump: true, is_computed: true, is_indirect: true,
@@ -2198,6 +2233,11 @@ fn descend_once(
                                 let site = kuna_ppc64switch::Dispatch::at(vma, p, toc, &extent_entries)?;
                                 if !st.straight(&site) { return None; }
                                 let file = view.object()?;
+                                // A declared ELFv2 local entry must not bypass the load.
+                                if !site.inferred && site.first < site.guard {
+                                    let locals = toc_locals.get_or_init(|| kuna_ppc64switch::local_entries(file));
+                                    if locals.range(site.first + 4..=site.jump).next().is_some() { return None; }
+                                }
                                 let image = toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).as_ref()?;
                                 let cases = site.cases(file, image, p, exec, max_entries, arch.switch_extent)?;
                                 Some((site, cases))
@@ -2419,6 +2459,7 @@ fn descend_once(
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
+    let mut superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
     if let Some((toc, file)) = toc.as_ref().zip(view.object()) {
         let rows = toc_rows.finish(toc, &st.funcs, file);
@@ -2428,11 +2469,29 @@ fn descend_once(
             .map(|site| site.jump)
             .collect();
         if !rejected.is_empty() { return Err(rejected); }
+        // The same proof as a TOC switch needs stable code and a single
+        // path into the second instruction. PIC already omits these offsets.
+        if let Some(pool) = pool.as_ref().filter(|_| !displacements && !toc_decode_gap) {
+            let unbranched = |at| matches!(st.entries.at(at), kuna_switchflow::Entry::Unentered);
+            // A focus alone cannot establish the incoming value of r12.
+            let global_entry = |at| extent_entries.contains(&at) && unbranched(at) && !toc_fallthroughs.contains(&at);
+            for (half, lo) in toc_rows.entry_offsets(toc, file, pool, &mapped, global_entry) {
+                if st.funcs.contains(&half) || file.entry() == half || !unbranched(half) {
+                    continue;
+                }
+                // A query in an unflagged section skips the other functions
+                // there, including any branches they make into the pair.
+                if !in_range(&exec_set, half) || !in_range(&exec_set, half - 4) { continue; }
+                if toc_image.get_or_init(|| kuna_ppc64switch::Image::new(file)).is_none() {
+                    break;
+                }
+                superseded.insert((half, lo));
+            }
+        }
         for (vma, to, kind) in rows {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
-    let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
     // (kuna) `regoffset`: MIPS rows beside a register that holds no page of the GOT.
     if let Some(pages) = pages.filter(|_| !beside.is_empty()) {
@@ -2502,6 +2561,9 @@ fn descend_once(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    if arm && sections_are_runtime {
+        index.thumb_code = exec_set;
+    }
     called_spans.sort_unstable();
     for span in called_spans {
         match index.called_spans.last_mut() {
@@ -2862,11 +2924,11 @@ impl Unread {
 
 impl State {
     fn straight(&self, site: &kuna_ppc64switch::Dispatch) -> bool {
-        // A local-entry call may start at the compare. A jump there
-        // cannot establish that the incoming argument was extended.
+        // A local-entry call may supply an ABI argument at the compare.
+        // It must never bypass a load that established the selector width.
         (site.first..=site.jump).step_by(4).all(|at| {
             self.decoded.contains(&at)
-                && (at == site.first || at == site.guard || !self.funcs.contains(&at))
+                && (at == site.first || (site.inferred && at == site.guard) || !self.funcs.contains(&at))
                 && ((at == site.first && !site.inferred)
                     || matches!(self.entries.at(at), kuna_switchflow::Entry::Unentered))
         })
@@ -3104,6 +3166,7 @@ impl State {
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
             called_spans: Vec::new(),
+            thumb_code: Vec::new(),
         }
     }
 }
@@ -3171,6 +3234,7 @@ fn empty() -> XrefIndex {
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
         called_spans: Vec::new(),
+        thumb_code: Vec::new(),
     }
 }
 
@@ -3211,6 +3275,15 @@ fn branch_cases(
     read
 }
 
+/// A memory the processor addresses: no register file, overlay or container
+/// for what is not in memory.
+fn is_processor_memory(space: &AddrSpace) -> bool {
+    space.get_type() == spacetype::IPTR_PROCESSOR
+        && space.get_delay() != 0
+        && !space.is_other_space()
+        && !space.is_overlay()
+}
+
 /// Storage offsets are bytes; a constant LOAD/STORE pointer counts target words.
 fn mapped_operands(
     arch: &Architecture,
@@ -3221,7 +3294,7 @@ fn mapped_operands(
     out: &mut Vec<(Option<i32>, u64, XrefKind)>,
 ) {
     let mut record = |space: &Rc<AddrSpace>, offset, kind, direct_size: Option<u32>| {
-        if space.get_type() != spacetype::IPTR_PROCESSOR || space.get_delay() == 0 {
+        if !is_processor_memory(space) {
             return;
         }
         // Some processors place the register file in memory. A register
@@ -3234,10 +3307,8 @@ fn mapped_operands(
                 out.push((None, offset, kind));
             }
         } else {
-            let at = Address::new(Rc::clone(space), offset);
-            if arch.translate().loader_rc().borrow().mapped_bytes(&at, 1) == Some(true) {
-                out.push((Some(space.get_index()), offset, kind));
-            }
+            // The operand names the memory, whether or not the image holds it.
+            out.push((Some(space.get_index()), offset, kind));
         }
     };
     for op in ops {
@@ -4529,5 +4600,27 @@ mod tests {
         assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
         assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
         assert!(!under_data(&markers, 0xff0, 4), "below every marker");
+    }
+
+    /// `.text` is `[0x1000, 0x1100)` on a 32-bit ARM image, where the walk
+    /// decoded an instruction at 0x1040 and knows a function at 0x1060: a
+    /// stored pointer one past either is that code's, at its even address; one
+    /// past 0x1080, where it decoded nothing, is undecided. An even pointer,
+    /// an odd one into data and any pointer of another architecture's walk are
+    /// filed as stored.
+    #[test]
+    fn a_stored_thumb_pointer_is_filed_at_its_code_or_undecided() {
+        let mut index = empty();
+        index.thumb_code = vec![(0x1000, 0x1100)];
+        index.decoded.insert(0x1040);
+        index.funcs.insert(0x1060);
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1040));
+        assert_eq!(index.stored_pointer(0x1061), Some(0x1060));
+        assert_eq!(index.stored_pointer(0x1081), None);
+        assert_eq!(index.stored_pointer(0x1080), Some(0x1080));
+        assert_eq!(index.stored_pointer(0x2001), Some(0x2001));
+        index.thumb_code.clear();
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1041));
+        assert_eq!(index.stored_pointer(0x1081), Some(0x1081));
     }
 }

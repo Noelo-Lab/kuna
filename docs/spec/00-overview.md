@@ -669,7 +669,15 @@ Four front-ends drive one engine assembly:
   just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
-  `address <addr> is not mapped in this input`. A PE IAT slot
+  `address <addr> is not mapped in this input`. Address arguments are hexadecimal and
+  the numbers in `--json` output decimal, so that refusal, a name miss on such digits,
+  the one of `read`, `disassemble` and `raw-pcode`, and an empty `xrefs` answer also give
+  the decimal reading of the digits when the image maps it and not the address
+  (`decompiler/crates/kuna-console/src/kuna_decimaladdress.rs
+  (ConsoleProgram::decimal_address_hint)`). Beside each numeric address field the
+  documents carry a `0x` string under the same name with `_hex`, except in the
+  `addresses` arrays of line mappings and variables
+  (`decompiler/crates/kuna-cli/src/jsonfmt.rs (address_fields)`). A PE IAT slot
   is different:
   its pointer bytes are mapped, so body selection consults the loader's import
   ranges and returns a non-success diagnostic naming the import and slot before
@@ -1030,8 +1038,18 @@ Four front-ends drive one engine assembly:
   `msvcstackguard` stays on: Ghidra's own call fixup replaces a named
   `__security_check_cookie`, and the result of a call to an unnamed checker
   would print as the function's return value. The preset holds `stackstruct`
-  off because Java looks a structure up by its database id: a local typed with
-  a synthesized one gets no type, and the window shows no C for the function.
+  off because Java looks a structure up by its database id, which a synthesized
+  one lacks: a symbol of such a type is sent as an unnamed type of its size
+  (`p5_types/kuna_hosttype.rs (Datatype::encode_symbol_ref)`), which the program
+  receives as undefined bytes.
+  A Ghidra user sets kuna options in the environment variable
+  `KUNA_GHIDRA_OPTIONS` (`NAME=VALUE;...`), since the wire carries only upstream
+  ones. They land on top of the preset (naming, `aggressive`, and the options it
+  holds off) at registerProgram and after every `setOptions` reset. A refused
+  setting prints as a `WARNING:` plate comment on every function, and so does one
+  that cannot act: an option that reads the file kuna would load, one that needs a
+  whole-program run, or an output language other than C
+  (`decompiler/crates/kuna-ghidra/src/kuna_user_options.rs (UserOptions)`).
   None of this touches the standalone path: no provider installed means every
   seam takes its frozen-snapshot branch, byte-identically.
 
@@ -2516,6 +2534,22 @@ steady rate. At `--jobs 1` there is no pool thread and the main thread
 alternates decompile batches with sweep steps instead, so a serial streamed run
 starts producing C after its first function and still finishes its `.asm` early.
 
+(kuna) **Where the sweep resumes.** Bytes that do not decode print as `db` lines up to
+the next address an instruction can start at, or the next label, switch of instruction
+set or section end if that comes first (`decompiler/crates/kuna-console/src/disasm.rs
+(instruction_grid, resume_span)`): the language's `define alignment`, raised from two
+to four where the context at the address selects the uncompressed encoding (`TMode`,
+`ISA_MODE` or `vle` clear), or one word on a word-addressed raw image. Resuming one
+byte later, which is right only on x86 and other unaligned languages, put every
+AArch64 instruction after a data word off its address up to the next label. Data that
+decodes across a switch of instruction set prints as `db` up to the switch only where
+an ARM `$a` or `$t` mapping symbol marks it (`crosses_marked_switch`), because the
+switches inferred for a stripped image can fall inside a real A32 instruction. `kuna
+disassemble` uses the same step until it has decoded a row, and then the alignment its
+rows share, with the same early ends. The sweep is still linear: data that happens to
+decode prints as instructions, because the functions a run found are not proof that
+the bytes between them are data.
+
 (kuna) **A selected export's disassembly.** An export narrowed by `--functions` or
 `--addr` has a `.c` of the selected functions only, so its `.asm` sweeps only the
 code that `.c` came from, not every CODE section
@@ -2547,7 +2581,8 @@ export gathers the names as each body is written, before it drops the text, and
 the operands as its sweep runs.
 
 A `dat_<hex>` suffix is a byte offset. The data tail matches names, bounds
-dumps and reads bytes at that offset in the data space. Only the displayed
+dumps and reads bytes at that offset in the memory the name is in: the
+default data space, or the one it carries (`dat_EXTMEM_200`). Only the displayed
 address and the comparison with disassembly operands use the listing's
 units. For example, a raw CP1600 store at word 4 names `dat_8` in C, and
 its assembly data label is `dat_8:  ; 0x4`.
@@ -3130,7 +3165,8 @@ first reading applies; the second would only undo or chain the earlier rename
 onto a name another local still prints. A second directive on a local the batch
 already mapped edits that Symbol rather than mapping another, and it keeps the
 register's width, so `type rc char *` on a 4-byte register is still `Storage is
-4 bytes, the stated type is 8`. Different-width register locals whose storage overlaps --
+4 bytes, the stated type is 8, and only a stack local with a slot of its own can
+change its width`. Different-width register locals whose storage overlaps --
 `char *s; // rax` and a later `uint4 v1; // eax` -- can receive distinct
 Symbols when their definition identities distinguish them. The second pass
 retains both values instead of folding the narrower value into `s._0_4_`.
@@ -4963,7 +4999,7 @@ study summarized in `docs/history.md`; every row below is re-verified against th
 | rule pools → themselves | local fixpoint | any rule fires; opcode change rewinds the per-op rule walk | — | `decompiler/crates/kuna-decomp/src/infra/action.rs (ActionPool::process_op)` |
 | P2 → P2, jump-table recovery | reduced sub-query | `BRANCHIND` with unrecovered targets mid flow-follow | recovered table → `jumpvec`; the cloned partial is discarded | `decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs (run_jumptable_pipeline)`, driven from `decompiler/crates/kuna-decomp/src/p2_lift/flow.rs (generate_ops_with_jumptables)` |
 | Band B → P3/P2, dead-code delay | restart + persisted hint | a free varnode reappears at an already-heritaged address after dead code was removed | `Override::insert_deadcode_delay` (+1) in P0 | `decompiler/crates/kuna-decomp/src/p3_dataflow/heritage.rs (bump_deadcode_delay)`; suppressed during jump-table recovery (the `is_jumptable_recovery_on` guards at its call sites) |
-| P4 → Band B, late prototype | restart + persisted hint | a resolved indirect call's prototype cannot be merged in place (`late_restriction` fails) | `Override::insert_indirect_override` — the re-flow rebuilds the CALLIND as a direct CALL | `decompiler/crates/kuna-decomp/src/p4_calls/fspec.rs (FuncCallSpecs::deindirect, FuncCallSpecs::force_set)` |
+| P4 → Band B, late prototype | restart + persisted hint | a resolved indirect call's prototype cannot be merged in place (`late_restriction` fails) | `Override::insert_resolved_call` — the re-flow rebuilds the CALLIND as a direct CALL, unless a multistage jump table added paths | `decompiler/crates/kuna-decomp/src/p4_calls/fspec.rs (FuncCallSpecs::deindirect, FuncCallSpecs::force_set)` |
 | (angr) P2 → P2, lowered switch | detect-then-restart, two halves | a comparison cascade recognized as a compiler-lowered switch after simplification | the recovered cascade record, in a store shared by both halves | detect in fullloop writes + requests restart, install in mainloop (before heritage) reads on the restarted run — `decompiler/crates/kuna-decomp/src/p2_lift/kuna_loweredswitch.rs (ActionLowerSwitchDetect, ActionLowerSwitchInstall)` |
 | P5 → P2, determined branch | in-loop re-entry | constant folding decides a conditional branch, removing a CFG edge | the simplified ops themselves | `decompiler/crates/kuna-decomp/src/p3_dataflow/coreaction_early.rs (ActionDeterminedBranch)`, inside mainloop |
 | (kuna/angr) P7/P8 structuring fallback | degraded re-run | the region structurer cannot collapse the graph to a single root | nothing; `sblocks` is re-seeded clean | `decompiler/crates/kuna-decomp/src/p8_structure/blockaction.rs (ActionBlockStructure)` falls back to `CollapseStructure` after `decompiler/crates/kuna-decomp/src/p8_structure/region_structurer.rs (run_region_structurer)` declines |
@@ -5198,6 +5234,38 @@ index for the render, retaining every match in bank order. Only shared names
 require a stack-range check. The address-taken parameter fallback remains last.
 The selected references supply line numbers and addresses in one collection pass.
 
+### ARM exception index lookup
+
+The `arm-unwind` CLI and exception resumption share the ELF32 PREL31 and
+row decoder in `decompiler/crates/kuna-analysis/src/loader/kuna_exidx.rs`.
+The CLI checks an allocated SHT_ARM_EXIDX section or a PT_ARM_EXIDX
+segment. When both exist, their addresses, offsets and extents must
+agree. Bytes must be file-backed by one load segment. The lookup checks
+at most 4096 program headers, 65536 section headers, 1048576 symbols
+and 131072 rows. Section names are optional. Nonzero header counts
+require table offsets. ARM attributes are limited to 1 MiB. A missing
+dynamic symbol section permits lookup via a 64 KiB dynamic segment,
+using the SysV or GNU hash table to bound the count. At most 16 MiB
+per table is read from its file-backed load.
+It checks the entire index in order, rejects duplicate or descending
+normalized starts and keeps the selected row's original Thumb bit.
+The last interval ends at 2³². A terminal cantunwind sentinel bounds the
+preceding recipe without creating a function.
+
+The lookup requires executable backing for the query, including an
+executable section when section headers exist. With only program headers,
+an executable mapping can contain non-code bytes. This is a metadata
+query, independent of instruction analysis. The PC and start must be word-aligned.
+Both the queried PC and the start of a recipe require executable
+backing. ARM attributes can exclude A32. The current mapping symbol
+takes precedence over the function tag. An extended symbol section
+index leaves the mode unsupported.
+With no mode evidence the recipe describes metadata only. Short-form instructions are read most
+significant byte first regardless of file byte order. Finish may be
+implicit. Unsupported operations stop the recipe without a final delta.
+The exception analyses retain their original source selection, coverage
+and handling of duplicate rows.
+
 ### Emulating byte ranges
 
 `MemoryState::get_chunk` and `set_chunk` can start or end inside a bank
@@ -5233,6 +5301,26 @@ the lifts into basic blocks, and reports indirect, out-of-window, overlapping,
 over-budget and undecodable paths; its completeness flag is scoped to that
 bounded walk and does not prove all dynamic execution paths.
 
+A raw-pcode `--follow --noreturn 0xSITE 0xTARGET` contract binds only to a
+reached lift ending in one direct CALL into the image's mapped code space.
+The site and destination are in displayed code units. Any other call or
+unconditional transfer in the lift makes the binding ambiguous. Suppress
+only the implicit return edge. Keep external conditional branches and
+relative skips to the end, even when they also reach the next address.
+Report the assumption on this walk. It leaves other walks and the
+decompiler's flow unchanged.
+
 When raw-pcode receives an odd ARM32 code pointer, its private decode context
 starts in Thumb mode at the corresponding even byte address. The mode seed is
 scoped to that query and leaves the loaded program's context unchanged.
+
+For `xrefs --batch` and `raw-pcode --batch`, the CLI emits one ordered JSON
+result per request as it finishes. A batch owns the image and scopes decode
+context to each lookup. Raw walks share one program per load policy,
+retaining the bounded load and its full-inventory fallback. Each gets its
+own window, limits, contracts and work queue. Reference queries share the
+inventory and data-pointer map. The ordinary reference walk considers
+executable seeds before any focus request, even if they fail to decode.
+Reuse its index only when every candidate is such a seed. Otherwise build
+a private focused index so another query cannot add code, alter ownership
+or supply evidence for a call outside executable sections.

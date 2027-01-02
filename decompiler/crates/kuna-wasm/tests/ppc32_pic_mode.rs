@@ -22,6 +22,7 @@ fn decompile(mode: &str) -> String {
         args: &[],
         mode: Some(mode),
         language: None,
+        target: None,
         asserts: &[],
     })
     .expect("decompile request")

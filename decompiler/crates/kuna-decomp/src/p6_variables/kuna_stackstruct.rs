@@ -395,7 +395,7 @@ fn layout(types: &dyn TypeFactory, claimed: &Claims, size: int4) -> Option<Vec<T
         }
         fill(types, &mut fields, next, off)?;
         let ct = member_type(types, *width, ct.as_ref(), *float)?;
-        fields.push(TypeField::new(fields.len() as int4, off, format!("field_0x{off:x}"), ct));
+        fields.push(TypeField::new(fields.len() as int4, off, crate::kuna_vftabletype::field_name(off, &ct), ct));
         align = align.max(*width);
         next = off + *width;
     }

@@ -53,6 +53,12 @@ exception-level selection and the Octeon III ERETNC constructor. The native
 Ghidra SLEIGH compiler reproduces the previous digests on the base sources
 and agrees with Rust `slacomp` on all four updated streams.
 
+The six MIPS entries also cover the floating-point condition codes, the exact
+unordered compares, the paired-single compares and conditional moves, the
+32-bit `clz`/`clo` and the `drotrv` shift. The recorded C++ compiler reproduces
+the previous six digests on the previous sources and agrees with `slacomp` on
+the six updated streams.
+
 The SPARC entries include kuna's destination corrections for `fdtoi`, `fqtoi`,
 `fstox` and `fqtox`. The first three were regenerated with Ghidra's C++
 compiler on the corrected sources, which reproduces the previous hashes on the
@@ -62,6 +68,10 @@ conditions sampled before a delay slot (`icc`/`xcc` `cs`, `neg` and `vs`, and
 the non-annulled register branches). They were regenerated with the recorded
 C++ compiler, which reproduces the previous SPARC digests on the previous
 sources; `slacomp` produces the same digests.
+They were regenerated again when `ldd`, `std`, `ldda` and `stda` began to move
+both registers of their pair. Ghidra's C++ `sleigh_opt` reproduces the previous
+two digests on the previous sources, and it and `slacomp` produce the same two
+new digests.
 
 The AArch64 entry includes kuna's write of the whole 64-bit register by the vector
 instructions with a 32-bit general destination, the scale of the half-precision
@@ -217,6 +227,10 @@ The RISC-V entry includes the Zcmp/Zcmt constructors (`riscv.zc.sinc`), the
 `Zcmp` context bit and the `c.fsdsp` guard on it. Its digest was regenerated
 with `slacomp`, which reproduces the previous RISC-V digest on the unmodified
 sources.
+It was regenerated again when `c.jalr ra` and the `fscsr`, `fsflags` and `fsrm`
+forms with one register twice began to read their source before they write.
+Ghidra's C++ `sleigh_opt` reproduces the previous digest on the previous
+sources, and it and `slacomp` produce the same new digest.
 
 The ARMv8 little-endian entry includes the Thumb `stmia` base writeback that
 applies when the base is in the register list. Its digest was regenerated with
@@ -233,61 +247,32 @@ macro's own `op1 f< op2`. The edit replaces one line and adds no temporary, so
 no source line and no unique offset moves. Its digest was regenerated with
 `slacomp`, which reproduces the previous ARM digest on the unmodified sources.
 
+The ARMv8 little-endian digest also covers the A32 CPS Hyp mode operand.
+The pinned C++ compiler reproduced the previous digest and supplied the
+new one. Rust `slacomp` matched both streams.
+
 The Hexagon entry includes the `vhist` constructors and the bit 27 that the
-set-and-jump compounds require to be clear. It also includes the p-code of
-`vrmpyweh` and `vrmpywoh`. The pinned C++ compiler reproduces
-the previous digest on the previous sources and matches the Rust compiler on
-the updated ones.
+set-and-jump compounds require to be clear. It also includes the register shift
+counts, rotates and bitfields, the ends and starts of hardware loops, corrected
+results of scalar instructions, traps, and instructions that were missing. Its
+later changes correct memory forms, predicates, operands of named operations
+and vectors loaded in a packet, name the two `sfmpy` forms with `:lib`, and add
+the p-code of `vrmpyweh` and `vrmpywoh`. For each change the pinned C++ compiler
+reproduced the previous digest on the previous sources and matched the Rust
+compiler on the updated ones.
+
 The TriCore entry includes the `DVSTEP.U` destination pair and unsigned
 comparison corrections, the `DVADJ` adjustment as the manual writes it and the
-overflow flags of `DIV` and `DIV.U`. `slacomp` reproduced the previous digest on
-the unmodified sources and generated the replacement.
-The TriCore entry includes the signed circular step and the result of
-`SWAPMSK.W`. `slacomp` reproduced the previous digest on the unmodified sources
-The TriCore entry includes the exact flags and saturation of its sums and
-differences. `slacomp` reproduced the previous digest on the unmodified sources
-and generated the replacement.
-The TriCore entry includes the interrupt enable bit and priority that `BISR`
-sets. `slacomp` reproduced the previous digest on the unmodified sources and
-generated the replacement.
-The Hexagon entry includes the `vhist` constructors, the bit 27 that the
-set-and-jump compounds require to be clear, and the register shift counts,
-rotates and bitfields. The pinned C++ compiler reproduces the previous digest on
-the previous sources and matches the Rust compiler on the updated ones.
-The Hexagon entry includes the `vhist` constructors, the bit 27 that the
-set-and-jump compounds require to be clear, and the ends and starts of hardware
-loops. The pinned C++ compiler reproduces the previous digest on the previous
-sources and matches the Rust compiler on the updated ones.
-set-and-jump compounds require to be clear, the ends and starts of hardware
-loops, corrected results of scalar instructions, and instructions that were
-missing, and corrected
-memory forms, predicates, operands of named operations and vectors loaded
-in a packet. The pinned C++ compiler
-loops, corrected results of scalar instructions, traps, and instructions that were
-missing. The pinned C++ compiler
-reproduces the previous digest on the previous sources and matches the Rust
-compiler on the updated ones.
-loops, corrected results of scalar instructions, instructions that were missing,
-corrected memory forms, predicates and operands of named operations, and names
-for the two `sfmpy` forms with `:lib`. The pinned C++ compiler reproduces the
-previous digest on the previous sources and matches the Rust compiler on the
-updated ones.
-differences, and its packed shifts. `slacomp` reproduced the previous digest on
-the unmodified sources and generated the replacement.
-differences, and its full-width products. `slacomp` reproduced the previous
-digest on the unmodified sources and generated the replacement.
-The TriCore entry includes the results of its float conversions. `slacomp`
-reproduced the previous digest on the unmodified sources and generated the
-replacement.
-The TriCore entry includes the results of its float conversions, `QSEED.F` among
-them. `slacomp` reproduced the previous digest on the unmodified sources and
-generated the replacement.
-sets, and the registers that the context instructions reload. `slacomp`
-reproduced the previous digest on the unmodified sources and generated the
-replacement, which the pinned C++ compiler matches.
-The TriCore entry includes LHA, SHUFFLE, POPCNT.W, CRC32.B and CRC32L.W. `slacomp`
-reproduced the previous digest on the unmodified sources and generated the
-replacement.
+overflow flags of `DIV` and `DIV.U`. It also includes the signed circular step,
+the result of `SWAPMSK.W`, the exact flags and saturation of its sums and
+differences, its packed shifts, its full-width products and the results of its
+float conversions, `QSEED.F` among them. Its other changes are the interrupt
+enable bit and priority that `BISR` sets, the registers that the context
+instructions reload, and `LHA`, `SHUFFLE`, `POPCNT.W`, `CRC32.B` and `CRC32L.W`.
+For each change `slacomp` reproduced the previous digest on the unmodified
+sources and generated the replacement. The pinned C++ compiler matches the
+digest of the context instructions.
+
 The two `toy_wsz` variants save return addresses in words, including the
 word after the delay slot for `callds`. The pinned C++ compiler reproduced
 both previous digests and supplied the two new ones.
@@ -296,6 +281,11 @@ both previous digests and supplied the two new ones.
 `snips/xml_ops.slaspec`. The CLI test compares XML output byte-for-byte in both
 single-file and recursive modes, including the `BUILD` and `INT_ADD` opcode
 names.
+
+The Octeon system constructors update the four big-endian variants and
+move source lines in the two generic MIPS entries. The pinned C++ compiler
+reproduced all six previous streams and supplied the new hashes. The Rust
+compiler matched both sets of decompressed element streams.
 
 ## Regeneration
 

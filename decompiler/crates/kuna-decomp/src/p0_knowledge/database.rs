@@ -112,6 +112,11 @@ pub trait DatabaseArch {
     /// registration in `kuna_stages.cc`); the architecture porter wires this to
     /// the `option namestyle` toggle.
     fn name_style_angr(&self) -> bool;
+    /// (kuna) The generated name of the data at `addr`, which carries the space
+    /// of a memory other than the default data space.
+    fn global_data_name(&self, addr: &Address) -> String {
+        kuna_global_data_name(addr)
+    }
     /// C++ `Datatype::printNameBase` (`type.hh:286`): the (recursive) data-type
     /// name prefix `buildVariableName` prepends in the ghidra naming style
     /// (`iVar`/`<type>Ram`, etc).  STUB(W6): the real per-type renderer lives in
@@ -720,6 +725,9 @@ pub struct Symbol {
     pub whole_count: uint4,
     /// The subclass-specific payload (C++ virtual subclass).
     pub kind: SymbolKind,
+    /// (kuna) The user declared this symbol, by a `data` assertion or `map address`,
+    /// as opposed to the engine or the program's own debug information.
+    pub user_declared: bool,
 }
 
 impl Symbol {
@@ -739,6 +747,7 @@ impl Symbol {
             mapentry: Vec::new(),
             whole_count: 0,
             kind: SymbolKind::Plain,
+            user_declared: false,
         }
     }
 
@@ -758,6 +767,7 @@ impl Symbol {
             mapentry: Vec::new(),
             whole_count: 0,
             kind: SymbolKind::Plain,
+            user_declared: false,
         }
     }
 
@@ -3521,6 +3531,7 @@ impl Database {
             None => return GlobalQuery::default(),
         };
         let mut entries: Vec<GlobalEntry> = Vec::new();
+        let mut declared = Vec::new();
         // The C++ `getGlobalScope()->queryContainer` descends into namespace child
         // scopes via the `resolvemap` (`Scope::mapScope`), so a Symbol mapped inside
         // a namespace (`map addr ... a::spam`) is reachable through the global query.
@@ -3567,6 +3578,10 @@ impl Database {
                     }
                     let sym = &self.symbols[entry.symbol];
                     let sym_flags = sym.flags;
+                    let in_register = || entry.addr.get_space().is_some_and(|space| space.get_name() == "register");
+                    if sym.user_declared && in_register() {
+                        declared.push((space_index as int4, entry.get_first(), entry.get_last()));
+                    }
                     entries.push(GlobalEntry {
                         // cast: usize -> int4; `space_index` is a `maptable` slot index
                         // (one per AddrSpace, < numSpaces ~ tens), always in i32 range.
@@ -3611,6 +3626,7 @@ impl Database {
             scope.rangetree.clone(),
             self.flagbase.clone(),
         )
+        .with_declared_registers(declared)
     }
 
     /// Snapshot every global FunctionSymbol's source-declared prototype, keyed by
@@ -3892,7 +3908,7 @@ impl Database {
             } else {
                 if arch.name_style_angr() {
                     // (kuna) angr-style: global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(addr));
+                    return self.make_name_unique(scope, &arch.global_data_name(addr));
                 }
                 if let Some(c) = ct {
                     s.push_str(&arch.type_name_base(c));
@@ -4009,7 +4025,7 @@ impl Database {
                     .is_empty()
                 {
                     // global data -> dat_<addr>
-                    return self.make_name_unique(scope, &kuna_global_data_name(&naddr));
+                    return self.make_name_unique(scope, &arch.global_data_name(&naddr));
                 }
             }
             // everything else -> vN
@@ -4542,6 +4558,11 @@ impl Database {
         // The stable sort keeps ties intact because type-locked entries block
         // propagation after their endpoint.
         entries.sort_by_key(|(_, _, curoff)| *curoff);
+        // (kuna) A locked Symbol outlives the pass, and an address handed out can come to light in
+        // a later one: upstream keeps the first verdict, and the stores only a call reads are lost.
+        for (sym, ..) in &entries {
+            self.symbols[*sym].flags &= !varnode_flags::nolocalalias;
+        }
         let space_idx_i32 = space_index as i32;
 
         let mut aliason = false;
@@ -4750,7 +4771,7 @@ impl WireSymbol {
         encoder.write_string(&ATTRIB_NAME, self.name.as_bytes());
         encoder.write_unsigned_integer(&ATTRIB_ID, self.id);
         encoder.write_signed_integer(&ATTRIB_CAT, -1);
-        self.dtype.encode_ref(encoder)?;
+        self.dtype.encode_symbol_ref(encoder)?;
         encoder.close_element(&kuna_base::marshal::ELEM_SYMBOL);
         if self.hash != 0 {
             encoder.open_element(&ELEM_HASH);
@@ -4846,7 +4867,7 @@ impl Symbol {
     /// database.cc:466-470): the data-type reference.
     pub fn encode_body(&self, encoder: &mut dyn kuna_base::marshal::Encoder) -> KunaResult<()> {
         match &self.dtype {
-            Some(t) => t.encode_ref(encoder),
+            Some(t) => t.encode_symbol_ref(encoder),
             None => Err(KunaError::lowlevel("Symbol::encode: symbol has no data-type")),
         }
     }
@@ -5462,6 +5483,33 @@ mod tests {
         assert_eq!(db.entry(g, adjacent_entry).symbol, neighbor);
         assert_eq!(db.symbol(neighbor).get_name(), "adjacent_wide");
         assert_eq!(db.symbol(neighbor).dtype.as_ref().unwrap().get_size(), 16);
+    }
+
+    #[test]
+    fn a_user_declaration_is_known_until_its_symbol_goes() {
+        let m = build_manager();
+        let register = space(&m, 3);
+        let (mut db, g) = db_with_global(m.num_spaces());
+        let invalid = Address::new_invalid();
+        let at = Address::new(Rc::clone(&register), 0x100);
+        let declared = |db: &Database, size| db.build_global_query().is_declared_register(&at, size);
+        // The engine's own symbol, locked as a declaration is.
+        let (engine, _) = db.add_symbol_mapped(g, "g", dt(8), &at, &invalid).unwrap();
+        db.set_attribute(engine, varnode_flags::namelock | varnode_flags::typelock);
+        assert!(!declared(&db, 8));
+        // The user declares the same storage.
+        let (user, _) = db.upsert_data_mapped(g, "state", dt(4), &at, &invalid).unwrap();
+        db.symbol_mut(user).user_declared = true;
+        assert!(declared(&db, 4) && declared(&db, 1));
+        assert!(!declared(&db, 8), "wider than the declaration");
+        db.rename_symbol(user, "mode").unwrap();
+        db.retype_symbol(user, dt(8)).unwrap();
+        assert!(declared(&db, 8));
+        // Unmapped, and mapped again by the engine.
+        db.remove_symbol(user);
+        assert!(!declared(&db, 1));
+        db.add_symbol_mapped(g, "g", dt(8), &at, &invalid).unwrap();
+        assert!(!declared(&db, 8));
     }
 
     #[test]

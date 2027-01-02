@@ -1,0 +1,106 @@
+<decompilertest>
+<binaryimage arch="RISCV:LE:64:default">
+<!--
+    A local whose address was handed out can be written by another thread or by
+    the kernel, so where one of those can act its value is read again.
+
+    Stage / sub-stage: P3 heritage-guard.
+    P0 assertion:      option slotbarrier off|sync|poll  (default poll).
+
+    Source (clang -O2 -target riscv64-linux-gnu -c, the .text bytes below):
+
+        void publish(int *p);  void slow(int *p, int v);     (both only return)
+        int wait(int **out) {                       // SYS: fence
+          int s = 0; *out = &s; *(volatile int *)&s = 1;
+          while (*(volatile int *)&s == 1) SYS;
+          return -1;
+        }
+        int cancel(void) {
+          int s = 1; publish(&s);
+          int c = __atomic_load_n(&s, 0);
+          if (c && !__sync_bool_compare_and_swap(&s, c, 0)) slow(&s, c);
+          return s;
+        }
+        int pure(int **out) {                       // PURE: csrr t0,cycle
+          int s; *out = &s; *(volatile int *)&s = 3; PURE;
+          return *(volatile int *)&s;
+        }
+        int private(int *n) {
+          int t; *(volatile int *)&t = 7; __atomic_fetch_add(n, 1, 5);
+          return *(volatile int *)&t;
+        }
+
+    `wait` rereads the local behind a `fence`. `off` prints the loop endless and
+    loses the return. The compare-and-swap in `cancel` is an lr.w/sc.w pair with
+    no barrier beside it, and lr.w lifts to a plain LOAD; its read is taken as
+    shared by its mnemonic, so the second read of the local is compared with the
+    first and `slow` stays. `off` drops the comparison and the call.
+    Controls, the same in every pass: the cycle counter read in `pure` is no
+    barrier, so the 3 stored ahead of it is returned; the local in `private`
+    never escapes, so the amoadd.w does not affect it.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+82808280411102c66c000ce105452ac6b2456397a5000f00f00fb245e38da5fe7d5541018280
+411102c66c000ce105452ac6b245e38fa5fe7d5541018280011106ec22e805452ac668006000
+97000000e78040fbb24599cd2f2504166315b5002f26041e75fa6307b500680097000000e780
+60f93245e26042640561828041116c000ce10d452ac6f32200c032454101828041119d452ec6
+85452f25b506324541018280
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="publish"/>
+<symbol space="ram" offset="0x100002" name="slow"/>
+<symbol space="ram" offset="0x100004" name="wait"/>
+<symbol space="ram" offset="0x100026" name="poll"/>
+<symbol space="ram" offset="0x10003e" name="cancel"/>
+<symbol space="ram" offset="0x10007e" name="pure"/>
+<symbol space="ram" offset="0x100092" name="private"/>
+</binaryimage>
+<script>
+  <com>lo fu wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier sync</com>
+  <com>lo fu wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier off</com>
+  <com>lo fu wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SLOTBARRIER-RISCV #1: wait tests the local on every turn by default and with sync" min="2" max="2">while \(v1 == 1\) \{
+fence\(\)</stringmatch>
+<stringmatch name="SLOTBARRIER-RISCV #2: wait is endless with off" min="1" max="1">while\( true \) \{
+fence\(\)</stringmatch>
+<stringmatch name="SLOTBARRIER-RISCV #3: cancel calls slow by default and with sync" min="2" max="2">slow\(&amp;v2\);</stringmatch>
+<stringmatch name="SLOTBARRIER-RISCV #4: cancel compares its second read of the local with the first" min="2" max="2">if \(v2 != v1\)</stringmatch>
+<stringmatch name="SLOTBARRIER-RISCV #5: pure returns the stored 3 in every pass" min="3" max="3">return 3;</stringmatch>
+<stringmatch name="SLOTBARRIER-RISCV #6: private returns the stored 7 in every pass" min="3" max="3">return 7;</stringmatch>
+</decompilertest>

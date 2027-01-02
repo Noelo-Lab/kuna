@@ -219,6 +219,20 @@ replaces the base for later data addresses. Start records carry either CS:IP
 or a linear address. Data payload lengths do not set the address unit: an
 input profile decides where to map the unscaled addresses and what gaps mean.
 
+The CLI, console and browser share the AVR flash profile
+(`decompiler/crates/kuna-console/src/kuna_avrhex.rs (Flash::map)`). A leading
+colon after whitespace selects the record reader, unless the caller explicitly
+requests a raw image. `targets` reports which parts can hold all the bytes;
+the user selects the actual part, including its flash size. Addresses are flash
+bytes, halved once into `code` words after every record is joined, so a record
+may end mid-word. The same bytes are mapped by byte in `codebyte`, as far as the
+target's `LPM` reaches. Gaps and data memory stay unmapped: nothing reads there
+as zero, no value folds from there, and half a word is never decoded. The
+cross-reference walk still records an instruction's reference to a memory it
+names, mapped or not. A function selected as the source of references starts
+its own walk, even if the reset jump reaches it before any call does
+(`decompiler/crates/kuna-analysis/src/listing/xrefs.rs (mapped_operands)`).
+
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage)` is the
 real-binary `LoadImage` backend — the substitution for upstream's GPL-licensed
 BFD loader (`LoadImageBfd`), rebuilt on the permissive `object` crate with the C++
@@ -6711,9 +6725,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   one name. A table whose constructors were all inlined into their callers, with
   no out-of-line destructor storing it, has no installer and stays unnamed, and
   a table followed by one no instruction materializes absorbs it (and is refused
-  when an absorbed slot fails the first-word test). Typing `this` through a
-  recovered table, slot names at virtual call sites and constructor and
-  destructor names for these nameless classes are not done. A C ops struct
+  when an absorbed slot fails the first-word test). Constructor and destructor
+  names for these nameless classes are not done. A C ops struct
   stored in an object's first field, whose functions take that object, is a
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
@@ -6723,6 +6736,17 @@ every other binary's pass list is byte-identical to before the pass existed):
   second parameter). The pass reads the Listing, which `fast` mode (what `auto`
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
+
+  The same option types the objects. The pass declares one record, `vftable_t`,
+  with a code pointer `slot_0x<off>` for each slot of the longest kept table
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`),
+  and hands it to type inference with the tables' addresses. Inference decides per
+  object from what the function does with it (05-types, "An object's first word is
+  its vftable"). The tables themselves keep the symbols above and get no type.
+
+  With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
+  and destructors of a table by name, given `--option listing on` (the query's
+  default load does not build the Listing).
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
@@ -12899,7 +12923,17 @@ base. One is the ELFv2 global entry, `addis r2,r12,ha; addi r2,r2,lo` when the
 pair's address plus the two constants is the TOC base, or the `lis r2,hi; addi
 r2,r2,lo` the linker makes of it in a position-dependent executable when the two
 constants are; a pair is believed wherever the body has it, since a walk runs
-past a call that does not return into the next function. The other is the reload
+past a call that does not return into the next function. In ELFv2 the low
+half of a verified entry pair is an offset even in a fixed executable.
+The walk withdraws the scalar data reference from that `addi` when
+both words are in a code section in read-only executable memory, form
+the TOC base and nothing else enters the second instruction. For the
+form using `r12`, a function symbol must declare a local entry just
+past the pair. Its global entry must be a walk seed with no incoming
+branch or fall-through. The same relocation check as for a TOC switch
+must rule out writes to executable segments. A failed decode in code
+can hide a branch into a pair, so the walk then keeps the scalar rows.
+A standalone `addi` still follows `regoffset`. The other is the reload
 after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
 and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
 word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,
@@ -12988,7 +13022,18 @@ relocation prevents recovery.
 The walk follows an unsigned immediate comparison and `bgt` on the same
 condition field. The selector scales by four, retaining all in-range
 values. A doubleword comparison, or a word comparison with a scale
-that discards the high half, suffices. With `switchextent` on (the
+that discards the high half, suffices. A word comparison also suffices
+before a wider shift when `lbz` or `lwz` zero-extends the compared
+register immediately before the check. A byte selector can reach at
+most 256 entries, even with a larger bound. A single `li` may intervene
+if it writes neither the selector nor r2. The straight run must then
+start at the load. A call or jump to the comparison invalidates the
+proof. So does an ELFv2 local entry anywhere after the load through
+the dispatch, even without a visible call. A move can carry the
+checked value to the shift. A reload, even from the same address,
+cannot.
+
+With `switchextent` on (the
 default), the walk also accepts GCC's inline table immediately after
 `bctr` when the word comparison checks an incoming argument at function
 entry, optionally after the ELFv2 TOC setup. This assumes the ABI's
@@ -13552,6 +13597,15 @@ can visit functions in a different callee-first order; synthesized structures
 are named as a serial run names them whatever the order, and on musl `libc.so`
 (and its stripped copy) and `libstdc++.so` for ARM the output is byte-identical
 with and without the chain.
+
+(kuna) **Relative skips** (always on). Hexagon `if (p0) jump` lifts to a p-code
+relative `CBRANCH` past its own `BRANCH`, to the end of the instruction. That is
+a way on to the next instruction although the last op is a `BRANCH`, so
+`classify` gives the jump a target and a fall-through, as any conditional branch
+has. Without the fall-through, a function whose return is behind such a jump
+looked like an endless loop, was taken for no-return, and its callers lost all
+the code after the call. A skip over a `RETURN` or `BRANCHIND` is one of the
+instruction's flows, in the form of ARM's `bxne lr`.
 
 (kuna) **Condition skips** (always on). SLEIGH lifts a predicated instruction (`ldrne`,
 `moveq`, `popeq {..,pc}`, `bxne r3`, an instruction in a Thumb `it` block) to a
@@ -14413,7 +14467,7 @@ pool word is only foldable if it **starts a decoded row**, so anything that puts
 the listing off the instruction grid vetoes every word after it. A byte the
 translator refuses is listed as a `.byte` row rather than ending the listing, and
 where the walk resumes from one is architecture-dependent
-(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, recovery_span)`).
+(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, resume_span)`).
 Advancing one byte is right where any address can start an instruction and wrong
 where they must be aligned: on ARM a refused pool word cost one byte, and the
 four rows after it started at `main+0xd5`, `+0xd9`, `+0xdd` and `+0xe1` —
@@ -14424,9 +14478,16 @@ refused byte therefore took the whole pool with it. The recovery row instead run
 which is what puts the following row back on the grid. The grid is the alignment
 every row decoded so far shares — the OR of their addresses and sizes — so an ARM
 listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a 2-byte
-row resumes on 2; an architecture that declares no instruction alignment
-(SLEIGH `define alignment=1`), or a listing with nothing decoded yet to infer a
-grid from, keeps the byte-at-a-time recovery unchanged.
+row resumes on 2. A listing with nothing decoded yet takes the grid from the
+instruction set (`instruction_grid`: the SLEIGH `define alignment`, raised to 4
+where the context selects A32, MIPS32 or PowerPC outside VLE), and an architecture
+that declares no alignment (`define alignment=1`) keeps the byte-at-a-time
+recovery. The row ends early where an instruction can start inside it: where the
+context switches the instruction set, as at Thumb code at 2 mod 4 that a `$t`
+symbol marks behind A32 data, or at a known function. An instruction that
+decodes across a switch is listed as data up to it only where an ARM `$a` or `$t`
+symbol marks the switch (`crosses_marked_switch`): the mode inferred for a stripped
+image can change inside a real A32 instruction.
 
 (kuna) The walk also has to carry its own **end of mapped memory**, because the
 load image will not stop it. `LoadImage::load_fill` answers a read that STARTS on
@@ -15023,9 +15084,9 @@ the C++ inheritance chain modeled by composition:
   requires an explicit ARM/Thumb state, painted across that section and preserved
   through the deferred analysis commit. Function pointers consume the ARM state bit,
   while data and property addresses preserve it. Presentation converts an address with
-  its own address space's word size; data-space `dat_<hex>` tokens retain the coordinate
-  emitted in C rather than inheriting the code space's word size, and merge with a named
-  data label only when both the address space and byte offset match. An
+  its own address space's word size; `dat_<hex>` tokens are byte offsets in the memory
+  they name, whatever the word size, and merge with a named
+  data label only when both the address space and that offset match. An
   ordinary load accepts XML only after parsing a document containing `<binaryimage>`;
   parse failures retain the headerless-image command guidance even when the first byte
   is `<`.
@@ -15040,6 +15101,8 @@ the C++ inheritance chain modeled by composition:
   `read_bytes_at` and `LoadImage::supplied_bytes` distinguish the actual space
   handles, not merely their indices. Flat section lists, segments and whole-image
   walks see only the primary map. `MappedLoadImage::spaces` enumerates all maps.
+  `ConsoleProgram::byte_runs` divides a range at the edges of the regions, for a
+  reader that keeps the part an image holds.
   A hole in a secondary space ends a read; only instruction fetches in the primary
   map can use padding. Emulated integer loads ask for the operand's own width,
   so a final table entry needs no bytes from the next region.

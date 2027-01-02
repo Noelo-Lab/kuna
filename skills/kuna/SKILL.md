@@ -177,7 +177,12 @@ the recovery assumed, such as bytecode in writable memory being what the file ho
   protector stripped.
 
 `--deobfuscate LIST` takes `auto` (the default), `off`, or technique names separated by
-commas, wherever `--option` is accepted. `devirtualize` is the one technique so far.
+commas, wherever `--option` is accepted. The techniques are `devirtualize` and `mba`.
+
+`mba` prints mixed boolean-arithmetic, such as `(x ^ y) + (x & y) * 2`, as the plain
+operation it is proven equal to (`x + y`). It never runs by default. When the output holds
+such sums, add `--mba`. `--deobfuscate devirtualize` turns it on as well; add
+`--option mba off` to see a recovered body's arithmetic as it was respelled.
 
 ## Follow challenge clues and verify critical operations
 
@@ -203,6 +208,7 @@ Read the actual error and apply a relevant suggested correction before retrying.
 |---|---|
 | Packed image (UPX or NEOLite) | Run `kuna unpack ./challenge -o ./challenge.unpacked`, then analyze the output. |
 | Entry section not flagged executable | If the bytes are code, retry with `--define-function 0xADDR` using the reported address. Unpack packed images first. |
+| Unmapped address copied from `--json` | Pass the `address_hex` string: numbers in JSON are decimal, and address arguments are read as hexadecimal. |
 | Known headerless image | Use `--raw-image` with the correct target, base, and entry, as below. Do not infer these from a damaged header alone. |
 | Archive (`.tgz`, `.zip`) | Extract it and analyze the executable inside. |
 

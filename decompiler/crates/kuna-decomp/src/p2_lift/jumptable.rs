@@ -1915,8 +1915,33 @@ impl JumpBasic {
             } else {
                 max_value = 0;
             }
+        } else if let Some(top) = Self::cut_down(fd, vn).filter(|&top| top < 0xff) {
+            max_value = top + 1;
         }
         max_value
+    }
+
+    /// (kuna) The highest value of `vn`, `x >> #n` or `x / #n`, given what `x` can hold.
+    fn cut_down(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
+        let (x, op, by) = Self::cut_from(fd, vn)?;
+        Self::cut_value(op, coveringmask(fd.vbank().get(x)?.get_nz_mask()), by)
+    }
+
+    /// (kuna) The `x`, the operation and the constant of `vn = x >> #n` or `x / #n`.
+    fn cut_from(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, OpCode, uintb)> {
+        let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
+        if op.code() == OpCode::CPUI_INT_ZEXT {
+            return Self::cut_from(fd, op.get_in(0)?);
+        }
+        if !matches!(op.code(), OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_DIV) {
+            return None;
+        }
+        let by = fd.vbank().get(op.get_in(1)?).filter(|by| by.is_constant())?.get_offset();
+        Some((op.get_in(0)?, op.code(), by))
+    }
+
+    fn cut_value(op: OpCode, most: uintb, by: uintb) -> Option<uintb> {
+        if op == OpCode::CPUI_INT_DIV { most.checked_div(by) } else { Some(most.checked_shr(by as u32).unwrap_or(0)) }
     }
 
     /// Return \b true if all array elements are the same Varnode
@@ -1949,6 +1974,7 @@ impl JumpBasic {
         let stale = || KunaError::lowlevel("findDeterminingVarnodes: stale switch op");
         let mut path: Vec<PcodeOpNode> = Vec::new();
         let mut firstpoint = false; // Have not seen likely switch variable yet
+        let mut walked_paths = 0;
 
         path.push(PcodeOpNode::new(op, slot));
 
@@ -1965,6 +1991,10 @@ impl JumpBasic {
                 .get_in(node.slot)
                 .ok_or_else(stale)?;
             if JumpBasic::isprune(fd, curvn) {
+                walked_paths += 1;
+                if walked_paths > MAX_DETERMINING_PATHS {
+                    return Err(KunaError::lowlevel("findDeterminingVarnodes: too many paths to the switch op"));
+                }
                 // Here is a node of the tree
                 if JumpBasic::ispoint(fd, curvn) {
                     // Is it a possible switch variable
@@ -2170,6 +2200,8 @@ fn fixed_destination(fd: &Funcdata, vn: VarnodeId, jump: OpId) -> KunaResult<Opt
     Ok(emul.evaluate_held(vn, GUARD_EVALUATION_OPS).filter(|&raw| local(raw)))
 }
 
+const MAX_DETERMINING_PATHS: usize = 1 << 20;
+
 /// (kuna) The deepest op chain [`same_value`] compares.
 const SAME_VALUE_DEPTH: u32 = 6;
 
@@ -2253,6 +2285,9 @@ pub struct JumpBasicModel {
     /// Exact BRANCHIND operand of an emulated singleton, before word scaling
     /// and alignment. Its decoded address alone can lose selector bits.
     singleton_selector: std::cell::Cell<Option<uintb>>,
+    /// The assumed extension holds at function entry only. Flow must
+    /// keep an indirect fallback if a case can bypass the check.
+    ppc64_word_guard: Option<Rc<kuna_base::address::RangeList>>,
     /// The flow-time rows a late re-recovery must account for before its
     /// labels are trusted (set only by [`JumpTable::match_model`]).
     label_rows: Option<Rc<LabelRows>>,
@@ -2300,6 +2335,7 @@ impl JumpBasicModel {
     pub fn new() -> JumpBasicModel {
         JumpBasicModel {
             singleton_selector: Default::default(),
+            ppc64_word_guard: None,
             label_rows: None,
             rows_rejected: false,
             run_on: false,
@@ -2330,11 +2366,13 @@ impl JumpBasicModel {
 
     /// Calculate the range of values in `vn` that direct control-flow to the
     /// switch (C++ `JumpBasic::calcRange`, `jumptable.cc:1136`).
-    fn calc_range(&self, fd: &Funcdata, vn: VarnodeId, rng: &mut CircleRange) {
+    /// (kuna) Returns whether the range leaves out negative values that a signed check lets pass.
+    fn calc_range(&self, fd: &Funcdata, vn: VarnodeId, rng: &mut CircleRange) -> bool {
         let stride;
         (*rng, stride) = Self::width_range(fd, vn);
 
         crate::kuna_switchguardrange::intersect(fd, &self.selectguards, vn, rng);
+        self.cut_by_guard(fd, vn, stride, rng);
 
         // It may be assumed the switch value is positive; if the size is too big,
         // try only positive values.
@@ -2345,7 +2383,29 @@ impl JumpBasicModel {
             if !positive.is_empty() {
                 *rng = positive;
                 crate::kuna_switchguardrange::intersect(fd, &self.selectguards, vn, rng);
+                return true;
             }
+        }
+        false
+    }
+
+    /// (kuna) A check of `x` bounds the table of `x >> #n` as well: behind `x <= 0xb3`,
+    /// `x >> 4` has 12 rows, not 16, and what follows the table is not read as more of them.
+    fn cut_by_guard(&self, fd: &Funcdata, vn: VarnodeId, stride: int4, rng: &mut CircleRange) {
+        if self.selectguards.is_empty() || JumpBasic::cut_down(fd, vn).is_none_or(|top| top >= 0xff) {
+            return;
+        }
+        let Some((x, op, by)) = JumpBasic::cut_from(fd, vn) else { return };
+        let mut checked = Self::width_range(fd, x).0;
+        crate::kuna_switchguardrange::intersect(fd, &self.selectguards, x, &mut checked);
+        if checked.is_empty() || checked.get_min() > checked.get_max() {
+            return;
+        }
+        let Some(top) = JumpBasic::cut_value(op, checked.get_max(), by).filter(|&top| top < 0xff) else { return };
+        let mut rows = CircleRange::new(0, top + 1, fd.vbank().get(vn).unwrap().get_size(), stride);
+        rows.intersect(rng);
+        if !rows.is_empty() {
+            *rng = rows;
         }
     }
 
@@ -2385,15 +2445,22 @@ impl JumpBasicModel {
                 jr.set_start_op(op0);
             }
         }
+        // Is a varnode nearer the branch masked? An extension or a second check may stand after the mask.
+        let mut cut = JumpBasic::get_max_value(fd, vn0) != 0;
         let mut i: uint4 = 1;
         while (i as int4) < limit.min(self.path_meld.num_common_varnode()) {
             if maxsize == matchsize as uintb {
                 return;
             }
             let vni = self.path_meld.get_varnode(i as int4);
-            self.calc_range(fd, vni, &mut rng);
+            let assumed = self.calc_range(fd, vni, &mut rng);
+            // (kuna) `x & 7` is known to have 8 rows, and `x <= 5` lets -1 pass, which is row 7.
+            // A counter that a loop starts at 0 is not negative.
+            let counter = fd.vbank().get(vni).and_then(|v| v.get_def()).and_then(|def| fd.obank().get(def)).is_some_and(|def| def.code() == OpCode::CPUI_MULTIEQUAL);
+            let masked = assumed && !counter && cut;
+            cut |= JumpBasic::get_max_value(fd, vni) != 0;
             let sz = rng.get_size();
-            if sz < maxsize {
+            if sz < maxsize && !masked {
                 // Don't accept a 1-byte switch var unless there is an explicit
                 // guard or table lookup between the byte and the indirect jump.
                 let vsize = fd.vbank().get(vni).unwrap().get_size();
@@ -2547,6 +2614,14 @@ impl JumpBasicModel {
         indirect: OpId,
     ) -> KunaResult<()> {
         self.analyze_guards(fd, rootbl, pathout, indirect);
+        if fd.get_arch().switch_extent && fd.get_arch().ppc64_switch {
+            if let Some((guard, blocks)) =
+                super::kuna_ppc64guard::argument_guard(fd, indirect, &self.selectguards, MAX_SELECTOR_INPUTS)
+            {
+                self.ppc64_word_guard = Some(blocks);
+                self.selectguards.push(guard);
+            }
+        }
         self.find_smallest_normal(fd, matchsize, self.path_meld.num_common_varnode());
         let sz = self.jrange().get_size();
         if sz > maxtablesize as uintb && self.path_meld.num_common_varnode() == 1 {
@@ -5284,10 +5359,11 @@ impl JumpModel for JumpBasicModel {
         // hook in `ActionDeterminedBranch::apply` — now wired (coreaction_early.rs),
         // so the `if (1)` collapses on the re-run exactly as upstream.
         let mut change = false;
-        // The base of the table, which stays behind in a register.
+        // The base of the table, which stays behind in a register. A position independent image can have it low.
         let bases: Vec<uintb> = (0..self.path_meld.num_ops()).filter_map(|i| self.path_meld.get_op(i)).filter_map(|op| fd.obank().get(op)).flat_map(|op| {
-            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).collect::<Vec<_>>()
-        }).filter(|&base| base > 0xffff).collect();
+            let least = if op.code() == OpCode::CPUI_INT_ADD { 0xfff } else { 0xffff };
+            (0..op.num_input()).filter_map(|slot| op.get_in(slot)).filter_map(|vn| fd.vbank().get(vn)).filter(|vn| vn.is_constant()).map(|vn| vn.get_offset()).filter(|&base| base > least).collect::<Vec<_>>()
+        }).collect();
         let nguards = self.selectguards.len();
         for i in 0..nguards {
             let cbranch = match self.selectguards[i].get_branch() {
@@ -5371,6 +5447,7 @@ impl JumpModel for JumpBasicModel {
         let mut res = JumpBasicModel::new();
         res.is_model2 = self.is_model2;
         res.singleton_selector.set(self.singleton_selector.get());
+        res.ppc64_word_guard = self.ppc64_word_guard.clone();
         if let Some(jr) = &self.jrange {
             res.jrange = Some(jr.clone_box());
         }
@@ -5379,6 +5456,7 @@ impl JumpModel for JumpBasicModel {
 
     fn clear(&mut self) {
         self.singleton_selector.set(None);
+        self.ppc64_word_guard = None;
         self.label_rows = None;
         self.rows_rejected = false;
         self.run_on = false;
@@ -6246,6 +6324,12 @@ impl JumpTable {
             table(last).is_some_and(|row| RowLoads::covers(&rows.entries, &row))
                 && before.iter().all(|load| table(load).is_some_and(|l| RowLoads::covers(&rows.reached, &l)))
         })
+    }
+
+    pub(crate) fn kuna_ppc64_guard_blocks(&self) -> Option<Rc<kuna_base::address::RangeList>> {
+        self.jmodel.as_ref()
+            .and_then(|m| m.as_any().downcast_ref::<JumpBasicModel>())
+            .and_then(|m| m.ppc64_word_guard.clone())
     }
 
     /// Whether the recovered destinations came from entries in memory.

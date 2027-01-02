@@ -164,15 +164,16 @@ export function buildPrototype(sig) {
 
 /**
  * Bytes a type occupies, when it can be told from the spelling; `bits` is the
- * pointer width and `llp64` selects Windows' 4-byte `long`. Null when unknown.
+ * pointer width, `llp64` selects Windows' 4-byte `long`, and `sizes` (`{int,
+ * long}`) is what the engine says of a target with its own. Null when unknown.
  */
-export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map() } = {}) {
+export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map(), sizes = null } = {}) {
   const t = normalizeType(ctype);
   if (!t) return null;
   if (/\(\s*\*/.test(t)) return bits / 8;
   const arr = /^(.*?)((?:\[\d+\])+)$/.exec(t);
   if (arr) {
-    const inner = typeSize(arr[1], { bits, llp64, known });
+    const inner = typeSize(arr[1], { bits, llp64, known, sizes });
     if (inner === null) return null;
     return [...arr[2].matchAll(/\[(\d+)\]/g)].reduce((n, m) => n * Number(m[1]), inner);
   }
@@ -180,10 +181,30 @@ export function typeSize(ctype, { bits = 64, llp64 = false, known = new Map() } 
   const base = baseType(t).replace(/^signed /, '');
   if (known.has(base)) return known.get(base);
   if (llp64 && /^(unsigned )?long$/.test(base)) return 4;
+  const own = sizes && /^(?:unsigned )?(int|long)$|^unsigned$/.exec(base);
+  if (own) return sizes[own[1] || 'int'];
   const size = SCALAR_SIZE.get(base) ?? SCALAR_SIZE.get(base.replace(/^unsigned /, ''));
   if (size !== undefined) return size;
   const sized = /^(?:u?int|undefined|float)(\d+)$/.exec(base);
   return sized ? Number(sized[1]) : null;
+}
+
+/**
+ * What changing the local `name` of `size` bytes to `type`, of `next` bytes, does
+ * to the variables around it, or that it cannot apply: `storage` is where the
+ * declaration says the local is kept (`rax`, `stack - 0x18`, `entry−0x18`). Empty when the size
+ * stays the same or is unknown.
+ */
+export function resizeNote({ name, size, type, next, storage = '' }) {
+  if (!size || !next || next === size) return '';
+  const bytes = (n) => `${n} byte${n === 1 ? '' : 's'}`;
+  const sizes = `${name} takes ${bytes(size)} and ${normalizeType(type)} takes ${next}`;
+  if (!/\bstack\b|^entry/.test(storage)) {
+    return `${sizes}. Only a variable on the stack can change its size, so this change will not apply. Pick a type of the same size.`;
+  }
+  return next > size
+    ? `${sizes}: it will also cover the ${bytes(next - size)} after it, and the variables there become part of it.`
+    : `${sizes}: the other ${bytes(size - next)} become variables of their own where the code uses them.`;
 }
 
 const RUST_SIZE = new Map([['i8', 1], ['u8', 1], ['bool', 1], ['i16', 2], ['u16', 2], ['i32', 4], ['u32', 4], ['f32', 4], ['char', 4],

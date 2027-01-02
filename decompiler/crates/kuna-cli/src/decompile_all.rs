@@ -13,6 +13,7 @@ mod custom_reg_callers;
 mod functions_serialize;
 mod omit;
 mod result_store;
+mod return_units;
 mod tokens;
 
 pub(crate) use callee_first::decompile_callee_first;
@@ -46,7 +47,7 @@ use regex::Regex;
 use crate::args::take_value as take;
 use crate::callgraph::CallGraph;
 use crate::jobs;
-use crate::jsonfmt::{dumps_indent2, Json};
+use crate::jsonfmt::{address_fields, dumps_indent2, Json};
 use crate::listfile::{ListReader, Listed};
 #[cfg(test)]
 use crate::loadtime::last_option_value;
@@ -1006,10 +1007,12 @@ pub(crate) fn decompile_targets_pooled(
     cfg.want_pointer_arguments = true;
     cfg.want_tokens = args.omit.tokens;
     let mut pooled = jobs::run_pool(&cfg, &specs, &inventory)?;
-    if want_types && !jobs::Faults::from_env().calls_only() {
+    if jobs::Faults::from_env().calls_only() {
+        kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+    } else if want_types {
         kuna_console::project::reconcile_export(&mut pooled.results);
     } else {
-        kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+        kuna_console::project::reconcile_document(&mut pooled.results);
     }
     Ok(pooled)
 }
@@ -1525,42 +1528,6 @@ pub(crate) fn parse_max_fn_memory(v: &str) -> Result<u64, String> {
     Ok(mib)
 }
 
-/// Arm the per-function watchdog and run the decompile loop over `targets` — the
-/// body `decompile-all` and `kuna decompile --json` share, so the two answer with
-/// one policy as well as one schema.
-///
-/// The watchdog (`--max-fn-seconds`, default 10 for an unfiltered fast batch and
-/// 120 otherwise, 0 disables) is driver policy, not a stage-model option: the
-/// decompile drive arms a cooperative deadline from this budget for EACH
-/// function, so one pathological function becomes a per-function `error` record
-/// instead of hanging the whole batch.
-///
-/// `pointer_arguments` is whether the returned batch reconciles scalar
-/// addresses with the parameter declarations printed in it.  `tail_callees`
-/// (a selection with no callee-first order behind it) has each function state
-/// its tail callees' prototypes first, as `kuna decompile` does.
-pub(crate) fn decompile_entries(
-    prog: &mut ConsoleProgram,
-    args: &Args,
-    targets: Vec<FunctionEntry>,
-    pointer_arguments: bool,
-    tail_callees: bool,
-) -> Vec<FuncResult> {
-    arm_fn_budgets(prog, args);
-    let opts = DecompileOptions {
-        no_vars: args.no_vars,
-        want_provenance: args.wants_provenance(),
-        want_tokens: args.omit.tokens,
-        single_target: targets.len() == 1,
-        want_pointer_arguments: pointer_arguments,
-        ..DecompileOptions::default()
-    };
-    prog.arch_mut().kuna_tail_callee_batch = tail_callees;
-    let funcs = kuna_console::project::decompile_targets_with(prog, targets, &opts);
-    prog.arch_mut().kuna_tail_callee_batch = false;
-    funcs
-}
-
 /// (kuna `protoorder`) Whether this run takes the callee-first order, and
 /// whether the option was named on the command line.
 ///
@@ -1639,8 +1606,22 @@ pub(crate) fn custom_may_apply(binary: &str, slice: Option<&str>, target: Option
     }
 }
 
-/// [`decompile_entries`] for a run that selects its targets (`kuna decompile`,
-/// a narrowed `decompile-all`).
+/// Arm the per-function watchdog and run the decompile loop over `targets` — the
+/// body `decompile-all` and `kuna decompile --json` share, so the two answer with
+/// one policy as well as one schema.
+///
+/// The watchdog (`--max-fn-seconds`, default 10 for an unfiltered fast batch and
+/// 120 otherwise, 0 disables) is driver policy, not a stage-model option: the
+/// decompile drive arms a cooperative deadline from this budget for EACH
+/// function, so one pathological function becomes a per-function `error` record
+/// instead of hanging the whole batch.
+///
+/// `pointer_arguments` is whether the returned batch reconciles scalar
+/// addresses with the parameter declarations printed in it.  `tail_callees`
+/// (a selection with no callee-first order behind it) has each function state
+/// its tail callees' prototypes first, as `kuna decompile` does. A run
+/// that selects its targets (`kuna decompile`, a narrowed `decompile-all`) decides
+/// their register arguments too ([`decide_selected`]).
 pub(crate) fn decompile_selected(
     prog: &mut ConsoleProgram,
     args: &Args,
@@ -1648,32 +1629,44 @@ pub(crate) fn decompile_selected(
     pointer_arguments: bool,
     tail_callees: bool,
 ) -> Vec<FuncResult> {
-    decide_selected(prog, args, targets, &mut |prog, targets, _| {
-        decompile_entries(prog, args, targets, pointer_arguments, tail_callees)
-    })
+    arm_fn_budgets(prog, args);
+    let opts = DecompileOptions {
+        no_vars: args.no_vars,
+        want_provenance: args.wants_provenance(),
+        want_tokens: args.omit.tokens,
+        single_target: targets.len() == 1,
+        want_pointer_arguments: pointer_arguments,
+        ..DecompileOptions::default()
+    };
+    prog.arch_mut().kuna_tail_callee_batch = tail_callees;
+    let funcs = decide_selected(prog, args, targets, &opts, &mut |_| {});
+    prog.arch_mut().kuna_tail_callee_batch = false;
+    funcs
 }
 
-/// One decompile pass over a selection; the flag is `true` on the first.
-pub(crate) type SelectionPass<'a> = dyn FnMut(&mut ConsoleProgram, Vec<FunctionEntry>, bool) -> Vec<FuncResult> + 'a;
-
-/// (kuna `calleereginputs custom`, `usercall`) Decompile a selection with
-/// `decompile` and, where the value applies, decide the selected functions and
-/// their direct callees from the call graph after that first pass
-/// ([`custom_reg_callers::decide_selection`]); the selection is decompiled
-/// again (`decompile`'s flag `false`) when anything was decided, and once more
-/// without each decision that cost one of its calls an argument. A whole-binary
-/// run outside the callee-first order, or one with no call graph, says it
-/// decides nothing.
+/// (kuna `calleereginputs custom`, `usercall`) Decompile a selection under
+/// `opts` and, where the value applies (the default takes `usercall` on an
+/// image Microsoft's linker wrote), decide each selected function and its
+/// direct callees after that first pass ([`RegisterDecision`]). The functions
+/// something was decided for are decompiled again, each under its own decision,
+/// and once more without each decision that cost one of its calls an argument;
+/// the others keep their first body, so a function prints what it prints alone.
+/// `landed` is told each result of the first pass. A whole-binary run outside
+/// the callee-first order says it decides nothing.
 pub(crate) fn decide_selected(
     prog: &mut ConsoleProgram,
     args: &Args,
     targets: Vec<FunctionEntry>,
-    decompile: &mut SelectionPass<'_>,
+    opts: &DecompileOptions,
+    landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
-    if !kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
-        return decompile(prog, targets, true);
+    use kuna_console::project::{decompile_unreconciled, redo_replaces, superseded_struct_names};
+    let whole = args.addrs.is_empty() && args.names.is_none();
+    if !whole {
+        kuna_decomp::kuna_calleereginputs::resolve_auto(prog.arch_mut());
     }
-    if args.addrs.is_empty() && args.names.is_none() {
+    let applies = kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch());
+    if applies && whole {
         let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
         eprintln!(
             "note: --option calleereginputs {value} acts on a whole-binary run only in the \
@@ -1681,36 +1674,165 @@ pub(crate) fn decide_selected(
              custom register is an argument",
             targets.len()
         );
-        return decompile(prog, targets, true);
     }
-    let plan = match CallGraph::build(prog, &args.binary, args.slice_pref()) {
-        Ok(graph) => custom_reg_callers::analyze(prog, &graph, args),
-        Err(e) => {
-            let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
-            eprintln!("note: --option calleereginputs {value}: no call graph for {}: {e}", args.binary);
-            custom_reg_callers::CustomRegPlan::empty()
+    let mut results = decompile_unreconciled(prog, targets.clone(), opts, landed);
+    let decision = (applies && !whole)
+        .then(|| RegisterDecision::make(prog, &args.binary, args.slice_pref(), &args.entry_seeds, &targets))
+        .flatten();
+    if let Some(mut decision) = decision {
+        let settled = superseded_struct_names(prog);
+        let mut redone = std::collections::BTreeMap::new();
+        let mut redo = decision.functions();
+        while !redo.is_empty() {
+            decision.install(prog);
+            let again: Vec<_> = targets.iter().filter(|t| redo.contains(&t.addr.get_offset())).cloned().collect();
+            #[cfg(test)]
+            selection_cost_tests::decompiled(&again);
+            for result in decompile_unreconciled(prog, again, opts, &mut |_| {}) {
+                redone.insert(result.byte_address, result);
+            }
+            let lost = decision.take_back_lost(prog, &redo);
+            redo = decision.functions().intersection(&lost).copied().collect();
         }
-    };
-    let first = decompile(prog, targets.clone(), true);
-    if plan.is_empty() {
-        return first;
+        for first in &mut results {
+            let entry = first.byte_address;
+            if let Some(again) = redone.remove(&entry).filter(|again| decision.holds(entry) && redo_replaces(first, again)) {
+                *first = again;
+            }
+        }
+        decision.install(prog);
+        kuna_console::project::converge_newer_structs(prog, opts, &targets, &mut results, &settled);
+        decision.uninstall(prog);
     }
-    let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
-    let before = custom_reg_callers::printed_calls(prog, &selected);
-    let mut keys = custom_reg_callers::decide_selection(prog, plan, &targets);
-    while !keys.is_empty() {
-        let result = decompile(prog, targets.clone(), false);
-        // A decision that costs a call an argument is taken back.
-        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys, &keys);
-        let decided = keys.len();
+    kuna_console::project::reconcile_batch(opts, &mut results);
+    results
+}
+
+/// (kuna `calleereginputs usercall`) [`decide_selected`] for the console a
+/// `kuna decompile` text run drives, one step per drive of the `printed`
+/// function: the decision after the first, then what it cost after each redo.
+/// The last redo `left` allows runs without any decision where one was lost,
+/// and so does the one after a drive that did not finish.
+pub(crate) fn decide_printed(
+    prog: &mut ConsoleProgram,
+    printed: &FunctionEntry,
+    finished: bool,
+    left: usize,
+) -> bool {
+    thread_local! {
+        static STANDING: std::cell::RefCell<Option<RegisterDecision>> = const { std::cell::RefCell::new(None) };
+    }
+    let own = printed.addr.get_offset();
+    STANDING.with_borrow_mut(|standing| match standing {
+        Some(decision) => {
+            let lost = decision.holds(own)
+                && (!finished || decision.take_back_lost(prog, &std::collections::BTreeSet::from([own])).contains(&own));
+            if lost {
+                if left == 1 || !finished {
+                    decision.drop_all();
+                }
+                decision.install(prog);
+            }
+            lost
+        }
+        None if !finished => false,
+        None => {
+            let binary = prog.image_path();
+            let pref = kuna_analysis::loader::macho_fat::SlicePref::default();
+            *standing = RegisterDecision::make(prog, &binary, pref, &[], std::slice::from_ref(printed));
+            if let Some(decision) = standing {
+                decision.install(prog);
+            }
+            standing.is_some()
+        }
+    })
+}
+
+/// The registers each function of a selection and its direct callees were
+/// decided to take ([`custom_reg_callers::decide_selection`]), by function.
+pub(crate) struct RegisterDecision(std::collections::BTreeMap<u64, FunctionDecision>);
+
+struct FunctionDecision {
+    /// The calls the function printed before anything was decided.
+    before: std::collections::BTreeMap<(u64, u64), kuna_decomp::kuna_calleereginputs::PrintedCall>,
+    decided: custom_reg_callers::Decided,
+}
+
+impl RegisterDecision {
+    /// Decide for `targets`, which were decompiled once; `None` where nothing is.
+    fn make(
+        prog: &mut ConsoleProgram,
+        binary: &str,
+        pref: SlicePref,
+        seeds: &[EntrySelector],
+        targets: &[FunctionEntry],
+    ) -> Option<Self> {
+        let plans = custom_reg_callers::plan_selection(prog, binary, pref, seeds, targets);
+        if plans.is_empty() {
+            return None;
+        }
+        let mut before: std::collections::BTreeMap<u64, _> =
+            plans.keys().map(|&f| (f, custom_reg_callers::printed_calls(prog, &[f].into()))).collect();
+        let decided = custom_reg_callers::decide_selection(prog, plans, targets);
+        let each = decided.into_iter().filter_map(|(f, decided)| {
+            Some((f, FunctionDecision { before: before.remove(&f)?, decided }))
+        });
+        Some(RegisterDecision(each.collect())).filter(|decision| !decision.0.is_empty())
+    }
+
+    /// The functions something is decided for.
+    fn functions(&self) -> std::collections::BTreeSet<u64> {
+        self.0.keys().copied().collect()
+    }
+
+    /// Is something decided for `function`?
+    fn holds(&self, function: u64) -> bool {
+        self.0.contains_key(&function)
+    }
+
+    fn drop_all(&mut self) {
+        self.0.clear();
+    }
+
+    fn install(&self, prog: &mut ConsoleProgram) {
+        custom_reg_callers::install_each(prog, self.0.iter().map(|(&f, one)| (f, &one.decided.keys)));
+    }
+
+    fn uninstall(mut self, prog: &mut ConsoleProgram) {
+        self.drop_all();
+        self.install(prog);
+    }
+
+    /// Take back each decision that cost a call of a function of `redone`,
+    /// decompiled under it, an argument; returns the functions one was taken
+    /// from, which are to be decompiled again.
+    fn take_back_lost(
+        &mut self,
+        prog: &ConsoleProgram,
+        redone: &std::collections::BTreeSet<u64>,
+    ) -> std::collections::BTreeSet<u64> {
         let printed = &prog.arch().kuna_custom_reg_args;
-        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
-        if keys.len() == decided {
-            return result;
+        let mut lost = std::collections::BTreeSet::new();
+        for &function in redone {
+            let Some(FunctionDecision { before, decided }) = self.0.get_mut(&function) else { continue };
+            // A function that was not decompiled for this decision is not known to
+            // it, whatever else the run selects.
+            let params = |callee: u64| {
+                if callee == function { printed.params(callee) } else { decided.params.get(&callee).copied() }
+            };
+            let held = Default::default();
+            if custom_reg_callers::lost_arguments(prog, &[function].into(), before, &held, &decided.keys, &params).is_empty() {
+                continue;
+            }
+            let decisions = decided.keys.len();
+            decided.keys.retain(|c, _| *c != function && !printed.of(function).any(|(_, call)| call.callee == Some(*c)));
+            if decided.keys.len() != decisions {
+                lost.insert(function);
+            }
         }
-        custom_reg_callers::install(prog, &keys);
+        self.0.retain(|_, one| !one.decided.keys.is_empty());
+        lost
     }
-    first
 }
 
 /// Enumerate the program's full callable-symbol inventory, one
@@ -2190,13 +2312,12 @@ fn resolve_targets_with_policy(
     // loaded the image, and selecting on it would hide everything discovery
     // found from it.
     for selector in &args.addrs {
-        let selector = match (args.raw_image, selector) {
-            (true, EntrySelector::Numeric(entry)) => EntrySelector::Numeric(
+        let selector = match selector {
+            EntrySelector::Numeric(entry) => EntrySelector::Numeric(
                 prog.input_code_offset(*entry)
                     .map_err(|error| error.explain().to_string())?,
             ),
-            (true, _) => unreachable!("raw parser requires numeric entries"),
-            (false, selector) => selector.clone(),
+            selector => selector.clone(),
         };
         let entry = if require_body {
             prog.resolve_body_entry(&selector)
@@ -2679,11 +2800,12 @@ fn stack_object_json(object: &kuna_decomp::kuna_stackobjectinfo::StackObjectInfo
         ("size".into(), Json::Number(object.size.to_string())),
         ("defined".into(), Json::Bool(object.defined)),
         ("uses".into(), Json::Array(object.uses.iter().map(|use_| {
-            Json::Object(vec![
-                ("address".into(), Json::Number(use_.address.to_string())),
+            let mut record = Vec::from(address_fields("address", "_hex", Some(use_.address)));
+            record.extend([
                 ("slot".into(), Json::Number(use_.slot.to_string())),
                 ("type".into(), Json::Str(use_.type_name.clone())),
-            ])
+            ]);
+            Json::Object(record)
         }).collect())),
     ])
 }
@@ -2870,12 +2992,13 @@ fn assertions_json(outcomes: &[kuna_console::assertions::Outcome]) -> Json {
 }
 
 fn warning_json(warning: &kuna_decomp::kuna_functionwarnings::Warning) -> Json {
-    Json::Object(vec![
+    let mut record = vec![
         ("kind".into(), Json::Str(warning.kind())),
         ("message".into(), Json::Str(warning.message())),
         ("line".into(), Json::Number(warning.line.to_string())),
-        ("address".into(), warning.address.map_or(Json::Null, |a| Json::Number(a.to_string()))),
-    ])
+    ];
+    record.extend(address_fields("address", "_hex", warning.address));
+    Json::Object(record)
 }
 
 /// One of a record's `ranges`, half-open as `[start, end)`.
@@ -3036,7 +3159,6 @@ mod provenance_json_tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
             viewed_records: Vec::new(),
             line_mappings: vec![LineMapping {
                 line_number: 3,
@@ -3134,9 +3256,9 @@ mod provenance_json_tests {
         assert_eq!(
             doc["functions"][0]["warnings"],
             serde_json::json!([
-                {"kind": "no-return", "message": "Subroutine does not return", "line": 1, "address": 0x401000},
-                {"kind": "out-of-bounds", "message": "Function flows out of bounds", "line": 4, "address": 0x401010},
-                {"kind": "structuring-declined", "message": "structured blocks unavailable", "line": 5, "address": null},
+                {"kind": "no-return", "message": "Subroutine does not return", "line": 1, "address": 0x401000, "address_hex": "0x401000"},
+                {"kind": "out-of-bounds", "message": "Function flows out of bounds", "line": 4, "address": 0x401010, "address_hex": "0x401010"},
+                {"kind": "structuring-declined", "message": "structured blocks unavailable", "line": 5, "address": null, "address_hex": null},
             ])
         );
         assert_eq!(doc["functions"][1]["warnings"], serde_json::json!([]));
@@ -3826,7 +3948,7 @@ fn usage_decompile_all() {
          decompile-many).  --json emits {{binary,count,functions:[{{name,address,code,error,warnings,variables,..}}]}};\n\
          without it, concatenated C with `// Function:` headers.  A record's\n\
          `warnings` lists the engine warnings its code carries as comments, as\n\
-         {{kind,message,line,address}}, each at the address it was recorded\n\
+         {{kind,message,line,address,address_hex}}, each at the address it was recorded\n\
          at (a header warning at the entry); `error` is set only for a failed\n\
          function.\n\
          --omit KEY[,KEY].. (with --json) leaves those record collections out of\n\
@@ -3944,6 +4066,56 @@ fn usage_functions() {
          Discovering no function at all exits 1 with the reason on stderr and in\n\
          the document's `error` field (a packed image is named as such)."
     );
+}
+
+#[cfg(test)]
+mod selection_cost_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static DECOMPILED: std::cell::RefCell<BTreeMap<u64, usize>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    }
+
+    /// Count what a decision decompiles beside the selection's first pass.
+    pub(super) fn decompiled(entries: &[FunctionEntry]) {
+        DECOMPILED.with_borrow_mut(|seen| {
+            entries.iter().for_each(|entry| *seen.entry(entry.addr.get_offset()).or_default() += 1)
+        });
+    }
+
+    /// (kuna `calleereginputs`) A list decompiles nothing more often than its
+    /// functions do one by one, and a callee they share once.
+    #[test]
+    fn a_list_decompiles_no_more_than_its_functions_alone() {
+        for name in ["calleeregrich_pe_i386.exe", "calleeregbound_pe_i386.exe", "calleeregstack_pe_i386.exe"] {
+            let path = format!("{}/../kuna-analysis/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let extra = |list: &[u64]| {
+                let mut argv = vec![path.clone()];
+                argv.extend(list.iter().flat_map(|entry| ["--addr".into(), format!("{entry:#x}")]));
+                let args = parse_args(&argv, "decompile-all").unwrap();
+                let mut prog = load_program(&args, DriverDefaults::Decompile).unwrap();
+                let targets = list.iter().map(|&e| prog.resolve_entry(&EntrySelector::Numeric(e)).unwrap()).collect();
+                DECOMPILED.take();
+                decompile_selected(&mut prog, &args, targets, true, true);
+                DECOMPILED.take()
+            };
+            let args = parse_args(&[path.clone()], "decompile-all").unwrap();
+            let prog = load_program(&args, DriverDefaults::Decompile).unwrap();
+            let text = 0x401000..0x402000;
+            let all: Vec<u64> = prog.function_entries().map(|(_, at)| at.get_offset()).filter(|e| text.contains(e)).collect();
+            let mut alone: BTreeMap<u64, usize> = BTreeMap::new();
+            for entry in &all {
+                extra(&[*entry]).into_iter().for_each(|(at, n)| *alone.entry(at).or_default() += n);
+            }
+            let list = extra(&all);
+            assert!(!list.is_empty(), "{name}: something is decided");
+            for (entry, n) in &list {
+                assert!(*n <= alone.get(entry).copied().unwrap_or(0), "{name}: {entry:#x}: {list:x?}, alone {alone:x?}");
+            }
+            assert!(list.values().sum::<usize>() < alone.values().sum(), "{name}: {list:x?}, alone {alone:x?}");
+        }
+    }
 }
 
 #[cfg(test)]

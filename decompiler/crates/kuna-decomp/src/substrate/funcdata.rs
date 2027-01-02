@@ -158,6 +158,9 @@ pub struct DirectiveSymbol {
     /// The type a `type` directive gave the whole printed variable, when it keeps
     /// the variable's width and kind (`kuna_stablenames::retypes_as_unit`).
     pub unit_type: Option<crate::kuna_stablenames::UnitRetype>,
+    /// The width the stack local was declared at before a `type` directive gave it a scalar
+    /// of another one (`p3_dataflow/kuna_resizedlocal.rs`).
+    pub resized: Option<int4>,
 }
 
 /// (kuna `structheadless`) Per-function state of the headless-record rule.
@@ -246,6 +249,13 @@ pub struct Funcdata {
     /// realigned one, so [`Self::kuna_frame_realigns`] keep their masks.
     pub(crate) kuna_frame_bases_subtracted: bool,
     pub(crate) kuna_frame_rounding_assumed: std::cell::Cell<bool>,
+    pub(crate) kuna_mba_rewrote: bool,
+    pub(crate) kuna_mba_rewrites: u32,
+    pub(crate) kuna_mba_merged_copies: crate::kuna_fasthash::FxHashSet<OpId>,
+    pub(crate) kuna_mba_work: std::cell::Cell<u64>,
+    pub(crate) kuna_mba_effort: std::cell::Cell<u64>,
+    pub(crate) kuna_mba_round: std::cell::Cell<crate::kuna_mba::Round>,
+    pub(crate) kuna_folded_reads: crate::kuna_foldedreads::FoldedReads,
     /// (kuna) Whether the image says a call enters the function, read once
     /// (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_call_entered: std::cell::Cell<Option<bool>>,
@@ -261,6 +271,9 @@ pub struct Funcdata {
     /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
     /// ([`crate::kuna_flowgraph::capture`]).
     pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
+    /// (kuna) Why the current structure tree is incomplete, if it is. Reported once
+    /// the tree is final, since an earlier one can fail and be built again.
+    pub(crate) kuna_structure_failure: Option<String>,
     /// (kuna `stackguard fold`) The reads of the TLS base a removed canary check
     /// loaded the canary through.
     pub(crate) kuna_guard_reads: std::collections::BTreeSet<OpId>,
@@ -478,6 +491,7 @@ pub struct Funcdata {
     /// dead-op removal took out and the Varnodes it read
     /// (`infra/action.rs (ActionPool::apply_wave)`).
     dead_wave_log: Option<(Vec<OpId>, Vec<VarnodeId>)>,
+    pub(crate) kuna_new_masks: crate::kuna_rulemasks::NewMasks,
     /// (kuna `deadcascade`) Does dead-op removal in the running pool pass take
     /// the dead chain behind the removed op out with it?
     dead_cascade_now: bool,
@@ -589,6 +603,12 @@ pub struct Funcdata {
     pub(crate) stack_object_bound_uses: std::collections::BTreeSet<(crate::kuna_stackobjects::SourcePoint, i32)>,
     pub(crate) stack_alias_holds: Option<std::collections::BTreeSet<VarnodeId>>,
     pub(crate) stack_frame_published: Option<i64>,
+    /// (kuna `slotbarrier`) Does the function hold an INDIRECT that names itself
+    /// as its cause (`kuna_slotbarrier::is_spontaneous`)?
+    pub(crate) spontaneous_indirects: bool,
+    /// (kuna `slotbarrier`) The instructions that read memory atomically
+    /// (`kuna_slotbarrier::seed`).
+    pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
     pub(crate) callee_memory: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -678,6 +698,9 @@ pub struct Funcdata {
     kuna_default_name_end: int4,
     /// Whether the naming pass records [`Self::kuna_name_snapshot`].
     kuna_record_names: bool,
+    /// (kuna `--assert`) The width each stack local is declared at; see
+    /// [`crate::kuna_resizedlocal::declared_width`].
+    pub(crate) kuna_declared_widths: std::cell::OnceCell<std::collections::BTreeMap<crate::database::SymbolId, int4>>,
     /// (kuna deobf) The recovered body the function is lifted from, when a
     /// deobfuscator recovered one; see [`Self::kuna_body`].
     kuna_body: Option<std::rc::Rc<crate::kuna_body::RecoveredBody>>,
@@ -865,6 +888,9 @@ pub struct Funcdata {
     /// (kuna `voidret`) Whether `ancestor_op_use` is scoring that storage, where a
     /// call's result used only on the way to the RETURN counts as the return value.
     kuna_forced_scoring: bool,
+    /// (kuna `spillargtrial sibling`) Whether `ancestor_op_use` is asking what a
+    /// trial scores with the caller's own frame stores of its value left out.
+    kuna_spill_scoring: bool,
     /// (kuna) The return trial being scored may leave a value computed from it in
     /// a later result register ([`crate::p4_calls::kuna_returnscratch`]).
     pub(crate) kuna_return_scratch: bool,
@@ -933,6 +959,8 @@ pub struct Funcdata {
     /// (kuna `structmerge flow`) The record unions this function's parameters
     /// take, copied off the `Architecture` after the flow build.
     kuna_structflow_unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>,
+    /// (kuna `structmerge flow`) The records `structsynth` measured and did not type.
+    kuna_structflow_measured: Vec<crate::kuna_structflow::Measured>,
     /// (kuna `narrowargs callers`) The parameters every caller passes narrow.
     kuna_callerargs: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>,
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
@@ -1101,11 +1129,19 @@ impl Funcdata {
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
             kuna_frame_rounding_assumed: std::cell::Cell::new(false),
+            kuna_mba_rewrote: false,
+            kuna_mba_rewrites: 0,
+            kuna_mba_merged_copies: Default::default(),
+            kuna_mba_work: std::cell::Cell::new(0),
+            kuna_mba_effort: std::cell::Cell::new(0),
+            kuna_mba_round: Default::default(),
+            kuna_folded_reads: Default::default(),
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_flow_graph: None,
+            kuna_structure_failure: None,
             kuna_guard_reads: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
@@ -1170,6 +1206,7 @@ impl Funcdata {
             kuna_chainfold_granted: false,
             kuna_restart_now: false,
             dead_wave_log: None,
+            kuna_new_masks: Default::default(),
             dead_cascade_now: false,
             render_budget: None,
             flow_spent: std::time::Duration::ZERO,
@@ -1204,6 +1241,8 @@ impl Funcdata {
             stack_object_bound_uses: std::collections::BTreeSet::new(),
             stack_alias_holds: None,
             stack_frame_published: None,
+            spontaneous_indirects: false,
+            atomic_reads: Default::default(),
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_tailmerge_dropped: Vec::new(),
@@ -1222,6 +1261,7 @@ impl Funcdata {
             kuna_prior_names: Default::default(),
             kuna_default_name_end: 1,
             kuna_record_names: false,
+            kuna_declared_widths: Default::default(),
             kuna_body: None,
             kuna_structure_flips: Vec::new(),
             kuna_name_snapshot: Vec::new(),
@@ -1270,6 +1310,7 @@ impl Funcdata {
             kuna_float_pair_halves: std::collections::BTreeSet::new(),
             kuna_vfp_core_moves: std::collections::BTreeSet::new(),
             kuna_forced_scoring: false,
+            kuna_spill_scoring: false,
             kuna_return_scratch: false,
             kuna_shared_float_call: None,
             kuna_callret_returned: Vec::new(),
@@ -1290,6 +1331,7 @@ impl Funcdata {
             kuna_goes_on_at_push: false,
             kuna_calleevote_inputs: None,
             kuna_structflow_unions: None,
+            kuna_structflow_measured: Vec::new(),
             kuna_callerargs: None,
             kuna_elfmain: None,
             kuna_main_handed: None,
@@ -1539,6 +1581,14 @@ impl Funcdata {
         if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
             entry.retyped = true;
             entry.unit_type = unit_type;
+        }
+    }
+
+    /// (kuna `--assert`) Record that a `type` directive changed the width of
+    /// the stack local `symbol`, which was `width` before.
+    pub fn kuna_set_directive_resized(&mut self, symbol: crate::database::SymbolId, width: int4) {
+        if let Some(entry) = self.kuna_directive_symbols.iter_mut().find(|d| d.symbol == symbol) {
+            entry.resized.get_or_insert(width);
         }
     }
 
@@ -2204,6 +2254,17 @@ impl Funcdata {
         self.kuna_forced_scoring = on;
     }
 
+    /// (kuna `spillargtrial sibling`) Leave the caller's frame stores of the
+    /// scored value out (see the field).
+    pub(crate) fn kuna_set_spill_scoring(&mut self, on: bool) {
+        self.kuna_spill_scoring = on;
+    }
+
+    /// (kuna `spillargtrial sibling`) Whether those stores are left out.
+    pub(crate) fn kuna_spill_scoring(&self) -> bool {
+        self.kuna_spill_scoring
+    }
+
     /// (kuna `voidret`) Whether the forced return storage is being scored.
     pub fn kuna_forced_scoring(&self) -> bool {
         self.kuna_forced_scoring
@@ -2284,6 +2345,16 @@ impl Funcdata {
     /// (kuna `structmerge flow`) The unions this function's parameters take.
     pub fn kuna_structflow_unions(&self) -> Option<&crate::kuna_structflow::Unions> {
         self.kuna_structflow_unions.as_deref()
+    }
+
+    /// (kuna `structmerge flow`) Record a layout measured and not typed.
+    pub fn kuna_note_structflow_measured(&mut self, m: crate::kuna_structflow::Measured) {
+        self.kuna_structflow_measured.push(m);
+    }
+
+    /// (kuna `structmerge flow`) The layouts measured and not typed.
+    pub fn kuna_structflow_measured(&self) -> &[crate::kuna_structflow::Measured] {
+        &self.kuna_structflow_measured
     }
 
     /// (kuna `narrowargs callers`) Record the parameters every caller passes narrow.
@@ -4428,7 +4499,7 @@ impl Funcdata {
     pub fn kuna_view_casts(&self) -> impl Iterator<Item = &[Rc<crate::dtype::Datatype>; 2]> {
         self.kuna_headless.iter().flat_map(|h| h.view_casts.iter().map(|(_, _, types)| types))
     }
-    /// (kuna `calltargettype`) Forget every recorded call target type.
+    /// (kuna `calltargettype`) Forget every recorded call target type and field call.
     pub fn kuna_clear_call_target_types(&mut self) {
         self.kuna_call_target_types.clear();
         self.kuna_field_calls.clear();
@@ -5626,9 +5697,18 @@ impl Funcdata {
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_rounding_assumed.set(false);
+        self.kuna_mba_rewrote = false;
+        self.kuna_mba_rewrites = 0;
+        self.kuna_mba_merged_copies.clear();
+        self.kuna_mba_work.set(0);
+        self.kuna_mba_effort.set(0);
+        self.kuna_mba_round = Default::default();
+        self.kuna_new_masks = Default::default();
+        self.kuna_folded_reads = Default::default();
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_structure_failure = None;
         self.kuna_flow_graph = None;
         self.kuna_guard_reads.clear();
         self.kuna_unoptimized = None;
@@ -5703,6 +5783,7 @@ impl Funcdata {
         self.stack_object_bound_uses.clear();
         self.stack_alias_holds = None;
         self.stack_frame_published = None;
+        self.spontaneous_indirects = false;
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();

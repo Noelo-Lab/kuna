@@ -575,6 +575,23 @@ fn new_block_switch_stub_is_err() {
     assert!(new_block_switch_stub(false).is_err());
 }
 
+#[test]
+fn only_a_failure_of_the_final_structure_tree_is_reported() {
+    let mut data = cj_fd();
+    let mut ctx = ActionContext::default();
+    let mut finish = |data: &mut Funcdata| {
+        assert_eq!(ActionFinalStructure::boxed("blockrecovery").apply(data, &mut ctx), 0);
+        data.drain_pending_comments().into_iter().map(|(_, _, text)| text).collect::<Vec<_>>()
+    };
+    data.kuna_structure_failure = Some("stopped".to_string());
+    data.sblocks_clear();
+    assert!(finish(&mut data).is_empty(), "the tree that failed was built again");
+    data.kuna_structure_failure = Some("stopped".to_string());
+    let warned = finish(&mut data);
+    assert_eq!(warned.len(), 1);
+    assert!(warned[0].contains("structuring failed") && warned[0].contains("stopped"));
+}
+
 // ---------------------------------------------------------------------------
 // ConditionalJoin::execute (blockaction.cc:2094) — the node-join mutation path
 // ---------------------------------------------------------------------------
@@ -1874,4 +1891,54 @@ fn folding_a_switch_leaves_the_trace_without_a_cycle() {
         }
     }
     assert!(folded > 500 && backward > 500, "{folded} {backward}");
+}
+
+/// Two versions of one stack slot a barrier guards are joined in the slot when a
+/// register takes the value on; otherwise they get upstream's temporary.
+#[test]
+fn a_join_of_one_guarded_slot_stays_in_it() {
+    use crate::p3_dataflow::kuna_slotbarrier::{joined_slot, Barrier, SlotBarrierMode};
+    use crate::varnode::varnode_flags;
+    let mut manage = cj_manager();
+    let stack = AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", false, 8, 1, 3, 0, 1, 1);
+    manage.insert_space(Rc::new(stack)).unwrap();
+    manage.insert_space(Rc::new(kuna_base::space::IopSpace::new(4))).unwrap();
+    let mut glb = ArchContext::new(manage);
+    glb.slot_barrier = SlotBarrierMode::Poll;
+    glb.slot_barrier_userops = vec![(7, Barrier::Lock)];
+    let glb = Rc::new(glb);
+    let stack = Rc::clone(glb.manage().get_space_by_name("stack").unwrap());
+    let entry = Address::new(Rc::clone(glb.manage().get_space_by_name("ram").unwrap()), 0x1000);
+    let mut fd = Funcdata::new("nj", "nj", glb, entry, 0x10000000, 0x40).unwrap();
+    let root = fd.bblocks_root_pub();
+    let block = fd.bblocks_mut().new_block_basic(root);
+    let mut slot = |fd: &mut Funcdata, off: u64| {
+        let op = cj_op(fd, 1, 0x1000, OpCode::CPUI_COPY);
+        let vn = fd.new_varnode_out(4, &Address::new(Rc::clone(&stack), off), op).unwrap();
+        fd.vbank_mut().get_mut(vn).unwrap().set_flags_pub(varnode_flags::addrtied);
+        vn
+    };
+    let (a, b, other) = (slot(&mut fd, 0x20), slot(&mut fd, 0x20), slot(&mut fd, 0x28));
+    let barrier = cj_op(&mut fd, 1, 0x1004, OpCode::CPUI_CALLOTHER);
+    let id = fd.new_constant(4, 7);
+    fd.op_set_input(barrier, id, 0).unwrap();
+    fd.op_insert(barrier, block, None);
+    assert!(joined_slot(&fd, a, b).is_none(), "the slot has no guard");
+    let at = fd.vbank().get(a).unwrap().get_addr().clone();
+    fd.new_indirect_op(barrier, &at, 4, 0);
+    let phi = |fd: &mut Funcdata, out: &Address| {
+        let phi = cj_op(fd, 2, 0x1008, OpCode::CPUI_MULTIEQUAL);
+        fd.op_set_input(phi, a, 0).unwrap();
+        fd.op_set_input(phi, b, 1).unwrap();
+        let out = fd.new_varnode_out(4, out, phi).unwrap();
+        fd.op_insert(phi, block, None);
+        out
+    };
+    let register = Address::new(cj_ram(&fd), 0x80);
+    phi(&mut fd, &register);
+    assert!(joined_slot(&fd, a, b).is_none(), "the slot has newer versions");
+    let own = phi(&mut fd, &at);
+    fd.vbank_mut().get_mut(own).unwrap().set_flags_pub(varnode_flags::addrtied);
+    assert_eq!(joined_slot(&fd, a, b), Some(at));
+    assert!(joined_slot(&fd, a, other).is_none(), "two slots");
 }

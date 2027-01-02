@@ -529,6 +529,23 @@ may be all that reads it. A register passes an argument where the stated prototy
 or the model of an unstated function could: DWARF puts the parameters of an i386 `regparm`
 or `fastcall` function on the stack.
 
+**A stack range cut at a resized local**
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_resizedlocal.rs (cuts)`,
+only under a `type` directive that gave a stack local a scalar of another width,
+chapter [06](06-variables-and-merge.md)). An access that covers a stack range
+keeps it one value, so a local narrowed to its first byte would stay part of the
+eight-byte value stored over it. A range that a resized local starts or ends in is
+refined there. Past the end of a narrowed local it is also cut at each end of a
+narrower access that no other access crosses, and what is then left without a
+machine width at its aligned powers of two, so the seven bytes after a one-byte
+local become a byte, two bytes and four. An access that crosses the end from inside the
+local (two bytes at offset 1 of a two-byte local) is cut at that end alone: a cut at its
+start would leave the local in pieces, so its piece runs from there to the end
+(`heritage.rs (split_by_refinement)` measures it to the next cut, where upstream reads
+the width recorded at a cut) and `guard` widens it to the whole local with the bytes the
+access leaves alone (`tests/stages/kuna-resizelocal-crossing-*.xml`). The double-precision rules (`p5_types/double.rs`)
+do not join the two sides of such an end again (`separates`).
+
 **Register pairs refined at their midpoint**
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_pairrefine.rs (split_pair)`,
 always on). The size test above never refines a range that some access
@@ -603,6 +620,19 @@ call has on the (callee-translated) range (`decompiler/crates/kuna-decomp/src/p4
 - a callee returning a struct into locked stack storage materializes the
   delayed CALL output and SUBPIECEs/PIECEs it into the range
   (`heritage.rs (Heritage::try_output_stack_guard)`).
+
+(kuna) For a register the user declared as data of the whole program (`data [register,...]` or
+`map address`;
+`kuna_registerdata.rs`), reading and changing are judged apart. What the convention alone
+assumes, preserved or killed, gives way to the declaration: the call is an *unknown effect*,
+as on any other global. An effect stated for the callee, a decoded body that proves the
+register untouched, and the output handling below still decide the value after the call; the
+value before it is then read by an `addrforce`d COPY in front of the call, since none of
+them says that the callee does not read it. In `state = 0; f(); state = 1;` the first
+assignment stays in every case. This holds for a range wholly inside the declared
+register. A wider range, a volatile register, another processor space, and a register that is
+global by the compiler spec or the engine alone, such as a small-data base or Go's `g`, are
+left as they were.
 
 A persistent RAM range needs no
 call guard when the callee's complete memory-effect summary proves every read
@@ -2638,6 +2668,14 @@ and `Funcdata::clone_op`). Dropping it was harmless while both sides were
 approximated, because the two approximations cancelled; beside an exact
 comparison it changes the value for a NaN.
 
+On MIPS the comparison arm of `RuleIgnoreNan` does not run
+(`ArchContext::nan_test_explicit`, `decompiler/crates/kuna-decomp/src/substrate/context.rs`).
+The arm hides the parity test an x86 compiler adds to every `==`. A MIPS compare
+decides the unordered case by itself, so a `c.un` comes from the source:
+`isnan(x)`, `isfinite(x)` or `fpclassify`. Dropping it before
+`c.ule x,max` sent a NaN down the finite path. The guarded folds above still
+run, and `nanignore all` still removes every test.
+
 The upstream rule set is ported across eight files in C++ definition order —
 `ruleaction.cc` split at class boundaries. The map, by dominant theme (named
 rules are representative, not exhaustive; a rule's registration row in
@@ -3679,7 +3717,7 @@ their full width. Ordering operations have no pointer input.
 
 **(kuna) Octeon memory effects — `option octeoneffects`, default `atomic`,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_octeoneffects.rs`.** It
-resolves the atomic, reservation and ordering operations an Octeon language
+resolves the atomic, reservation, system and ordering operations an Octeon language
 declares, unless a compiler spec injects its own p-code for one. A
 fetch-and-add, exchange, load-linked, store-conditional or cache-block zero
 accesses memory through its address operand, so under `atomic` heritage places
@@ -3689,9 +3727,20 @@ partial overlaps, through the shared helper in
 that the system-call guards also use. A guard retains preceding stores even when the
 instruction result has no scalar consumer, so a store that only a load-linked
 reads is kept, and a later read cannot reuse a value from before the update.
+Both guarded modes also retain writable memory across changes to EntryHi
+and CVMMemCtl, TLBR, TLBWI, TLBWR, guest TLB operations and hypercalls.
+CACHE and the two PREF block commands (29 discards dirty state and 30
+prepares for store) receive the same conservative treatment. Their effect
+can extend beyond a single operand or the current virtual mapping. Even
+private stack ranges retain guards. Ordinary PREF hints receive no guard.
+WAIT and SYNCI take a guard only in `ordered`. EHB resolves execution
+hazards and carries no RAM effect. None of these operations makes its first
+argument a RAM pointer for N32 truncation. Under `off` the system operations
+remain visible without the guards.
+
 Read-only image ranges are never guarded, so a GOT or `.rodata` read still
 folds as it does after an ordinary store, and only an address-tied range is
-forced: a guard on a local whose address never escapes collapses under
+forced. For the atomic families a guard on a local whose address never escapes collapses under
 `RuleIndirectCollapse`, so a spill stays a value. Cache-block zeroing is the
 exception: it can overwrite such a local through a neighboring stack address,
 so its guards survive even when that local's own address never escapes
@@ -3747,6 +3796,98 @@ discarded rather than written to `zero`; the raw p-code differs from
 upstream's, the emitted C does not. The option governs decompilation only: raw
 p-code and the analysis tier see the user operations in every mode.
 Other targets and unrelated user operations keep their existing treatment.
+
+**(kuna) Escaped stack slots at barriers — `option slotbarrier off|sync|poll`,
+default `poll`,
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotbarrier.rs`.** Upstream
+gives a CALLOTHER no effect on storage other than its own output
+(`Heritage::callOpIndirectEffect`), so a slot whose address was stored in a
+global or passed to a call stays the function's own across a system call, a
+memory barrier or a locked instruction. A value stored ahead of one is then
+folded into every later read: `s = 1; while (s == 1) futex(&s);` prints
+`while( true )` and the code behind the loop is dropped, and the failure path of
+a compare-and-swap on such a slot is taken as impossible.
+
+Under `sync`, heritage places an `INDIRECT` of an escaped stack range at each
+operation where another agent's write can become visible, the way a call gets
+one (`kuna_slotbarrier.rs (barrier_ops)`, from `Heritage::guard_slot_barriers`).
+The operations are user operations named in one table over all processor specs
+(`kuna_slotbarrier.rs (BARRIERS)`): system and hypervisor calls, memory
+barriers, waits for an interrupt or event, and the `LOCK` and `UNLOCK` around an
+x86 atomic. Everything else, such as vector, crypto and floating-point helpers
+or `cpuid`, stays without effect, and so does a name to which a compiler spec
+gives its own p-code. An operation `guard_memory` already guards is skipped.
+
+Not every barrier guards every slot (`kuna_slotbarrier.rs (SlotBarriers::sites)`).
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotuse.rs (SlotUse)` walks
+back from each comparison and from each address memory is accessed at to the
+slots the value came from:
+
+| Barrier | Guards |
+|---|---|
+| system call | every escaped slot |
+| fence, or a wait for an event | one whose value is tested and never used as an address |
+| `LOCK`, `UNLOCK` | of those, one the function also stores a constant in |
+| any | one an atomic instruction of its own reads, or one the function waits on |
+
+A local most often escapes to a callee that fills it in, and the caller then
+counts down a reference through the pointer it got. No other agent writes that
+local, so a guard would only add a copy in front of each `LOCK`. A test that
+would fold to the stored constant is what a missing guard loses, so that one is
+kept. A check of any other slot behind a locked instruction on another object
+still takes the value from in front of it.
+
+An acquire load is a plain load with a barrier behind it on ARMv7, PowerPC,
+RISC-V, MIPS and LoongArch. No barrier stands in front of the first one, so it
+would fold to the value just stored and the first test of a wait would be lost.
+A tested read of a slot with a fence behind it in the same block, and no call or
+store in between, is guarded itself (`kuna_slotbarrier.rs (acquires)`). Where the
+function learns of another agent's write this way, or by leaving a polling loop,
+every other escaped slot is guarded too: the result of the work it waited for is
+read from one. AArch64's `ldar` and ARM's `lda` mark no barrier and lift to a
+plain LOAD, so one of those outside a loop is not covered.
+
+Only a range that an address known outside the function can reach is guarded.
+`AliasChecker` takes any stack address used as a value for a possible alias of
+all that lies above it. That is too wide here: unoptimized or volatile code keeps
+`&local` in another local and reads it back.
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_slotescape.rs (published)`
+follows each of those pointers through copies, arithmetic, joins and the slots it
+is kept in. It drops one that is only loaded from, stored to, compared or
+returned, or kept in a slot no published pointer reaches. A call or user
+operation that takes it, a store of it through a pointer or into a global, a
+register still holding it at a call, a use the walk does not know, and a register
+or slot nothing reads all count as leaving. A stack that grows upward keeps
+`AliasChecker`'s answer.
+
+Most specs lift the read half of a load-linked or of an atomic
+read-modify-write to a plain LOAD. `kuna_slotbarrier.rs (seed)` prints the
+instructions of LOADs after flow, only in a function where some instruction
+stores and also loads, branches or produces a constant, and records those with a
+load-linked or atomic mnemonic. Each read of an escaped slot at such an address
+is guarded too.
+
+`poll` adds the waits no instruction marks. It guards a read in a natural loop
+that holds no call, barrier or store through a pointer, never writes the slot,
+and leaves on a condition made only of that read and of values the loop does not
+change (`kuna_slotbarrier.rs (polls)`). The full-width version heritage puts
+behind a write to a part of a slot is no write of the loop. Another way round to
+the same head, a `continue`, may write the slot only if every exit of this one is
+such a condition. A compiler that took the slot for
+private would have read it once ahead of the loop, so the program asked for the
+reread. A counter in the condition ends the match. An x86 `mfence`, `lfence` or
+`pause` lifts to no p-code, so one reread behind it, outside a loop, is still
+taken as the stored value.
+
+A read has no operation later passes keep that could cause its guard, so the
+`INDIRECT` in front of it names itself as its cause
+(`kuna_slotbarrier.rs (guard_reads)`). `Funcdata::op_insert_before` does not step
+back over one and a block that holds one is not empty. A LOAD
+whose value goes on into a stack slot stays ahead of a barrier that guards a slot
+(`kuna_slotbarrier.rs (crosses_guard)`, in `ActionMarkImplied`): the guard moves
+the slot's assignment behind the barrier, and the LOAD would follow it. The walk that
+resolves the stack protector's slot (chapter 07) passes these guards without
+using up its depth. `off` restores upstream's placement.
 
 Truncation can leave hundreds of fresh SUBPIECEs of one stack or base
 register in a single pool pass. While the option is live, `RuleSelectCse`
@@ -4660,6 +4801,12 @@ pass, 04 §4.4). kuna stores the COPY in the slot that actually reads the
 varnode (`condconst.rs (propagate_constant)`); on a trimmed RETURN that is slot
 1, as upstream.
 
+(kuna) A CALL keeps its read when only the low part of an incoming register is known
+and the callee was recovered to read more of that register (`condconst.rs
+(propagate_constant)`, `kuna_wholeinputarg.rs (callee_reads_more)`). After
+`if ((unsigned short)x == 0)` the register is still handed on whole, and `h(0)` for
+`h(x)` lost the upper half. The call later takes the whole register (04).
+
 A block whose last op is a CBRANCH is read as a two-way branch, so
 `condconst.rs (condconst_apply)` skips one carrying fewer than two out-edges rather
 than indexing off the end of its edge list. The `funcboundflow` truncation used to
@@ -5465,14 +5612,51 @@ result in all four rounding modes.
 
 **opaquepredicate** —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_opaquepredicate.rs
-(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS and
-INT_LESSEQUAL. With `option opaquepredicate on` (default off, on in the
-`aggressive` preset, which `auto` selects for inputs under 500 KiB) a comparison that has the same result for every input is
-replaced by a `COPY` of that result, and constant-branch removal then deletes
-the arm that never runs. Control-flow obfuscation plants such comparisons in
-front of real code: `x * (x + 1)` is always even, `x * x` is 0 or 1 modulo 4,
-`(x | y) - (x & y)` always equals `x ^ y`. The rule folds only on an exact
-proof, of which there are three.
+(RuleOpaquePredicate)`, oppool1, fires on INT_EQUAL, INT_NOTEQUAL, INT_LESS,
+INT_LESSEQUAL, INT_SLESS and INT_SLESSEQUAL. Where `option opaquepredicate`
+lets it act, a comparison that has the same result for every input is replaced
+by a `COPY` of that result, and constant-branch removal then deletes the arm
+that never runs. `auto` (the default) acts in a function whose recovered body
+sets `BodyPolicy::fold_opaque_predicates` (the `devirtualize` technique,
+chapter [10](10-deobfuscation.md)) and in every function when the `mba`
+technique runs (`ArchContext::deobfuscate_mba`); elsewhere it does nothing.
+`on` acts in every function and `off` in none, whatever is being deobfuscated.
+The `aggressive` preset, which mode `auto` selects for inputs under 500 KiB,
+sets `on`. Control-flow obfuscation plants such comparisons in front of real
+code: `x * (x + 1)` is always even, `x * x` is 0 or 1 modulo 4, `(x | y) - (x &
+y)` always equals `x ^ y`. The rule folds only on an exact proof, of which
+there are four. A signed comparison is decided by the first only.
+
+*Value ranges* (`p3_dataflow/kuna_rangepredicate.rs`). Each side of the
+comparison gets a set of values it can have, kept as at most eight unsigned
+intervals; a set that needs more is replaced by the one interval around it. The
+set starts as everything up to the known-nonzero mask. It is narrowed by the
+operation that computes the value (`COPY`, extensions, a `SUBPIECE` at offset 0
+whose operand fits, `INT_NEGATE`, `INT_2COMP`, and `INT_ADD`, `INT_OR`,
+`INT_REM`, `INT_SREM`, `INT_DIV` or `INT_RIGHT` with a constant, up to six deep)
+and by the branches that must have been taken to reach the comparison. Those are
+found by walking up from its block: a block with one predecessor is reached only
+over that edge, so the condition of the predecessor's CBRANCH is known, and from
+a block with several predecessors the walk continues at its immediate dominator
+and learns nothing from the step. At most 32 blocks are visited. A condition
+says something about a value when it compares that same Varnode with a constant,
+through `BOOL_NEGATE`, a taken `BOOL_AND` or a `BOOL_OR` that was not taken. A
+branch says nothing about a value in global memory: two reads of a global with no
+write between them are one Varnode, but the second read of a flag another thread
+sets, or of a length the caller can still change, may return something else
+(`tests/stages/kuna-opaquepredicate-reread.xml`). For
+a signed comparison the sign bit of both sets is flipped, which turns signed
+order into unsigned order. The comparison is folded when the bounds of the two
+sets leave one result. After a loop that ends with `(int)i > 4` the test `i <= 4`
+is therefore false, while `i <= 5` stays
+(`tests/stages/kuna-opaquepredicate-range.xml`). A test whose result is compared
+with an `INT_SBORROW` or `INT_SCARRY` is the sign half of a signed jump that
+still has its CPU flags; it waits until the flag rules have made one signed
+comparison of both halves, since folding it alone would leave the overflow half
+behind. An empty set means the block cannot be reached under these conditions;
+it proves nothing here. A result that a `MULTIEQUAL` reads is decided without
+the branches: equal tests on several paths into a join become one test there,
+and a constant on one of the paths would keep a flag variable instead.
 
 *Low bits.* Bit `i` of a sum, difference, product, negation, left shift by a
 constant, or bitwise operation depends only on bits `0..=i` of its operands,
@@ -5509,24 +5693,33 @@ is always true (difference zero) or always false. An operation that does not
 fit the layer it is met in — a product of two inputs, an `INT_AND` with a mask
 — is itself taken as an input, which only makes the claim proven stronger.
 
+*An inequality beside an ordering.* Where `mba` runs, a comparison proving
+`a != b` is kept when folding it would only drop a term next to an ordering of
+the same two values: `a != b` under `&&`, or `a == b` under `||`, as in the
+`!(a < b || a == b)` of a branch-if-above (`kuna_opaquepredicate.rs
+(narrows_an_ordering)`). The rule pool then turns the pair into one comparison,
+`b < a`; folding first would leave `b <= a`. Where folding decides the whole
+condition, or there is no such partner, the comparison folds.
+
 *Bounds.* A free Varnode, a value wider than 8 bytes, a third input, or a
-tree of more than 48 operations proves nothing, and the comparison is left as
-it is. The rule does not fire inside jump-table recovery: the recovery copy of
+tree of more than 48 operations proves nothing by the last three proofs, and a
+comparison without any proof is left as it is. The rule does not fire inside jump-table recovery: the recovery copy of
 the function has no edges back from the table's targets yet, so an index
 initialized by `xor ebx,ebx` and counted up by the cases reads as the constant
 0 there, and folding the `ebx == 9` half of a `cmp ebx,9; ja` guard would cut
 the last entry from the recovered table. A comparison that some assignment
-distinguishes, such as `x * (x + 2) & 1`, is left alone too. So is one that
-reads the address of a stack slot in a function that realigns its frame
-(`and esp,-32`) or rounds an address to more than the entry alignment
+distinguishes, such as `x * (x + 2) & 1`, is left alone too. So is one that reads
+the address of a stack slot in a function that realigns its frame (`and esp,-32`)
+or rounds an address to more than the entry alignment
 (`kuna_framealign.rs (frame_distances_are_exact)`): the rounded address has one
-fixed offset here, but its distance to the rest of the frame depends on the
+fixed offset here, but its true distance to the rest of the frame depends on the
 caller, so `(unsigned)&a - 80 == (unsigned)loc` is true for some callers and
-false for others (`tests/stages/kuna-opaquepredicate-realigned.xml`). Nothing restricts the rule to obfuscated code: `x * 8 == 0x3f`
-folds on the same proof, including when it is one half of a flag-derived
-`<=`. The option is off by default because the predicate is part
-of what the binary does: with it folded, the output no longer shows that the
-function was obfuscated or which blocks the bogus edges reached.
+false for others (`tests/stages/kuna-opaquepredicate-realigned.xml`). Nothing
+restricts the rule to obfuscated code: `x * 8 == 0x3f` folds on the same proof,
+including when it is one half of a flag-derived `<=`. Outside deobfuscation the
+default leaves the predicate in place because it is part of what the binary does:
+with it folded, the output no longer shows that the function was obfuscated or
+which blocks the bogus edges reached.
 
 **flagcompare** (GH-1276 / GH-8777) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_flagcompare.rs`, two rules

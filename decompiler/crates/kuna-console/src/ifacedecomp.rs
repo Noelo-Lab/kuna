@@ -188,20 +188,34 @@ pub struct IfaceDecompData {
     /// budget or memory limit left out of the shell in `fd`, which
     /// [`Self::follow_stopped_flow`] follows for a command that reads the IR.
     pub stopped_flow: Option<PristineFlow>,
+    /// (kuna `calleereginputs`) Did the last `decompile` finish its function?
+    pub(crate) drive_finished: bool,
     /// (kuna) How many times a `decompile` adopted the loaded IR instead of
     /// re-following the flow.  Observability only -- nothing reads it to make a
     /// decision; it is what lets a test assert the fast path was actually taken
     /// rather than only that the output did not change.
     pub adopted_flows: u64,
     /// (kuna) The `rename`/`retype` lines applied since the last `decompile`,
-    /// with the Symbol each touched and the type a `retype` gave.
-    pub pending_local_checks: Vec<(String, kuna_decomp::database::SymbolId, Option<std::rc::Rc<kuna_decomp::dtype::Datatype>>)>,
+    /// with the Symbol each touched and the type a `retype` gave. Each is the
+    /// edit of the same index in `edit_log`.
+    pub pending_local_checks: Vec<(usize, String, kuna_decomp::database::SymbolId, Option<std::rc::Rc<kuna_decomp::dtype::Datatype>>)>,
     /// (kuna) What the last `decompile` must print for those lines, which the
     /// next `print C` checks (`assertions::check_printed`).
-    pub printed_checks: Option<(Vec<String>, Vec<crate::assertions::Expected>)>,
+    pub printed_checks: Option<(std::collections::BTreeMap<usize, String>, Vec<crate::assertions::Expected>)>,
     /// (kuna) The `force constant` requests applied since the last
     /// `decompile` (address, format, value), which that `decompile` checks.
     pub pending_format_checks: Vec<(kuna_base::address::Address, String, Option<u64>)>,
+    /// (kuna) The edits of the current function's locals since the last
+    /// `decompile` (`kuna_localedits`).
+    pub edit_log: Option<crate::kuna_localedits::EditLog>,
+    /// (kuna) What the next `decompile` carries over in place of the current
+    /// function's state, to undo an edit.
+    pub rebuild_from: Option<crate::kuna_localedits::LocalState>,
+    /// (kuna) The report of each edit the last `decompile` undid, and of each
+    /// it could apply only then.
+    pub refused_edits: Vec<String>,
+    /// (kuna) What the last `decompile` has to say once its edits are settled.
+    pub decompile_report: Vec<String>,
 }
 
 /// (kuna) The provenance stamp of the `Funcdata` currently in `dcp.fd`, recorded
@@ -309,7 +323,7 @@ impl IfaceDecompData {
         })
     }
 
-    fn remember_local_edit(&mut self) {
+    pub(crate) fn remember_local_edit(&mut self) {
         let Some(fd) = self.fd.as_ref() else { return };
         let names = kuna_decomp::kuna_stablenames::carry(fd);
         if names.renames.is_empty() && names.symbol_renames.is_empty() && names.retypes.is_empty() {
@@ -319,7 +333,7 @@ impl IfaceDecompData {
         }
     }
 
-    fn local_names_for_rebuild(&self) -> kuna_decomp::kuna_stablenames::PriorNames {
+    pub(crate) fn local_names_for_rebuild(&self) -> kuna_decomp::kuna_stablenames::PriorNames {
         let Some(fd) = self.fd.as_ref() else { return Default::default() };
         let names = kuna_decomp::kuna_stablenames::carry(fd);
         if names.is_empty() {
@@ -357,7 +371,13 @@ impl IfaceDecompData {
         self.stopped_flow = None;
         self.pending_local_checks.clear();
         self.pending_format_checks.clear();
+        self.forget_local_edits();
+    }
+
+    fn forget_local_edits(&mut self) {
         self.printed_checks = None;
+        self.edit_log = None;
+        self.refused_edits.clear();
     }
 
     /// (kuna decompile-all watchdog) Follow the flow a budget-stopped
@@ -394,7 +414,7 @@ impl IfaceDecompData {
 /// present once any decompiler command has been registered, so a missing entry
 /// is an internal wiring bug (never a user-reachable path) and is surfaced as a
 /// base [`IfaceError`].
-fn dcp_mut(status: &mut IfaceStatus) -> IfaceResult<&mut IfaceDecompData> {
+pub(crate) fn dcp_mut(status: &mut IfaceStatus) -> IfaceResult<&mut IfaceDecompData> {
     match status.get_data_mut(DECOMPILE_MODULE) {
         Some(d) => match d.as_any_mut().downcast_mut::<IfaceDecompData>() {
             Some(dcp) => Ok(dcp),
@@ -1362,7 +1382,7 @@ decomp_command!(
         dcp.select_loaded_function(fd);
         dcp.pending_local_checks.clear();
         dcp.pending_format_checks.clear();
-        dcp.printed_checks = None;
+        dcp.forget_local_edits();
         Ok(())
     }
 );
@@ -1453,7 +1473,7 @@ decomp_command!(
         dcp.select_loaded_function(fd);
         dcp.pending_local_checks.clear();
         dcp.pending_format_checks.clear();
-        dcp.printed_checks = None;
+        dcp.forget_local_edits();
         Ok(())
     }
 );
@@ -1824,6 +1844,7 @@ decomp_command!(
             .new_funcdata(&name, addr.clone(), UNBOUNDED_SIZE)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         // Make the function loadable by `load function <name>` (the console boundary).
+        prog.note_mapped_function(addr.get_offset());
         prog.register_symbol(&name, addr, origin);
         // C++ reads an optional trailing "nocode" keyword (setNoCode on fd).
         s.skip_ws();
@@ -2118,19 +2139,42 @@ decomp_command!(
     /// per-function action wiring), so the trailing
     /// "Decompilation complete"/"Break at ..." text is produced by the engine
     /// drive once it lands.
+    ///
+    /// (kuna) The edits of its locals since the last one are then checked
+    /// (`kuna_localedits::settle`), which may decompile it again without some.
     IfcDecompile,
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let command_seq = status.command_seq;
+        let dcp = dcp_mut(status)?;
+        dcp.refused_edits.clear();
+        let edit_log = dcp.edit_log.take().filter(|log| log.reaches(command_seq));
+        DecompileOnce.execute(status, s)?;
+        if let Some(log) = edit_log {
+            crate::kuna_localedits::settle(status, s, log)?;
+        }
+        for line in std::mem::take(&mut dcp_mut(status)?.decompile_report) {
+            status.out(&line);
+        }
+        Ok(())
+    }
+);
+
+decomp_command!(
+    /// (kuna) One decompile of [`IfcDecompile`]'s.
+    DecompileOnce,
     fn execute(&self, status: &mut IfaceStatus, _s: &mut CommandStream) -> IfaceResult<()> {
         let command_seq = status.command_seq;
+        dcp_mut(status)?.decompile_report.clear();
         // Read the per-function values + take the program out so the engine work
         // borrows neither `status` nor `dcp` while the console output is written.
-        let mapped_before: Vec<(kuna_base::address::Address, int4)> = dcp_mut(status)?
-            .fd
-            .as_ref()
-            .map(|fd| fd.mapped_symbol_specs().into_iter().map(|(_, ty, addr, _)| (addr, ty.get_size())).collect())
-            .unwrap_or_default();
-        let (name, has_no_code, proc_started, entry, size, mut mapped_symbols, usepoint_symbols, dynamic_symbols, object_assertions, pending_proto, all_pending_protos, mut prog) = {
+        let (name, has_no_code, proc_started, entry, size, local, pending_proto, all_pending_protos, mut prog) = {
             let dcp = dcp_mut(status)?;
-            let (name, has_no_code, proc_started, entry, size, mapped_symbols, usepoint_symbols, dynamic_symbols, object_assertions) = match &dcp.fd {
+            // The console-mapped symbols, names and assertions (carried across the IR
+            // rebuild below, which discards the current Funcdata).
+            let Some(local) = dcp.take_local_state() else {
+                return Err(IfaceError::execution("No function selected"));
+            };
+            let (name, has_no_code, proc_started, entry, size) = match &dcp.fd {
                 None => return Err(IfaceError::execution("No function selected")),
                 Some(fd) => (
                     fd.get_name().to_string(),
@@ -2138,17 +2182,6 @@ decomp_command!(
                     fd.is_proc_started(),
                     fd.get_address().clone(),
                     fd.get_size(),
-                    // The console-mapped `map addr` symbols (carried across the
-                    // IR rebuild below, which discards the current Funcdata).
-                    crate::assertions::carried_symbols(fd),
-                    // The console-added usepoint-scoped `type varnode %REG(pc)`
-                    // symbols (e.g. retstruct's `tmp`), carried WITH their use
-                    // address so `linkSymbol`'s usepoint query still binds them.
-                    crate::assertions::carried_usepoint_symbols(fd),
-                    // The console-added `map hash` dynamic symbols (likewise carried
-                    // across so `ActionDynamicSymbols` can name the matched temps).
-                    crate::assertions::carried_dynamic_symbols(fd),
-                    kuna_decomp::kuna_stackobjectasserts::specs(fd).to_vec(),
                 ),
             };
             // The `parse line extern <decl>` prototype stashed for this function
@@ -2167,10 +2200,20 @@ decomp_command!(
             match dcp.conf.take() {
                 None => return Err(IfaceError::execution("No load image present")),
                 Some(prog) => {
-                    (name, has_no_code, proc_started, entry, size, mapped_symbols, usepoint_symbols, dynamic_symbols, object_assertions, pending_proto, all_pending_protos, prog)
+                    (name, has_no_code, proc_started, entry, size, local, pending_proto, all_pending_protos, prog)
                 }
             }
         };
+        let crate::kuna_localedits::LocalState {
+            mapped_before,
+            mut mapped_symbols,
+            usepoint_symbols,
+            dynamic_symbols,
+            object_assertions,
+            mapped_params,
+            prior_names,
+            ..
+        } = local;
         // (kuna DWARF subtask 3) Append the DWARF stack LOCALS parked on this
         // function (by entry VMA) to the `mapped_symbols` re-seeded into the rebuilt
         // `Funcdata`'s `ScopeLocal` — each as a `typelock|namelock` stack symbol via
@@ -2216,25 +2259,16 @@ decomp_command!(
             .unwrap_or_default();
         // The `map param <i> <addr> <decl>` storage locks stashed for this
         // function (re-seeded on the rebuilt IR, like `pending_proto`).
-        let mapped_params = {
-            let dcp = dcp_mut(status)?;
-            let original = dcp.pending_param_maps.get(&name).cloned().unwrap_or_default();
-            let carried = dcp.fd.as_ref()
-                .map(|fd| crate::kuna_paramasserts::carried(fd, &original))
-                .unwrap_or(original);
-            if !carried.is_empty() {
-                dcp.pending_param_maps.insert(name.clone(), carried.clone());
-            }
-            carried
-        };
-        let prior_names = dcp_mut(status)?.local_names_for_rebuild();
+        if !mapped_params.is_empty() {
+            dcp_mut(status)?.pending_param_maps.insert(name.clone(), mapped_params.clone());
+        }
         let (check_lines, expected) = {
             let dcp = dcp_mut(status)?;
             let pending = std::mem::take(&mut dcp.pending_local_checks);
             let touched: Vec<_> =
-                pending.iter().enumerate().map(|(i, (_, symbol, retype))| (i, *symbol, retype.clone())).collect();
+                pending.iter().map(|(edit, _, symbol, retype)| (*edit, *symbol, retype.clone())).collect();
             let expected = dcp.fd.as_ref().map(|fd| crate::assertions::expected_locals(fd, &touched)).unwrap_or_default();
-            (pending.into_iter().map(|(line, ..)| line).collect::<Vec<_>>(), expected)
+            (pending.into_iter().map(|(edit, line, ..)| (edit, line)).collect::<std::collections::BTreeMap<_, _>>(), expected)
         };
         let format_checks = std::mem::take(&mut dcp_mut(status)?.pending_format_checks);
         // The `override prototype` facts stashed for this function (re-seeded on the
@@ -2416,6 +2450,7 @@ decomp_command!(
         }
         let dcp = dcp_mut(status)?;
         dcp.conf = Some(prog);
+        dcp.drive_finished = result.is_ok();
         match result {
             Ok(fd) => {
                 // (kuna `--assert`) Every flow override the follower REFUSED, named
@@ -2423,7 +2458,7 @@ decomp_command!(
                 // `decomp_dbg` can pair each line with the `override flow` it sent.
                 // The refusal is reported here and not at `override flow` time
                 // because nothing can be applied until flow has followed.
-                let refusals: Vec<String> = fd
+                let mut report: Vec<String> = fd
                     .kuna_rejected_flow_overrides()
                     .iter()
                     .map(|(addr, type_, reason)| {
@@ -2459,11 +2494,9 @@ decomp_command!(
                 dcp.printed_checks = (!expected.is_empty()).then_some((check_lines, expected));
                 dcp.fd = Some(fd);
                 dcp.stopped_flow = None;
-                for line in &refusals {
-                    status.out(line);
-                }
                 // C++ res>=0 path: "Decompilation complete".
-                status.out("Decompilation complete\n");
+                report.push("Decompilation complete\n".into());
+                dcp.decompile_report = report;
                 Ok(())
             }
             Err(e) => {
@@ -2605,18 +2638,20 @@ decomp_command!(
             if let Some(err) = spent {
                 return Err(IfaceError::execution(err.explain()));
             }
+            let undone = std::mem::take(&mut dcp.refused_edits);
             let mut refusals: Vec<String> = match (dcp.printed_checks.take(), dcp.conf.as_ref(), dcp.fd.as_ref()) {
                 (Some((lines, expected)), Some(prog), Some(fd)) => {
                     crate::assertions::check_printed(prog.arch(), fd, &text, &expected)
                         .into_iter()
                         .filter_map(|(i, shown)| match shown {
-                            crate::assertions::Shown::Refused(reason) => Some(format!("Rejected {}: {reason}\n", lines[i])),
+                            crate::assertions::Shown::Refused(reason) => Some(format!("Rejected {}: {reason}\n", lines[&i])),
                             crate::assertions::Shown::AppliedAs(_) => None,
                         })
                         .collect()
                 }
                 _ => Vec::new(),
             };
+            refusals.extend(undone);
             if let (Some(prog), Some(fd)) = (&dcp.conf, &dcp.fd) {
                 if let Some((crate::kuna_prototype_inputs::Source::Command(line), reason)) =
                     prog.prototype_checks.check(prog.arch(), fd)
@@ -2954,6 +2989,14 @@ decomp_command!(
 
 // --- rename / remove / retype / isolate (ifacedecomp.cc:1332-1443) ---------
 
+/// (kuna) This command edits the current function's locals, whether or not it
+/// parses or finds the local.
+fn edit_begins(status: &mut IfaceStatus) -> IfaceResult<()> {
+    let seq = status.command_seq;
+    dcp_mut(status)?.edit_begins(seq);
+    Ok(())
+}
+
 decomp_command!(
     /// C++ `IfcRename`: `rename <oldname> <newname>` (ifacedecomp.cc:1332).
     ///
@@ -2963,6 +3006,7 @@ decomp_command!(
     /// since the last `decompile` started from.
     IfcRename,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let oldname = s.read_token();
         s.skip_ws();
@@ -2975,17 +3019,9 @@ decomp_command!(
             return Err(IfaceError::parse("Missing new name"));
         }
         let dcp = dcp_mut(status)?;
-        let maxduplicates = kuna_decomp::kuna_dynamichashmax::MAX_DUPLICATES;
         dcp.local_symbol_fd(&oldname)?;
-        let (Some(fd), arch) = (dcp.fd.as_mut(), dcp.conf.as_ref().map(|p| p.arch())) else {
-            return Err(IfaceError::execution("no function selected"));
-        };
-        let symbol = crate::kuna_hightarget::apply_local(fd, &oldname, &newname, None, maxduplicates, arch)
-            .map_err(IfaceError::execution)?;
-        dcp.remember_local_edit();
-        if let Some(symbol) = symbol {
-            dcp.pending_local_checks.push((format!("rename {oldname} {newname}"), symbol, None));
-        }
+        let edit = crate::kuna_localedits::LocalEdit::Rename { old: oldname, new: newname };
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3011,6 +3047,7 @@ decomp_command!(
     /// `IfcRename` resolves it).
     IfcRetype,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let name = s.read_token();
         if name.is_empty() {
@@ -3032,17 +3069,9 @@ decomp_command!(
             (ct, newname, typetext)
         };
         let dcp = dcp_mut(status)?;
-        let maxduplicates = kuna_decomp::kuna_dynamichashmax::MAX_DUPLICATES;
         dcp.local_symbol_fd(&name)?;
-        let (Some(fd), arch) = (dcp.fd.as_mut(), dcp.conf.as_ref().map(|p| p.arch())) else {
-            return Err(IfaceError::execution("no function selected"));
-        };
-        let symbol = crate::kuna_hightarget::apply_local(fd, &name, &newname, Some(ct.clone()), maxduplicates, arch)
-            .map_err(IfaceError::execution)?;
-        dcp.remember_local_edit();
-        if let Some(symbol) = symbol {
-            dcp.pending_local_checks.push((format!("retype {name} {}", typetext.trim()), symbol, Some(ct)));
-        }
+        let edit = crate::kuna_localedits::LocalEdit::Retype { name, text: typetext, new: newname, ct };
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3052,19 +3081,16 @@ decomp_command!(
     /// `IfcRename` resolves its name (`crate::kuna_hightarget::isolate_local`).
     IfcIsolate,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         s.skip_ws();
         let symbol_name = s.read_token();
         if symbol_name.is_empty() {
             return Err(IfaceError::parse("Missing symbol name"));
         }
         let dcp = dcp_mut(status)?;
-        let maxduplicates = kuna_decomp::kuna_dynamichashmax::MAX_DUPLICATES;
         dcp.local_symbol_fd(&symbol_name)?;
-        let (Some(fd), arch) = (dcp.fd.as_mut(), dcp.conf.as_ref().map(|p| p.arch())) else {
-            return Err(IfaceError::execution("no function selected"));
-        };
-        crate::kuna_hightarget::isolate_local(fd, &symbol_name, maxduplicates, arch)
-            .map_err(IfaceError::execution)?;
+        let edit = crate::kuna_localedits::LocalEdit::Isolate { name: symbol_name };
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         Ok(())
     }
 );
@@ -3277,6 +3303,7 @@ decomp_command!(
     /// sequence number (`crate::kuna_constformat`).
     IfcForceConstant,
     fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        edit_begins(status)?;
         if dcp_mut(status)?.fd.is_none() {
             return Err(IfaceError::execution("No function selected"));
         }
@@ -3293,11 +3320,8 @@ decomp_command!(
                     .ok_or_else(|| IfaceError::parse("Bad constant value"))?,
             ),
         };
-        let maxduplicates = kuna_decomp::kuna_dynamichashmax::MAX_DUPLICATES;
-        let fd = dcp.fd.as_mut().expect("fd checked Some above");
-        crate::kuna_constformat::apply(fd, prog.arch(), &addr, &format, value, maxduplicates)
-            .map_err(IfaceError::execution)?;
-        dcp.pending_format_checks.push((addr, format, value));
+        let edit = crate::kuna_localedits::LocalEdit::Format { addr, format, value };
+        dcp.edit_local(edit).map_err(IfaceError::execution)?;
         status.out("Successfully forced format display\n");
         Ok(())
     }
@@ -3855,7 +3879,7 @@ decomp_command!(
         let prog = dcp.conf.as_mut().expect("conf checked non-None above");
         let arch = prog.arch_mut();
         let ctype = arch.print().instruction_comment_flags();
-        arch.commentdb.add_comment(ctype, &func_addr, &addr, &comment);
+        arch.commentdb.add_comment_no_duplicate(ctype, &func_addr, &addr, &comment);
         Ok(())
     }
 );

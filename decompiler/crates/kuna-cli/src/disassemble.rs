@@ -95,6 +95,11 @@ mod fixups;
 mod provenance;
 pub(crate) mod raw_pcode;
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::space::AddrSpace;
 use kuna_console::disasm::{
     self, hex, mapped_run_end, read_upto, CodeWalk, Row, Skip, Window, DERIVED_INSTRUCTION_CAP,
 };
@@ -164,6 +169,8 @@ pub(crate) struct DisArgs {
     /// `--follow`: decode from every address the range's own branches name, not
     /// only from one end (`kuna_console::disasm::walk`).
     pub(crate) follow: bool,
+    /// Direct call site -> assumed no-return destination, in displayed CODE units.
+    noreturn: BTreeMap<u64, u64>,
     pub(crate) json: bool,
     pub(crate) options: Vec<(String, String)>,
     /// `--define-function <start[-end][=name] | @file>` (repeatable): declared
@@ -196,7 +203,9 @@ struct Region {
     /// imposes rather than one the caller asked for. `None` where the loader
     /// publishes no segment map and there is nothing to bound the walk with.
     mapped_end: Option<u64>,
-    /// The walk uses byte offsets; the CLI displays raw CODE addresses in words.
+    /// Present only for a named non-code memory in a data read.
+    memory: Option<Rc<AddrSpace>>,
+    /// The walk uses byte offsets; the CLI displays target addresses.
     word_size: u64,
 }
 
@@ -321,28 +330,37 @@ fn load_target(
     bounded: bool,
 ) -> Result<(ConsoleProgram, Region), String> {
     let options = mode_options_for_binary(args.mode.as_deref(), &args.binary, args.options.clone())?;
-    if args.raw_base.is_some() {
-        let load = load_args(args, options);
-        let prog = load_program(&load, DriverDefaults::RawView)?;
-        let region = resolve_region(&prog, args)?;
-        return Ok((prog, region));
-    }
-    if bounded {
-        let load = load_args(args, windowed_options(&options, &args.options));
-        let prog = load_program(&load, DriverDefaults::Inventory)?;
-        if let Ok(region) = resolve_region(&prog, args) {
-            let section = section_flags_at(&prog, region.start);
+    resolve_from(args, want, bounded, |windowed| load_view(args, &options, windowed))
+}
+
+fn load_view(
+    args: &DisArgs,
+    options: &[(String, String)],
+    windowed: bool,
+) -> Result<ConsoleProgram, String> {
+    let options = if windowed { windowed_options(options, &args.options) } else { options.to_vec() };
+    let defaults = if args.raw_base.is_some() { DriverDefaults::RawView } else { DriverDefaults::Inventory };
+    load_program(&load_args(args, options), defaults)
+}
+
+/// Apply the same discovery fallback to owned programs and cached batch views.
+fn resolve_from<P: std::borrow::Borrow<ConsoleProgram>>(
+    args: &DisArgs,
+    want: ViewRequest,
+    bounded: bool,
+    mut load: impl FnMut(bool) -> Result<P, String>,
+) -> Result<(P, Region), String> {
+    if bounded && args.raw_base.is_none() {
+        let prog = load(true)?;
+        if let Ok(region) = resolve_region(prog.borrow(), args) {
+            let section = section_flags_at(prog.borrow(), region.start);
             if windowed_answer_is_final(&region, section, want) {
                 return Ok((prog, region));
             }
         }
     }
-
-    // The inventory bundle: this surface enumerates entries to resolve a name
-    // and to bound a function, and decompiles nothing.
-    let load = load_args(args, options);
-    let prog = load_program(&load, DriverDefaults::Inventory)?;
-    let region = resolve_region(&prog, args)?;
+    let prog = load(false)?;
+    let region = resolve_region(prog.borrow(), args)?;
     Ok((prog, region))
 }
 
@@ -436,6 +454,8 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
                     fixups::overlapping(None, prog, region.start, end),
                     provenance::raw(base, region.start, end),
                 )
+            } else if prog.image_view().is_some() {
+                (fixups::overlapping(None, prog, region.start, end), provenance::intel_hex(region.start, end))
             } else {
                 let pref = kuna_analysis::loader::macho_fat::slice_pref(args.slice.as_deref(), args.target.as_deref());
                 let (image, repairs) = crate::image::image_bytes_and_repairs(&args.binary, pref)
@@ -469,19 +489,34 @@ fn listing_for(args: &DisArgs, prog: &ConsoleProgram, region: Region) -> Result<
 /// so the failure names the move that fixes it rather than leaving the caller to
 /// guess.
 fn require_mapped(args: &DisArgs, prog: &ConsoleProgram, region: &Region) -> Result<(), String> {
+    if let Some(space) = &region.memory {
+        let at = Address::new(Rc::clone(space), region.start);
+        if prog.read_bytes_at(&at, 1).is_none() {
+            return Err(format!("no bytes mapped at {}:0x{:x} in {}", space.get_name(), region.address(region.start), args.binary));
+        }
+        return Ok(());
+    }
     if prog.vma_bytes_mapped(region.start) {
         return Ok(());
     }
+    if prog.image_view().is_some() {
+        return Err(format!("no bytes mapped at flash word 0x{:x} in {}", region.address(region.start), args.binary));
+    }
+    let decimal = prog.decimal_address_hint(region.start).unwrap_or_default();
     if args.raw_base.is_some() {
         return Err(format!(
-            "no bytes mapped at 0x{:x} in raw image {}",
-            region.address(region.start), args.binary
+            "no bytes mapped at 0x{:x} in raw image {}{}",
+            region.address(region.start),
+            args.binary,
+            decimal
         ));
     }
     Err(format!(
         "no bytes mapped at 0x{:x} in {}: no loaded segment covers it \
-         (a packed image maps none of its original addresses -- `kuna unpack` first)",
-        region.address(region.start), args.binary
+         (a packed image maps none of its original addresses -- `kuna unpack` first){}",
+        region.address(region.start),
+        args.binary,
+        decimal
     ))
 }
 
@@ -643,11 +678,18 @@ fn walk_data(prog: &ConsoleProgram, region: &Region, count: Option<usize>) -> (V
             break;
         }
         let want = stop.map_or(row_bytes, |end| (end - addr).min(row_bytes)) as usize;
-        let got = read_upto(prog, addr, want, &mut raw);
+        let bytes = match &region.memory {
+            Some(space) => disasm::read_mapped(prog, &Address::new(Rc::clone(space), addr), want as u64),
+            None => {
+                let got = read_upto(prog, addr, want, &mut raw);
+                raw[..got].to_vec()
+            }
+        };
+        let got = bytes.len();
         if got == 0 {
             break;
         }
-        rows.push(DataRow { addr, bytes: raw[..got].to_vec() });
+        rows.push(DataRow { addr, bytes });
         addr = addr.saturating_add(got as u64);
         if got < want {
             break;
@@ -673,7 +715,37 @@ fn walk_data(prog: &ConsoleProgram, region: &Region, count: Option<usize>) -> (V
 /// them the stop is derived — the function's inventory extent, or
 /// [`DEFAULT_WINDOW_BYTES`] for an address no CODE-section function owns.
 fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, String> {
-    let spec = args.spec.trim();
+    let mut spec = args.spec.trim();
+    if let Some((name, rest)) = spec.split_once(':').filter(|_| prog.image_view().is_some()) {
+        let range = split_range(rest);
+        let start = parse_addr(range.map_or(rest, |(lo, _)| lo))?;
+        let at = prog.input_memory_address(name, start)?;
+        let space = at.get_space().unwrap();
+        if !prog.arch().manage().get_default_code_space().is_some_and(|code| Rc::ptr_eq(code, space)) {
+            if args.view != Some(ViewRequest::Data) {
+                return Err(format!("{name} is not the code space; use `kuna read`"));
+            }
+            let word_size = u64::from(space.get_word_size());
+            let start = at.get_offset();
+            let mut end = args.bytes.map(|n| start.saturating_add(n));
+            if let Some((_, hi)) = range {
+                let stop = parse_addr(hi)?.checked_mul(word_size).ok_or("range end overflows")?;
+                if stop <= start {
+                    return Err(format!("empty range {spec:?}: the end must be above the start"));
+                }
+                end = Some(end.map_or(stop, |e| e.min(stop)));
+            }
+            let derived = end.is_none() && args.count.is_none();
+            if derived {
+                end = Some(start.saturating_add(DEFAULT_WINDOW_BYTES));
+            }
+            return Ok(Region {
+                start, end, name: None, derived, from_entry: false, mapped_end: None,
+                memory: Some(Rc::clone(space)), word_size,
+            });
+        }
+        spec = rest;
+    }
     let addressy = args.by_address || looks_like_addr(spec);
     let raw = args.raw_base.is_some();
     let input_offset = |value| prog.input_address_offset(value).map_err(|e| e.explain().to_string());
@@ -696,6 +768,7 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
                 derived: false,
                 from_entry: false,
                 mapped_end: None,
+                memory: None,
                 word_size,
             },
             raw,
@@ -714,7 +787,7 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
         };
         (start, None, false)
     } else if addressy {
-        let addr = parse_addr(spec)?;
+        let addr = input_offset(parse_addr(spec)?)?;
         // An ARM caller legitimately holds an odd `entry|1` Thumb address; the
         // inventory folds the mode bit, so resolve through it when it knows the
         // entry and list where the instructions actually are.
@@ -734,6 +807,7 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
     } else if let Some(addr) = prog.lookup_data_alias(spec) {
         (addr, Some(spec.to_string()), false)
     } else if let Ok(addr) = u64::from_str_radix(spec, 16) {
+        let addr = input_offset(addr)?;
         (addr, name_at(prog, addr), false)
     } else {
         return Err(format!(
@@ -751,10 +825,11 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
             derived: false,
             from_entry,
             mapped_end: None,
+            memory: None,
             word_size,
         },
         (None, Some(_)) => {
-            Region { start, end: None, name, derived: false, from_entry, mapped_end: None, word_size }
+            Region { start, end: None, name, derived: false, from_entry, mapped_end: None, memory: None, word_size }
         }
         (None, None) => {
             let extent = if raw { 0 } else { prog.function_extent_at(start) };
@@ -766,6 +841,7 @@ fn resolve_region(prog: &ConsoleProgram, args: &DisArgs) -> Result<Region, Strin
                 derived: true,
                 from_entry,
                 mapped_end: None,
+                memory: None,
                 word_size,
             }
         }
@@ -834,10 +910,11 @@ fn flow_end_note(prog: &ConsoleProgram, region: &Region) -> Option<String> {
     if extent == 0 || region.end != Some(region.start.saturating_add(extent)) {
         return None;
     }
-    let (end, stop) = (region.start + extent, region.start + clip);
+    let end = region.end_address(region.start + extent);
+    let stop = region.end_address(region.start + clip);
     let subject = match prog.entries_containing(&[region.start]).pop().flatten() {
-        Some(owner) => format!("0x{:x} is in {}, which", region.start, owner.name),
-        None => region.name.clone().unwrap_or_else(|| format!("0x{:x}", region.start)),
+        Some(owner) => format!("0x{:x} is in {}, which", region.address(region.start), owner.name),
+        None => region.name.clone().unwrap_or_else(|| format!("0x{:x}", region.address(region.start))),
     };
     Some(format!(
         "{subject} ends at 0x{end:x}, after the last instruction its flow reaches; its flow reaches \
@@ -861,7 +938,7 @@ fn split_range(spec: &str) -> Option<(&str, &str)> {
     (looks_like_addr(lo) && both_parse(lo, hi)).then_some((lo, hi))
 }
 
-fn parse_addr(token: &str) -> Result<u64, String> {
+pub(crate) fn parse_addr(token: &str) -> Result<u64, String> {
     let t = token.trim();
     let body = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
     u64::from_str_radix(body, 16).map_err(|_| format!("invalid address {token:?}"))
@@ -990,11 +1067,15 @@ fn envelope(
 /// What the program calls the start: its `name` (or null) and its address.
 fn target_json(region: &Region) -> Json {
     let address = region.address(region.start);
-    Json::Object(vec![
+    let mut fields = vec![
         ("name".into(), region.name.clone().map(Json::Str).unwrap_or(Json::Null)),
         ("address".into(), Json::Number(address.to_string())),
         ("address_hex".into(), Json::Str(format!("0x{address:x}"))),
-    ])
+    ];
+    if let Some(space) = &region.memory {
+        fields.push(("space".into(), Json::Str(space.get_name().to_string())));
+    }
+    Json::Object(fields)
 }
 
 /// The human surface: a `#` header naming what was listed, then one column-aligned
@@ -1073,7 +1154,7 @@ pub(crate) fn function_listing(prog: &ConsoleProgram, start: u64, end: u64) -> O
     }
     let region = bound_to_image(
         prog,
-        Region { start, end: Some(end), name: None, derived: false, from_entry: true, mapped_end: None, word_size: 1 },
+        Region { start, end: Some(end), name: None, derived: false, from_entry: true, mapped_end: None, memory: None, word_size: prog.code_unit_bytes() },
         false,
     );
     let CodeWalk { rows, .. } = disasm::walk(prog, &region.window(), None, false);
@@ -1082,7 +1163,7 @@ pub(crate) fn function_listing(prog: &ConsoleProgram, start: u64, end: u64) -> O
     }
     let mut out = String::new();
     for r in &rows {
-        let _ = writeln!(out, "{:08x}  {}", r.addr, r.text());
+        let _ = writeln!(out, "{:08x}  {}", region.address(r.addr), r.text());
     }
     Some(out.trim_end().to_string())
 }
@@ -1221,6 +1302,9 @@ fn overlap_note(overlapping: &[u64], region: &Region) -> String {
 /// program has a name for it, the bare address otherwise.
 fn label(region: &Region) -> String {
     let start = region.address(region.start);
+    if let Some(space) = &region.memory {
+        return format!("{}:0x{start:x}", space.get_name());
+    }
     match &region.name {
         Some(name) => format!("{name} @ 0x{start:x}"),
         None => format!("0x{start:x}"),
@@ -1233,15 +1317,47 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<DisArgs, String> {
     parse_args_for(argv, "disassemble")
 }
 
+fn require_raw_operand(spec: &str) -> Result<(), String> {
+    if split_range(spec.trim()).is_none() {
+        parse_addr(spec).map_err(|e| format!("--raw-image requires a numeric address or range: {e}"))?;
+    }
+    Ok(())
+}
+
+fn take_contract(
+    argv: &[String],
+    i: &mut usize,
+    noreturn: &mut BTreeMap<u64, u64>,
+) -> Result<(), String> {
+    let mut address = || {
+        let value = take(argv, i, "--noreturn")?;
+        value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"))
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .ok_or_else(|| format!("--noreturn expects 0xSITE 0xTARGET, got {value:?}"))
+    };
+    let (site, target) = (address()?, address()?);
+    if noreturn.insert(site, target).is_some() {
+        return Err(format!("duplicate --noreturn site 0x{site:x}"));
+    }
+    Ok(())
+}
+
 /// [`parse_args`] for another command sharing this command line, which the
 /// missing-operand errors name.
 pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, String> {
+    parse_options(argv, command, false)
+}
+
+/// A batch supplies the binary and shared options here, then one operand per walk.
+fn parse_options(argv: &[String], command: &str, batch: bool) -> Result<DisArgs, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut by_address = false;
     let mut view: Option<ViewRequest> = None;
     let mut count: Option<usize> = None;
     let mut bytes: Option<u64> = None;
     let mut follow = false;
+    let mut noreturn = BTreeMap::new();
     let mut json = false;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut func_decls: Vec<crate::funcdecl::FuncDecl> = Vec::new();
@@ -1262,6 +1378,9 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
             "--as" => view = Some(parse_view(&take(argv, &mut i, "--as")?)?),
             "--json" => json = true,
             "--follow" => follow = true,
+            "--noreturn" if command == "raw-pcode" => {
+                take_contract(argv, &mut i, &mut noreturn)?;
+            }
             "--count" => count = Some(parse_positive(&take(argv, &mut i, a)?, a)? as usize),
             "--bytes" => bytes = Some(parse_positive(&take(argv, &mut i, a)?, a)?),
             "--option" => options.push(crate::args::take_option(argv, &mut i)?),
@@ -1290,13 +1409,22 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         i += 1;
     }
 
+    if !noreturn.is_empty() && !follow {
+        return Err("--noreturn requires raw-pcode --follow".into());
+    }
     if positional.len() > 2 {
         return Err(format!("unexpected argument {:?}", positional[2]));
     }
     let mut it = positional.into_iter();
     let binary = it.next().ok_or_else(|| format!("{command} requires <binary>"))?;
-    let spec =
-        it.next().ok_or_else(|| format!("{command} requires <name|0xaddr|0xstart-0xend>"))?;
+    let spec = if batch {
+        if it.next().is_some() || count.is_some() || bytes.is_some() || by_address || !noreturn.is_empty() {
+            return Err("put each entry, --count, --bytes, --addr and --noreturn after --walk".into());
+        }
+        String::new()
+    } else {
+        it.next().ok_or_else(|| format!("{command} requires <name|0xaddr|0xstart-0xend>"))?
+    };
     if raw_image {
         if target.as_deref().is_none_or(|value| value.trim().is_empty()) {
             return Err("--raw-image requires --target <SLEIGH-language-id>".into());
@@ -1307,8 +1435,8 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         if slice.is_some() {
             return Err("--slice does not apply to --raw-image input".into());
         }
-        if split_range(spec.trim()).is_none() {
-            parse_addr(&spec).map_err(|e| format!("--raw-image requires a numeric address or range: {e}"))?;
+        if !batch {
+            require_raw_operand(&spec)?;
         }
     } else if !raw_regions.is_empty() {
         return Err("--raw-region requires --raw-image".into());
@@ -1323,6 +1451,7 @@ pub(crate) fn parse_args_for(argv: &[String], command: &str) -> Result<DisArgs, 
         count,
         bytes,
         follow,
+        noreturn,
         json,
         options,
         func_decls,
@@ -1431,6 +1560,7 @@ mod tests {
             derived: false,
             from_entry: false,
             mapped_end: None,
+            memory: None,
             word_size: 1,
         };
         let note = |addrs: &[u64], why| skipped_note(addrs, why, &region, None);
@@ -1479,6 +1609,7 @@ mod tests {
             derived: false,
             from_entry: false,
             mapped_end: None,
+            memory: None,
             word_size: 1,
         };
         let rows = vec![
@@ -1569,6 +1700,7 @@ mod tests {
             derived: true,
             from_entry: true,
             mapped_end: None,
+            memory: None,
             word_size: 1,
         };
         let rows = vec![row(0x1000, &[0x55], "PUSH", "RBP"), row(0x1001, &[0x48, 0x89, 0xe5], "MOV", "RBP,RSP")];
@@ -1591,6 +1723,7 @@ mod tests {
             derived: false,
             from_entry: false,
             mapped_end: None,
+            memory: None,
             word_size: 1,
         };
         let rows = vec![DataRow { addr: 0x400915, bytes: b"Username: \0\x01\x02\x03\x04\x05".to_vec() }];
@@ -1646,6 +1779,7 @@ mod tests {
             count,
             bytes,
             follow: false,
+            noreturn: BTreeMap::new(),
             json: false,
             options: Vec::new(),
             func_decls: Vec::new(),
@@ -1690,6 +1824,7 @@ mod tests {
             derived: false,
             from_entry: false,
             mapped_end,
+            memory: None,
             word_size: 1,
         };
         assert_eq!(region(Some(0x1100), Some(0x1040)).stop(), Some(0x1040));
@@ -1755,6 +1890,7 @@ mod tests {
             derived: false,
             from_entry,
             mapped_end: None,
+            memory: None,
             word_size: 1,
         };
         use ViewRequest::{Auto, Data as WantData};
