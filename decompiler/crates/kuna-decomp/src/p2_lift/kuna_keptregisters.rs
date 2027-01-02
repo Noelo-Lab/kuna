@@ -936,8 +936,13 @@ pub(super) fn find(
     }).collect();
     // What a `keeps` directive says lets a register through here too.
     let stated: BTreeMap<OpId, Bytes> = data.call_specs().iter().filter_map(|fc| {
-        let kept = data.get_arch().stated_kept_registers.get(fc.get_entry_address())?;
-        let bytes = kept.iter().filter_map(|(at, size)| Some(bits(Loc(at.get_space()?.get_index(), at.get_offset(), *size), sp.0)));
+        let arch = data.get_arch();
+        let entry = arch.stated_kept_registers.get(fc.get_entry_address());
+        let site = if arch.kept_at_calls.is_empty() { None } else {
+            data.obank().get(fc.get_op()).and_then(|op| arch.kept_at_calls.get(op.get_addr()))
+        };
+        if entry.is_none() && site.is_none() { return None; }
+        let bytes = entry.into_iter().chain(site).flatten().filter_map(|(at, size)| Some(bits(Loc(at.get_space()?.get_index(), at.get_offset(), *size), sp.0)));
         Some((fc.get_op(), bytes.fold(0, |all, one| all | one)))
     }).collect();
     let mut found: BTreeMap<OpId, Held> = BTreeMap::new();

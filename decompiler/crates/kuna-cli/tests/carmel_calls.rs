@@ -152,6 +152,21 @@ fn delayed_save_addresses_refer_to_the_declared_entry_word() {
 }
 
 #[test]
+fn an_indirect_hook_preserves_the_store_operands_at_a_word_address() {
+    // callabs(*(long*)0x300); *r0 = r4 || nop; return || nop
+    let image = write("carmel-hook-store", &raw(&[0xb80300, 0xcf4401, 0x314008, N, RETURN[0], N]));
+    let mut options = RAW.to_vec();
+    options.extend(["--assert-strict", "--option", "carmelc", "tasking",
+        "--assert", "prototype 0x40 void save(unsigned int *dest,void *value)",
+        "--assert", "callproto 0x40 void hook(void)",
+        "--assert", "keeps @0x40 r0 r4"]);
+    let (c, _, _) = export(&image, &options);
+    let call = c.find("(void (*)(void))").unwrap_or_else(|| panic!("{c}"));
+    assert!(c[call..].lines().any(|line| line.contains("*dest = ") && line.contains("value;")), "{c}");
+    std::fs::remove_file(image).unwrap();
+}
+
+#[test]
 fn the_entry_word_reloaded_after_an_indirect_call_has_a_definition() {
     // The conditional return leaves the other arm to save R0, call A2 and
     // restore R0. A pending SP update can redirect the load after the call.
