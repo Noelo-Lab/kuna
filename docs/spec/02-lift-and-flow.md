@@ -3606,23 +3606,93 @@ the case targets.
    two or more tables named, the recovery runs once more: when the basic
    model finds the range unbounded and every other fallback
    declines, `jumptable.rs (JumpBasicModel::kuna_try_extent_bound_table)`
-   takes the melded path's one LOAD, reads its address as a constant table
+   takes the melded path's LOAD nearest the jump, reads its address as a constant table
    plus an index scaled by the entry width (`kuna_switchextent.rs
    (table_read)`), and re-bounds the range to `[0, N)` on that index with
    `N` the entries that fit before the next table, at least two and at most
    `jumptablemax`, and only when the next table lies in the same load-image
    section (`context.rs (ArchContext::in_section_of)`), as the discovery
    Listing requires; the rows then pass the run-on cut above like any
-   unguarded table's. A function whose extent names fewer than two tables,
-   or a dispatch retried after an earlier recovery, is not re-run, so a
-   recovery that fails for its own reasons costs one extent scan and no
-   second pipeline. A function's last table has
-   no such bound and is left as it was: an object the function merely reads
-   may sit anywhere in the section, and a bound taken from one could run the
-   table on into another function's, whose entries are plausible code
-   addresses measured from the wrong base. The discovery Listing applies the
+   unguarded table's. A dispatch retried after an earlier recovery is not
+   re-run, and neither is one whose path reads no table in a function whose
+   extent names fewer than two, so a recovery that fails for its own reasons
+   costs one extent scan and no second pipeline. The discovery Listing applies the
    same rule when it reads an AArch64 compact table with no range check
-   (chapter 1, `kuna_a64switch.rs`).
+   (chapter 1, `kuna_a64switch.rs`), where a function's last table has no
+   bound and is not read.
+
+   **The last table (`kuna_switchspeculate.rs`, `switchextent`).** A
+   function's last or only table has no table of its own after it. Its
+   entries are then accepted one by one, until one conflicts with the code
+   (Kim et al., "Speculative CFG Recovery: Revisiting Jump Table Analysis of
+   Binary Code"). `jumptable.rs (JumpBasicModel::kuna_try_extent_bound_table)`
+   asks the flow for the function's own tables and the next functions'
+   (`Funcdata::kuna_later_wanted`), emulates the rows in order, and
+   `kuna_switchspeculate.rs (Speculation::leading_cases)` keeps a row when its
+   destination
+
+   - is read from a slot in the same load-image section as the first row's
+     slot (`context.rs (ArchContext::in_section_of)`);
+   - belongs to the function (the known entry at or before it is this
+     function's), is not the entry itself, and past the linear decode is
+     readable and in the entry's section;
+   - is an instruction start of the extent's linear decode
+     (`ExtentTables::starts`). A table that lies inside the decoded code skips
+     this test, since the table's own bytes throw a linear decode out of step;
+   - does not make the table run into a case: a row's slot ends at or below the
+     lowest accepted destination that lies above the table.
+
+   The first row that fails ends the table, and fewer than two rows are no
+   table. A relative table also ends at the next functions' lowest table above
+   it: their rows measured from this base can land on this function's
+   instructions by chance. A table of absolute addresses needs no such bound,
+   as its neighbours' rows name their own functions.
+
+   A compiler that switches on `x - 5` can fold the 5 into the address of an
+   absolute table (`jmp *tab-40(,%rax,8)`), so the first rows are whatever
+   precedes the table. `kuna_switchspeculate.rs (Speculation::cases_past_bias)`
+   starts such a table at its first acceptable row, at most 256 rows in, and
+   the labels keep the source's values. It declines when row 0 is a function's
+   entry, which is a table of functions, or when another table the extent names
+   starts at or before that row. A relative table's rows prove less, so it must
+   start at row 0.
+
+   Speculation is the last resort. It is declined when the modulo, guard or
+   multi-predecessor fallback would bound the table but its option is off
+   (`jumptable.rs (JumpBasicModel::kuna_bound_is_switched_off)`), and when the
+   extent holds another computed jump whose table the fold could not name
+   (`ExtentTables::unnamed_jumps`; a jump through a fixed slot and the trap of
+   an undefined instruction do not count), since this table could then run on
+   into that one unseen. To name more of them, the fold keeps a constant across
+   a call in a register the default prototype preserves
+   (`kuna_switchextent.rs (preserved_registers)`), reads the address an i386
+   `call` to its next instruction leaves on the stack, and takes a load through
+   a base plus a scaled word as a read of the table at that base, not of the
+   word's own address: `mov 4(%rdi),%eax` before the dispatch otherwise named a
+   table at 4. The table read is the path's load nearest the jump, so a
+   selector that is itself loaded no longer hides it.
+
+   A selector one byte wide gives 256 rows, which is within the cap, so such a
+   table is built without this fallback. Two checks bring it here, both only
+   for a selector that can take every value of a byte, not for one a mask
+   narrows or the late pass has folded to a constant. When a row
+   cannot be emulated or the first one reads below the table (a tag that starts
+   at 5, minus 5), the range counts as unbounded
+   (`jumptable.rs (JumpBasicModel::kuna_rows_leave_table)`). And when the rows
+   survive the cuts above, `jumptable.rs
+   (JumpBasicModel::kuna_rows_before_split_instruction)` ends the table at the
+   first row that lands inside one of the function's own instructions; rows in
+   other functions, such as split-off cold cases, are not cut by it.
+
+   Measured on 40 builds of a C file with sixteen switches (gcc 13 and clang
+   18, x86-64 and i386, PIE and not, `-O0` to `-Os`) and 5 builds of a Rust one,
+   each with symbols and stripped: of 1,002 dispatches with no range check, 234
+   printed every case and no other before and 934 do now; none prints a case
+   the source does not have. What remains is i386 position-independent code.
+   In a stripped gcc build the base comes from a program-counter thunk the
+   engine does not recognize there, which also loses the checked tables. With
+   symbols, a second dispatch whose base the fold cannot follow and a bias
+   folded into a relative table stay computed calls.
 
    A Swift enum's table needs no neighbour: its count is in the binary.
    `swift_getEnumCaseMultiPayload(value, metadata)` returns a case of the

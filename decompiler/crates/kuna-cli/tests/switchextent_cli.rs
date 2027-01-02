@@ -1,10 +1,7 @@
 use crate::common;
 
-/// `switchextent`: a compact AArch64 table no range check bounds ends where
-/// the function's next table begins; the function's last table, and one
-/// followed only by an array the function reads, stay computed calls.
 #[test]
-fn an_unchecked_table_ends_at_the_functions_next_table() {
+fn an_unchecked_table_ends_at_the_next_table_or_the_first_row_outside_the_code() {
     let binary = common::fixture("switchextent_aarch64");
     let decompile = |name: &str, extra: &[&str]| {
         let mut args = vec!["decompile", binary.as_str(), name];
@@ -15,12 +12,12 @@ fn an_unchecked_table_ends_at_the_functions_next_table() {
     };
     let unchecked = decompile("unchecked", &[]);
     assert!(unchecked.contains("switch(pick(a0)) {"), "{unchecked}");
-    assert_eq!(unchecked.matches("case ").count(), 3, "{unchecked}");
-    assert_eq!(unchecked.matches("// jump-as-call").count(), 1, "the last table has no bound: {unchecked}");
+    assert_eq!(unchecked.matches("case ").count(), 3 + 4, "{unchecked}");
+    assert!(!unchecked.contains("// jump-as-call"), "the next function's table ends the second: {unchecked}");
     let off = decompile("unchecked", &["--option", "switchextent", "off"]);
     assert!(!off.contains("switch(") && off.contains("// jump-as-call"), "{off}");
     let last = decompile("last", &[]);
-    assert!(!last.contains("switch(") && last.contains("dat_1116e["), "bytes_last is not a table: {last}");
+    assert_eq!(last.matches("case ").count(), 2, "bytes_last holds no rows: {last}");
     let entering = decompile("entering", &[]);
     assert_eq!(entering.matches("case ").count(), 3, "{entering}");
 }
@@ -72,7 +69,7 @@ fn a_swift_enum_table_has_its_enums_case_count() {
     let off = decompile(&["--option", "switchextent", "off"]);
     assert!(!off.contains("switch(") && off.contains("// jump-as-call"), "{off}");
     let nometa = decompile(&["--option", "swiftmetadata", "off"]);
-    assert!(!nometa.contains("switch(") && nometa.contains("// jump-as-call"), "{nometa}");
+    assert_eq!(nometa.matches("case ").count(), 3, "the rows alone end the table too: {nometa}");
 }
 
 /// `switchextent`: the reference walk reads a table an x86 jump names in its

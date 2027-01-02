@@ -20,6 +20,7 @@ pub mod kuna_switchguardrange;
 pub mod kuna_switchsharedcase;
 pub mod kuna_switchrunon; // (kuna) an unguarded jump table stops where its rows leave the function
 pub mod kuna_switchextent; // (kuna) an unguarded jump table ends at the function's next table
+pub(crate) mod kuna_switchspeculate;
 pub mod kuna_bytemaprows; // (kuna) where a two-stage table's byte map begins when no guard bounds its index
 pub mod kuna_constselectjump; // (kuna) recover a BRANCHIND whose destination is selected between constants
 pub mod kuna_sparcstructret;

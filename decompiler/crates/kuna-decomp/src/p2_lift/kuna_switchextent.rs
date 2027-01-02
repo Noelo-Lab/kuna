@@ -20,11 +20,7 @@
 //! shapes need, and names the table of each computed jump the fold proves
 //! reads one. The model's fallback ([`JumpBasicModel::kuna_try_extent_bound_table`])
 //! then re-bounds a table it could not guard to `[0, N)` with `N` the entries
-//! that fit before the next one. A function's last table has no such bound
-//! and is left as it was: an object the function merely reads may sit
-//! anywhere in the section, and a bound taken from one could run the table on
-//! into another function's, whose entries are plausible code addresses
-//! measured from the wrong base. The run-on cut (`kuna_switchrunon`) still
+//! that fit before the next one. The run-on cut (`kuna_switchrunon`) still
 //! applies to the rows a bound admits.
 //!
 //! A table a mask bounds only to its selector's width (the `and x8, x0,
@@ -135,6 +131,18 @@ pub struct ExtentTables {
     /// `swift_getEnumCaseMultiPayload` returns a case of the enum whose
     /// metadata it is given, so such a table has exactly that many entries.
     pub cases: BTreeMap<u64, u64>,
+    pub starts: Vec<u64>,
+    pub decoded_to: u64,
+    pub unnamed_jumps: usize,
+}
+
+pub(crate) fn preserved_registers(arch: &ArchContext) -> Option<impl Fn(&VarnodeData) -> bool + '_> {
+    let model = arch.default_fp()?;
+    Some(move |vn: &VarnodeData| {
+        vn.space.clone().is_some_and(|space| {
+            model.has_effect(&Address::new(space, vn.offset), vn.size as int4) == effect_type::UNAFFECTED
+        })
+    })
 }
 
 /// The tables the computed jumps in `[entry, end)` dispatch through, from a
@@ -146,13 +154,14 @@ pub fn function_tables(
     entry: &Address,
     end: Option<u64>,
     calls: Option<&EnumCalls>,
+    saved: Option<&dyn Fn(&VarnodeData) -> bool>,
 ) -> ExtentTables {
     let Some(space) = entry.get_space().cloned() else { return ExtentTables::default() };
     let lo = entry.get_offset();
     let end = end.unwrap_or(u64::MAX).min(lo.saturating_add(MAX_EXTENT));
-    let mut fold =
-        Fold { vals: Vec::new(), tables: BTreeSet::new(), cases: BTreeMap::new(), calls, at: u64::MAX, joined: false };
+    let mut fold = Fold::new(calls, saved);
     let mut at = lo;
+    let mut starts = Vec::new();
     while at < end {
         let addr = Address::new(std::rc::Rc::clone(&space), at);
         let len = match image {
@@ -160,11 +169,20 @@ pub fn function_tables(
             None => translate.one_instruction(&mut fold, &addr),
         };
         match len {
-            Ok(len) if len > 0 => at = at.wrapping_add(len as u64),
+            Ok(len) if len > 0 => {
+                starts.push(at);
+                at = at.wrapping_add(len as u64);
+            }
             _ => break,
         }
     }
-    ExtentTables { tables: fold.tables.into_iter().collect(), cases: fold.cases }
+    ExtentTables {
+        tables: fold.tables.into_iter().collect(),
+        cases: fold.cases,
+        starts,
+        decoded_to: at,
+        unnamed_jumps: fold.unnamed_jumps,
+    }
 }
 
 /// How many functions after this one [`later_tables`] decodes before it
@@ -183,12 +201,14 @@ pub fn later_tables(
     end: u64,
     above: u64,
     next_entry: impl Fn(u64) -> Option<u64>,
+    saved: Option<&dyn Fn(&VarnodeData) -> bool>,
 ) -> Vec<u64> {
     let Some(space) = entry.get_space().cloned() else { return Vec::new() };
     let mut lo = end;
     for _ in 0..MAX_LATER_FUNCTIONS {
         let hi = next_entry(lo);
-        let tables = function_tables(translate, image, &Address::new(std::rc::Rc::clone(&space), lo), hi, None).tables;
+        let entry = Address::new(std::rc::Rc::clone(&space), lo);
+        let tables = function_tables(translate, image, &entry, hi, None, saved).tables;
         if tables.iter().any(|&t| t > above) {
             return tables;
         }
@@ -214,8 +234,7 @@ enum Val {
     Entry { table: u64, width: u32, cases: Option<u64> },
     /// An entry scaled to instructions.
     Scaled { table: u64, cases: Option<u64> },
-    /// A base plus a scaled or 32-bit entry: a case address.
-    Relative { table: u64, cases: Option<u64> },
+    Relative { table: u64, base: u64, cases: Option<u64> },
     /// The metadata of an enum with `cases` cases, held in a register calls
     /// preserve when `saved`.
     Metadata { cases: u64, saved: bool },
@@ -236,6 +255,12 @@ struct Fold<'a> {
     /// joins two values (`csel` picks one of its operands), so it is unknown.
     at: u64,
     joined: bool,
+    stored: Option<u64>,
+    call_to_next: Option<u64>,
+    target_reads_no_table: bool,
+    unnamed_jumps: usize,
+    saved: Option<&'a dyn Fn(&VarnodeData) -> bool>,
+    saved_constants: Vec<Key>,
 }
 
 impl PcodeEmit for Fold<'_> {
@@ -243,10 +268,22 @@ impl PcodeEmit for Fold<'_> {
         if addr.get_offset() != self.at {
             self.at = addr.get_offset();
             self.joined = false;
+            self.stored = None;
+            self.target_reads_no_table = false;
+        }
+        if opc == OpCode::CPUI_STORE {
+            self.stored = match vars.get(2).and_then(|vn| self.value_of(vn)) {
+                Some(Val::Const(value)) => Some(value),
+                _ => None,
+            };
+        }
+        if matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_BRANCH) {
+            let target = vars.first().map(|vn| vn.offset);
+            self.call_to_next = target.filter(|&target| target > self.at && self.stored == Some(target));
         }
         if opc == OpCode::CPUI_BRANCHIND {
             match vars.first().and_then(|vn| self.value_of(vn)) {
-                Some(Val::Relative { table, cases }) => {
+                Some(Val::Relative { table, cases, .. }) => {
                     self.tables.insert(table);
                     if let Some(cases) = cases {
                         self.cases.insert(table, cases);
@@ -255,12 +292,27 @@ impl PcodeEmit for Fold<'_> {
                 Some(Val::Entry { table, width, .. }) if vars.first().is_some_and(|vn| vn.size == width) => {
                     self.tables.insert(table);
                 }
-                _ => {}
+                _ => {
+                    let code_space = addr.get_space().map(|space| space.get_index());
+                    let reads_no_table = self.target_reads_no_table
+                        || vars.first().and_then(|vn| vn.space.as_ref()).map(|space| space.get_index()) == code_space;
+                    self.unnamed_jumps += usize::from(!reads_no_table);
+                }
             }
         }
+        if opc == OpCode::CPUI_LOAD {
+            self.target_reads_no_table = matches!(vars.get(1).and_then(|vn| self.value_of(vn)), Some(Val::Const(_)));
+        }
         if matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER) {
+            self.target_reads_no_table |= opc == OpCode::CPUI_CALLOTHER;
             let result = if opc == OpCode::CPUI_CALL { self.call_result(vars) } else { None };
-            self.vals.retain(|(_, v)| matches!(v, Val::Metadata { saved: true, .. }));
+            let saved_constants = std::mem::take(&mut self.saved_constants);
+            self.vals.retain(|(k, v)| match v {
+                Val::Metadata { saved, .. } => *saved,
+                Val::Const(_) => saved_constants.contains(k),
+                _ => false,
+            });
+            self.saved_constants = saved_constants;
             if let Some((vn, val)) = result {
                 self.set(&vn, Some(val));
             }
@@ -281,10 +333,31 @@ impl PcodeEmit for Fold<'_> {
     }
 }
 
-impl Fold<'_> {
+impl<'a> Fold<'a> {
+    fn new(calls: Option<&'a EnumCalls<'a>>, saved: Option<&'a dyn Fn(&VarnodeData) -> bool>) -> Self {
+        Fold {
+            vals: Vec::new(),
+            tables: BTreeSet::new(),
+            cases: BTreeMap::new(),
+            calls,
+            at: u64::MAX,
+            joined: false,
+            stored: None,
+            call_to_next: None,
+            target_reads_no_table: false,
+            unnamed_jumps: 0,
+            saved,
+            saved_constants: Vec::new(),
+        }
+    }
+
     fn set(&mut self, vn: &VarnodeData, val: Option<Val>) {
         let Some(key) = key_of(vn) else { return };
         self.vals.retain(|(k, _)| !overlap(*k, key));
+        self.saved_constants.retain(|k| !overlap(*k, key));
+        if matches!(val, Some(Val::Const(_))) && self.saved.is_some_and(|saved| saved(vn)) {
+            self.saved_constants.push(key);
+        }
         let val = match val {
             Some(Val::Metadata { cases, .. }) => {
                 Some(Val::Metadata { cases, saved: self.calls.is_some_and(|c| (c.saved)(vn)) })
@@ -363,15 +436,21 @@ impl Fold<'_> {
                 (Some(Val::Const(a)), Some(Val::Const(b))) => Some(Val::Const(a.wrapping_add(b) & mask(out_size))),
                 (Some(Val::Const(a)), Some(Val::Indexed { base, cases }))
                 | (Some(Val::Indexed { base, cases }), Some(Val::Const(a))) => {
-                    Some(Val::Indexed { base: a.wrapping_add(base), cases })
+                    Some(Val::Indexed { base: a.wrapping_add(base) & mask(out_size), cases })
+                }
+                (Some(Val::Const(a)), Some(Val::Relative { table, base, cases }))
+                | (Some(Val::Relative { table, base, cases }), Some(Val::Const(a))) => {
+                    Some(Val::Relative { table, base: a.wrapping_add(base) & mask(out_size), cases })
                 }
                 (Some(Val::Const(base)), Some(Val::Case { cases })) | (Some(Val::Case { cases }), Some(Val::Const(base))) => {
                     Some(Val::Indexed { base, cases: Some(cases) })
                 }
-                (Some(Val::Entry { table, width: 4, cases }), Some(Val::Const(_)))
-                | (Some(Val::Const(_)), Some(Val::Entry { table, width: 4, cases }))
-                | (Some(Val::Scaled { table, cases }), Some(Val::Const(_)))
-                | (Some(Val::Const(_)), Some(Val::Scaled { table, cases })) => Some(Val::Relative { table, cases }),
+                (Some(Val::Entry { table, width: 4, cases }), Some(Val::Const(base)))
+                | (Some(Val::Const(base)), Some(Val::Entry { table, width: 4, cases }))
+                | (Some(Val::Scaled { table, cases }), Some(Val::Const(base)))
+                | (Some(Val::Const(base)), Some(Val::Scaled { table, cases })) => {
+                    Some(Val::Relative { table, base, cases })
+                }
                 // A pointer-wide entry in a pointer-wide add: not a dispatch;
                 // a narrower one added to an unknown base is dropped too.
                 (Some(Val::Const(base) | Val::Indexed { base, .. }), Some(Val::Entry { width: 1 | 2, .. }))
@@ -398,11 +477,13 @@ impl Fold<'_> {
                 (v @ Val::Case { .. }, Val::Const(0..=3)) => Some(v),
                 _ => None,
             },
+            OpCode::CPUI_LOAD if self.call_to_next == Some(self.at) => Some(Val::Const(self.at)),
             OpCode::CPUI_LOAD => match get(1)? {
-                Val::Indexed { base: table, cases } | Val::Relative { table, cases }
-                    if matches!(out_size, 1 | 2 | 4 | 8) =>
-                {
+                Val::Indexed { base: table, cases } if matches!(out_size, 1 | 2 | 4 | 8) => {
                     Some(Val::Entry { table, width: out_size, cases })
+                }
+                Val::Relative { base: table, .. } if matches!(out_size, 1 | 2 | 4 | 8) => {
+                    Some(Val::Entry { table, width: out_size, cases: None })
                 }
                 _ => None,
             },
@@ -475,3 +556,6 @@ fn constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
     let v = fd.vbank().get(vn)?;
     v.is_constant().then(|| v.get_offset())
 }
+
+#[cfg(test)]
+mod tests;
