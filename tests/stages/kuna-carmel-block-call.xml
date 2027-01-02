@@ -1,0 +1,112 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A block over a call, r0++ and an empty issue. leaf never names the loop
+     registers. The outer block of nested_call takes two passes, the inner one
+     three. counted_call takes its count from a0l. pops_late pops lsa in its last return slot, too
+     close to the end of the block in late_pop. -->
+<bytechunk space="CODE" offset="0x30">
+0e80b1 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+04d82b 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+30022a 00ec2b
+18032a 00ec2b
+ccffbf 0382cf
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x180">
+00ec2b 00ec2b
+30802a 00ec2b
+8cffbf 0382cf
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x1e0">
+00ec2b 00ec2b
+18032a 00ec2b
+7cffbf 0382cf
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x30" name="leaf"/>
+<symbol space="CODE" offset="0x60" name="pops_late"/>
+<symbol space="CODE" offset="0xc0" name="nested_call"/>
+<symbol space="CODE" offset="0x180" name="counted_call"/>
+<symbol space="CODE" offset="0x1e0" name="late_pop"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pstatus 0x10</com>
+  <com>load function nested_call</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function counted_call</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late_pop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel block call: the inner, outer and counted blocks go round" min="3" max="3">while \(2 &lt;= v[0-9]+\);</stringmatch>
+<stringmatch name="Carmel block call: both call the leaf once for each pass" min="2" max="2">^ +leaf\(\);$</stringmatch>
+<stringmatch name="Carmel block call: the leaf is inside both blocks of nested_call" min="1" max="1">^      leaf\(\);$</stringmatch>
+<stringmatch name="Carmel block call: the outer block goes round" min="1" max="1">^    lc -= 1;$
+^  \} while \(2 &lt;= v[0-9]+\);$</stringmatch>
+<stringmatch name="Carmel block call: only the popped start stays computed" min="1" max="1">\(\*\(code \*\)lsa\)\(</stringmatch>
+<stringmatch name="Carmel block call: a pop close to the end keeps its trap" min="1" max="1">loopStateError\(1\);</stringmatch>
+</decompilertest>

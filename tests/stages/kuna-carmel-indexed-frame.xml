@@ -1,0 +1,20 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Four local words, a long store through a computed frame address,
+     and a local counter. A store after the loop copies a DATA word. -->
+<bytechunk space="CODE" offset="0x0">
+fcffbf 9f02c6 0094b1 f45031 48002b 00ec2b fe008a 9e61c3 00ecab 00ec2b 8ea6b1 b4ae21 f450b1 0c9431 00ec2b 00ec2b 00009a 1e40c2 d02528 00ec2b 01e0b8 6862c3 08e09a e260c3 00ecab 00ec2b 0e582c 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="walk"/>
+</binaryimage>
+<script>
+  <com>map entry-register walk d2P0 0</com>
+  <com>map entry-register walk d2P1 0</com>
+  <com>load function walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel indexed frame: loop exits" min="1" max="1">if \(6 &lt;= v[0-9]+\) break;</stringmatch>
+<stringmatch name="Carmel indexed frame: final store" min="1" max="1">dat_e008 = .*dat_e001</stringmatch>
+</decompilertest>

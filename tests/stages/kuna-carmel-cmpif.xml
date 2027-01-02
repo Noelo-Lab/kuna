@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ce1 = dynamic(z1); four empty issues; cmp(a0l,a0h); ifexe(ce1) cmp(a1l,a1h);
+     return 1 if Z is set and 0 if not. The second comparison runs only if the
+     first one found equal words. -->
+<bytechunk space="CODE" offset="0x0">
+800088 62e0cd 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+109a20 00ec2b 339a20 00ec2b 181c28 00ec2b 008031 00ec2b 00d82b 00ec2b 028031 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- Listing only, up to a word without a known comparison. -->
+<bytechunk space="CODE" offset="0x60">
+459d20 00ec2b 00ec2b 45bd20 698820 8bbd20 959c20 33be20 ef9620 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="both_equal"/>
+</binaryimage>
+<script>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>parse line extern int both_equal(int a, int b, int c, int d);</com>
+  <com>disassemble 0x20 0x29</com>
+  <com>load function both_equal</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel guarded comparison: two whole accumulators" min="1" max="1">ifexe\(ce1\) cmp\(a4,a2\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel guarded comparison: the right side asks for ce2" min="1" max="1">nop *\|\| +ifexe\(ce2\) cmpu\(a4,a2\)</stringmatch>
+<stringmatch name="Carmel guarded comparison: two pointers and two indexes" min="1" max="1">ifexe\(ce1\) cmp\(r1,\*r4\+\+\) *\|\| +ifexe\(ce2\) cmpu\(\*\(r0\+rn0\),\*\(r5\+rn5\)\)</stringmatch>
+<stringmatch name="Carmel guarded comparison: a long on either side" min="1" max="1">ifexe\(ce1\) cmp\(\*\(long\*\)\(r1\+=rn1\),a2\) *\|\| +ifexe\(ce2\) cmpu\(a1,\*\(long\*\)\(r1\+=rn1\)\)</stringmatch>
+<stringmatch name="Carmel guarded comparison: an unknown pair stays a word" min="1" max="1">\.word 0x2096ef</stringmatch>
+<stringmatch name="Carmel guarded comparison: the first comparison always runs" min="1" max="1">^  v[0-9]+ = a == b;</stringmatch>
+<stringmatch name="Carmel guarded comparison: the second one stands under the condition" min="1" max="1">^    v[0-9]+ = c == d;</stringmatch>
+<stringmatch name="Carmel guarded comparison: its flag decides" min="1" max="1">^    v1 = c == d;$
+^  if \(!v1\) \{$
+^    next_ofValid = 0;$
+^    return 0;$
+^  \}$
+^  next_ofValid = 0;$
+^  return 1;$</stringmatch>
+</decompilertest>

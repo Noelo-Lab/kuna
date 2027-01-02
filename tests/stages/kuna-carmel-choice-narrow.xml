@@ -1,0 +1,37 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- max(a0l,a1l), alone and beside min(a1l,a0l). Both compare the old values. -->
+<bytechunk space="CODE" offset="0">
+228823 00ec2b
+00d82b 00ec2b
+228823 608822
+00d82b 00ec2b
+221a23 a8af22
+c22823 929a22
+</bytechunk>
+<symbol space="CODE" offset="0" name="larger"/>
+<symbol space="CODE" offset="0xc" name="sort_pair"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0xb</com>
+  <com>load function larger</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sort_pair</com>
+  <com>map return %a1l unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel choice: two sides" min="1" max="1">max\(a0l,a1l\) *\|\| +min\(a1l,a0l\)</stringmatch>
+<stringmatch name="Carmel choice: a step on each side" min="1" max="1">min\(a2h,\*\(r1\+=rn1\)\)</stringmatch>
+<stringmatch name="Carmel choice: the larger word" min="1" max="1">return a0 &amp; ~-\(uint2\)\(a0 &lt; a2\) \| a2 &amp;</stringmatch>
+<stringmatch name="Carmel choice: the right side reads the old word" min="1" max="1">return a2 &amp; ~-\(uint2\)\(a0 &lt; a2\) \| a0 &amp;</stringmatch>
+<stringmatch name="Carmel word signs: a function that orders its words takes and returns int" min="1" max="1">^int2 larger\(int2 a0,unsigned int a1,int2 a2\)$</stringmatch>
+</decompilertest>

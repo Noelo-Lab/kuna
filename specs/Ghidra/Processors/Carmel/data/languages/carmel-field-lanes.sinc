@@ -1,0 +1,237 @@
+# Narrow field operations. Only the left side has the field unit. The
+# control is a long, as in the full words, but never a literal.
+
+@define LANE_INSERT "(laneHead=0x32)"
+@define LANE_EXTRACT "(arOp=0x0d)"
+
+# Destinations: an accumulator (A), a half (H), a word through any pointer
+# with an optional += (M), or through one of the bank that the long operand
+# leaves free, with any step (U). The number is the lowest bit.
+@define TO_A7 "(($(LANE_INSERT) & (lane10=0x0c | lane10=0x0e)) | ($(LANE_EXTRACT) & (lane10=0x5c | lane10=0x7c)))"
+@define TO_A8 "(($(LANE_INSERT) & (lane11=0x04 | lane11=0x05 | lane11=0x16 | lane11=0x17)) | ($(LANE_EXTRACT) & (lane11=0x0e | lane11=0x1e | lane11=0x32 | lane11=0x38)))"
+@define TO_A9 "(($(LANE_INSERT) & (lane12=0x00 | lane12=0x08 | lane12=0x0a)) | ($(LANE_EXTRACT) & (lane12=0x04 | lane12=0x0c | lane12=0x14)))"
+@define TO_H7 "(($(LANE_INSERT) & (lane11=0x02 | lane11=0x03)) | ($(LANE_EXTRACT) & (lane11=0x2a | lane11=0x3a)))"
+@define TO_H8 "(($(LANE_INSERT) & (lane12=0x04 | lane12=0x05 | lane12=0x09)) | ($(LANE_EXTRACT) & (lane12=0x05 | lane12=0x0d | lane12=0x18 | lane12=0x1b)))"
+@define TO_H9 "(($(LANE_INSERT) & (lane13=3 | lane13=6 | lane13=7)) | ($(LANE_EXTRACT) & (lane13=0 | lane13=4 | lane13=8)))"
+@define TO_M7 "($(LANE_EXTRACT) & (lane11=0x2b | lane11=0x3f))"
+@define TO_M8 "($(LANE_EXTRACT) & lane12=0x1a)"
+@define TO_M9 "($(LANE_EXTRACT) & lane13=9)"
+@define TO_U8 "($(LANE_EXTRACT) & (lane12=0x06 | lane12=0x0e | lane12=0x1e))"
+@define TO_U9 "($(LANE_EXTRACT) & (lane13=1 | lane13=5))"
+
+# Sources, by their lowest bit: an accumulator, a half or ff, r+rn, a pointer
+# with any step, a long. A source at bit 5 stands beside a control in DATA.
+@define FROM_A4 "(($(LANE_INSERT) & (lane10=0x0e | lane11=0x03)) | ($(LANE_EXTRACT) & (lane10=0x7c | lane11=0x3a | lane11=0x3f)))"
+@define FROM_A5 "(($(LANE_INSERT) & (lane11=0x17 | lane12=0x05)) | ($(LANE_EXTRACT) & (lane11=0x1e | lane12=0x0d | lane12=0x0e)))"
+@define FROM_H4 "(($(LANE_INSERT) & (lane11=0x04 | lane12=0x04)) | ($(LANE_EXTRACT) & (lane11=0x38 | lane12=0x18 | lane12=0x1a)))"
+@define FROM_H5 "(($(LANE_INSERT) & (lane12=0x0a | lane13=6)) | ($(LANE_EXTRACT) & (lane12=0x0c | lane13=4 | lane13=5)))"
+@define FROM_I4 "(($(LANE_INSERT) & (lane10=0x0c | lane11=0x02)) | ($(LANE_EXTRACT) & (lane10=0x5c | lane11=0x2a | lane11=0x2b)))"
+@define FROM_I5 "(($(LANE_INSERT) & (lane11=0x16 | lane12=0x09)) | ($(LANE_EXTRACT) & (lane11=0x0e | lane12=0x05 | lane12=0x06)))"
+@define FROM_S4 "(($(LANE_INSERT) & (lane12=0x00 | lane13=3)) | ($(LANE_EXTRACT) & (lane12=0x14 | lane13=8 | lane13=9)))"
+@define FROM_U5 "(($(LANE_INSERT) & (lane12=0x08 | lane13=7)) | ($(LANE_EXTRACT) & (lane12=0x04 | lane13=0 | lane13=1)))"
+@define FROM_L4 "(($(LANE_INSERT) & lane11=0x05) | ($(LANE_EXTRACT) & (lane11=0x32 | lane12=0x1b | lane12=0x1e)))"
+
+# laneFrom: 0 accumulator, 1 half, 2 r+rn, 3 stepped pointer, 4 long; 5 and
+# 6 are 2 and 3 if the result goes back to the same word (rmw1).
+# aluOp: 0 to an accumulator, 1 to a half, 2 to DATA, 3 to rmw1.
+LaneFrom: "" is epsilon [ laneBad=1; ] { }
+LaneFrom: "" is $(FROM_A4) [ laneFrom=0; laneLong=0; ] { }
+LaneFrom: "" is $(FROM_H4) [ laneFrom=1; laneLong=0; ] { }
+LaneFrom: "" is $(FROM_I4) [ laneFrom=2; laneLong=0; ] { }
+LaneFrom: "" is $(FROM_S4) [ laneFrom=3; laneLong=0; ] { }
+LaneFrom: "" is $(FROM_L4) [ laneFrom=4; laneLong=0; ] { }
+LaneFrom: "" is $(FROM_A5) [ laneFrom=0; laneLong=1; ] { }
+LaneFrom: "" is $(FROM_H5) [ laneFrom=1; laneLong=1; ] { }
+LaneFrom: "" is $(FROM_I5) [ laneFrom=2; laneLong=1; ] { }
+LaneFrom: "" is $(FROM_U5) [ laneFrom=3; laneLong=1; ] { }
+LanePlace: "" is epsilon [ laneBad=1; ] { }
+LanePlace: "" is $(TO_A7) & arLow7 [ aluOp=0; halfIndex=arLow7; ] { }
+LanePlace: "" is $(TO_A8) & wideIndex [ aluOp=0; halfIndex=wideIndex; ] { }
+LanePlace: "" is $(TO_A9) & accIndex [ aluOp=0; halfIndex=accIndex; ] { }
+LanePlace: "" is $(TO_H7) & arLow7 & arHigh7 [ aluOp=1; halfIndex=arLow7; halfHigh=arHigh7; ] { }
+LanePlace: "" is $(TO_H8) & wideIndex & word11to11 [ aluOp=1; halfIndex=wideIndex; halfHigh=word11to11; ] { }
+LanePlace: "" is $(TO_H9) & accIndex & accHigh [ aluOp=1; halfIndex=accIndex; halfHigh=accHigh; ] { }
+LanePlace: "" is $(TO_M7) | $(TO_M8) | $(TO_M9) | $(TO_U8) | $(TO_U9) [ aluOp=2; ] { }
+
+# Reserved codes. An extract from a word of DATA has rmw1 at one of them.
+@define LANE_REUSE "($(LANE_EXTRACT) & (lane11=0x2a | lane12=0x05 | lane13=8 | lane13=0))"
+LanePlaceOK: "" is epsilon { }
+LanePlaceOK: "" is aluOp<2 & halfIndex>=6 [ laneBad=1; ] { }
+LanePlaceOK: "" is aluOp=1 & halfIndex=6 & halfHigh=0 & $(LANE_REUSE) [ aluOp=3; laneFrom=laneFrom+3; ] { }
+LaneFromOK: "" is epsilon { }
+LaneFromOK: "" is laneFrom=0 & laneLong=0 & word6to5=3 [ laneBad=1; ] { }
+LaneFromOK: "" is laneFrom=0 & laneLong=1 & word7to6=3 [ laneBad=1; ] { }
+LaneFromOK: "" is laneFrom=1 & laneLong=0 & storeIndex=7 [ laneBad=1; ] { }
+LaneFromOK: "" is laneFrom=1 & laneLong=1 & word8to6=7 [ laneBad=1; ] { }
+LaneControlOK: "" is epsilon { }
+LaneControlOK: "" is laneLong=0 & sourceIndex=6 [ laneBad=1; ] { }
+LaneLayout: "" is LaneFrom & LanePlace & LaneFromOK & LanePlaceOK & LaneControlOK { }
+
+# The source goes to leftWide with its sign. A bank that a long operand
+# leaves free is the opposite of the one in bit 3, the top of its pointer.
+LaneSource: arAcc4 is laneFrom=0 & laneLong=0 & arAcc4 { <<SAMPLED>> leftWide = arAcc4; }
+LaneSource: shiftAcc5 is laneFrom=0 & laneLong=1 & shiftAcc5 { <<SAMPLED>> leftWide = shiftAcc5; }
+LaneSource: arData4 is laneFrom=1 & laneLong=0 & arData4 { <<SAMPLED>> leftWide = sext(arData4); }
+LaneSource: laneHalf5 is laneFrom=1 & laneLong=1 & laneHalf5 { <<SAMPLED>> leftWide = sext(laneHalf5); }
+LanePointer: "" is laneLong=0 & arLow4 & word8to7 [ groupNumber=arLow4; groupAction=word8to7; ] { }
+LanePointer: "" is laneLong=1 & (laneFrom=2 | laneFrom=5) & storeIndex [ groupNumber=storeIndex; ] { }
+LanePointer: "" is laneLong=1 & (laneFrom=3 | laneFrom=6) & word6to5 & stepGroup & word8to7
+    [ groupNumber=((1-stepGroup)<<2)+word6to5; groupAction=word8to7; ] { }
+LaneSource: IndexedWord is laneFrom=2 & LanePointer & IndexedWord {
+ <<SAMPLED>>
+    build IndexedWord;
+    local word:2;
+    sampleData(word, IndexedWord);
+    leftWide = sext(word);
+}
+LaneSource: "*"^ReadStep is laneFrom=3 & LanePointer & ReadStep & Member {
+ <<SAMPLED>>
+    build ReadStep;
+    local at:2;
+    d2Read(at, Member);
+    local word:2;
+    sampleData(word, at);
+    leftWide = sext(word);
+}
+LongPlace: "*(long*)"^LongUnits is $(FROM_L4) & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+LaneSource: LongPlace^LongStep is laneFrom=4 & LongPlace & LongStep & Member [ dataReads=dataReads+2; ] {
+ <<SAMPLED>>
+    build LongStep;
+    local at:2;
+    d2Read(at, Member);
+    local both:4;
+    sampleLong(both, at);
+    leftWide = sext(both);
+}
+# A word that is changed in place takes its address as a store does.
+StoreAddress: "" is $(LANE_REUSE) & laneFrom=6 & LanePointer { }
+LaneSource: IndexedWord is laneFrom=5 & LanePointer & IndexedWord [ singleStore=1; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    local word:2;
+    sampleData(word, IndexedWord);
+    leftWide = sext(word);
+}
+LaneSource: WriteWord is laneFrom=6 & WriteWord [ dataReads=dataReads+1; ] {
+ <<SAMPLED>>
+    build WriteWord;
+    local word:2;
+    sampleData(word, WriteWord);
+    leftWide = sext(word);
+}
+
+# leftInput gets the length and leftResult the position.
+LaneControl: sourceAcc is laneLong=0 & sourceAcc {
+ <<SAMPLED>>
+    leftInput = sourceAcc:2;
+    leftResult = sourceAcc(2);
+}
+LaneControl: ff12 is laneLong=0 & sourceIndex=7 & ff12 {
+ <<SAMPLED>>
+    leftInput = ff2;
+    leftResult = ff1;
+}
+LongPlace: "*(long*)"^LongUnits is ($(FROM_A5) | $(FROM_H5) | $(FROM_I5) | $(FROM_U5)) & sourceIndex & word4to4 & LongUnits
+    [ groupNumber=sourceIndex; groupAction=word4to4; groupComma=0; ] { build LongUnits; }
+LaneControl: LongPlace^LongStep is laneLong=1 & LongPlace & LongStep & Member [ dataReads=dataReads+2; ] {
+ <<SAMPLED>>
+    build LongStep;
+    local at:2;
+    d2Read(at, Member);
+    local both:4;
+    sampleLong(both, at);
+    leftInput = both:2;
+    leftResult = both(2);
+}
+
+Whole: arAcc7 is $(TO_A7) & arAcc7 { export arAcc7; }
+Whole: wideDst is $(TO_A8) & wideDst { export wideDst; }
+Whole: nacc is $(TO_A9) & nacc { export nacc; }
+Half: arHalf7 is $(TO_H7) & arHalf7 { export arHalf7; }
+Half: auxHalf is $(TO_H8) & auxHalf { export auxHalf; }
+Half: nhalf is $(TO_H9) & nhalf { export nhalf; }
+StoreAddress: "" is $(TO_M7) & arLow7 & arHigh7 [ groupNumber=arLow7; groupAction=arHigh7; ] { }
+StoreAddress: "" is $(TO_M8) & wideIndex & word11to11 [ groupNumber=wideIndex; groupAction=word11to11; ] { }
+StoreAddress: "" is $(TO_M9) & accIndex & accHigh [ groupNumber=accIndex; groupAction=accHigh; ] { }
+StoreAddress: "" is $(TO_U8) & laneLong=1 & stepGroup & word9to8 & word11to10
+    [ groupNumber=((1-stepGroup)<<2)+word9to8; groupAction=word11to10; ] { }
+StoreAddress: "" is $(TO_U8) & laneLong=0 & word6to6 & word9to8 & word11to10
+    [ groupNumber=((1-word6to6)<<2)+word9to8; groupAction=word11to10; ] { }
+StoreAddress: "" is $(TO_U9) & stepGroup & word10to9 & word12to11
+    [ groupNumber=((1-stepGroup)<<2)+word10to9; groupAction=word12to11; ] { }
+LaneTarget: Whole is aluOp=0 & Whole { }
+LaneTarget: Half is aluOp=1 & Half { }
+LaneTarget: WriteWord is aluOp=2 & WriteWord { }
+LaneTarget: "rmw1" is aluOp=3 { }
+
+# Every read uses the old pointers. The destination comes last, as the
+# address of a store must outlive an index in leftOther.
+LaneText: LaneTarget "=" "extracts("^LaneSource^","^LaneControl^")" is $(LANE_EXTRACT) & laneKind=0 & LaneSource & LaneControl & LaneTarget { }
+LaneText: LaneTarget "=" "extractz("^LaneSource^","^LaneControl^")" is $(LANE_EXTRACT) & laneKind=1 & LaneSource & LaneControl & LaneTarget { }
+LaneText: "insert("^LaneTarget^","^LaneSource^","^LaneControl^")" is $(LANE_INSERT) & LaneSource & LaneControl & LaneTarget { }
+LaneOld: "" is $(LANE_EXTRACT) { }
+LaneOld: "" is $(LANE_INSERT) & aluOp=0 & Whole { <<SAMPLED>> leftAddend = Whole; }
+LaneOld: "" is $(LANE_INSERT) & aluOp=1 & Half { <<SAMPLED>> leftAddend = sext(Half); }
+# A word alone in its issue has no other check for the ports of DATA.
+LaneReads: "" is epsilon { }
+LaneReads: "" is dataReads>2 { <<SAMPLED>> checkReads(); }
+LaneRead: LaneText is LaneText & LaneOld & LaneReads & AddressCapacity {
+    build AddressCapacity;
+    build LaneText;
+ <<SAMPLED>>
+    build LaneText;
+    build LaneOld;
+    build LaneReads;
+}
+
+LaneValue: "" is $(LANE_EXTRACT) & laneKind=0 { <<EVALUATE>> extractSign(leftWide, leftInput, leftResult); }
+LaneValue: "" is $(LANE_EXTRACT) & laneKind=1 { <<EVALUATE>> extractZeros(leftWide, leftInput, leftResult); }
+LaneValue: "" is $(LANE_INSERT) { <<EVALUATE>> insertField(leftWide, leftAddend, leftInput, leftResult); }
+LaneZero: "" is aluOp=0 { <<EVALUATE>> leftInput = zext(leftWide == 0); }
+LaneZero: "" is aluOp>0 {
+ <<EVALUATE>>
+    leftResult = leftWide:2;
+    leftInput = zext(leftResult == 0);
+}
+LaneFlags: "" is $(LANE_EXTRACT) { <<EVALUATE>> extractFlags(leftInput, leftWide); }
+LaneFlags: "" is $(LANE_INSERT) { <<EVALUATE>> insertFlags(leftInput); }
+LanePut: "" is aluOp=0 & WideTarget { }
+LanePut: "" is aluOp=1 & HalfTarget { }
+LanePut: "" is aluOp>=2 { <<COMMIT>> wbStore(leftOther, leftResult); }
+LaneResult: "" is LaneValue & LaneZero & LaneFlags & LanePut {
+ <<EVALUATE>>
+    build LaneValue;
+    build LaneZero;
+    build LaneFlags;
+ <<COMMIT>>
+    build LanePut;
+}
+
+# A second writer cannot count on a conditional accumulator write.
+LaneClaim: "" is epsilon [ leftPart=3; ] { }
+LaneIssue: LaneRead is laneBad=0 & pred=0 & LaneRead & LaneResult { }
+LaneIssue: StepGate LaneRead is laneBad=0 & pred=1 & StepGate & LaneRead & LaneResult & LaneClaim {
+    build StepGate;
+    build LaneRead;
+    build LaneResult;
+    build LaneClaim;
+ <<SAMPLED>>
+    build StepGate;
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build LaneRead;
+  <done>
+ <<EVALUATE>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build LaneResult;
+  <done>
+ <<COMMIT>>
+    if ((gateHistory & StepGate) == 0) goto <done>;
+    build LaneRead;
+    if ((est & (StepGate << 4)) == 0) goto <done>;
+    build LaneResult;
+  <done>
+}
+LaneIssue: ".word" nword is laneBad=1 & nword unimpl
+Left: LaneIssue is ($(LANE_INSERT) | $(LANE_EXTRACT)) & LaneLayout & LaneIssue [ laneBad=0; laneFrom=0; laneLong=0; ] { build LaneIssue; }

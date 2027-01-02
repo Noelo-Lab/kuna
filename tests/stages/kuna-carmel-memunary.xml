@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- inc(*r0); a0l = *r0; return. The next issue reads the old word. With a
+     nop between them the load sees the new one. -->
+<bytechunk space="CODE" offset="0x0">
+80a521 00ec2b 00a431 00ec2b 00d82b 00ec2b
+80a521 00ec2b 00ec2b 00ec2b 00a431 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- *r0 = neg(*r1++) || a0l = inc(a2l); return, then the full word
+     *(r0+2) = not(*(r1+3)); return. -->
+<bytechunk space="CODE" offset="0x2a">
+22d420 24ac21 00d82b 00ec2b
+0203a1 802cc2 00d82b 00ec2b
+</bytechunk>
+<!-- ifexe(ce1) a0l = inc(a1l) || ifexe(ce2) dec(*r4++), and
+     ifexe(ce1) inc(*(long*)r1++). -->
+<bytechunk space="CODE" offset="0x42">
+23ac21 a92521 000011 1936c2
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="count_early"/>
+<symbol space="CODE" offset="0x12" name="count_late"/>
+<symbol space="CODE" offset="0x2a" name="negate_word"/>
+<symbol space="CODE" offset="0x36" name="invert_word"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x19</com>
+  <com>load function count_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function count_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function negate_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function invert_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel one operand: in place" min="2" max="2">inc\(\*r0\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel one operand: a store beside a register" min="1" max="1">\*r0 = neg\(\*r1\+\+\) *\|\| +a0l = inc\(a2l\)</stringmatch>
+<stringmatch name="Carmel one operand: two displacements" min="1" max="1">\*\(r0\+0x2\) = not\(\*\(r1\+0x3\)\)</stringmatch>
+<stringmatch name="Carmel one operand: conditions of both sides" min="1" max="1">ifexe\(ce1\) a0l = inc\(a1l\) *\|\| +ifexe\(ce2\) dec\(\*r4\+\+\)</stringmatch>
+<stringmatch name="Carmel one operand: a long in place" min="1" max="1">ifexe\(ce1\) *inc\(\*\(long\*\)r1\+\+\)</stringmatch>
+<stringmatch name="Carmel one operand: one increment of the word" min="2" max="2">\*a0 = \(uint2\)v[0-9]+ \+ 1;</stringmatch>
+<stringmatch name="Carmel one operand: the next issue loads the old word" min="1" max="1">^  v2 = \*a0;</stringmatch>
+<stringmatch name="Carmel one operand: a later issue loads the new word" min="1" max="1">return \*a0;</stringmatch>
+<stringmatch name="Carmel one operand: negated word" min="1" max="1">\*a0 = -\(uint2\)v[0-9]+;</stringmatch>
+<stringmatch name="Carmel one operand: the partner keeps its result" min="1" max="1">return \(uint2\)a5 \+ 1;</stringmatch>
+<stringmatch name="Carmel one operand: inverted word" min="1" max="1">\(\(uint2 \*\)a0\)\[2\] = ~v[0-9]+;</stringmatch>
+</decompilertest>

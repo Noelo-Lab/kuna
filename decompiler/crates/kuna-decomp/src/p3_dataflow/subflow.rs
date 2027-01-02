@@ -790,6 +790,9 @@ impl SubvariableFlow {
         if fc.proto().is_output_locked() || fc.is_output_active() {
             return Ok(false);
         }
+        if self.rv(rvn).vn.is_some_and(|vn| crate::p4_calls::kuna_pairslots::is_recovered_pair(data, fc, vn)) {
+            return Ok(false);
+        }
         self.add_push(data, op, rvn)?;
         Ok(true)
     }

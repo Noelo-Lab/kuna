@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0 = 11; rn0 = 3; a0 /= rn0. The divisor stands at bit 15, so nothing is
+     taken off and a0 only moves up by one bit. -->
+<bytechunk space="CODE" offset="0x0">
+16c031 00ec2b
+061031 00ec2b
+0000a8 2202c3
+00d82b 00ec2b
+</bytechunk>
+<!-- One step by a word of DATA: a0 /= *r0++. -->
+<bytechunk space="CODE" offset="0x18">
+000090 2002c3
+00d82b 00ec2b
+</bytechunk>
+<!-- Text: a3 /= rn0, and a guarded step by *(r1+=-0x2). A long divisor has no
+     such form. -->
+<bytechunk space="CODE" offset="0x60">
+0000a8 2e02c3
+fe0031 2002c3
+000080 2102c3
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="fixed_step"/>
+<symbol space="CODE" offset="0x18" name="data_step"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0x20 0x26</com>
+  <com>load function fixed_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function data_step</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full divide: a pointer divides" min="1" max="1">0x000020: a3 +/= rn0</stringmatch>
+<stringmatch name="Carmel full divide: a guarded step by a word of DATA" min="1" max="1">ifexe\(ce1\) *a0 /= \*\(r1\+=-0x2\)</stringmatch>
+<stringmatch name="Carmel full divide: a long divisor has no such form" min="1" max="1">0x000024: \.pair</stringmatch>
+<stringmatch name="Carmel full divide: a step without a quotient bit" min="1" max="1">return 0x16;</stringmatch>
+<stringmatch name="Carmel full divide: the quotient bit enters below" min="1" max="1">\| \(uint4\)SLE5\(ZEXT45\(0\),v1\);</stringmatch>
+</decompilertest>

@@ -1,0 +1,84 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A guard byte is what the caller left, not zero and not the sign of the long.
+     shift: a0 <<= 1.
+     add: a0 += a1.
+     guards: a0 <<= -32; a1 <<= -32; a0 += a1. Neither long is used.
+     first: a0 <<= -32; a0 += a1. Only the second long is used.
+     three: a0 <<= -32; a1 <<= -32; a2 <<= -32; a0 += a1; a0 += a2.
+     second: a0 = a1. The copy moves the guard byte, but the long result drops it.
+     next: a0l = inc(a0l), a word.
+     beside: a2 <<= -32; a0 += a2. The one long is in a0, and nothing passes a2. -->
+<bytechunk space="CODE" offset="0x0">
+02003e 00d82b
+020c93 00d82b
+c000be c0093e 020c93 00d82b
+c000be 020c13 00d82b 00ec2b
+c000be c0093e c012be 020c13 040c93 00d82b
+42d0b1 00d82b
+20aca1 00d82b
+c012be 040c13 00d82b 00ec2b
+020c93 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="shift"/>
+<symbol space="CODE" offset="0x6" name="add"/>
+<symbol space="CODE" offset="0xc" name="guards"/>
+<symbol space="CODE" offset="0x18" name="first"/>
+<symbol space="CODE" offset="0x24" name="three"/>
+<symbol space="CODE" offset="0x36" name="second"/>
+<symbol space="CODE" offset="0x3c" name="next"/>
+<symbol space="CODE" offset="0x42" name="beside"/>
+<symbol space="CODE" offset="0x4e" name="explicit_bytes"/>
+</binaryimage>
+<script>
+  <com>parse line extern unsigned long shift(unsigned long value);</com>
+  <com>parse line extern unsigned long add(unsigned long x, unsigned long y);</com>
+  <com>parse line extern unsigned long guards(unsigned long x, unsigned long y);</com>
+  <com>parse line extern unsigned long first(unsigned long x, unsigned long y);</com>
+  <com>parse line extern unsigned long three(unsigned long x, unsigned long y, unsigned long z);</com>
+  <com>parse line extern unsigned long second(unsigned long x, unsigned long y);</com>
+  <com>parse line extern int next(int n);</com>
+  <com>parse line extern unsigned long beside(unsigned long x);</com>
+  <com>load function shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function add</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function guards</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function three</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function next</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function beside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map entry-register explicit_bytes ecfg 4</com>
+  <com>map return explicit_bytes::[register,0,4] uint4</com>
+  <com>map param explicit_bytes::0 [register,0,4] uint4 x</com>
+  <com>map param explicit_bytes::1 [register,8,4] uint4 y</com>
+  <com>map param explicit_bytes::2 %gb0 uint1 upper</com>
+  <com>map param explicit_bytes::3 %gb1 uint1 other</com>
+  <com>load function explicit_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel entry guard: a declared long has the byte of its register" min="6" max="6">^  v[0-9]+ = .*entryGuard0[^0-9(]</stringmatch>
+<stringmatch name="Carmel entry guard: the second long has its own" min="4" max="4">^  v[0-9]+ = .*entryGuard1[^0-9(]</stringmatch>
+<stringmatch name="Carmel entry guard: and the third, or one that passes nothing" min="2" max="2">^  v[0-9]+ = .*entryGuard2[^0-9(]</stringmatch>
+<stringmatch name="Carmel entry guard: only a body that uses the byte reads it" min="12" max="12"> = .*entryGuard</stringmatch>
+<stringmatch name="Carmel entry guard: each read says who sets the byte" min="12" max="12">^  /\* WARNING: Incomplete without entry state\. The caller sets entryGuard[0-2] to bits 39 to 32 of a[0-2] for each entry\. \*/$</stringmatch>
+<stringmatch name="Carmel entry guard: the shift takes it above the long" min="1" max="1">SHL5\(CONCAT14\(v[0-9]+,value\),1\)</stringmatch>
+<stringmatch name="Carmel entry guard: declared bytes supply both accumulators" min="1" max="1">CONCAT14\(upper,x\).*CONCAT14\(other,y\)</stringmatch>
+</decompilertest>

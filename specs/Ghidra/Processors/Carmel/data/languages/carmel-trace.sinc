@@ -1,0 +1,60 @@
+# trace(c) shifts the value of a transfer condition into the btr of its side.
+# Like a transfer it sees the flags that the issue before has left. A delay
+# issue may trace, so the pending decision of its transfer has to survive.
+macro keepTest(result, saved) {
+    result = takeBranch;
+    takeBranch = saved;
+}
+macro shiftHistory(history, taken) {
+    history = (history << 1) | zext(taken);
+}
+
+with Word : traceHead=0x6058 {
+    :"trace("^traceName^")" is pred=0 & traceKind<20 & traceName & traceCode & BranchTest & DivideHistory & Taken
+        [ testCode=traceCode; ] {
+     <<SAMPLED>>
+        local saved:1 = takeBranch;
+        build BranchTest;
+        keepTest(Taken, saved);
+     <<EVALUATE>>
+        shiftHistory(DivideHistory, Taken);
+    }
+    :JumpGate "trace("^traceName^")" is pred=1 & traceKind<20 & JumpGate & traceName & traceCode & BranchTest & DivideHistory & Taken
+        [ testCode=traceCode; ] {
+     <<SAMPLED>>
+        local saved:1 = takeBranch;
+        build BranchTest;
+        keepTest(Taken, saved);
+     <<EVALUATE>>
+        if ((gateHistory & JumpGate) == 0) goto <done>;
+        if ((est & (JumpGate << 4)) == 0) goto <done>;
+        shiftHistory(DivideHistory, Taken);
+      <done>
+    }
+    # The input pins of user_io are outside the core.
+    :"trace("^traceName^")" is pred=0 & traceKind>=20 & traceKind<28 & traceCode<32 & traceName unimpl
+    :JumpGate "trace("^traceName^")" is pred=1 & traceKind>=20 & traceKind<28 & traceCode<32 & JumpGate & traceName unimpl
+}
+
+with : phase=2 & wide=0 {
+    # Two traces share the wires of the condition code: both take the
+    # condition whose code is the AND of the two.
+    :"trace("^traceName^") ||" "trace("^traceNextName^")" is serial=0 & traceHead=0x6058 & pred=0 & traceKind<20 & traceName & traceCode
+        ; traceHead=0x6058 & pred=0 & traceKind<20 & traceNextName & traceNextCode & BranchTest [ testCode=traceCode & traceNextCode; ] {
+     <<SAMPLED>>
+        local saved:1 = takeBranch;
+        build BranchTest;
+        keepTest(leftTaken, saved);
+     <<EVALUATE>>
+        shiftHistory(btr1, leftTaken);
+        shiftHistory(btr2, leftTaken);
+    }
+    # What a guard on one of them does to the other is not known.
+    :^Left "||" Right is serial=0 & traceHead=0x6058 & Left ; traceHead=0x6058 & Right unimpl
+
+    # A conditional transfer needs the same wires. No assembler puts the two
+    # in one issue, and their result is not known.
+@define CONDITIONAL "(testOp=0x50 | testOp=0x51 | testOp=0x52 | testReturnOp=0x15f0 | testReturnOp=0x15f1)"
+    :^Left "||" Right is serial=0 & traceHead=0x6058 & Left ; $(CONDITIONAL) & Right unimpl
+    :^Left "||" Right is serial=0 & $(CONDITIONAL) & Left ; traceHead=0x6058 & Right unimpl
+}

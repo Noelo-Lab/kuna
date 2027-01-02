@@ -101,6 +101,18 @@ pub mod kuna_selectarith; // (kuna) arithmetic over one comparison prints as the
 pub mod kuna_castwiden; // (kuna) a 64-bit widening C performs by itself keeps no cast
 pub mod kuna_castarith; // (kuna) pointer arithmetic stays in pointer terms
 pub mod kuna_structdefs;
+pub(crate) mod kuna_widedouble; // (kuna) the bits of a `double` for a compiler without eight-byte integers
+pub mod kuna_wordc; // (kuna) C for a target whose char is a machine word
+pub mod kuna_extports; // (kuna) and for its ports outside the core
+mod kuna_taskingidioms; // (kuna `carmelc`) and the built-in functions of its own compiler
+pub mod kuna_codespace; // (kuna) and for the words of its program memory
+pub mod kuna_porterror; // (kuna) and for the check of its DATA read ports
+pub mod kuna_worddata; // (kuna) C for its DATA words without a declared type
+pub mod kuna_wordhelpers; // (kuna) the C definitions of helpers on words
+pub(crate) mod kuna_entryguard; // (kuna) the byte above a 32-bit argument, as state its caller sets
+pub(crate) mod kuna_entrysaved; // (kuna) a register the function preserves, as state its caller sets
+pub(crate) mod kuna_wordfloat; // (kuna) `float` values whose bits C would not keep on a target without floating point
+pub mod kuna_wideword; // (kuna) five-byte values in C without an integer wider than 32 bits
 pub mod kuna_namedglobals;
 pub mod kuna_globalref; // (kuna) a constant address used as a pointer prints as its global
 pub mod kuna_unitcalls; // (kuna) the helpers and user-defined operations a function's C calls

@@ -1,0 +1,187 @@
+# The four address ports of a CLIW reference. An address moves its pointer
+# whether or not a unit uses the port, and conditions do not stop it.
+# DATA is read only for a port that the definition names as a source.
+
+# The lower port comes first. Each bank has two address units, so one
+# pointer has at most two uses. cpBanks has a bit for the upper bank of
+# each port, starting with port 1. Other frame codes are not defined.
+CpBanks: "" is (frame<4 | frame=12) [ cpBanks=6; ] { }
+CpBanks: "" is ((frame>=4 & frame<8) | frame=13) [ cpBanks=12; ] { }
+CpBanks: "" is ((frame>=8 & frame<12) | frame=14) [ cpBanks=3; ] { }
+CpBanks: "" is epsilon [ cpBanks=0; ] unimpl
+
+# A long access keeps both address units of its bank busy.
+CpApart: "" is epsilon { }
+CpApart: "" is cpBanks=6 & ((clLong12=1 & ma3<24) | (clLong34=1 & ma1<24)) unimpl
+
+CpAt: "" is cpPort=0 { export clAt1; }
+CpAt: "" is cpPort=1 { export clAt2; }
+CpAt: "" is cpPort=2 { export clAt3; }
+CpAt: "" is cpPort=3 { export clAt4; }
+CpHighAt: "" is cpPort=0 { export clAt2; }
+CpHighAt: "" is cpPort=2 { export clAt4; }
+CpWord: "" is cpPort=0 { export clWord1; }
+CpWord: "" is cpPort=1 { export clWord2; }
+CpWord: "" is cpPort=2 { export clWord3; }
+CpWord: "" is cpPort=3 { export clWord4; }
+CpPair: "" is cpPort=0 { export clPair12; }
+CpPair: "" is cpPort=2 { export clPair34; }
+
+CpOffset: rf0 is groupNumber<4 & rf0 { export rf0; }
+CpOffset: rf4 is groupNumber>=4 & rf4 { export rf4; }
+
+# WordOffset also has rows for the other word of a pair. They test context
+# that a definition and these ports use for something else.
+CpChain: "" is chainedUnit=0 { export 0:2; }
+CpChain: "" is chainedUnit=1 & FirstDelta { export FirstDelta; }
+
+# These follow FullLocation, but the values cross named sections. Offsets
+# without a step are linear and start from the old pointer.
+CpAddress: Member is fdMode=0 & chainedUnit=0 & Member & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+}
+CpAddress: Member is fdMode=0 & chainedUnit=1 & Member & MemberNext & FirstDelta & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+    CpAt = CpAt + FirstDelta;
+    MemberNext = CpAt;
+}
+CpAddress: Member^"+="^MemberIndex is fdMode=1 & pointerClash=0 & Member & MemberIndex & MemberNext & MemberLimit & MemberBase & CpChain & CpAt {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    d2Read(CpAt, Member);
+    local index:2;
+    d2Read(index, MemberIndex);
+    indexAdd(MemberNext, CpAt, index, mode, MemberLimit, MemberBase);
+    CpAt = CpAt + CpChain;
+ <<COMMIT>>
+    d2Early(Member, MemberNext);
+}
+CpAddress: Member^FullUnit is (fdMode=2 | fdMode=3) & pointerClash=0 & Member & FullUnit & MemberNext & MemberLimit & MemberBase & CpChain & CpAt {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    d2Read(CpAt, Member);
+    windowAdd(MemberNext, CpAt, FullUnit + CpChain, mode, MemberLimit, MemberBase);
+    CpAt = CpAt + CpChain;
+ <<COMMIT>>
+    d2Early(Member, MemberNext);
+}
+# Two steps need the adders in series, which only a first unit step of
+# the same kind of access has.
+CpAddress: Member^"+="^MemberIndex is fdMode=1 & pointerClash=1 & Member & MemberIndex & MemberNext & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+    MemberNext = 0xffff;
+ <<COMMIT>>
+    d2Early(Member, MemberNext);
+}
+CpAddress: Member^FullUnit is (fdMode=2 | fdMode=3) & pointerClash=1 & Member & FullUnit & MemberNext & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+    MemberNext = 0xffff;
+ <<COMMIT>>
+    d2Early(Member, MemberNext);
+}
+CpAddress: Member^"+"^CpOffset is fdMode=4 & Member & CpOffset & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+    local offset:2;
+    d2Read(offset, CpOffset);
+    CpAt = CpAt + offset;
+}
+CpAddress: Member^"+"^MemberIndex is fdMode=5 & Member & MemberIndex & CpAt {
+ <<SAMPLED>>
+    d2Read(CpAt, Member);
+    local index:2;
+    d2Read(index, MemberIndex);
+    CpAt = CpAt + index;
+}
+CpAddress: ".port" is fdMode>=6 unimpl
+
+# The port behind a long one gets the address of the high word.
+CpHigh: "" is fdLong=0 { }
+CpHigh: "" is fdLong=1 & CpAt & CpHighAt {
+ <<SAMPLED>>
+    CpHighAt = CpAt + 1;
+}
+
+CpTake: "" is cpNeed=0 { }
+CpTake: "" is cpNeed=1 & fdLong=0 & CpWord & CpAt {
+ <<SAMPLED>>
+    sampleData(CpWord, CpAt);
+}
+CpTake: "" is cpNeed=1 & fdLong=1 & CpPair & CpAt {
+ <<SAMPLED>>
+    sampleLong(CpPair, CpAt);
+}
+
+# A read or a store needs the access bit of its port. A write without a
+# store, and a definition that names an absent port, are not defined here.
+CpAccess: "" is cpBad=0 { }
+CpAccess: "" is cpBad=1 unimpl
+
+CpPlace: CpAddress is groupNumber & fdMode & CpAddress & CpHigh & CpTake & CpAccess
+    [ chainedUnit=unitReads>>groupNumber; firstDecrement=decrementReads>>groupNumber; pointerClash=cpWritten>>groupNumber;
+      unitReads=unitReads | (((fdMode>>1) & ~(fdMode>>2) & 1)<<groupNumber);
+      decrementReads=decrementReads | ((fdMode & 1)<<groupNumber);
+      cpWritten=cpWritten | ((fdMode & ~(fdMode>>1) & ~(fdMode>>2) & 1)<<groupNumber); ] {
+    build CpAddress;
+    build CpHigh;
+    build CpTake;
+    build CpAccess;
+ <<SAMPLED>>
+    build CpAddress;
+    build CpHigh;
+    build CpTake;
+}
+CpLocation: CpPlace is fdLong=0 & CpPlace { }
+CpLocation: "(long*)"^CpPlace is fdLong=1 & CpPlace { }
+CpLocation: "(long*)("^CpPlace^")" is fdLong=1 & (fdMode=1 | fdMode=4 | fdMode=5) & CpPlace { }
+
+# A step of the other kind of access cannot chain. Move its bit from
+# unitReads to cpWritten before the later use looks at them.
+CpPort1: CpLocation is clLong12=0 & ma1 & rw1 & CpLocation
+    [ cpPort=0; groupNumber=((cpBanks & 1)<<2) | (ma1 & 3); fdMode=ma1>>2; fdLong=0; cpNeed=clReads;
+      cpBad=(clReads & ~rw1) | (clWrites ^ (rw1>>1)); ] { }
+CpPort1: CpLocation is clLong12=1 & ma2 & rw1 & rw2 & CpLocation
+    [ cpPort=0; groupNumber=((cpBanks & 2)<<1) | (ma2 & 3); fdMode=ma2>>2; fdLong=1; cpNeed=clReads;
+      cpBad=(clReads & ~(rw1 & rw2)) | (clWrites ^ (rw1>>1)) | (clWrites ^ (rw2>>1)) | (clReads>>1) | (clWrites>>1); ] { }
+CpPort1: CpAccess is clLong12=0 & ma1=24 & rw1 & CpAccess [ cpBad=clReads | clWrites | (rw1>>1); ] { }
+
+CpPort2: CpLocation is ma2 & rw1 & rw2 & CpLocation
+    [ cpPort=1; groupNumber=((cpBanks & 2)<<1) | (ma2 & 3); fdMode=ma2>>2; fdLong=0; cpNeed=clReads>>1;
+      cpBad=((clReads>>1) & ~rw2) | ((clWrites ^ rw2)>>1);
+      cpWritten=cpWritten | (unitReads & ((((rw1 ^ rw2)>>1) & 1)<<groupNumber));
+      unitReads=unitReads & ~((((rw1 ^ rw2)>>1) & 1)<<groupNumber); ] { }
+CpPort2: CpAccess is ma2=24 & rw2 & CpAccess [ cpBad=(clReads | clWrites | rw2)>>1; ] { }
+
+# Only frames that split the banks 1-2-2-1 put ports 2 and 3 together.
+CpPort3: CpLocation is clLong34=0 & ma3 & rw2 & CpLocation
+    [ cpPort=2; groupNumber=(cpBanks & 4) | (ma3 & 3); fdMode=ma3>>2; fdLong=0; cpNeed=clReads>>2; cpBad=0;
+      cpWritten=cpWritten | (unitReads & (((rw2>>1) & 1)<<groupNumber));
+      unitReads=unitReads & ~(((rw2>>1) & 1)<<groupNumber); ] { }
+CpPort3: CpLocation is clLong34=1 & ma4 & CpLocation
+    [ cpPort=2; groupNumber=((cpBanks & 8)>>1) | (ma4 & 3); fdMode=ma4>>2; fdLong=1; cpNeed=clReads>>2; cpBad=clReads>>3; ] { }
+CpPort3: CpAccess is clLong34=0 & ma3=24 & CpAccess [ cpBad=clReads>>2; ] { }
+
+# Port 4 follows port 3, a read too, or port 1 in those frames.
+CpPort4: CpLocation is ma4 & rw1 & CpLocation
+    [ cpPort=3; groupNumber=((cpBanks & 8)>>1) | (ma4 & 3); fdMode=ma4>>2; fdLong=0; cpNeed=clReads>>3; cpBad=0;
+      cpWritten=cpWritten | (unitReads & (((rw1>>1) & (cpBanks>>1) & ~cpBanks & 1)<<groupNumber));
+      unitReads=unitReads & ~(((rw1>>1) & (cpBanks>>1) & ~cpBanks & 1)<<groupNumber); ] { }
+CpPort4: CpAccess is ma4=24 & CpAccess [ cpBad=clReads>>3; ] { }
+
+# The second port of a long access has no place of its own. An empty port
+# keeps its comma if another one follows.
+CpNext2: ", "^CpPort2 is clLong12=0 & CpPort2 { }
+CpNext2: CpPort2 is clLong12=0 & ma2=24 & ma3=24 & ma4=24 & CpPort2 { }
+CpNext2: "" is clLong12=1 { }
+CpNext3: ", "^CpPort3 is ma3 & CpPort3 { }
+CpNext3: CpPort3 is ma3=24 & ma4=24 & CpPort3 { }
+CpNext4: ", "^CpPort4 is clLong34=0 & CpPort4 { }
+CpNext4: CpPort4 is clLong34=0 & ma4=24 & CpPort4 { }
+CpNext4: "" is clLong34=1 { }
+
+ClPorts: "("^CpBanks^CpApart^CpPort1^CpNext2^CpNext3^CpNext4^")" is CpBanks & CpApart & CpPort1 & CpNext2 & CpNext3 & CpNext4
+    [ unitReads=0; decrementReads=0; cpWritten=0; ] { }

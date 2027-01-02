@@ -1,4 +1,18 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "carmel_image.rs"]
+mod carmel_image;
+#[path = "carmel_data.rs"]
+mod carmel_data;
+#[path = "carmel_calls.rs"]
+mod carmel_calls;
+#[path = "carmel_helpers.rs"]
+mod carmel_helpers;
+#[path = "carmel_codespace.rs"]
+mod carmel_codespace;
+#[path = "carmel_contract.rs"]
+mod carmel_contract;
+#[path = "carmel_tasking.rs"]
+mod carmel_tasking;
 #[path = "cxx_allocation_operators.rs"]
 mod cxx_allocation_operators;
 
@@ -586,6 +600,8 @@ mod mapped_array_c;
 
 #[path = "mapped_decode_failure.rs"]
 mod mapped_decode_failure;
+#[path = "context_bytes.rs"]
+mod context_bytes;
 
 #[path = "mapped_flow_boundary.rs"]
 mod mapped_flow_boundary;
@@ -1317,8 +1333,6 @@ mod hexagon_conditional_jump;
 
 #[path = "hexagon_object.rs"]
 mod hexagon_object;
-#[path = "context_bytes.rs"]
-mod context_bytes;
 #[path = "hexagon_packet_start.rs"]
 mod hexagon_packet_start;
 #[path = "view_casts.rs"]

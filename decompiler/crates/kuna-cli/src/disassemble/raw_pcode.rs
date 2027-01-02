@@ -49,7 +49,7 @@ pub fn run(argv: &[String]) -> i32 {
             eprintln!("error: --as does not apply to raw-pcode");
             return 2;
         }
-        Ok(args) => args,
+        Ok(args) => DisArgs { view: Some(ViewRequest::Code), ..args },
         Err(e) => {
             eprintln!("error: {e}");
             usage();

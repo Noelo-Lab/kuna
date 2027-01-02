@@ -255,6 +255,25 @@ all means the target aliases it to `double` (MSVC, ARM32), which is the fallback
 `setup_sizes` applies. Consumers must therefore treat a long-double width as an
 approximation to name, never as a layout guarantee.
 
+`<undecided_int signed="true"/>` makes an integer of the target's `int` signed where
+nothing shows its sign (`TypeFactory::undecided_int_signed`, 09 §9.3). Only the Carmel
+spec has it.
+
+`<pointer_size>` is the width of a data pointer. A compiler spec whose function
+pointers are stored differently adds `<code_pointer_size>`
+(`TypeFactory::get_code_pointer_org`). A declared pointer to a function type then
+takes that size and the word size of the default code space, as an argument, a
+return value, a field or an array element. A pointer to such a pointer is still a
+data pointer. The width is never taken from the program counter: AVR with a
+three-byte PC keeps its two-byte function pointers. A Carmel function pointer
+takes four bytes and a data pointer two:
+
+```c
+typedef int (*callback)(int);
+callback give(void);         /* returned in a0 */
+callback *give_table(void);  /* returned in r0 */
+```
+
 SPARC32 objects of size eight have alignment eight in `SparcV9_32.cspec`.
 This places a `double` after five consecutive `short` fields at offset 16,
 with total struct size 24. Argument passing does not follow that alignment:
@@ -2529,7 +2548,8 @@ width at one offset, both integers of either sign, or the same type; a byte agre
 with anything, as C lets a character type read any object. A plain pointee stands
 for an array of itself over the whole record. Two records that disagree keep the
 type error, which a compiler reports, unless one is a headless record, which was
-cast before.
+cast before. On Carmel integers of different widths agree as well: one function can
+store a long as two words that another one reads as a long.
 
 A callee that later takes the type its callers pass (`calleevote`, below) leaves
 a cast to its former type at those calls, so each such caller is decompiled once
@@ -4874,6 +4894,22 @@ bytes. On CP1600 two 16-bit loads at `p` and `p + 1` are adjacent; inserting
 `INCR` between two post-increments skips a word and prevents fusion. A
 discarded big-endian prefix must end on a word boundary for the combined
 load to start there.
+
+Carmel's modelled pipeline retires one DATA word at a time, and the recovery of the frame and
+of values in flight follows those words. Away from the frame, the two words of a long are one
+access again (`decompiler/crates/kuna-decomp/src/p5_types/kuna_longaccess.rs`), never more:
+
+- Two loads join if one instruction makes them and their words are used only together.
+- Two stores join if they hold adjacent words of one value, which may be a 40-bit accumulator,
+  the two words that one instruction loaded, or two constants. `RuleLongStore` runs behind the
+  main loop. There the types are known, and `kuna_carmelstores.rs` has moved the two stores
+  behind a loop into the iteration that made them.
+- A DATA address can be a port, where two moves are not one. So stores join only if one issue
+  made them or the object is known to be a long. The lift puts the two words of an issue in two
+  slots, for a long as for two parallel words. `wbRetire` writes them one behind the other,
+  which tells them from the stores of two issues (`one_issue`). Two constants join only for a
+  known long.
+- An address that comes from the stack pointer, also through a join, is left alone.
 With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
 argument apart when either loaded word has another reader
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs

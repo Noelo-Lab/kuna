@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Each function initializes a0l and a1l, issues repeat (3) single,
+     operates on a0l, and returns. No prototype states a return type. -->
+<bytechunk space="CODE" offset="0">
+5080b1 048231 03c02b 00ec2b 020212 00ec2b 00d82b 00ec2b
+5080b1 048231 03c02b 00ec2b 06083d 00ec2b 00d82b 00ec2b
+5080b1 048231 03c02b 00ec2b 7a0839 00ec2b 00d82b 00ec2b
+5080b1 048231 03c02b 00ec2b 004630 00ec2b 00d82b 00ec2b
+b081b1 048231 03c02b 00ec2b 20e820 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="sum_words"/>
+<symbol space="CODE" offset="0x18" name="shift_left"/>
+<symbol space="CODE" offset="0x30" name="shift_right"/>
+<symbol space="CODE" offset="0x48" name="sign_run"/>
+<symbol space="CODE" offset="0x60" name="magnitude"/>
+</binaryimage>
+<script>
+  <com>load function sum_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shift_left</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shift_right</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sign_run</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function magnitude</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel reductions: all results reach their returns" min="5" max="5">return v[0-9]+;</stringmatch>
+<stringmatch name="Carmel reductions: no lost output" min="0" max="0">void (sum_words|shift_left|shift_right|sign_run|magnitude)\(</stringmatch>
+<stringmatch name="Carmel reductions: add with limit" min="1" max="1">v[0-9]+ \+ 2U &amp; ~v[0-9]+</stringmatch>
+<stringmatch name="Carmel reductions: left shift" min="1" max="1">(\* 8|&lt;&lt; 3) &amp; 0xffffff;</stringmatch>
+<stringmatch name="Carmel reductions: magnitude" min="1" max="1">\^ .* &gt;&gt; 0xf\) - .* &gt;&gt; 0xf\);</stringmatch>
+<stringmatch name="Carmel reductions: exponent" min="1" max="1">LZCOUNT5\(XOR5\(v[0-9]+,SAR5\(SEXT15\(v[0-9]+\),7\)\)\)</stringmatch>
+<stringmatch name="Carmel reductions: logical right shift" min="1" max="1">&gt;&gt;=? 3;</stringmatch>
+</decompilertest>

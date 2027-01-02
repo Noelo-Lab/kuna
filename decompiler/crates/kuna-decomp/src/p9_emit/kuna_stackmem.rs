@@ -48,7 +48,9 @@ pub(crate) fn access(fd: &Funcdata, op: OpId) -> Option<Access> {
         _ => return None,
     };
     let address = byte_address(fd, pointer, size);
-    if !fd.get_arch().stack_views && address.is_none() {
+    // ccarm counts words, not bytes, and has no compound literals. Keep
+    // ordinary typed accesses outside a recovered frame backing.
+    if address.is_none() && (!fd.get_arch().stack_views || fd.get_arch().tasking_c) {
         return None;
     }
     let indexed = address

@@ -292,5 +292,32 @@ pub(crate) fn proven_result(data: &Funcdata, op: OpId) -> Option<bool> {
     decide(code, &ranges.of(left, 0)?, &ranges.of(right, 0)?)
 }
 
+/// The value that `vn` copies, and whether it is negated on the way.
+fn origin(data: &Funcdata, mut vn: VarnodeId) -> (VarnodeId, bool) {
+    let mut negated = false;
+    for _ in 0..MAX_DEPTH {
+        let def = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|id| data.obank().get(id));
+        let Some(op) = def.filter(|op| matches!(op.code(), CPUI_COPY | CPUI_BOOL_NEGATE)) else { break };
+        let Some(from) = op.get_in(0) else { break };
+        negated ^= op.code() == CPUI_BOOL_NEGATE;
+        vn = from;
+    }
+    (vn, negated)
+}
+
+/// The condition of the CBRANCH `op`, if a branch on every path to it decided the same value.
+pub(crate) fn decided_above(data: &Funcdata, op: OpId) -> Option<bool> {
+    let branch = data.obank().get(op)?;
+    let (value, negated) = origin(data, branch.get_in(1)?);
+    let v = data.vbank().get(value)?;
+    if v.is_constant() || v.is_free() || v.is_persist() {
+        return None;
+    }
+    Ranges::at(data, branch.get_parent()?).branches.iter().find_map(|above| {
+        let (other, flipped) = origin(data, above.condition);
+        (other == value).then_some(above.holds != (negated != flipped))
+    })
+}
+
 #[cfg(test)]
 mod tests;

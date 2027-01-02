@@ -1,0 +1,112 @@
+# One transfer per issue. Sample its condition before either lane writes
+# flags. The filled slots can change est but not this decision.
+define register offset=0x1131 size=1 takeBranch;
+BranchTest: "c1" is testCode=0 { <<SAMPLED>> takeBranch = est[0,1]; }
+BranchTest: "nc1" is testCode=1 { <<SAMPLED>> takeBranch = !est[0,1]; }
+BranchTest: "v1" is testCode=2 { <<SAMPLED>> takeBranch = est[1,1]; }
+BranchTest: "nv1" is testCode=3 { <<SAMPLED>> takeBranch = !est[1,1]; }
+BranchTest: "e1" is testCode=4 { <<SAMPLED>> takeBranch = est[5,1]; }
+BranchTest: "ne1" is testCode=5 { <<SAMPLED>> takeBranch = !est[5,1]; }
+BranchTest: "l1" is testCode=6 { <<SAMPLED>> takeBranch = est[2,1]; }
+BranchTest: "nl1" is testCode=7 { <<SAMPLED>> takeBranch = !est[2,1]; }
+BranchTest: "ce1" is testCode=8 { <<SAMPLED>> takeBranch = est[12,1]; }
+BranchTest: "nce1" is testCode=9 { <<SAMPLED>> takeBranch = !est[12,1]; }
+BranchTest: "ge1" is testCode=10 { <<SAMPLED>> takeBranch = (est[4,1] == est[1,1]); }
+BranchTest: "ge1u" is testCode=11 { <<SAMPLED>> takeBranch = est[0,1]; }
+BranchTest: "gt1" is testCode=12 { <<SAMPLED>> takeBranch = (est[4,1] == est[1,1]) && !est[3,1]; }
+BranchTest: "gt1u" is testCode=13 { <<SAMPLED>> takeBranch = est[0,1] && !est[3,1]; }
+BranchTest: "eq1" is testCode=14 { <<SAMPLED>> takeBranch = est[3,1]; }
+BranchTest: "neq1" is testCode=15 { <<SAMPLED>> takeBranch = !est[3,1]; }
+BranchTest: "le1" is testCode=16 { <<SAMPLED>> takeBranch = (est[4,1] != est[1,1]) || est[3,1]; }
+BranchTest: "le1u" is testCode=17 { <<SAMPLED>> takeBranch = !est[0,1] || est[3,1]; }
+BranchTest: "lt1" is testCode=18 { <<SAMPLED>> takeBranch = (est[4,1] != est[1,1]); }
+BranchTest: "lt1u" is testCode=19 { <<SAMPLED>> takeBranch = !est[0,1]; }
+BranchTest: "c2" is testCode=32 { <<SAMPLED>> takeBranch = est[6,1]; }
+BranchTest: "nc2" is testCode=33 { <<SAMPLED>> takeBranch = !est[6,1]; }
+BranchTest: "v2" is testCode=34 { <<SAMPLED>> takeBranch = est[7,1]; }
+BranchTest: "nv2" is testCode=35 { <<SAMPLED>> takeBranch = !est[7,1]; }
+BranchTest: "e2" is testCode=36 { <<SAMPLED>> takeBranch = est[11,1]; }
+BranchTest: "ne2" is testCode=37 { <<SAMPLED>> takeBranch = !est[11,1]; }
+BranchTest: "l2" is testCode=38 { <<SAMPLED>> takeBranch = est[8,1]; }
+BranchTest: "nl2" is testCode=39 { <<SAMPLED>> takeBranch = !est[8,1]; }
+BranchTest: "ce2" is testCode=40 { <<SAMPLED>> takeBranch = est[13,1]; }
+BranchTest: "nce2" is testCode=41 { <<SAMPLED>> takeBranch = !est[13,1]; }
+BranchTest: "ge2" is testCode=42 { <<SAMPLED>> takeBranch = (est[10,1] == est[7,1]); }
+BranchTest: "ge2u" is testCode=43 { <<SAMPLED>> takeBranch = est[6,1]; }
+BranchTest: "gt2" is testCode=44 { <<SAMPLED>> takeBranch = (est[10,1] == est[7,1]) && !est[9,1]; }
+BranchTest: "gt2u" is testCode=45 { <<SAMPLED>> takeBranch = est[6,1] && !est[9,1]; }
+BranchTest: "eq2" is testCode=46 { <<SAMPLED>> takeBranch = est[9,1]; }
+BranchTest: "neq2" is testCode=47 { <<SAMPLED>> takeBranch = !est[9,1]; }
+BranchTest: "le2" is testCode=48 { <<SAMPLED>> takeBranch = (est[10,1] != est[7,1]) || est[9,1]; }
+BranchTest: "le2u" is testCode=49 { <<SAMPLED>> takeBranch = !est[6,1] || est[9,1]; }
+BranchTest: "lt2" is testCode=50 { <<SAMPLED>> takeBranch = (est[10,1] != est[7,1]); }
+BranchTest: "lt2u" is testCode=51 { <<SAMPLED>> takeBranch = !est[6,1]; }
+
+TestTarget: dest is testOffset [ dest=(inst_start + testOffset) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+TestSlots: "" is testSlots=0 { pipeGap(4:1); }
+TestSlots: " {1}" is testSlots=1 { delayslot_issues(1); pipeGap(3:1); }
+TestSlots: " {2}" is testSlots=2 { delayslot_issues(2); pipeGap(2:1); }
+FarTestSlots: "" is farCount=0 { pipeGap(4:1); }
+FarTestSlots: " {1}" is farCount=1 { delayslot_issues(1); pipeGap(3:1); }
+FarTestSlots: " {2}" is farCount=2 { delayslot_issues(2); pipeGap(2:1); }
+
+Lane: "if ("^BranchTest^") goto" TestTarget^TestSlots is hasTransfer=0 & testOp=0x50 & testCondition & testKind<20 & testSlots<3 & BranchTest & TestTarget & TestSlots
+    [ hasTransfer=1; testCode=testCondition; ] {
+    build TestSlots;
+    if (takeBranch) goto TestTarget;
+}
+:"if" "("^BranchTest^") goto" farTarget^FarTestSlots is phase=2 & wide=1 & always=1 & hasTransfer=0 & branchOp=0x339 & branchAction=0 & testPad=0 & farCondition & farTestKind<20 & farCount<3 & BranchTest & farTarget & FarTestSlots
+    [ testCode=farCondition; ] {
+    build FarTestSlots;
+    if (takeBranch) goto farTarget;
+}
+
+# The link is stored even on the untaken path. A conditional transfer
+# changes sp only after its slots. The saved PC still counts whole pairs.
+TestResume: dest is testSlots [ dest=((inst_start & 0xfffffe) + 2 + (testSlots << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+Lane: "if ("^BranchTest^") call" TestTarget^TestSlots is hasTransfer=0 & writesStack=0 & testOp=0x51 & testCondition & testKind<20 & testSlots<3 & BranchTest & TestTarget & TestSlots & TestResume
+    [ hasTransfer=1; writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; testCode=testCondition; ] {
+    local top:2;
+    d2Read(top, sp);
+    saveLink(top, TestResume);
+    build TestSlots;
+    if (!takeBranch) goto inst_next;
+    sp = sp - 2;
+    call TestTarget;
+    goto TestResume;
+}
+:"if" "("^BranchTest^") call" farTarget^FarTestSlots is phase=2 & wide=1 & always=1 & hasTransfer=0 & branchOp=0x339 & branchAction=1 & testPad=0 & farCondition & farTestKind<20 & farCount<3 & BranchTest & farTarget & FarTestSlots & farResume
+    [ testCode=farCondition; ] {
+    local top:2;
+    d2Read(top, sp);
+    saveLink(top, farResume);
+    build FarTestSlots;
+    if (!takeBranch) goto inst_next;
+    sp = sp - 2;
+    call farTarget;
+    goto farResume;
+}
+
+TestReturnSlots: "" is returnSlots=0 { pipeGap(6:1); }
+TestReturnSlots: " {1}" is returnSlots=1 { delayslot_issues(1); pipeGap(5:1); }
+TestReturnSlots: " {2}" is returnSlots=2 { delayslot_issues(2); pipeGap(4:1); }
+TestReturnSlots: " {3}" is returnSlots=3 { delayslot_issues(3); pipeGap(3:1); }
+TestReturnSlots: " {4}" is returnSlots=4 { delayslot_issues(4); pipeGap(2:1); }
+TestReturnSlots: " {5}" is returnSlots=5 { delayslot_issues(5); pipeGap(1:1); }
+TestReturnSlots: " {6}" is returnSlots=6 { delayslot_issues(6); }
+Lane: "if ("^BranchTest^") "^TestReturnAction^TestReturnSlots is hasTransfer=0 & writesStack=0 & TestReturnAction & returnCondition & returnKind<20 & returnSlots<7 & BranchTest & TestReturnSlots
+    [ hasTransfer=1; writesStack=1; stackReads=2; testCode=returnCondition; ] {
+    local top:2;
+    d2Read(top, sp);
+    local link:3;
+    readLink(link, top);
+    build TestReturnSlots;
+    if (!takeBranch) goto inst_next;
+    sp = sp + 2;
+    build TestReturnAction;
+    return [link];
+}

@@ -42,7 +42,7 @@ import { archFrom, nopFill } from './arch.js';
 import { explain, idioms } from './mnemonics.js';
 import { frameModel, renderFrame, slotIndex } from './stack-frame.js';
 import { commentStart } from './tags.js';
-import { renderXrefs, renderLocalCalls, localCallees, renderRefsDialog, useKind } from './xrefs-view.js';
+import { renderXrefs, renderLocalCalls, localCallees, renderRefsDialog, useKind, dataUsers } from './xrefs-view.js';
 import { renderStringList, stringRefsModel } from './strings-view.js';
 import { dataModel, renderData as dataRowsHtml, usesOf, useWords, sectionWords, SPACE_WORDS, declType, placeOf, rowOf, dataSections, sizeWords } from './data-view.js';
 import { helpHtml } from './help.js';
@@ -1175,7 +1175,7 @@ function showFunction(fn, data, { focusAddr = null, keep = false, key = null } =
 
 /** An address or place as the page writes it (`CODE:0x10` → `0x10`), or null. */
 function placeText(text) {
-  const at = state.units.parse(hexAddr(text) ?? text);
+  const at = state.units.parse(hexAddr(text) ?? text.replace(/^([\w.]+:)(?!0x)/i, (_, prefix) => `${prefix}0x`));
   return at && state.units.format(at.space, at.offset);
 }
 
@@ -3121,7 +3121,7 @@ importEl.addEventListener('change', async () => {
   let counts = null;
   const bindTo = state.current?.data.address_hex ?? null;
   const ok = await applyEdit(() => {
-    counts = session.importText(text, { resolveFunc, bindTo, words: state.units.words });
+    counts = session.importText(text, { resolveFunc, bindTo, words: state.units.words, codeSpace: state.units.codeSpace });
   }, { label: 'import' });
   if (counts) {
     toast(`Imported ${counts.added} change${counts.added === 1 ? '' : 's'} from ${file.name}.`, {
@@ -3187,7 +3187,7 @@ async function editEntry(key) {
   });
   if (!res) return;
   const bindTo = rec.func ?? state.current?.data.address_hex ?? null;
-  return applyEdit(() => session.replaceWith(key, res.text, { resolveFunc, bindTo, words: state.units.words }), { label: 'edit' });
+  return applyEdit(() => session.replaceWith(key, res.text, { resolveFunc, bindTo, words: state.units.words, codeSpace: state.units.codeSpace }), { label: 'edit' });
 }
 
 const rail = createRail({
@@ -4067,6 +4067,8 @@ function loadRefs() {
   rail.setRefs(refsHtmlFor(addr).replace(/<button class="d2-link" data-act="refs-load">[^<]*<\/button>/, '<span class="d2muted">Finding who calls it…</span>'));
   whenIdle(async () => {
     if (state.current?.data.address_hex !== addr) return;
+    if (key !== refsKey(addr)) return loadRefs();
+    if (state.xrefs.has(key)) return;
     const op = beginOperation('xrefs');
     op.onCancel = () => { if (!op.explicit && state.units.words) queueMicrotask(loadRefs); };
     let html;
@@ -4095,30 +4097,23 @@ function loadRefs() {
 
 state.xrefRaw = new Map();
 
-/** Who uses the `size` bytes of data at `place`, as an `xrefs` document's callers. */
-async function dataUsers(place, size, list) {
-  const { units } = state;
-  const { space, offset } = units.parse(place);
-  const inside = Number(offset % BigInt(units.bytesOf(space)));
-  const doc = await state.kuna.uses(wordOf(place), inside + size, { assertions: list });
-  const uses = (doc.uses || []).filter((u) => units.parse(units.place(u, 'to', space)).offset >= offset);
-  return { callers: uses.map((u) => ({ ...u, from_hex: u.at_hex })), assertions: doc.assertions };
-}
-
 /**
  * The engine's `xrefs` document for `addr` under the session's global changes
  * (cached). Where addresses count words, `xrefs` answers for functions and
  * `uses` for the `size` bytes of data there.
  */
 function fetchXrefs(addr, size = 1) {
-  const key = refsKey(addr);
   const isData = state.units.words && !state.byAddr.has(addr);
+  const key = refsKey(isData ? `${addr}:${size}` : addr);
   if (state.xrefRaw.has(key)) return state.xrefRaw.get(key);
   const p = new Promise((resolve, reject) => whenIdle(async () => {
     const op = beginOperation('xrefs');
     try {
       const res = await withDirectives(
-        (list) => (isData ? dataUsers(addr, size, list) : state.kuna.xrefs(addr, { assertions: list })),
+        (list) => isData ? dataUsers(state.units, addr, size, (start, len) => {
+          if (!isCurrent(op)) throw new KunaWorkerCancelledError();
+          return state.kuna.uses(start, len, { assertions: list });
+        }) : state.kuna.xrefs(addr, { assertions: list }),
         state.caps.assert ? session.prepare({ func: null }) : NO_DIRECTIVES,
       );
       if (!isData) noteRefs(addr, key, res);

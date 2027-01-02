@@ -1,0 +1,135 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0 = a1l * a2l; a0l = round(a0). -->
+<bytechunk space="CODE" offset="0x0">
+146141 00ec2b
+003a30 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- a0 = 0x7fff; a0 <<= 20; a0 = lim(a0). The shifted number needs 36 bits. -->
+<bytechunk space="CODE" offset="0x12">
+ff7f80 2042c6
+28003e 00ec2b
+003f30 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- a0 = 23; *(long*)r0 = lim(a0); a0 = *(long*)r0. The next issue
+     still reads the old long. The second copy waits one more issue. -->
+<bytechunk space="CODE" offset="0x2a">
+2ec031 00ec2b
+003d30 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+2ec031 00ec2b
+003d30 00ec2b
+00ec2b 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+823830 a03e30
+c83930 00ec2b
+133f30 00ec2b
+00008a 4ac1c2
+fe0092 25c2c2
+40000b 8ee1c2
+</bytechunk>
+<!-- a0 = lim(a1) as a full word. -->
+<bytechunk space="CODE" offset="0x84">
+000089 22e2c2
+00d82b 00ec2b
+</bytechunk>
+<!-- Listed only: guarded narrow words on both sides, and a guarded copy. -->
+<bytechunk space="CODE" offset="0x90">
+153830 4b3f30
+00ec2b 953d30
+000055 45c0c2
+</bytechunk>
+<!-- *r4 = round(*(long*)r0) as a full word. -->
+<bytechunk space="CODE" offset="0xa2">
+000080 11c0c2
+00d82b 00ec2b
+</bytechunk>
+<!-- Listed only: *(long*)r4 = lim8(*r1++); a1 = lim(*r4++). -->
+<bytechunk space="CODE" offset="0xae">
+000091 10a1c3
+000094 24e2c2
+</bytechunk>
+<!-- ifexe(ce1) *r0 = lim(a0). Then *(long*)r4 = lim8(a0) as a full word. -->
+<bytechunk space="CODE" offset="0xc0">
+013c30 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xcc">
+000088 12a1c3
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="guarded_store"/>
+<symbol space="CODE" offset="0xcc" name="limit_bytes"/>
+<symbol space="CODE" offset="0xa2" name="round_copy"/>
+<symbol space="CODE" offset="0x84" name="limit_full"/>
+<symbol space="CODE" offset="0x0" name="round_product"/>
+<symbol space="CODE" offset="0x12" name="limit_shift"/>
+<symbol space="CODE" offset="0x2a" name="read_back_early"/>
+<symbol space="CODE" offset="0x42" name="read_back_late"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+
+  <com>set track ecfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>disassemble 0x20 0x2b</com>
+  <com>disassemble 0x30 0x36</com>
+  <com>disassemble 0x3a 0x3e</com>
+  <com>load function round_product</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function limit_shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function read_back_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function read_back_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function limit_full</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function round_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function guarded_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function limit_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel limits: a store beside a half" min="1" max="1">\*\(r0\+=rn0\) = round\(a1\) *\|\| +a2h = lim\(a0\)</stringmatch>
+<stringmatch name="Carmel limits: long store" min="1" max="1">\*\(long\*\)\(r4\+=rn4\) = round\(a4\)</stringmatch>
+<stringmatch name="Carmel limits: guarded" min="1" max="1">ifexe\(ce1\) ?a1 = lim\(a1\)</stringmatch>
+<stringmatch name="Carmel limits: full step" min="1" max="1">\*\(long\*\)r2\+\+ *= round\(a2\)</stringmatch>
+<stringmatch name="Carmel limits: full long source" min="1" max="1">a1 *= round\(\*\(long\*\)r2\+\+\)</stringmatch>
+<stringmatch name="Carmel limits: guarded full store" min="1" max="1">ifexe\(ce1\) ?\*\(long\*\)\(r3\+0x40\) = lim\(a3\)</stringmatch>
+<stringmatch name="Carmel limits: half a unit is added" min="1" max="1">SUB54\(ADD5\(SEXT45\(\(int4\)a1 \* \(int4\)a3\),ZEXT45\(0x8000L\)\),2\)</stringmatch>
+<stringmatch name="Carmel limits: 36 bits become a long" min="1" max="1">return 0x7fffffff;</stringmatch>
+<stringmatch name="Carmel limits: both words are stored" min="2" max="2">^  \*a0 = 0x17;$</stringmatch>
+<stringmatch name="Carmel limits: the next issue reads the old long" min="1" max="1">^  v1 = \*a0;$</stringmatch>
+<stringmatch name="Carmel limits: the issue after it reads the store" min="1" max="1">return \*a0;</stringmatch>
+<stringmatch name="Carmel limits: a full limit returns its result" min="1" max="1">\^ 0x7fffffff\) &amp; v1;</stringmatch>
+<stringmatch name="Carmel limits: a condition on each side" min="1" max="1">ifexe\(ce1\) ?\*r1 = round\(a2\) *\|\| +ifexe\(ce2\) ?a4 = lim\(a5\)</stringmatch>
+<stringmatch name="Carmel limits: guarded long on the right" min="1" max="1">nop *\|\| +ifexe\(ce2\) ?\*\(long\*\)\(r1\+=rn1\) = lim\(a2\)</stringmatch>
+<stringmatch name="Carmel limits: byte limits" min="1" max="1">\*\(long\*\)r4 *= lim8\(\*r1\+\+\)</stringmatch>
+<stringmatch name="Carmel limits: a word source is listed" min="1" max="1">a1 *= lim\(\*r4\+\+\)</stringmatch>
+<stringmatch name="Carmel limits: a long in DATA rounds into a word" min="1" max="1">\*a1 = \(int2\)SUB54\(ADD5\(SEXT45\(\(int4\)\*a0\),ZEXT45\(0x8000L\)\),2\);</stringmatch>
+<stringmatch name="Carmel limits: each half limits to a byte" min="1" max="1">a1\[1\] = a3 &amp; -\(uint2\)\(a3 &lt; 0x100\) \| -\(uint2\)\(0xff &lt; \(int2\)a3\) &amp; 0xff;</stringmatch>
+<stringmatch name="Carmel limits: the early condition admits the address" min="1" max="1">if \(v[0-9]+ &amp; 0x40\)</stringmatch>
+</decompilertest>

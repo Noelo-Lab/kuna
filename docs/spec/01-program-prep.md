@@ -317,6 +317,113 @@ lengths of names of 128 bytes or more) and tokenize relocation expressions
 inside those bounds. Section placement, symbol binding, and relocation field encoding
 remain the responsibility of the input profile.
 
+The located Carmel reader
+(`decompiler/crates/kuna-analysis/src/loader/carmel_image.rs (read)`) turns an
+absolute IEEE-695 or TIOF module into sparse blocks. Addresses and sizes count
+words of one space: CODE and IO transfer three bytes per word, DATA and EXT two.
+Equal addresses in different spaces never alias. IO (Y9) has 16-bit addresses;
+the reader keeps all 24 transfer bits even for a 16-bit port.
+
+IEEE-695 LD lists words in address order. TIOF LD carries one constant and LR
+can carry several. Each constant gives its byte count and puts the high word
+first. Both formats put the high byte first within a word. Blocks give words
+in address order with little-endian bytes. This also applies to DATA packed
+into CODE for startup: the reader neither swaps suspect pairs nor supplies
+missing words.
+
+Section extents can overlap. Only loaded words are initialized. The addressing
+mode selects a space, not a bank; ordinary code and compound (CLIW) definitions
+can carry the same mode. CLIW definitions stay at their located CODE addresses.
+Symbols are public names only; the reader does not decode the debug part.
+
+`decompiler/crates/kuna-analysis/src/loader/carmel_image/debug.rs (read)`
+separately reads IEEE-695 function ranges, fixed-address variables and their
+types. A statement block inherits the enclosing function for local statics.
+Type numbers are local to a module unless shared; references can be cyclic.
+An address and type do not imply initialized storage. TIOF omits the space of
+static variables, so this query refuses it. Unsupported debug records do not
+prevent loading the image.
+
+`decompiler/crates/kuna-console/src/engine/kuna_carmel.rs (load)` maps each
+initialized run in its own memory. Missing access flags are not evidence of
+ROM. EXT and IO are volatile. Compound definitions at CODE words `0xe80000`
+through `0xe8ffff` are not executable. After decoding each module constant,
+Kuna places word `i` of a four-word definition at offset `3-i` in CODE. The
+first multiplier occupies the highest word. Missing words remain holes.
+The 256 definitions repeat every `0x400` words. The map uses the first
+window, `0xe80000..0xe803ff`, and rejects overlapping placements, including
+two aliases for the same word. A raw map already uses this physical order.
+The explicit entry and the starts
+of nonempty, mapped function blocks seed discovery. A block names its
+function in C; the public CODE names remain selectable without splitting
+functions at every label. A secondary label names one addressable unit and
+does not fix a type or imply an initializer.
+
+`decompiler/crates/kuna-console/src/engine/kuna_carmel/globals.rs (declarations)`
+uses a fixed list of scalar and pointer types for both the function and
+its callers. No signature is assumed for interrupt handlers, conflicting
+declarations, an unsupported value type or an absent, variable or possibly
+truncated parameter list. The producer stops at 50 parameters. It does not
+state custom register assignments in the function type. `param` and `return`
+can supply those locations but not custom clobbers. Values live across such
+a call can therefore be wrong. Otherwise the standard ABI applies. Public
+definitions take their C names before file-local ones. If the function
+types exceed the work bound, the entries and DATA declarations remain.
+Debug declarations of DATA objects become named, type-locked symbols.
+Extents count 16-bit words: `char` and `int` are one, `long` and `float` two,
+`double` four, a DATA pointer one and a function pointer two. A function pointer
+keeps no prototype. `_fract`, `_accum`, the fast floating formats and circular or
+reverse-carry pointers keep their width as unknown bytes. An enumeration without
+a usable name or constants is the integer it is stored as.
+
+Types belong to one module, identified by its place in the file because names
+repeat. Like records of one name are one C type and unlike ones get separate
+names. A static object whose C name is not unique takes its function's or
+module's name as a prefix. An object with an unknown type or extent, or one that
+shares words with another declaration, is left to its label. A symbol the caller
+mapped earlier over any of its words, or under its name, also stays. A later
+caller declaration, once accepted, removes every such object it touches, as a
+whole, and every label it covers. Labels return in the remaining words, including
+words freed by shrinking a declaration. A declaration past the end of its space
+is refused without changing the symbols. A debug part that
+cannot be read costs the declarations and prints a note.
+
+Like types are found before any is added to the type factory, within a number of
+steps linear in the file's size and a fixed number of named types. Beyond either
+limit all declarations of the image are ignored with the same note. Names keep
+their first 256 bytes. An object holding more than 64 nested records, or a type
+with more than 64 nested arrays, typedefs and pointers, has no type. When
+the limit is reached behind a pointer, its width is still known.
+A record member that points to an array of records not yet laid out is a `void *`.
+
+`decompiler/crates/kuna-analysis/src/loader/carmel_image/startup.rs (run)`
+gives the contents of DATA at the start of the program: the loaded words, then the
+effects, in order, of the table at the locator's label `__lc_cp`, which only the
+debug part records. An entry copies a run of CODE bytes to DATA or clears DATA. A
+copied word whose source the image does not hold is unknown, even over a loaded
+one. A table that leaves the image or DATA has no effect. The export marks
+the values as load-time values only.
+
+`decompiler/crates/kuna-console/src/engine/kuna_carmel/definitions.rs
+(data_definitions)` defines each typed object in C at the end of a project's `.c`.
+`_at` fixes the address. The compiler neither clears nor fills an object at a
+fixed address without an initializer, so that form stands for contents that are
+unknown. A zero the startup code writes is an explicit initializer. A partly known
+object, a union with set bits past its first member, a set bit without a name, and
+a NaN, an infinity or a subnormal number have no initializer either; a comment
+lists the known words. Text in an object with a union is a list of characters,
+since the compiler misreads a union after a string literal. An address of a DATA object, or of a part
+of it with the type pointed to, is written as such, and so is the start of an
+exported function. Other addresses stay numbers. Objects that share words, and
+types whose C layout would differ, are not defined. A declared bank (`_adp`,
+`_asp`, `_bdp`, `_bsp`) is a comment: the compiler allows no specifier beside
+`_at`, and the locator counts the address of such an object from the start of
+its bank.
+
+The reader rejects relocatable objects, other processors or address descriptors,
+unresolved expressions, repeat records, partial words, loads outside a section
+and words loaded twice.
+
 The mapping unit is the ELF **`PT_LOAD` segment** (what the OS actually maps), not the BFD
 section list. Where upstream returns a BFD target string for the Java side to
 re-map, kuna resolves the SLEIGH language id directly off the object header

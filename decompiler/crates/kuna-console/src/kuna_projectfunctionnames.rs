@@ -179,17 +179,27 @@ fn with_stubs<T>(arch: &Architecture, f: impl FnOnce(&Stubs) -> T) -> T {
 /// [`plt_local_place`] requires to be the definition's, so callers still call
 /// the definition.
 fn stub_name(arch: &Architecture, name: &str, place: usize) -> String {
+    let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
+    free_global_name(arch, base)
+}
+
+/// Keep synthetic storage and function names out of the ordinary C namespace already in use.
+pub(crate) fn free_global_name(arch: &Architecture, base: String) -> String {
     let db = &arch.symboltab;
     let symbol = |candidate: &str| db.get_global_scope().is_some_and(|global| !db.find_by_name(global, candidate).is_empty());
     let typed = |candidate: &str| arch.types().find_by_name(candidate).ok().flatten().is_some();
-    let base = if place == 0 { format!("{name}_plt") } else { format!("{name}_plt_{place}") };
-    let mut candidate = base.clone();
+    let taken = |name: &str| symbol(name) || typed(name) || arch.types_impl().has_enumerator(name);
+    if !taken(&base) {
+        return base;
+    }
     let mut n = 1;
-    while symbol(&candidate) || typed(&candidate) || arch.types_impl().has_enumerator(&candidate) {
-        candidate = format!("{base}_x{n}");
+    loop {
+        let candidate = format!("{base}_x{n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
         n += 1;
     }
-    candidate
 }
 
 fn display_at(

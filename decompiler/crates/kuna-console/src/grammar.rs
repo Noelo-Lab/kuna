@@ -794,7 +794,11 @@ impl TypeModifier {
                 let base = base.ok_or_else(|| {
                     KunaError::lowlevel("grammar: pointer modifier requires a base type")
                 })?;
-                let pointer = factory.get_type_pointer(org.addr_size, base, org.word_size)?;
+                let mut layout = (org.addr_size, org.word_size);
+                if base.get_metatype() == type_metatype::TYPE_CODE {
+                    layout = factory.get_code_pointer_org().unwrap_or(layout);
+                }
+                let pointer = factory.get_type_pointer(layout.0, base, layout.1)?;
                 factory.get_qualified_type(pointer, type_qualifiers(*flags))
             }
             TypeModifier::Array { arraysize, .. } => {

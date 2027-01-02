@@ -1,0 +1,94 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- *r0++ <<= 3 loads and stores through the old pointer.
+     a0 = (unsigned)*(long*)r0 << -3 shifts to the right.
+     *r0 = a0l << 3; a0l = *r0 << 4 reads the old word in the next issue
+     and the new one an issue later.
+     *r1 = (unsigned)a0 << -4 stores bits 16 to 31 of the shifted number.
+     *r0++ = *r4++ << 3 reads before either pointer steps.
+     The last issues are only listed: the final one names two fixed
+     addresses for one field and has no p-code. -->
+<bytechunk space="CODE" offset="0x0">
+03008f 210cf3
+00ec2b 00ec2b
+00d82b 00ec2b
+fdff8f 8110f1
+00d82b 00ec2b
+03008f 2101f2
+04008f 0120f3
+00d82b 00ec2b
+03008f 2101f2
+00ec2b 00ec2b
+04008f 0120f3
+00d82b 00ec2b
+fcff8f 1103f0
+00ec2b 00ec2b
+00d82b 00ec2b
+03008f 2920f2
+00ec2b 00ec2b
+00d82b 00ec2b
+00803a 00ec2b
+02263f 04a431
+03823e 00ec2b
+03004f 010cf3
+000091 573af0
+000392 7170f2
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="in_place"/>
+<symbol space="CODE" offset="0x12" name="long_right"/>
+<symbol space="CODE" offset="0x1e" name="next_issue"/>
+<symbol space="CODE" offset="0x30" name="later_issue"/>
+<symbol space="CODE" offset="0x48" name="high_word"/>
+<symbol space="CODE" offset="0x5a" name="copy"/>
+<symbol space="CODE" offset="0x6c" name="forms"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x1</com>
+  <com>disassemble 0x6 0x7</com>
+  <com>disassemble 0x24 0x2f</com>
+  <com>load function in_place</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function long_right</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function next_issue</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function later_issue</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel DATA shifts: a word shifted in place" min="1" max="1">\*r0\+\+ +&lt;&lt;= 0x3</stringmatch>
+<stringmatch name="Carmel DATA shifts: a negative count" min="1" max="1">a0 += \(unsigned\)\*\(long\*\)r0 &lt;&lt; -0x3</stringmatch>
+<stringmatch name="Carmel DATA shifts: a store beside a load" min="1" max="1">\*\(r1\+=rn1\) = a0l &lt;&lt; a1l *\|\| +a0l = \*r2</stringmatch>
+<stringmatch name="Carmel DATA shifts: a narrow condition" min="1" max="1">ifexe\(ce1\) a0l = \*r0\+\+ &lt;&lt; a1l</stringmatch>
+<stringmatch name="Carmel DATA shifts: a full condition" min="1" max="1">ifexe\(ce2\) *\*r0 +&lt;&lt;= 0x3</stringmatch>
+<stringmatch name="Carmel DATA shifts: two DATA operands" min="1" max="1">\*r5-- += \(unsigned\)\*\(r3\+rn3\) &lt;&lt; a1l</stringmatch>
+<stringmatch name="Carmel DATA shifts: the word goes to the old pointer" min="2" max="2">\*a0 = v[0-9]+ &lt;&lt; 3;</stringmatch>
+<stringmatch name="Carmel DATA shifts: the pointer steps once" min="2" max="2">return &amp;a0\[1\];</stringmatch>
+<stringmatch name="Carmel DATA shifts: an unsigned long is returned" min="1" max="1">return v[0-9]+ &gt;&gt; 3;</stringmatch>
+<stringmatch name="Carmel DATA shifts: the shifted half is stored" min="2" max="2">\*a0 = \(uint2\)a1 &lt;&lt; 3;</stringmatch>
+<stringmatch name="Carmel DATA shifts: the next issue reads the old word" min="1" max="1">return v[0-9]+ &lt;&lt; 4;</stringmatch>
+<stringmatch name="Carmel DATA shifts: a later issue reads the new word" min="1" max="1">return \(uint2\)\*a0 &lt;&lt; 4;</stringmatch>
+<stringmatch name="Carmel DATA shifts: a stored word is the high one" min="1" max="1">SUB54\(SHL5\(SHR5\(CONCAT14\(v[0-9]+,a3\),0x10\),0xc\),2\);</stringmatch>
+<stringmatch name="Carmel DATA shifts: a shift from DATA to DATA" min="1" max="1">v[0-9]+ = \*a1;</stringmatch>
+</decompilertest>

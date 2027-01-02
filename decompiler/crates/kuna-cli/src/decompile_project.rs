@@ -549,7 +549,7 @@ pub(crate) fn decompile_project(
         )?;
         (pooled.results, pooled.types)
     } else if callee_first {
-        if explicit && !whole {
+        if explicit && !whole && !kuna_decomp::decompile_drive::arguments_by_position(prog.arch()) {
             eprintln!(
                 "note: --option protoorder: {} of this binary's entries selected; a callee \
                  outside the selection is not decompiled, so it states nothing",
@@ -586,7 +586,7 @@ pub(crate) fn decompile_project(
 
     let header = build_header(&file_name, &prelude, &types, &results)?;
     let per_function = layout == CLayout::PerFunction;
-    let data = build_data(&prog, &prelude, &types, &results, None, !whole);
+    let data = build_data(&mut prog, &prelude, &types, &results, None, !whole)?;
     // The per-function layout has a `<name>.c` only for the data.
     let single_c = !per_function || !data.is_empty();
     let c_file = build_c(&file_name, if per_function { &[] } else { &results }) + &data;

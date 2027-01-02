@@ -236,7 +236,9 @@ native CLI does not open HEX files, so the page offers no replay command for one
 **Address units.** The Rust library's `kuna_wasm::run_program` also accepts a
 configured `ConsoleProgram` from `Bootstrap::memory_map`. For example, on an
 AVR memory map, `read mem:0x200 2` reads two bytes of data, while `read 0x200 2`
-reads the flash word at byte offset `0x400`. On a word-addressed target, every
+reads the flash word at byte offset `0x400`.
+A located Carmel image supplies its own map: CODE and IO words hold three bytes,
+DATA and EXT words hold two. On a word-addressed target, every
 address counts the target's words, in requests, directives and results alike: an address
 one command returns is what another takes. `size`, `span`, `LEN` and `file_offset` are
 always bytes, so an address plus a `size` is not the next address there; an instruction's

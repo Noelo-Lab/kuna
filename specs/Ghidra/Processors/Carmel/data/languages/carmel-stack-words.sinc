@@ -1,0 +1,322 @@
+# Pushes and pops beyond one r or rn. Of two words the first operand is the
+# higher one. sp moves in D2. Accumulators, guard bits, btr, ff and x take a
+# popped word directly, address registers in OF. Limits don't apply to a push.
+macro skwPush(word) {
+    local top:2;
+    d2Read(top, sp);
+    wbStore(top, word);
+    d2Early(sp, top - 1);
+}
+macro skwPushTwo(high, low) {
+    local top:2;
+    d2Read(top, sp);
+    wbStore(top, high);
+    wbStore(top - 1, low);
+    d2Early(sp, top - 2);
+}
+# Leaves the new sp in top, to be written once both sides have read theirs.
+macro skwPop(word, top) {
+    d2Read(top, sp);
+    top = top + 1;
+    word = *[DATA]:2 top;
+}
+macro skwPopTwo(high, low, top) {
+    d2Read(top, sp);
+    top = top + 1;
+    low = *[DATA]:2 top;
+    top = top + 1;
+    high = *[DATA]:2 top;
+}
+
+# A table that exports needs a value even where the issue is refused.
+SkwRefuse: "" is epsilon unimpl
+
+# A move or pop beside a choice must not both write minmax. Keep both
+# instructions visible even when the conflict prevents execution.
+MinmaxPort: "" is minmaxBest=0 { }
+MinmaxPort: "" is minmaxBest=1 unimpl
+
+# minmax shares the low pointer data port but has no D2 delay.
+MinInput: minmax is rightSide=0 & minmax [ leftBus=1; ] {
+    export leftInput;
+ <<SAMPLED>>
+    ofRead(leftInput, minmax, ofMinmax);
+}
+MinInput: minmax is rightSide=1 & minmax {
+    export rightInput;
+ <<SAMPLED>>
+    ofRead(rightInput, minmax, ofMinmax);
+}
+MinInput: minmax is rightSide=1 & leftBus=1 & minmax {
+    export rightInput;
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+
+MinInput: minmax is rightSide=1 & leftBus=1 & skwPortOpen=1 & minmax & SkwRefuse { build SkwRefuse; export rightInput; }
+
+# Refuse a second write of the same factor, including one half of ff12.
+FactorWrite: "" is rightSide=0 & halfIndex [ factorWrites=1<<(halfIndex-6); ] { }
+FactorWrite: "" is rightSide=1 { }
+FactorWrite: "" is rightSide=1 & factorWrites=1 & halfIndex=6 unimpl
+FactorWrite: "" is rightSide=1 & factorWrites=2 & halfIndex=7 unimpl
+FactorWrite: "" is rightSide=1 & factorWrites=3 unimpl
+FactorPop: "" is rightSide=0 & skwUpper & sourceIndex [ factorWrites=(1-skwUpper)<<(sourceIndex-6); ] { }
+FactorPop: "" is rightSide=1 { }
+FactorPop: "" is rightSide=1 & skwUpper=0 & factorWrites=1 & sourceIndex=6 unimpl
+FactorPop: "" is rightSide=1 & skwUpper=0 & factorWrites=2 & sourceIndex=7 unimpl
+FactorPair: "" is rightSide=0 [ factorWrites=3; ] { }
+FactorPair: "" is rightSide=1 { }
+FactorPair: "" is rightSide=1 & factorWrites!=0 unimpl
+
+# rm, rl and rf use the data port of their pointer group. Two sides that read
+# r, rn or rm of one group both get zero. What rl and rf do there is not known.
+SkwBound: skwBound is stepCode<24 & skwBound { export skwBound; }
+SkwBound: rf0 is stepCode=24 & rf0 { export rf0; }
+SkwBound: rf4 is stepCode=28 & rf4 { export rf4; }
+
+SkwBoundInput: SkwBound is rightSide=0 & skwBank=2 & skwMask=1 & stepGroup & SkwBound [ leftBus=stepGroup+1; ] {
+    export leftInput;
+ <<SAMPLED>>
+    d2Read(leftInput, SkwBound);
+}
+SkwBoundInput: SkwBound is rightSide=0 & stepGroup & SkwBound [ leftBus=stepGroup+1; skwPortOpen=1; ] {
+    export leftInput;
+ <<SAMPLED>>
+    d2Read(leftInput, SkwBound);
+}
+SkwBoundInput: SkwBound is rightSide=1 & SkwBound {
+    export rightInput;
+ <<SAMPLED>>
+    d2Read(rightInput, SkwBound);
+}
+SkwBoundInput: SkwBound is rightSide=1 & leftBus=stepGroup+1 & SkwBound & SkwRefuse { build SkwRefuse; export rightInput; }
+SkwBoundInput: SkwBound is rightSide=1 & leftBus=stepGroup+1 & skwPortOpen=0 & skwBank=2 & skwMask=1 & SkwBound {
+    export rightInput;
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+WordInput: stepSrc is rightSide=1 & stepCode<16 & leftBus=stepGroup+1 & skwPortOpen=1 & stepSrc & SkwRefuse { build SkwRefuse; export rightInput; }
+
+# Two address registers in one word need the ports of both groups.
+SkwPorts: "" is rightSide=0 [ leftBus=3; ] { }
+SkwPorts: "" is rightSide=1 & leftBus=0 { }
+SkwPorts: "" is rightSide=1 unimpl
+WordInput: stepSrc is rightSide=1 & stepCode<16 & leftBus=3 & stepSrc & SkwRefuse { build SkwRefuse; export rightInput; }
+SkwBoundInput: SkwBound is rightSide=1 & leftBus=3 & SkwBound & SkwRefuse { build SkwRefuse; export rightInput; }
+
+# leftPart 3 excludes a second write to the same accumulator. The merge
+# rule for ordinary writes is not established for guard bits or ifexe.
+Half: dataSrc is stackWordOp=0xc099 & dataSrc { export dataSrc; }
+HalfTarget: Half is rightSide=1 & leftAcc=halfIndex+1 & leftPart=3 & Half unimpl
+WideTarget: Whole is rightSide=1 & leftAcc=halfIndex+1 & leftPart=3 & Whole unimpl
+UpperInput: arWord5 is rightSide=1 & arCode5<16 & leftBus=3 & arWord5 & SkwRefuse { build SkwRefuse; export rightInput; }
+UpperInput: arWord5 is rightSide=1 & arCode5<16 & leftBus=arGroup5+1 & skwPortOpen=1 & arWord5 & SkwRefuse { build SkwRefuse; export rightInput; }
+UpperInput: arWord5 is rightSide=1 & arCode5<16 & frameBus=arGroup5+1 & arWord5 [ needsNop=1; ] { export rightInput; }
+SkwWideTarget: sourceAcc is rightSide=0 & sourceAcc & sourceIndex [ leftAcc=sourceIndex+1; ] { export sourceAcc; }
+SkwWideTarget: sourceAcc is rightSide=1 & sourceAcc & sourceIndex [ rightAcc=sourceIndex+1; ] { export sourceAcc; }
+SkwWideTarget: sourceAcc is rightSide=1 & leftAcc=sourceIndex+1 & leftPart=3 & sourceAcc & SkwRefuse { build SkwRefuse; export sourceAcc; }
+SkwGuardTarget: skwGuard is rightSide=0 & skwGuard & sourceIndex [ leftAcc=sourceIndex+1; leftPart=3; ] { export skwGuard; }
+SkwGuardTarget: skwGuard is rightSide=1 & skwGuard & sourceIndex [ rightAcc=sourceIndex+1; ] { export skwGuard; }
+SkwGuardTarget: skwGuard is rightSide=1 & leftAcc=sourceIndex+1 & skwGuard & SkwRefuse { build SkwRefuse; export skwGuard; }
+
+SkwLowMask: "" is epsilon { export 0xffff:2; }
+SkwLowMask: "" is (skwLowCode=10 | skwLowCode=11) { export 0xfff:2; }
+SkwHighMask: "" is epsilon { export 0xffff:2; }
+SkwHighMask: "" is (skwHighCode=10 | skwHighCode=11) { export 0xfff:2; }
+
+# A push takes ecfg in OF, before a bit instruction beside it writes the word.
+# Bit 2 in both orders; the other bits are inferred.
+ModeSaved: "" is modeBusy=0 & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = ecfg;
+}
+ModeSaved: "" is rightSide=1 & bitBusy=1 & modeBusy=1 { export leftInput; }
+
+with Word : pred=0 & writesStack=0 {
+    :"push(ecfg)" is nword=0x302740 & ModeSaved [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(ModeSaved);
+    }
+    :"pop(ecfg)" is nword=0x302640 & modeBusy=0 & Input & Result [ writesStack=1; stackReads=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+        ecfg = Result & 0x3f;
+     <<COMMIT>>
+        d2Early(sp, Input);
+    }
+    :"push("^MinInput^")" is stackWordOp=0xc09c & stepCode=26 & MinInput [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(MinInput);
+    }
+    :"pop("^minmax^")" is stackWordOp=0xc098 & stepCode=26 & MinmaxPort & minmax & Result & Input & LatePort
+        [ writesStack=1; stackReads=1; lateGroup=0; minmaxMoved=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        lateMinmax(Result);
+    }
+    :"push("^SkwBoundInput^")" is stackWordOp=0xc09c & (skwBank=2 | stepCode=24 | stepCode=28) & SkwBoundInput [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(SkwBoundInput);
+    }
+    :"push("^DataInput^")" is stackWordOp=0xc09d & skwData=1 & DataInput [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(DataInput);
+    }
+    :"push("^skwGuard^")" is stackWordOp=0xc09d & skwBank=1 & sourceIndex<6 & skwGuard & Input [ writesStack=1; singleStore=1; ] {
+     <<SAMPLED>>
+        Input = sext(skwGuard);
+     <<COMMIT>>
+        skwPush(Input);
+    }
+    :"push("^sourceAcc^")" is retOp=0x30378 & sourceIndex<6 & sourceAcc & Input & Result [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+     <<SAMPLED>>
+        Input = sourceAcc:2;
+        Result = sourceAcc(2);
+     <<COMMIT>>
+        skwPushTwo(Result, Input);
+    }
+    :"push("^ff12^")" is retOp=0x30378 & sourceIndex=6 & ff12 & Input & Result [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+     <<SAMPLED>>
+        Input = ff2;
+        Result = ff1;
+     <<COMMIT>>
+        skwPushTwo(Result, Input);
+    }
+    :"push("^skwLow^", "^skwHigh^")" is skwPairOp=0x181a & skwLowCode<13 & skwHighCode<13 & skwLow & skwHigh & SkwPorts & Input & Result
+        [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+        build SkwPorts;
+     <<SAMPLED>>
+        d2Read(Result, skwLow);
+        d2Read(Input, skwHigh);
+     <<COMMIT>>
+        skwPushTwo(Result, Input);
+    }
+
+    :"pop("^SkwBound^")" is stackWordOp=0xc098 & skwBank=2 & SkwBound
+        & stepGroup & Result & Input & LatePort [ writesStack=1; stackReads=1; lateGroup=stepGroup; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        d2Late(SkwBound, Result);
+    }
+    :"pop("^SkwBound^")" is stackWordOp=0xc098 & (stepCode=24 | stepCode=28) & SkwBound
+        & stepGroup & Result & Input & RFPort [ writesStack=1; stackReads=1; lateGroup=stepGroup; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        d2Late(SkwBound, Result);
+    }
+    :"pop("^SkwBound^")" is stackWordOp=0xc098 & skwBank=2 & skwMask=1 & SkwBound
+        & stepGroup & Result & Input & LatePort [ writesStack=1; stackReads=1; lateGroup=stepGroup; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        d2Late(SkwBound, Result & 0xfff);
+    }
+    :"pop("^HalfTarget^")" is stackWordOp=0xc099 & skwData=1 & sourceIndex<6 & skwUpper & HalfTarget & Input & Result & FlagBank
+        [ writesStack=1; stackReads=1; halfIndex=sourceIndex; halfHigh=skwUpper; ] {
+     <<EVALUATE>>
+        skwPop(Result, Input);
+        moveFlags(Result, FlagBank);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        build HalfTarget;
+    }
+    :"pop("^DataWord^")" is stackWordOp=0xc099 & skwData=1 & sourceIndex>5 & DataWord & skwUpper & FactorPop
+        [ writesStack=1; stackReads=1; ] {
+     <<COMMIT>>
+        local top:2;
+        local word:2;
+        skwPop(word, top);
+        d2Early(sp, top);
+        DataWord = word;
+    }
+    :"pop("^SkwGuardTarget^")" is stackWordOp=0xc099 & skwBank=1 & sourceIndex<6 & SkwGuardTarget [ writesStack=1; stackReads=1; ] {
+     <<COMMIT>>
+        local top:2;
+        local word:2;
+        skwPop(word, top);
+        d2Early(sp, top);
+        SkwGuardTarget = word:1;
+    }
+    :"pop("^SkwWideTarget^")" is retOp=0x30338 & sourceIndex<6 & SkwWideTarget & Input & Wide & FlagBank [ writesStack=1; stackReads=2; ] {
+     <<EVALUATE>>
+        local low:2;
+        local high:2;
+        skwPopTwo(high, low, Input);
+        Wide = (sext(high) << 16) | zext(low);
+        moveFlags(Wide, FlagBank);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        SkwWideTarget = Wide;
+    }
+    :"pop("^ff12^")" is retOp=0x30338 & sourceIndex=6 & ff12 & FactorPair [ writesStack=1; stackReads=2; ] {
+     <<COMMIT>>
+        local top:2;
+        local low:2;
+        local high:2;
+        skwPopTwo(high, low, top);
+        d2Early(sp, top);
+        ff1 = high;
+        ff2 = low;
+    }
+    :"pop("^skwLow^", "^skwHigh^")" is skwPairOp=0x1818 & skwLowCode<13 & skwHighCode<13 & skwLow & skwHigh & SkwLowMask & SkwHighMask
+        & Result & Input & Other & LatePair [ writesStack=1; stackReads=2; ] {
+     <<SAMPLED>>
+        skwPopTwo(Result, Input, Other);
+     <<COMMIT>>
+        d2Early(sp, Other);
+        d2Late(skwLow, Result & SkwLowMask);
+        d2Late(skwHigh, Input & SkwHighMask);
+    }
+}
+
+# A full pair works on both sides: the first word is that of the left one.
+SkwFirst: skwFirstHalf is (skwFirstBank=0x12 | skwFirstBank=0x13) & skwFirstNum<6 & skwFirstHalf { export skwFirstHalf; }
+SkwFirst: btr1 is skwFirstCode=0xc6 & btr1 { export btr1; }
+SkwFirst: x1 is skwFirstCode=0x9e & x1 { export x1; }
+SkwSecond: skwSecondHalf is (skwSecondBank=0x12 | skwSecondBank=0x13) & skwSecondNum<6 & skwSecondHalf { export skwSecondHalf; }
+SkwSecond: btr2 is skwSecondCode=0xc7 & btr2 { export btr2; }
+SkwSecond: x2 is skwSecondCode=0x9f & x2 { export x2; }
+
+SkwPushFirst: SkwFirst is SkwFirst { export SkwFirst; }
+SkwPushFirst: skwFirstGuard is skwFirstBank=0x10 & skwFirstNum<6 & skwFirstGuard { local word:2 = sext(skwFirstGuard); export word; }
+SkwPushSecond: SkwSecond is SkwSecond { export SkwSecond; }
+SkwPushSecond: skwSecondGuard is skwSecondBank=0x10 & skwSecondNum<6 & skwSecondGuard { local word:2 = sext(skwSecondGuard); export word; }
+
+SkwPopFirst: SkwFirst is SkwFirst { SkwFirst = leftResult; }
+SkwPopFirst: SkwFirst is (skwFirstBank=0x12 | skwFirstBank=0x13) & skwFirstNum<6 & SkwFirst { SkwFirst = leftResult; moveFlags(leftResult, 0:1); }
+SkwPopFirst: skwFirstGuard is skwFirstBank=0x10 & skwFirstNum<6 & skwFirstGuard { skwFirstGuard = leftResult:1; }
+SkwPopSecond: SkwSecond is SkwSecond { SkwSecond = rightResult; }
+SkwPopSecond: SkwSecond is (skwSecondBank=0x12 | skwSecondBank=0x13) & skwSecondNum<6 & SkwSecond { SkwSecond = rightResult; moveFlags(rightResult, 6:1); }
+SkwPopSecond: skwSecondGuard is skwSecondBank=0x10 & skwSecondNum<6 & skwSecondGuard { skwSecondGuard = rightResult:1; }
+
+# Two parts of one accumulator can be pushed, but not popped, by one word.
+SkwApart: "" is epsilon { }
+SkwApart: "" is skwFirstNum=skwSecondNum & skwFirstNum<6 & (skwFirstBank=0x10 | skwFirstBank=0x12 | skwFirstBank=0x13)
+    & (skwSecondBank=0x10 | skwSecondBank=0x12 | skwSecondBank=0x13) unimpl
+
+@define SKW_FIRST "((skwFirstNum<6 & (skwFirstBank=0x10 | skwFirstBank=0x12 | skwFirstBank=0x13)) | skwFirstCode=0xc6 | skwFirstCode=0x9e)"
+@define SKW_SECOND "((skwSecondNum<6 & (skwSecondBank=0x10 | skwSecondBank=0x12 | skwSecondBank=0x13)) | skwSecondCode=0xc7 | skwSecondCode=0x9f)"
+with : phase=2 & wide=1 & always=1 & highWord=0xca0000 & skwPairPad=0 & $(SKW_FIRST) & $(SKW_SECOND) {
+    :^"push("^SkwPushFirst^", "^SkwPushSecond^")" is skwPairPush=1 & SkwPushFirst & SkwPushSecond {
+        skwPushTwo(SkwPushFirst, SkwPushSecond);
+    }
+    :^"pop("^SkwPopFirst^", "^SkwPopSecond^")" is skwPairPush=0 & SkwPopFirst & SkwPopSecond & SkwApart {
+        build SkwApart;
+        local top:2;
+        skwPopTwo(leftResult, rightResult, top);
+        d2Early(sp, top);
+        build SkwPopFirst;
+        build SkwPopSecond;
+    }
+}

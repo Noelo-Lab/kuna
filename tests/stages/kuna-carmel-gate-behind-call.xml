@@ -1,0 +1,117 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- passed: a slot of the call loads a0l = *(r6+0x16) for a callee without a
+     body, and the load also sets the flags. ifexe(ce2) setbit(*0x63e,0xb) in
+     the fourth issue behind the call does not ask for the flags of before.
+     first and fourth: ifexe(ce1) a3l = *r2++ in the first issue behind closing,
+     which ends with ce1 false, and in the fourth behind an unknown callee. The
+     caller left ce1 true. -->
+<bytechunk space="CODE" offset="0x0">
+000180 008acf
+1600a6 4062c3
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+3e064b e004cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="passed"/>
+<bytechunk space="CODE" offset="0xc0">
+800080 0082cf
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="first"/>
+<bytechunk space="CODE" offset="0x180">
+800080 0082cf
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+e5a431 00ec2b
+00ec2b 00ec2b
+04a431 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x180" name="fourth"/>
+<bytechunk space="CODE" offset="0x240">
+000080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x240" name="closing"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>set track estNow 0x9000</com>
+  <com>set track estPrior 0x9000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track ceNext 0x1000</com>
+  <com>set track est 0x1000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>load function passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fourth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel gate behind a call: a word loaded in the slot is passed" min="1" max="1">^  \w+\(\(\(\w+( \w+)* \*\)\w+\)\[0x16\]\);$</stringmatch>
+<stringmatch name="Carmel gate behind a call: the step stays guarded" min="2" max="2">^  if \((\([\w ]+\))?v[0-9]+ &lt;&lt; [0-9] &amp; 0x100U?\) \{$</stringmatch>
+<stringmatch name="Carmel gate behind a call: nothing keeps the early conditions of the caller" min="0" max="0">^  v[0-9]+ = 0x[0-9a-f]+;$</stringmatch>
+</decompilertest>

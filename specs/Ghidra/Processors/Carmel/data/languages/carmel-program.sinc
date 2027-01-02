@@ -1,0 +1,281 @@
+# Copies between CODE and DATA. Two CODE words, an even one and the odd one
+# behind it, are three words of DATA:
+#   DATA[n]   = even[15:0]
+#   DATA[n+1] = odd[7:0]:even[23:16]
+#   DATA[n+2] = odd[23:8]
+# The operands are read at once. The two issues behind the copy run before it
+# and see the old memory and pointer, the third finds everything done. The
+# copy holds that one for at least five clocks, so nothing is on its way then.
+#
+# A combination without an established result. The default emulator stops
+# before the copy. 1: a slot stores a DATA word of the copy. 2: a movp2d
+# close to the end of the running block. 3: the stepping pointer, its mode or
+# its window changes. 4: a mirror of the CLIW table.
+define pcodeop programCopyError;
+
+# No slot can hold a copy, so these keep their values across the slots.
+define register offset=0x1f00 size=2 [
+    copyAt copyMode copyLimit copyStart copyLeft
+];
+define register offset=0x1f10 size=3 [ copyCode copyFirst copyReach ];
+define register offset=0x1f1a size=2 copyPasses;
+
+attach variables [ codeInto codeFrom ] [ a0l a1l a2l a3l a4l a5l _ _ ];
+attach variables [ codeIntoHigh codeFromHigh ] [ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ codeIntoPrior codeFromPrior ] [ ofA0l ofA1l ofA2l ofA3l ofA4l ofA5l _ _ ];
+attach variables [ codeIntoPriorHigh codeFromPriorHigh ] [ ofA0h ofA1h ofA2h ofA3h ofA4h ofA5h _ _ ];
+
+# The CODE address is an operand of OF, like the target of goabs.
+CodeInto: facc is fdPlaceKind=2 & facc & codeInto & codeIntoHigh & codeIntoPrior & codeIntoPriorHigh {
+ <<SAMPLED>>
+    sampleTarget(copyCode, codeInto, codeIntoHigh, codeIntoPrior, codeIntoPriorHigh);
+}
+CodeInto: FullPlace is fdPlaceKind=1 & FullPlace {
+    local both:4;
+    readLong(both, FullPlace);
+    copyCode = both:3;
+}
+CodeFrom: fullAccB is fdValueKind=2 & fullAccB & codeFrom & codeFromHigh & codeFromPrior & codeFromPriorHigh {
+ <<SAMPLED>>
+    sampleTarget(copyCode, codeFrom, codeFromHigh, codeFromPrior, codeFromPriorHigh);
+}
+CodeFrom: FullLong is fdValueKind=1 & FullLong {
+    local both:4 = FullLong;
+    copyCode = both:3;
+}
+
+CopyWords: "*"^Member is copySteps=0 & Member [ groupNumber=copyPointer; ] {
+    d2Read(copyAt, Member);
+    copyMode = 0;
+    copyLimit = 0;
+    copyStart = 0;
+}
+CopyWords: "*"^Member^"++" is copySteps=1 & Member & MemberLimit & MemberBase [ groupNumber=copyPointer; ] {
+    d2Read(copyAt, Member);
+    copyMode = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    d2Read(copyLimit, MemberLimit);
+    d2Read(copyStart, MemberBase);
+}
+CopySettled: "" is copySteps=0 { }
+CopySettled: "" is copySteps=1 & Member & MemberLimit & MemberBase [ groupNumber=copyPointer; ] {
+    local bit:4;
+    d2Bit(bit, Member);
+    # Literal modes write at once. Loads in the two slots are still in flight.
+    local shift:2 = &:2 Member - &:2 r0;
+    if (((pacfg >> shift) & 3) != copyMode) goto <changed>;
+    if (lateD1Kind == 1 && ((lateD1Word >> shift) & 3) != copyMode) goto <changed>;
+    if ((lateDA >> 16) == 1 && ((lateDA:2 >> shift) & 3) != copyMode) goto <changed>;
+    if (lateOFKind == 1 && ((lateOFWord >> shift) & 3) != copyMode) goto <changed>;
+    if (((d2P0 | d2P1) & bit) == 0 && Member == copyAt
+        && (copyMode < 2 || (MemberLimit == copyLimit && MemberBase == copyStart))) goto <done>;
+  <changed>
+    programCopyError(3:1);
+  <done>
+}
+CopyFinish: "" is copySteps=0 { }
+CopyFinish: "" is copySteps=1 & Member [ groupNumber=copyPointer; ] { Member = copyAt; }
+
+# An opener marks the pairs from which the slots can reach the end of its
+# block. The registers tell whether that block runs.
+CopyNear: "" is copyNear=0 { }
+CopyNear: "" is copyNear=1 {
+    local behind:4 = inst_next;
+    behind = (behind / 3) & 0xfffffe;
+    if ((pstatus & 8) == 0 || (lea - behind:3 + 4) > copyReach) goto <done>;
+    programCopyError(2:1);
+  <done>
+}
+
+# The end of the block can be this far behind the pair in front of the slots.
+# Counting each further pass as another issue here is inferred.
+macro setReach(passes) {
+    copyReach = 6 - ((zext(passes > 1) + zext(passes > 2)) << 1);
+}
+
+# The definitions repeat from here to the end of their 64K words.
+macro checkMirror(count) {
+    local first:3 = 0xe80402 - (zext(count) << 1);
+    if ((copyCode - first) >= (0xe90000 - first)) goto <done>;
+    programCopyError(4:1);
+  <done>
+}
+
+# A pair is a long and a word: the second word does not wrap, both steps do.
+macro copyStep(delta) {
+    local next:2 = copyAt + delta;
+    if (copyMode < 2) goto <done>;
+    windowFix(next, copyAt, delta, copyMode, copyLimit, copyStart);
+  <done>
+    copyAt = next;
+}
+
+macro slotStored(hit, at) {
+    hit = hit || (wbReadyN != 0 && wbReadyA == at) || (wbReadyN == 2 && wbReadyB == at)
+        || (wbYoungN != 0 && wbYoungA == at) || (wbYoungN == 2 && wbYoungB == at);
+}
+# Stores from before the copy have reached DATA. Only those of the slots wait.
+macro checkSlotStores(count) {
+    if ((wbReadyN | wbYoungN) == 0) goto <done>;
+    local first:2 = copyAt;
+    local hit:1 = 0;
+    copyLeft = count;
+  <again>
+    slotStored(hit, copyAt);
+    slotStored(hit, copyAt + 1);
+    copyStep(2:2);
+    slotStored(hit, copyAt);
+    copyStep(1:2);
+    copyLeft = copyLeft - 1;
+    if (copyLeft != 0) goto <again>;
+    copyAt = first;
+    if (!hit) goto <done>;
+    programCopyError(1:1);
+  <done>
+}
+
+macro copyToData(count) {
+    copyLeft = count;
+  <again>
+    local even:3 = *[CODE]:3 copyCode;
+    local odd:3 = *[CODE]:3 (copyCode + 1);
+    local top:1 = even(2);
+    *[DATA]:2 copyAt = even:2;
+    *[DATA]:2 (copyAt + 1) = (zext(odd:1) << 8) | zext(top);
+    copyStep(2:2);
+    *[DATA]:2 copyAt = odd(1);
+    copyStep(1:2);
+    copyCode = copyCode + 2;
+    copyLeft = copyLeft - 1;
+    if (copyLeft != 0) goto <again>;
+}
+
+macro copyToCode(count) {
+    copyLeft = count;
+  <again>
+    local low:2 = *[DATA]:2 copyAt;
+    local middle:2 = *[DATA]:2 (copyAt + 1);
+    copyStep(2:2);
+    local high:2 = *[DATA]:2 copyAt;
+    copyStep(1:2);
+    local top:1 = middle(1);
+    *[CODE]:3 copyCode = (zext(middle:1) << 16) | zext(low);
+    *[CODE]:3 (copyCode + 1) = (zext(high) << 8) | zext(top);
+    copyCode = copyCode + 2;
+    copyLeft = copyLeft - 1;
+    if (copyLeft != 0) goto <again>;
+}
+
+# New words over the last issue of the running block count one pass more.
+macro countOverwritten(count) {
+    if ((pstatus & 8) == 0 || lc < 2 || (lea - copyFirst) >= (zext(count) << 1)) goto <done>;
+    lc = lc - 1;
+  <done>
+}
+
+# Only a plain pointer and "++" have an established sequence of addresses.
+# How a stepped operand looks to the slots is known only for the copied words.
+@define INTO_DATA "(fdPlaceKind=0 & (fdPlaceMode=0 | fdPlaceMode=2))"
+@define INTO_OTHER "(fdPlaceKind=0 & (fdPlaceMode=1 | fdPlaceMode=3 | fdPlaceMode=5))"
+@define FROM_DATA "(fdValueKind=0 & (fdValueMode=0 | fdValueMode=2))"
+@define FROM_OTHER "(fdValueKind=0 & (fdValueMode=1 | fdValueMode=3 | fdValueMode=5))"
+@define INTO_CODE "((fdPlaceKind=2 & fdPlaceMode=1 & fdPlaceNumber<6) | (fdPlaceKind=1 & (fdPlaceMode=0 | fdPlaceMode=5)))"
+@define INTO_STEPPED "(fdPlaceKind=1 & (fdPlaceMode=1 | fdPlaceMode=2 | fdPlaceMode=3))"
+@define FROM_CODE "($(FROM_ACC) | (fdValueKind=1 & (fdValueMode=0 | fdValueMode=5)))"
+@define FROM_STEPPED "(fdValueKind=1 & (fdValueMode=1 | fdValueMode=2 | fdValueMode=3))"
+
+with : phase=2 & wide=1 & always=1 & hasTransfer=0 & copyPad=0 & copySpare=0 {
+    :"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^")" is conditionOp=0x61f
+        & $(INTO_DATA) & $(FROM_CODE) & fdPlaceMode & fdPlaceNumber
+        & CopyWords & CodeFrom & copyPairs & CopySettled & CopyNear & CopyFinish
+        [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] {
+        build CopyWords;
+        build CodeFrom;
+        copyCode = copyCode & 0xfffffe;
+        setReach(1:2);
+        delayslot_issues(2);
+        build CopySettled;
+        build CopyNear;
+        checkMirror(copyPairs:2);
+        checkSlotStores(copyPairs:2);
+        pipeGap(5:1);
+        copyToData(copyPairs:2);
+        build CopyFinish;
+    }
+    :"movd2p("^CodeInto^", "^CopyWords^", "^copyPairs^")" is conditionOp=0x61e
+        & $(FROM_DATA) & $(INTO_CODE) & fdValueMode & fdValueNumber
+        & CodeInto & CopyWords & copyPairs & CopySettled & CopyFinish
+        [ copyPointer=fdValueNumber; copySteps=fdValueMode>>1; ] {
+        build CodeInto;
+        build CopyWords;
+        copyCode = copyCode & 0xfffffe;
+        copyFirst = copyCode;
+        delayslot_issues(2);
+        build CopySettled;
+        checkMirror(copyPairs:2);
+        checkSlotStores(copyPairs:2);
+        pipeGap(5:1);
+        copyToCode(copyPairs:2);
+        countOverwritten(copyPairs:2);
+        build CopyFinish;
+    }
+    # A count of zero has never been tried.
+    :"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^")" is conditionOp=0x61f & copyTotal=0
+        & $(INTO_DATA) & $(FROM_CODE) & fdPlaceMode & fdPlaceNumber & CopyWords & CodeFrom & copyPairs
+        [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] unimpl
+    :"movd2p("^CodeInto^", "^CopyWords^", "^copyPairs^")" is conditionOp=0x61e & copyTotal=0
+        & $(FROM_DATA) & $(INTO_CODE) & fdValueMode & fdValueNumber & CodeInto & CopyWords & copyPairs
+        [ copyPointer=fdValueNumber; copySteps=fdValueMode>>1; ] unimpl
+    :"movp2d("^FullPlace^", "^CodeFrom^", "^copyPairs^")" is conditionOp=0x61f
+        & (($(INTO_OTHER) & ($(FROM_CODE) | $(FROM_STEPPED))) | ($(INTO_DATA) & $(FROM_STEPPED)))
+        & FullPlace & CodeFrom & copyPairs unimpl
+    :"movd2p("^CodeInto^", "^FullWord^", "^copyPairs^")" is conditionOp=0x61e
+        & (($(FROM_OTHER) & ($(INTO_CODE) | $(INTO_STEPPED))) | ($(FROM_DATA) & $(INTO_STEPPED)))
+        & CodeInto & FullWord & copyPairs unimpl
+}
+
+# Startup code puts "repeat (2) single" behind a copy to DATA. We infer that
+# the repeat fills one slot and the first pass the other, so the next pass
+# finds the copy done. A counted slot can hold no repeat, so
+# both pairs lift as one instruction. The repeat alone still decodes.
+@define PASS_WIDE "(always=1 & repeatWide=0xcec000 & repeatPad=0)"
+@define PASS_LEFT "(passHead=0xaf0 & highWord=0x2bec00)"
+@define PASS_RIGHT "(passHeadRight=0xaf0 & lowWord=0x2bec00)"
+RepeatSingle: "repeat ("^repeatNumber^") single" is $(PASS_WIDE) & repeatNumber { export *[const]:2 repeatNumber; }
+RepeatSingle: "repeat ("^passes10^") single" is $(PASS_LEFT) & passes10 { export *[const]:2 passes10; }
+RepeatSingle: "repeat ("^passesRight^") single" is $(PASS_RIGHT) & passesRight { export *[const]:2 passesRight; }
+@define PASS_NONE "(($(PASS_WIDE) & passNone16=0) | ($(PASS_LEFT) & passNone=0) | ($(PASS_RIGHT) & passNoneRight=0))"
+@define COPY_REPEATED "phase=2 & wide=1 & always=1 & hasTransfer=0 & copyPad=0 & copySpare=0 & conditionOp=0x61f & $(INTO_DATA) & $(FROM_CODE)"
+:"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^"); "^RepeatSingle is ($(COPY_REPEATED) & fdPlaceMode & fdPlaceNumber
+    & CopyWords & CodeFrom & copyPairs & CopySettled & CopyNear & CopyFinish) ; (($(PASS_WIDE) | $(PASS_LEFT) | $(PASS_RIGHT)) & RepeatSingle & AfterSingle)
+    [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] {
+    build CopyWords;
+    build CodeFrom;
+    copyCode = copyCode & 0xfffffe;
+    setReach(RepeatSingle);
+    pipeBegin();
+    captureOF();
+    copyPasses = RepeatSingle;
+  <again>
+    delayslot_issues(1);
+    if (copyPasses != RepeatSingle) goto <copied>;
+    build CopySettled;
+    build CopyNear;
+    checkMirror(copyPairs:2);
+    checkSlotStores(copyPairs:2);
+    pipeGap(5:1);
+    copyToData(copyPairs:2);
+    build CopyFinish;
+  <copied>
+    copyPasses = copyPasses - 1;
+    if (copyPasses != 0) goto <again>;
+    goto AfterSingle;
+}
+:"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^"); "^RepeatSingle is ($(COPY_REPEATED) & copyTotal=0 & fdPlaceMode & fdPlaceNumber
+    & CopyWords & CodeFrom & copyPairs) ; (($(PASS_WIDE) | $(PASS_LEFT) | $(PASS_RIGHT)) & RepeatSingle)
+    [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] unimpl
+:"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^"); "^RepeatSingle is ($(COPY_REPEATED) & fdPlaceMode & fdPlaceNumber
+    & CopyWords & CodeFrom & copyPairs) ; ($(PASS_NONE) & RepeatSingle)
+    [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] unimpl
+:"movp2d("^CopyWords^", "^CodeFrom^", "^copyPairs^"); "^RepeatSingle is ($(COPY_REPEATED) & copyTotal=0 & fdPlaceMode & fdPlaceNumber
+    & CopyWords & CodeFrom & copyPairs) ; ($(PASS_NONE) & RepeatSingle)
+    [ copyPointer=fdPlaceNumber; copySteps=fdPlaceMode>>1; ] unimpl

@@ -1,0 +1,78 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = 0x1a; an empty issue; pstatus = a0l; then a store of lc in the third
+     issue behind it. The store still finds the count of the old level, 1. -->
+<bytechunk space="CODE" offset="0x0">
+348031 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+600294 e360c3
+00d82b 00ec2b
+</bytechunk>
+<!-- The same with the store one issue later: the count of level 2. -->
+<bytechunk space="CODE" offset="0x2a">
+348031 00ec2b
+00ec2b 00ec2b
+a0ba31 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+600294 e360c3
+00d82b 00ec2b
+</bytechunk>
+<!-- intbase = a2h beside a clear of its source, and words with a name but no
+     p-code: lc = a0l, user_io = a1h, pstatus = ff1, trap(1). -->
+<bytechunk space="CODE" offset="0xc0">
+d4ba31 aa8a2d
+80ba31 00ec2b
+00ec2b f2ba31
+acba31 00ec2b
+01d02b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="old_level"/>
+<symbol space="CODE" offset="0x2a" name="new_level"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pstatus 0x19</com>
+  <com>disassemble 0x4 0x5</com>
+  <com>disassemble 0x40 0x4a</com>
+  <com>load function old_level</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function new_level</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel state moves: a half goes to pstatus" min="1" max="1">0x000004: pstatus = a0l *\|\| +nop</stringmatch>
+<stringmatch name="Carmel state moves: a half goes to intbase" min="1" max="1">intbase = a2h *\|\| +clr\(a0\)</stringmatch>
+<stringmatch name="Carmel state moves: lc has a name only" min="1" max="1">lc = a0l *\|\| +nop</stringmatch>
+<stringmatch name="Carmel state moves: user_io has a name only" min="1" max="1">nop *\|\| +user_io = a1h</stringmatch>
+<stringmatch name="Carmel state moves: trap has a name only" min="1" max="1">trap\(0x1\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel state moves: the third issue stores the count of the old level" min="1" max="1">^  dat_260 = v1;$</stringmatch>
+<stringmatch name="Carmel state moves: the fourth issue stores the count of the new level" min="1" max="1">dat_260 = lc2 - </stringmatch>
+<stringmatch name="Carmel state moves: the level that was left keeps its registers" min="2" max="2">^  lc1 = lc;$</stringmatch>
+<stringmatch name="Carmel state moves: the mask in the word reaches C" min="2" max="2">^  _disable\(\);$
+^  interruptMask = 1;$</stringmatch>
+</decompilertest>

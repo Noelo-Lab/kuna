@@ -428,6 +428,14 @@ impl MergeContext for Funcdata {
     fn stack_copy_moves_write(&self, storage: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_stackvalueorder::moves_write(self, storage, value)
     }
+    fn storage_reads_unseen(&self, storage: HighVariableId, value: HighVariableId) -> bool {
+        if !self.get_arch().carmel_entry_word { return false; }
+        let word = |high| self.bank_tied_varnode(high).and_then(|vn| self.vbank().get(vn));
+        word(value).is_none() && word(storage).is_some_and(|v| {
+            crate::p3_dataflow::kuna_storecopyeffects::untyped_data(self, v.get_addr(), v.get_size())
+                && !crate::p3_dataflow::kuna_storecopyeffects::copies_of_word(self, value, v.get_addr())
+        })
+    }
     fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
             || crate::p6_variables::kuna_slotloadorder::outlives_store(self, slot, value)
@@ -1094,6 +1102,8 @@ impl MergeContext for Funcdata {
                 crate::merge::Merge::check_copy_pair(self, high, dom_op, sub_op)
             })
         );
+        let mut marked = marked;
+        marked.retain(|&op| !crate::p3_dataflow::kuna_storecopyeffects::writes_word(self, op));
         marked
     }
 

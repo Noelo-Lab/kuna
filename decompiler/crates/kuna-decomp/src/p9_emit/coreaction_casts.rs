@@ -403,6 +403,9 @@ fn get_input_cast_op(
                 }
             }
             crate::kuna_calltargettype::callable_cast(data, op, slot, cast)
+                .or_else(|| {
+                    call.then(|| crate::p4_calls::kuna_pointerslots::argument_type(data, op, slot, &curtype)).flatten()
+                })
                 .or_else(|| crate::kuna_calltargettype::uncallable_target_cast(data, op, slot, &curtype))
                 .or_else(|| crate::kuna_truncarg::narrowed_arg_cast(data, strat, op, slot))
                 .or_else(|| {
@@ -415,18 +418,63 @@ fn get_input_cast_op(
                         .then(|| crate::p6_variables::kuna_libcslot::stated_record_cast(data, op, slot, &curtype))
                         .flatten()
                 })
+                .or_else(|| {
+                    call.then(|| crate::kuna_protoorder::record_cast_in_tasking_c(data, op, slot, &curtype)).flatten()
+                })
         }
     }
 }
 
 /// TypeOpLoad::getInputCast (typeop.cc:441-471).
+///
+/// (kuna) Carmel's compiler reads only the first of the two words of a function pointer if
+/// the address is a cast, as in `*(callback *)e` or the first member of a record that `e` is
+/// cast to. Such a read is one of a long, and its value is cast.
 fn get_input_cast_load(
     data: &mut Funcdata,
     strat: &CastStrategyC,
     op: OpId,
     slot: int4,
 ) -> Option<Rc<Datatype>> {
-    if slot != 1 {
+    let cast = input_cast_load(data, strat, op, slot);
+    if slot != 1 || !data.get_arch().private_registers {
+        return cast;
+    }
+    let ptr = data.obank().get(op)?.get_in(1)?;
+    let pointer = match &cast {
+        Some(cast) => Rc::clone(cast),
+        None if first_member_behind_cast(data, ptr) => data.vn_high_type_read_facing(ptr, op),
+        None => return None,
+    };
+    let object = pointer.get_ptr_to();
+    let function = object.as_ref().and_then(|t| t.get_ptr_to()).is_some_and(|t| t.get_metatype() == type_metatype::TYPE_CODE);
+    if !function {
+        return cast;
+    }
+    let types = data.get_arch().types_rc()?;
+    let long = types.get_base(object?.get_size(), type_metatype::TYPE_UINT).ok()?;
+    types.get_type_pointer(pointer.get_size(), long, pointer.get_word_size()?).ok()
+}
+
+/// Is `ptr` the address of the first member of a record that its base is cast to?
+fn first_member_behind_cast(data: &Funcdata, ptr: VarnodeId) -> bool {
+    let def = |vn| data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|def| data.obank().get(def));
+    let is_zero = |vn| data.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() == 0);
+    def(ptr).is_some_and(|member| {
+        member.code() == OpCode::CPUI_PTRSUB
+            && member.get_in(1).is_some_and(is_zero)
+            && member.get_in(0).and_then(def).is_some_and(|base| base.code() == OpCode::CPUI_CAST)
+    })
+}
+
+/// [`get_input_cast_load`] as upstream has it.
+fn input_cast_load(
+    data: &mut Funcdata,
+    strat: &CastStrategyC,
+    op: OpId,
+    slot: int4,
+) -> Option<Rc<Datatype>> {
+    if slot != 1 || crate::kuna_codespace::accesses(data, op) {
         return None;
     }
     let outvn = data.obank().get(op)?.get_out()?;
@@ -481,7 +529,7 @@ fn get_input_cast_store(
     op: OpId,
     slot: int4,
 ) -> Option<Rc<Datatype>> {
-    if slot == 0 {
+    if slot == 0 || crate::kuna_codespace::accesses(data, op) {
         return None;
     }
     if data.obank().get(op)?.does_special_printing() {
@@ -1015,7 +1063,15 @@ pub(crate) fn get_output_token(
                 return ct;
             }
             let local = output_type_local(data, op);
-            if local.get_metatype() != type_metatype::TYPE_UNKNOWN {
+            // A register's `void *` yields to the pointer the callee declares.
+            let settled = match local.get_metatype() {
+                type_metatype::TYPE_UNKNOWN => false,
+                type_metatype::TYPE_PTR => !data.get_call_specs_index(op).is_some_and(|i| {
+                    crate::p4_calls::kuna_pointerslots::returns_pointer(data, op, data.get_call_specs(i))
+                }),
+                _ => true,
+            };
+            if settled {
                 return local;
             }
             crate::p4_calls::kuna_callrettype::refused_token(data, op).unwrap_or(local)
@@ -1300,7 +1356,7 @@ fn arithmetic_output_standard(data: &mut Funcdata, strat: &CastStrategyC, op: Op
 /// `op->getIn(0)->getSpaceFromConst()`: the constant offset is the
 /// address-space-manager index, LOSS-015 model — same resolution as
 /// `coreaction_infertypes::space_from_const`).
-fn load_store_space(data: &Funcdata, op: OpId) -> Option<Rc<kuna_base::space::AddrSpace>> {
+pub(crate) fn load_store_space(data: &Funcdata, op: OpId) -> Option<Rc<kuna_base::space::AddrSpace>> {
     let cvn = data.obank().get(op)?.get_in(0)?;
     let idx = data.vbank().get(cvn)?.get_offset();
     let manage = data.get_arch().manage();
@@ -1511,7 +1567,7 @@ impl Funcdata {
             return;
         }
         let matching = self.is_ptrsub_matching_scope(&curtype, in1off as i64, 0i64, 0i64);
-        if !matching {
+        if !matching && !crate::p6_variables::kuna_joinedparams::inside_parameter(self, op) {
             if in1off == 0 {
                 self.op_remove_input(op, 1);
                 self.op_set_opcode_code(op, OpCode::CPUI_COPY);
@@ -1608,6 +1664,13 @@ impl Funcdata {
                 c
             }
             None => {
+                if crate::p6_variables::kuna_joinedparams::unnamed_unsigned(self, op, slot) {
+                    if let Some(vn) = self.obank().get(op).and_then(|o| o.get_in(slot)) {
+                        if let Some(value) = self.vbank_mut().get_mut(vn) {
+                            value.set_unsigned_print();
+                        }
+                    }
+                }
                 // markExplicitUnsigned / markExplicitLongSize.
                 let mut ctx = FuncdataCastContext::new(self);
                 let opr = ctx.op_ref(op);

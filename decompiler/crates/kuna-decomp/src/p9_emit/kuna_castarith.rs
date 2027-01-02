@@ -35,12 +35,25 @@
 //! literal.  The integer form stays wherever the printed C could convert a
 //! value or cost a cast instead: an offset that is not a multiple of
 //! `sizeof(T)`, an index that is not a constant, an aggregate or enum target,
-//! a word-addressed space, a sum read as an integer or assigned to a variable
+//! a sum read as an integer or assigned to a variable
 //! declared as one, an address several accesses share, a store of a value the
 //! pass has not typed yet, a `void *` sum that leaves the function, and a
 //! constant that names a global or is
 //! address-like beside an integer cast to a pointer (`table[i]` compiles to the
 //! same `INT_ADD`, with the table as the constant).
+//!
+//! # Word-addressed memory
+//!
+//! Where an address counts words (the DATA memory of Carmel, the CP1600), the
+//! offset and the element are measured in words: `v + 0xf` is element 0xf of a
+//! two-byte `T`, and a four-byte one needs an even offset. A narrower `T` has no
+//! address of its own there. The rewrite covers only the address of a lone LOAD
+//! or STORE in the default data space ([`data_unit`]); other spaces of the
+//! processor, and sums used as values, keep the integer form.
+//!
+//! There the base may be a signed integer too, `((unsigned int *)v)[0xf]`: the
+//! integer form needs a second cast, because the address can pass the largest `int`
+//! ([`integer_base`]). An unsigned one costs a single cast either way and stays.
 
 use std::rc::Rc;
 
@@ -51,6 +64,10 @@ use crate::cast::{CastStrategy, CastStrategyC};
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
+
+/// How far below its base a word address may lie and still not be taken for the
+/// address of a table.
+const STEP_BACK: i64 = 0x100;
 
 /// Why an `INT_ADD` keeps its integer form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,13 +537,14 @@ fn element(
     ptype: &Rc<Datatype>,
 ) -> Result<(Rc<Datatype>, Rc<Datatype>, SumUse), Leave> {
     let out_size = data.vbank().get(out).map(|v| v.get_size()).unwrap_or(0);
-    if ptype.get_word_size() != Some(1) || ptype.get_size() != out_size {
+    let unit = ptype.get_word_size().ok_or(Leave::WordAddressed)?;
+    if ptype.get_size() != out_size || (unit != 1 && data_unit(data, out) != Some(unit)) {
         return Err(Leave::WordAddressed);
     }
     let tlst = data.get_arch().types_rc().ok_or(Leave::WordAddressed)?;
     let outty = data.vn_high_type_def_facing(out);
     let out_pointee = (outty.get_metatype() == type_metatype::TYPE_PTR
-        && outty.get_word_size() == Some(1)
+        && outty.get_word_size() == Some(unit)
         && outty.get_size() == out_size)
         .then(|| outty.get_ptr_to().map(strip_typedefs))
         .flatten();
@@ -540,13 +558,16 @@ fn element(
                 }
                 _ => {
                     let ptr = tlst
-                        .get_type_pointer(out_size, a, 1)
+                        .get_type_pointer(out_size, a, unit)
                         .map_err(|_| Leave::Unsized)?;
                     (a_elem, ptr, SumUse::Access)
                 }
             }
         }
         Access::None => {
+            if unit != 1 {
+                return Err(Leave::WordAddressed);
+            }
             if outty.get_metatype() != type_metatype::TYPE_PTR {
                 return Err(Leave::OutNotPointer);
             }
@@ -586,10 +607,41 @@ fn element(
         _ => return Err(Leave::AggregateTarget),
     }
     let elem = target.get_size();
-    if elem <= 0 || elem != target.get_align_size() || !c_sizeof_is_size(&tlst, &target) {
+    if elem <= 0
+        || elem % unit as int4 != 0
+        || elem != target.get_align_size()
+        || !c_sizeof_is_size(&tlst, &target)
+    {
         return Err(Leave::Unsized);
     }
     Ok((target, target_ptr, used))
+}
+
+/// The bytes an address counts where the lone LOAD or STORE at `out` goes, if that
+/// is the default data space.
+fn data_unit(data: &Funcdata, out: VarnodeId) -> Option<u32> {
+    let reader = data.lone_descend(out)?;
+    let space = crate::coreaction_casts::load_store_space(data, reader)?;
+    let main = data.get_arch().manage().get_default_data_space()?;
+    (space.get_index() == main.get_index()).then(|| space.get_word_size())
+}
+
+/// The signed integer that `out`, its sum with a constant, takes as the base of an
+/// access to word-addressed data: its slot, and a `void *` of its width.
+fn integer_base(data: &mut Funcdata, op: OpId, ins: [VarnodeId; 2], out: VarnodeId) -> Option<(int4, Rc<Datatype>)> {
+    let unit = data_unit(data, out).filter(|&unit| unit != 1)?;
+    let constant = |vn| data.vbank().get(vn).is_some_and(|v| v.is_constant());
+    let slot = match ins.map(constant) {
+        [false, true] => 0,
+        [true, false] => 1,
+        _ => return None,
+    };
+    let base = data.vn_high_type_read_facing(ins[slot], op);
+    if base.get_metatype() != type_metatype::TYPE_INT || base.is_enum_type() {
+        return None;
+    }
+    let tlst = data.get_arch().types_rc()?;
+    Some((slot as int4, tlst.get_type_pointer(base.get_size(), tlst.get_type_void().ok()?, unit).ok()?))
 }
 
 /// How the sum is used as a `T *`.
@@ -647,13 +699,18 @@ pub(crate) fn plan(data: &mut Funcdata, op: OpId) -> Result<Plan, Leave> {
             break;
         }
     }
+    let from_integer = found.is_none() && !saw_pointer;
+    if from_integer {
+        found = integer_base(data, op, ins, out);
+    }
     let (ptr_slot, ptype) = match found {
         Some(f) => f,
         None if saw_pointer => return Err(Leave::NonConstant),
         None => return Err(Leave::NoPointer),
     };
     let (target, target_ptr, _) = element(data, op, out, &ptype)?;
-    let elem = target.get_size();
+    // In address units, as the offset is.
+    let elem = target.get_size() / ptype.get_word_size().map_or(1, |unit| unit as int4);
     let (koff, ksize) = {
         let c = data
             .vbank()
@@ -671,8 +728,11 @@ pub(crate) fn plan(data: &mut Funcdata, op: OpId) -> Result<Plan, Leave> {
     }
     let cvn = ins[1 - ptr_slot as usize];
     let base_vn = ins[ptr_slot as usize];
+    // A two-byte `v - 2` adds 0xfffe, which looks like an address.
+    let step_back = ptype.get_word_size() != Some(1) && (-STEP_BACK..0).contains(&k);
     if crate::kuna_ptrfromuse::constant_is_global_base(data, op, cvn)
-        || (integer_made_pointer(data, base_vn)
+        || (!step_back
+            && (from_integer || integer_made_pointer(data, base_vn))
             && crate::kuna_ptrfromuse::constant_may_be_global_base(data, op, cvn))
     {
         return Err(Leave::AddressLike);
@@ -1018,6 +1078,9 @@ pub(crate) fn plan_index(
     let other = ins[1 - ptr_slot as usize];
     if subscripts_another(data, out) {
         return Err(Leave::IntegerUse);
+    }
+    if ptype.get_word_size() != Some(1) {
+        return Err(Leave::WordAddressed);
     }
     let (target, target_ptr, used) = element(data, op, out, &ptype)?;
     let elem = target.get_size();

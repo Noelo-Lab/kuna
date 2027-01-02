@@ -1,0 +1,82 @@
+# Full moves to and from the 512 word ports of EXT. A port has no pointer:
+# its number is part of the instruction. OF reads it, WB writes it.
+# The assembler pairs a port with a word of DATA, a half of an accumulator,
+# r or rn. From a long it documents the high half.
+@define EXT_LONG "(fdValueKind=1 | $(FROM_ACC))"
+@define EXT_WORD "(fdValueKind=0 | $(HALF_SOURCE) | (fdValueKind=2 & (fdValueMode=4 | fdValueMode=5)))"
+@define EXT_HALF "(extPlaceKind=2 & (extPlaceMode=2 | extPlaceMode=3) & extPlaceNumber<6)"
+@define EXT_POINTER "(extPlaceKind=2 & (extPlaceMode=4 | extPlaceMode=5))"
+
+ExtTarget: "(ext)"^extTarget is extTarget { export *[const]:2 extTarget; }
+ExtSource: "(ext)"^port is extPortHi & extPortLo [ port=(extPortHi << 6) | extPortLo; ] { export *[EXT]:2 port; }
+
+ExtValue: MoveIn is $(EXT_WORD) & MoveIn { export MoveIn; }
+ExtValue: WideIn is $(EXT_LONG) & WideIn {
+    leftWide = WideIn;
+    local top:2 = leftWide(2);
+    export top;
+}
+# All 24 bits are in the word, but the port takes the low 16.
+ExtLiteral: value is offsetHi & offsetLo [ value=(offsetHi << 22) | offsetLo; ] { export *[const]:3 value; }
+
+# A write waits for EX, as a store does. No measurement shows a port behind
+# a false condition.
+with : phase=2 & wide=1 & extOp=0x1998 & ($(EXT_WORD) | $(EXT_LONG)) {
+    :^ExtTarget "=" ExtValue is always=1 & ExtTarget & ExtValue { extWrite(ExtTarget, ExtValue); }
+    :^FullGate ExtTarget "=" ExtValue is always=0 & FullGate & ExtTarget & ExtValue {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build ExtValue;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        extWrite(ExtTarget, ExtValue);
+      <done>
+    }
+}
+with : phase=2 & wide=1 & extOp=0x1980 {
+    :^ExtTarget "=" ExtLiteral is always=1 & ExtTarget & ExtLiteral { extWrite(ExtTarget, ExtLiteral:2); }
+    :^FullGate ExtTarget "=" ExtLiteral is always=0 & FullGate & ExtTarget & ExtLiteral {
+        if ((gateHistory & FullGate) == 0 || (est & (FullGate << 4)) == 0) goto <done>;
+        extWrite(ExtTarget, ExtLiteral:2);
+      <done>
+    }
+}
+
+# The destination field ends one bit higher than in the other full moves.
+# A port is not a register, so its word skips the scaler of a store.
+ExtPlace: "*"^FullAddress is extPlaceMode & extPlaceNumber & FullAddress
+    [ groupNumber=extPlaceNumber; fdMode=extPlaceMode; fdLong=0; ] { export FullAddress; }
+with : phase=2 & wide=1 & extOp=0x1990 {
+    with : $(EXT_HALF) {
+        :^extHalf "=" ExtSource is always=1 & extHalf & ExtSource {
+            extHalf = ExtSource;
+            moveFlags(extHalf, 0:1);
+        }
+        # D1 stops the request, EX only the result.
+        :^FullGate extHalf "=" ExtSource is always=0 & FullGate & extHalf & ExtSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            leftInput = ExtSource;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            extHalf = leftInput;
+            moveFlags(extHalf, 0:1);
+          <done>
+        }
+    }
+    with : $(EXT_POINTER) {
+        :^extPointer "=" ExtSource is always=1 & extPointer & ExtSource { d2Late(extPointer, ExtSource); }
+        :^FullGate extPointer "=" ExtSource is always=0 & FullGate & extPointer & ExtSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            d2Late(extPointer, ExtSource);
+          <done>
+        }
+    }
+    with : extPlaceKind=0 {
+        :^ExtPlace "=" ExtSource is always=1 & ExtPlace & ExtSource { wbStore(ExtPlace, ExtSource); }
+        :^FullGate ExtPlace "=" ExtSource is always=0 & FullGate & ExtPlace & ExtSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            leftInput = ExtSource;
+            build ExtPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            wbStore(ExtPlace, leftInput);
+          <done>
+        }
+    }
+}

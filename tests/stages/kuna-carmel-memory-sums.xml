@@ -1,0 +1,65 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     combine: *r4 = a0l + *r0.
+     mask: *r0 &= a0l.
+     early and settled: *r0 = a0l & a1l, then a0l = *r0 after no or one NOP.
+     opposite: *r4 = a0l | *r0 || *r5 = a0l ^ *r0.
+     At the end, one word of several kinds, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 002410 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00bc60 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 024262 00ec2b 00a431 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 024262 00ec2b 00ec2b 00ec2b 00a431 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 002468 002c6c 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+260013 00ec2b 523013 00ec2b 7ae013 00ec2b eb1013 00ec2b c6800b 00ec2b 748613 00ec2b 868605 00ec2b f27001 00ec2b 54b818 00ec2b 06b005 00ec2b 30080f 00ec2b a7021c 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="combine"/>
+<symbol space="CODE" offset="0x2a" name="mask"/>
+<symbol space="CODE" offset="0x54" name="early"/>
+<symbol space="CODE" offset="0x84" name="settled"/>
+<symbol space="CODE" offset="0xba" name="opposite"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>disassemble 0 0x63</com>
+  <com>load function combine</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mask</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function settled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function opposite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel memory sums: a sum stores its low word" min="1" max="1">\*a1 = \(uint2\)a2 \+ \*a0;</stringmatch>
+<stringmatch name="Carmel memory sums: a word changes in place" min="1" max="1">\*a0 = a1 &amp; \*a0;</stringmatch>
+<stringmatch name="Carmel memory sums: the next issue reads the old word" min="1" max="1">return v1;</stringmatch>
+<stringmatch name="Carmel memory sums: the issue after that reads the new word" min="1" max="1">return \*a0;</stringmatch>
+<stringmatch name="Carmel memory sums: both sides read before they store" min="1" max="1">\*a3 = a4 \^ v1;</stringmatch>
+<stringmatch name="Carmel memory sums: a long source" min="1" max="1">a0 = \*\(long\*\)r2 \+ a3 *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a long destination" min="1" max="1">\*\(long\*\)r0 = a5 \+ a1 *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a condition" min="1" max="1">ifexe\(ce1\) a0 = \*\(r6\+=rn6\) \+ a5 *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a borrow" min="1" max="1">a0l = \*\(r4\+=rn4\) - \*\(r3\+rn3\) - borrow *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: three pointers" min="1" max="1">\*r0 = \*\(r7\+=rn7\) - \*r5\+\+ *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a compound borrow" min="1" max="1">a0 -= \*\(r3\+rn3\) \+ borrow *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a place subtracted from a word" min="1" max="1">rmw2 = \*r3 - \*r0 *\|\|</stringmatch>
+<stringmatch name="Carmel memory sums: a magnitude" min="1" max="1">ifexe\(ce1\) \*r0 = abs\(rn2\) \+ \*r3\+\+ *\|\|</stringmatch>
+</decompilertest>

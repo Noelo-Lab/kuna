@@ -1,0 +1,37 @@
+# Narrow unsigned moves that carmel-move does not already hold: words of
+# DATA and intbase into an accumulator, and a literal into rl or rm.
+
+UnsignedInput: intbase is intbase & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = intbase & 0x1fff;
+}
+Move: MoveWideResult "=" "(unsigned)"^LoadPart is (copyOp=0x1854 | arUnary7=0x6158) & LoadPartIndex & MoveWideResult & LoadPart & Wide & FlagBank {
+ <<EVALUATE>>
+    Wide = zext(LoadPart);
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build LoadPart;
+    build MoveWideResult;
+}
+Move: MoveWideResult "=" "(unsigned)"^UnsignedInput is wideCopyOp=0x614 & sourceBank=4 & wideIndex & MoveWideResult & UnsignedInput & Wide & FlagBank
+    [ halfIndex=wideIndex; ] {
+ <<EVALUATE>>
+    Wide = zext(UnsignedInput);
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+
+@define UNSIGNED_MOVES "((copyOp=0x1854 & stepIndex<6) | (arUnary7=0x6158 & arLow4<6) | (wideCopyOp=0x614 & wideIndex<6 & ((sourceBank=1 & (skwBank=2 | stepCode=24 | stepCode=26 | stepCode=28)) | (sourceBank=4 & stepCode=6))))"
+
+# A window register takes the literal in D2, like r and rn: a step in the
+# next issue sees it. Only D1 can stop it. Two literals for one register
+# have not been observed. No branch uses the selectors from 56 up.
+BoundApart: "" is rightSide=0 & accIndex [ testCode=accIndex+56; ] { }
+BoundApart: "" is rightSide=1 { }
+BoundApart: "" is rightSide=1 & testCode=accIndex+56 unimpl
+EarlyMove: boundDst "=" "(unsigned)"^unsigned8 is accOp=0x308 & boundDst & unsigned8 & BoundApart {
+ <<COMMIT>>
+    d2Early(boundDst, unsigned8);
+}

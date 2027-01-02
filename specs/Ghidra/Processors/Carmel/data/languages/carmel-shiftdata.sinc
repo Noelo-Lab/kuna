@@ -1,0 +1,274 @@
+# Shifts with operands in DATA, and conditional shifts. D1 admits the
+# accesses and the pointer steps, EX the result, the flags and the store.
+
+# With 16 or 32 bits on both sides C of a left shift is bit 32, not bit 40.
+macro shiftStretch(dst, src, n, arithmetic, room) {
+    local input:5 = src;
+    local count:2 = n;
+    local value:5;
+    shiftBy(value, input, count, arithmetic);
+    local last:5 = value >> 32;
+    if (count s>= 0) goto <found>;
+    local at:2 = ~count;
+    if (at s< 40) goto <right>;
+    at = 39;
+  <right>
+    last = input >> at;
+  <found>
+    finishLong(dst, value, last:1 & 1, count, arithmetic, room);
+}
+macro shiftStretchWord(dst, src, n, arithmetic) {
+    local number:5 = sext(src) & (0xffff | -zext(arithmetic));
+    shiftStretch(dst, number, n, arithmetic, 16:2);
+}
+
+# On the way to memory a signed shift passes the limiter of ALIM, then SR1
+# halves it or else S limits it. A logical one stays as it is. The flags are
+# those before SR1 and S, but S leaves its trace in L.
+macro scaleShifted(value, arithmetic) {
+    local low:4 = value:4;
+    local over:1 = arithmetic && (sext(low) != value);
+    local half:1 = arithmetic & ((ecfg & 0x20) != 0);
+    local clip:1 = over && !half && ((ecfg & 8) != 0);
+    limitWide(value, value, over && ((ecfg & 4) != 0));
+    value = value s>> half;
+    watchHigh(value);
+    limitWide(value, value, clip);
+    est = est | (zext(clip) << 2);
+}
+
+# A shift of a word by itself has the bits beside the result in the flags:
+# E tells that they matter, M is the sign and C the lowest of them.
+macro scaleShiftedWord(word, arithmetic) {
+    local over:1 = arithmetic && ((est & 0x20) != 0) && ((ecfg & 4) == 0);
+    local half:1 = arithmetic & ((ecfg & 0x20) != 0);
+    local top:1 = ((word s< 0) && !over) || (over && ((est & 1) != 0));
+    local mask:2 = -zext(half);
+    word = (word & ~mask) | (((word >> 1) | (zext(top) << 15)) & mask);
+    local clip:1 = over && !half && ((ecfg & 8) != 0);
+    watchStore(word);
+    limitHalf(word, word, clip, (est & 0x10) != 0);
+    est = est | (zext(clip) << 2);
+}
+
+macro storeShiftedWord(at, src, n, arithmetic) {
+    local word:2;
+    shiftWord(word, src, n, arithmetic);
+    scaleShiftedWord(word, arithmetic);
+    wbStore(at, word);
+}
+# A word takes bits 16 to 31 of a wide operand.
+macro storeShiftedHigh(at, src, n, arithmetic) {
+    local count:2 = n;
+    local value:5;
+    shiftBy(value, src, count, arithmetic);
+    local word:2 = value(2);
+    shiftHalf(word, word, value, count, arithmetic, 0xfff8:2);
+    scaleShifted(value, arithmetic);
+    word = value(2);
+    wbStore(at, word);
+}
+
+# Narrow words. All of them take the count from a half or ff.
+ShiftCount: dataSrc is (shiftOp11=0x7f | arForm12=0x3e | arForm12=0x3d | arForm12=0x3c | shiftOp13=0x1c | shiftOp14=0xa) & dataSrc {
+    export shiftCount;
+ <<SAMPLED>>
+    sampleCount(dataSrc);
+}
+ShiftAcc: wideDst is shiftOp11=0x7f & wideDst & wideIndex [ leftAcc=wideIndex+1; ] { export wideDst; }
+ShiftAcc: nacc is arForm12=0x3e & nacc & accIndex [ leftAcc=accIndex+1; ] { export nacc; }
+ShiftAcc: shiftAcc10 is shiftOp13=0x1c & shiftAcc10 & shiftIndex10 [ leftAcc=shiftIndex10+1; ] { export shiftAcc10; }
+# A second write to the accumulator of a conditional shift is refused.
+ShiftPart: shiftHalf10 is (shiftOp14=0xa | shiftOp14=0xb) & shiftHalf10 & shiftIndex10 & shiftHigh10 & pred
+    [ leftAcc=shiftIndex10+1; leftPart=(shiftHigh10+1) | pred | (pred<<1); ] { export shiftHalf10; }
+ShiftPart: shiftHalf12 is shiftOp16=1 & shiftHalf12 & shiftIndex12 & shiftHigh12 & pred
+    [ leftAcc=shiftIndex12+1; leftPart=(shiftHigh12+1) | pred | (pred<<1); ] { export shiftHalf12; }
+ShiftPart: auxHalf is arForm12=0x3d & auxHalf & wideIndex & word11to11 & pred
+    [ leftAcc=wideIndex+1; leftPart=(word11to11+1) | pred | (pred<<1); ] { export auxHalf; }
+ShiftAccSource: shiftAcc5 is arForm12=0x3c & shiftAcc5 {
+    export leftWide;
+ <<SAMPLED>>
+    leftWide = shiftAcc5;
+}
+ShiftLoad: "*"^ReadStep is (shiftOp13=0x1c | shiftOp14=0xa) & storeIndex & storeMode & ReadStep & Member & WordOffset
+    [ groupNumber=storeIndex; groupAction=storeMode; ] {
+    export leftInput;
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(leftInput, (at + WordOffset));
+}
+ShiftLoad: IndexedWord is (shiftOp11=0x7f | arForm12=0x3d) & storeIndex & IndexedWord [ groupNumber=storeIndex; ] {
+    export leftInput;
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(leftInput, IndexedWord);
+}
+ShiftLongLoad: LongRead is shiftSigned=1 & LongRead {
+    export leftWide;
+ <<SAMPLED>>
+    build LongRead;
+    leftWide = LongRead;
+}
+ShiftLongLoad: LongRead is shiftSigned=0 & LongRead {
+    export leftWide;
+ <<SAMPLED>>
+    build LongRead;
+    leftWide = LongRead & 0xffffffff;
+}
+StoreAddress: "" is shiftTop=7 & shiftOp14=0xc & shiftIndex10 & shiftHigh10
+    [ groupNumber=shiftIndex10; groupAction=shiftHigh10; ] { }
+
+# EVALUATE holds every effect of EX. The pointer steps in COMMIT.
+ShiftWork: ShiftAcc "=" ShiftKind^ShiftLoad "<<" ShiftCount is (shiftOp11=0x7f | shiftOp13=0x1c)
+    & ShiftAcc & ShiftKind & ShiftLoad & ShiftCount {
+ <<EVALUATE>>
+    shiftWiden(leftWide, ShiftLoad, ShiftCount, ShiftKind);
+    ShiftAcc = leftWide;
+}
+ShiftWork: ShiftAcc "=" ShiftKind^ShiftLongLoad "<<" ShiftCount is arForm12=0x3e
+    & ShiftAcc & ShiftKind & ShiftLongLoad & ShiftCount {
+ <<EVALUATE>>
+    shiftLong(leftWide, ShiftLongLoad, ShiftCount, ShiftKind, 0:2);
+    ShiftAcc = leftWide;
+}
+ShiftWork: ShiftPart "=" ShiftKind^ShiftLoad "<<" ShiftCount is (arForm12=0x3d | shiftOp14=0xa)
+    & ShiftPart & ShiftKind & ShiftLoad & ShiftCount {
+ <<EVALUATE>>
+    shiftWord(leftResult, ShiftLoad, ShiftCount, ShiftKind);
+    ShiftPart = leftResult;
+}
+ShiftWork: LongAddress "=" ShiftKind^ShiftAccSource "<<" ShiftCount is arForm12=0x3c
+    & LongAddress & ShiftKind & ShiftAccSource & ShiftCount
+    [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<EVALUATE>>
+    shiftLong(leftWide, ShiftAccSource, ShiftCount, ShiftKind, 0xfff8:2);
+    scaleShifted(leftWide, ShiftKind);
+    storeLong(LongAddress, leftWide:4);
+}
+ShiftWork: LongAddress "=" ShiftKind^ShiftWordSource "<<" ShiftCount is shiftOp14=0xd
+    & LongAddress & ShiftKind & ShiftWordSource & ShiftCount
+    [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<EVALUATE>>
+    shiftStretchWord(leftWide, ShiftWordSource, ShiftCount, ShiftKind);
+    scaleShifted(leftWide, ShiftKind);
+    storeLong(LongAddress, leftWide:4);
+}
+ShiftWork: WriteWord "=" ShiftKind^ShiftWordSource "<<" ShiftCount is shiftOp14=0xc
+    & WriteWord & ShiftKind & ShiftWordSource & ShiftCount {
+ <<EVALUATE>>
+    storeShiftedWord(WriteWord, ShiftWordSource, ShiftCount, ShiftKind);
+}
+# The register forms below run through ShiftWork only with a condition.
+ShiftWork: ShiftAccTo ShiftCount is (shiftOp11=0x7e | shiftOp14=8) & ShiftAccTo & ShiftCount & ShiftKind {
+ <<EVALUATE>>
+    shiftLong(leftWide, leftWide, ShiftCount, ShiftKind, 0xfff8:2);
+    ShiftAccTo = leftWide;
+}
+ShiftWork: ShiftAcc "=" ShiftKind^ShiftWordSource "<<" ShiftCount is (shiftOp13=0x1d | shiftOp16=0)
+    & ShiftAcc & ShiftKind & ShiftWordSource & ShiftCount {
+ <<EVALUATE>>
+    shiftWiden(leftWide, ShiftWordSource, ShiftCount, ShiftKind);
+    ShiftAcc = leftWide;
+}
+ShiftPartTo: ShiftPart "=" ShiftKind^ShiftWordSource "<<" is ShiftPart & ShiftKind & ShiftWordSource { export ShiftPart; }
+ShiftPartTo: ShiftKind^ShiftPart "<<=" is ((shiftOp14=0xb & shiftCode5=shiftNibble10+16) | (shiftOp16=1 & shiftCode7=shiftNibble12+16))
+    & ShiftPart & ShiftKind & ShiftWordSource { export ShiftPart; }
+ShiftWork: ShiftPartTo ShiftCount is (shiftOp14=0xb | shiftOp16=1) & ShiftPartTo & ShiftCount & ShiftKind {
+ <<EVALUATE>>
+    shiftWord(leftResult, leftInput, ShiftCount, ShiftKind);
+    ShiftPartTo = leftResult;
+}
+
+# Full mode can stop a step or free a data port, but the right side binds
+# to both when it decodes. Such a conditional word needs a nop beside it.
+@define SHIFT_STEPS "((arForm12=0x3e & word8to8=1) | (arForm12=0x3c & word11to11=1) | ((shiftOp13=0x1c | shiftOp14=0xa) & (word9to9=1 | word8to8=1)) | ((shiftOp14=0xc | shiftOp14=0xd) & shiftHigh10=1))"
+@define SHIFT_PORT "(($(SHIFT_WORD5) & word9to9=0) | (shiftOp16=1 & word11to11=0) | (shiftOp16=0 & word12to12=0))"
+ShiftGate: "ifexe(ce1)" is epsilon [ leftPart=3; ] { }
+ShiftGate: "ifexe(ce1)" is $(SHIFT_STEPS) | $(SHIFT_PORT) [ leftPart=3; needsNop=1; ] { }
+
+# Reserved codes stay in the fallback. ff cannot count a shift from a long.
+@define SHIFT_ACC8 "(word10to10=0 | word10to9=2)"
+@define SHIFT_ACC9 "(word11to11=0 | word11to10=2)"
+@define SHIFT_ACC10 "(word12to12=0 | word12to11=2)"
+@define SHIFT_BY "(word4to4=0 | word4to3=2 | word4to2=6)"
+@define SHIFT_REG5 "(word9to9=0 | word9to8=2 | word9to7=6 | word9to6=14)"
+@define SHIFT_NARROW "(((shiftOp11=0x7f | arForm12=0x3d) & $(SHIFT_ACC8) & $(SHIFT_BY)) | (arForm12=0x3e & $(SHIFT_ACC9) & (word3to3=0 | word3to2=2)) | (arForm12=0x3c & (word7to7=0 | word7to6=2) & $(SHIFT_BY)) | ((shiftOp13=0x1c | shiftOp14=0xa) & $(SHIFT_ACC10) & $(SHIFT_BY)) | ((shiftOp14=0xc | shiftOp14=0xd) & $(SHIFT_REG5) & $(SHIFT_BY)))"
+with Left : shiftTop=7 {
+    :ShiftWork is pred=0 & $(SHIFT_NARROW) & ShiftWork { build ShiftWork; }
+    :ShiftGate ShiftWork is pred=1 & ($(SHIFT_NARROW) | $(SHIFT_ACC_ACC) | $(SHIFT_ACC_WORD) | $(SHIFT_HALF_WORD)) & ShiftGate & ShiftWork {
+        build ShiftGate;
+        build ShiftWork;
+     <<SAMPLED>>
+        if ((gateHistory & 0x100) == 0) goto <done>;
+        build ShiftWork;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & 0x100) == 0) goto <done>;
+        if ((est & 0x1000) == 0) goto <done>;
+        build ShiftWork;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & 0x100) == 0) goto <done>;
+        build ShiftWork;
+      <done>
+    }
+}
+
+# A full shift has the same three operand fields as a sum. Select a
+# separate operation in that decoder: it has no sum code 14. The count
+# is a word or literal and cannot supply a write address.
+ShiftFullKind: "" is shiftFullSigned=1 { export 1:1; }
+ShiftFullKind: "(unsigned)" is shiftFullSigned=0 { export 0:1; }
+ShiftOperands: "" is epsilon { }
+ShiftOperands: "" is binD=0x87 | binWidths=1 | binWidths=3 [ binOK=0; ] { }
+ShiftLayout: "" is BinPlace & BinFirstUpdate & BinSizeX & BinSizeY & ShiftOperands { }
+BinText: BinTarget "=" ShiftFullKind^BinFirst "<<" BinLast is $(BIN_INPUTS) & binOp=14 & ShiftFullKind { $(BIN_SAMPLE) }
+BinText: ShiftFullKind^BinFirst "<<=" BinLast is $(BIN_INPUTS) & binOp=14 & binUpdate=1 & ShiftFullKind { $(BIN_SAMPLE) }
+
+# The word paths choose their extension in the shifter. Only a long
+# logical source needs the sign extension of the common read removed.
+ShiftExtend: "" is epsilon { }
+ShiftExtend: "" is binXKind=1 & shiftFullSigned=0 { leftWide = leftWide & 0xffffffff; }
+ShiftPut: "" is binOut=3 & binWidths=2 & binXKind=2 & binAcc & ShiftFullKind {
+    shiftLong(binAcc, leftWide, shiftCount, ShiftFullKind, 0xfff8:2);
+}
+ShiftPut: "" is binOut=3 & binXKind=1 & binAcc & ShiftFullKind {
+    shiftLong(binAcc, leftWide, shiftCount, ShiftFullKind, 0:2);
+}
+ShiftPut: "" is binOut=3 & binWidths=0 & binAcc & ShiftFullKind {
+    shiftWiden(binAcc, leftWide:2, shiftCount, ShiftFullKind);
+}
+ShiftPut: "" is binOut=2 & binWidths=2 & binHalf & ShiftFullKind {
+    shiftHigh(binHalf, leftWide, shiftCount, ShiftFullKind);
+}
+ShiftPut: "" is binOut=2 & binWidths=0 & binHalf & ShiftFullKind {
+    shiftWord(binHalf, leftWide:2, shiftCount, ShiftFullKind);
+}
+ShiftPut: "" is binOut=0 & binWidths=0 & ShiftFullKind {
+    storeShiftedWord(leftInput, leftWide:2, shiftCount, ShiftFullKind);
+}
+ShiftPut: "" is binOut=0 & binWidths=2 & ShiftFullKind {
+    storeShiftedHigh(leftInput, leftWide, shiftCount, ShiftFullKind);
+}
+ShiftLongResult: "" is binWidths=0 & ShiftFullKind {
+    shiftStretchWord(leftWide, leftWide:2, shiftCount, ShiftFullKind);
+}
+ShiftLongResult: "" is binXKind=1 & ShiftFullKind {
+    shiftStretch(leftWide, leftWide, shiftCount, ShiftFullKind, 0:2);
+}
+ShiftLongResult: "" is binWidths=2 & binXKind=2 & ShiftFullKind {
+    shiftLong(leftWide, leftWide, shiftCount, ShiftFullKind, 0xfff8:2);
+}
+ShiftPut: "" is binOut=1 & ShiftFullKind & ShiftLongResult {
+    build ShiftLongResult;
+    scaleShifted(leftWide, ShiftFullKind);
+    storeLong(leftInput, leftWide:4);
+}
+BinResult: "" is binOp=14 & ShiftExtend & ShiftPut {
+    sampleCount(leftAddend);
+    build ShiftExtend;
+    build ShiftPut;
+}
+:^BinIssue is phase=2 & wide=1 & shiftFullTop=0x3c & arfDst & arfFirst & alu1Enable & reservedLo & ShiftLayout & BinIssue
+    [ binD=arfDst; binX=arfFirst; binY=(alu1Enable<<7)+reservedLo; binOp=14; binOK=1; ] { build BinIssue; }

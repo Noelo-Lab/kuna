@@ -1,0 +1,77 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- keep_astatus, after four issues that settle incoming results:
+     push(astatus); nop; nop; pop(astatus); return. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+322730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+322630 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- load_astatus, the same way: astatus = *0x40; *0x50 = astatus; nop; return. -->
+<bytechunk space="CODE" offset="0x42">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+4000b8 e462c3
+5000b9 e260c3
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- Words that are only listed. -->
+<bytechunk space="CODE" offset="0x7e">
+322730 00ec2b
+00ec2b 322630
+a23530 00ec2b
+a23130 00ec2b
+500039 e260c3
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="keep_astatus"/>
+<symbol space="CODE" offset="0x42" name="load_astatus"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0x2a 0x34</com>
+  <com>load function keep_astatus</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load_astatus</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel astatus: push" min="1" max="1">push\(astatus\) *\|\| +nop</stringmatch>
+<stringmatch name="Carmel astatus: pop on the right" min="1" max="1">nop *\|\| +pop\(astatus\)</stringmatch>
+<stringmatch name="Carmel astatus: a pair names it first" min="1" max="1">push\(astatus, r5\)</stringmatch>
+<stringmatch name="Carmel astatus: a popped pair" min="1" max="1">pop\(astatus, r5\)</stringmatch>
+<stringmatch name="Carmel astatus: a store under a condition" min="1" max="1">ifexe\(ce1\).*= *astatus</stringmatch>
+<stringmatch name="Carmel astatus: a load keeps two bits" min="1" max="1">= dat_40 &amp; 3;</stringmatch>
+</decompilertest>

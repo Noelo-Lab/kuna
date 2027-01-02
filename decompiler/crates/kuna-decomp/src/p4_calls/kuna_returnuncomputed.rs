@@ -461,6 +461,8 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
     // Collect first: the rewrite mutates the op bank.
     let mut fixes: Vec<(OpId, VarnodeId, OpId)> = Vec::new();
     let mut own_pairs: Vec<(OpId, VarnodeId, OpId)> = Vec::new();
+    let mut computed_pairs = Vec::new();
+    let mut unchanged_pairs = Vec::new();
     let mut wide: Vec<VarnodeId> = Vec::new();
     let mut left_in_place: Vec<(OpId, VarnodeId, OpId, VarnodeId)> = Vec::new();
     let mut drops: Vec<(OpId, OpId)> = Vec::new();
@@ -522,6 +524,9 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         let keep = match (hi_placed || hi_moved, lo_placed || lo_moved) {
             // Both halves carry a value: a genuine wide return. Leave it alone.
             (true, true) => {
+                if hi_placed && lo_placed && crate::p4_calls::kuna_pairslots::is_short_result(data, data.get_func_proto(), whole) {
+                    computed_pairs.push((hi_slot, hi_size, lo_slot, lo_size));
+                }
                 wide.push(hi);
                 continue;
             }
@@ -557,6 +562,16 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
             // Only the low half is real — the common case, a callee-saved restore
             // in the high register.
             (false, true) => lo,
+            // An early exit can return the input pair unchanged. Require a
+            // computed return in the same two registers on another path.
+            (false, false) if !hi_slot.is_big_endian() && crate::p4_calls::kuna_pairslots::is_short_result(data, data.get_func_proto(), whole)
+                && crate::kuna_retinputhalf::is_input_parameter(data, hi)
+                && crate::kuna_retinputhalf::is_input_parameter(data, lo)
+                && data.vbank().get(hi).is_some_and(|v| v.is_input() && v.get_addr() == &hi_slot)
+                && data.vbank().get(lo).is_some_and(|v| v.is_input() && v.get_addr() == &lo_slot) => {
+                unchanged_pairs.push(((hi_slot, hi_size, lo_slot, lo_size), (retop, lo, def)));
+                continue;
+            }
             // Neither half is real: this is the return the flow model synthesizes
             // where a call that never returns falls through, and both registers
             // hold the callee's clobber. There is no return value to recover, but
@@ -581,6 +596,13 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         }
     }
 
+    for (storage, fix) in unchanged_pairs {
+        if computed_pairs.contains(&storage) {
+            own_pairs.push(fix);
+        } else {
+            fixes.push(fix);
+        }
+    }
     if fixes.is_empty() && drops.is_empty() && zeros.is_empty() {
         return false;
     }

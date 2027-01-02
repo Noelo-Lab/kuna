@@ -1,0 +1,34 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- get: a0 = *(long*)r0 || return
+     The value is a function pointer, two DATA words. The Carmel compiler reads only
+     the first word of a function pointer that it fetches through a cast address, as
+     in *(callback *)e, or as the first member of a record that e is cast to. So the
+     C must read two words, or a long. Six stated types of e, one function. -->
+<bytechunk space="CODE" offset="0x0">
+00d831 00d82b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="get"/>
+</binaryimage>
+<script>
+<com>parse line typedef int (*callback)(int);</com>
+<com>parse line struct ops { int (*run)(int); int n; };</com>
+<com>parse line extern callback get(int *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>parse line extern callback get(void *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>parse line extern callback get(long *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>parse line extern callback get(callback *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>parse line extern callback get(ops *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>parse line extern long get(int *e);</com>
+<com>load function get</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="Carmel function pointer read: all six are returned" min="6" max="6">^  return .*;$</stringmatch>
+<stringmatch name="Carmel function pointer read: never through a cast to a function pointer's address" min="0" max="0">\*\((callback \*|code \*\*|[a-z0-9 ]+\(\*\*\)\([^)]*\))\)</stringmatch>
+<stringmatch name="Carmel function pointer read: never as an indexed cast or a first member of one" min="0" max="0">\(\((callback|ops) \*\)[^)]*\)(\[0\]|-&gt;run)</stringmatch>
+<stringmatch name="Carmel function pointer read: never the member or the parameter itself" min="0" max="0">(= |return |\(callback\))(e-&gt;run|\*e);.*callback</stringmatch>
+</decompilertest>

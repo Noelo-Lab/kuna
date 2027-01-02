@@ -1,0 +1,85 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Each of the first three functions returns 1 when its comparison holds:
+     *r0 is less than *r4, the long at r0 is at least a0 without a sign,
+     and a0h is less than the word behind the one that a0l is compared with. -->
+<bytechunk space="CODE" offset="0x0">
+088020 00ec2b
+182428 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+00bc20 00ec2b
+180028 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+208c20 208e20
+186428 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Step r0 behind the first word equal to a0l. -->
+<bytechunk space="CODE" offset="0x90">
+208c20 00ec2b
+f81f28 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Listing only: the remaining shapes, then an indexed word beside a
+     register, which is not a known comparison. -->
+<bytechunk space="CODE" offset="0xc0">
+8abd20 509120
+74b520 8eb220
+e49c20 92be20
+ee9620 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="word_less"/>
+<symbol space="CODE" offset="0x30" name="long_covers"/>
+<symbol space="CODE" offset="0x60" name="second_less"/>
+<symbol space="CODE" offset="0x90" name="find_word"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pendingP0 0</com>
+  <com>set track pendingP1 0</com>
+  <com>disassemble 0x0 0x1</com>
+  <com>disassemble 0x20 0x21</com>
+  <com>disassemble 0x40 0x47</com>
+  <com>load function word_less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function long_covers</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second_less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function find_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel DATA comparison: both words are read" min="1" max="1">cmp\(\*r0,\*r4\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: an indexed word on either side" min="1" max="1">cmpu\(\*\(r0\+rn0\),\*\(r5\+rn5\)\) *\|\| *cmp\(\*r5\+\+,\*\(r0\+rn0\)\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: an index register and its bank" min="1" max="1">cmpu\(\*\(r5\+rn5\),\*r2--\) *\|\| *cmpu\(rn0,\*\(r7\+rn7\)\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: a long on either side" min="1" max="1">cmp\(\*\(long\*\)\(r6\+=rn6\),a2\) *\|\| *cmpu\(a4,\*\(long\*\)\(r1\+=rn1\)\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: an unknown pair stays a word" min="1" max="1">\.word 0x2096ee</stringmatch>
+<stringmatch name="Carmel DATA comparison: first operand minus second" min="1" max="1">if \(\*a0 &lt; \*a1\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: 40 unsigned bits" min="1" max="1">LE5\(CONCAT14\(v[0-9]+,a1\),ZEXT45\(\(uint4\)\*a0\)\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: the right side reads the next word" min="1" max="1">\(\(int2 \*\)a0\)\[1\] &lt;= a2\)</stringmatch>
+<stringmatch name="Carmel DATA comparison: a scan steps before its test" min="1" max="1">a0 = &amp;a0\[1\];</stringmatch>
+</decompilertest>

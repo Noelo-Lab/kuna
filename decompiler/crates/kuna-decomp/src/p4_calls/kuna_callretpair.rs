@@ -107,7 +107,9 @@
 //! PIECE return recovery joins a returned pair with and the no-op copies of a
 //! return's mode switch -- because a later call's argument or the function's
 //! own return trial is a read kuna has not yet decided is real (an x86-64
-//! `RDX` a next call only appears to take as an argument is one).
+//! `RDX` a next call only appears to take as an argument is one). Only where live code
+//! in a caller uses what the function returns ([`crate::kuna_liveresults`]) is that
+//! decided.
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -176,7 +178,15 @@ pub fn build_partial_pair(fc: &mut FuncCallSpecs, data: &mut Funcdata, trialvn: 
         return false;
     }
     let piece = |i: int4| (probe.get_trial(i).get_address().clone(), probe.get_trial(i).get_size());
-    let ((lo_addr, lo_size), (hi_addr, hi_size)) = (piece(order.0), piece(order.1));
+    let ((lo_addr, lo_size), (hi_addr, mut hi_size)) = (piece(order.0), piece(order.1));
+    // A callee can return only the low word of the second register, as a 48-bit value.
+    if let Some(short) = returned_bytes(data, fc.get_entry_address(), &hi_addr).filter(|_| data.kuna_demanded_return()) {
+        if 0 < short && short < hi_size && !hi_addr.is_big_endian() {
+            hi_size = short;
+        }
+    }
+    let high = (hi_addr.clone(), hi_size);
+    let second = if second.0 == hi_addr { high } else { second };
     let offset = |addr: &Address, size: int4| {
         let lo = lo_addr.justified_contain(lo_size, addr, size, false);
         let hi = hi_addr.justified_contain(hi_size, addr, size, false);
@@ -207,7 +217,7 @@ pub fn build_partial_pair(fc: &mut FuncCallSpecs, data: &mut Funcdata, trialvn: 
     let Some(callee) = data.kuna_callee_ret_writes(entry) else { return false };
     if !read_regs.iter().all(|reg| writes(callee, &reg.0, reg.1))
         || !callee_returns_cover(data, entry, &read_regs)
-        || !read_by_the_function(data, orphans.iter().map(|r| r.2))
+        || !(data.kuna_demanded_return() || read_by_the_function(data, orphans.iter().map(|r| r.2)))
     {
         return false;
     }
@@ -316,6 +326,13 @@ fn callee_returns_cover(data: &Funcdata, entry: &Address, regs: &[&(Address, int
     }
 }
 
+/// How much of the register at `addr` the callee entered at `entry` last returned.
+fn returned_bytes(data: &Funcdata, entry: &Address, addr: &Address) -> Option<int4> {
+    let (at, _) = data.kuna_callee_return_storage((entry.get_space()?.get_index(), entry.get_offset()))?;
+    let join = data.get_arch().manage.find_join(at.is_join().then(|| at.get_offset())?).ok()?;
+    (0..join.num_pieces()).map(|i| join.get_piece(i)).find(|p| p.get_addr() == *addr).map(|p| p.size as int4)
+}
+
 /// Did the decoded callee body write any byte of `[addr, addr+size)` on the
 /// paths the bounded decode covered?
 fn writes(w: &crate::kuna_rustabi::CalleeReturnWrites, addr: &Address, size: int4) -> bool {
@@ -329,7 +346,7 @@ fn writes(w: &crate::kuna_rustabi::CalleeReturnWrites, addr: &Address, size: int
 
 /// Does the function itself read any orphan? Search all roots breadth
 /// first so a value's first visit always has the most remaining depth.
-fn read_by_the_function(data: &Funcdata, roots: impl IntoIterator<Item = VarnodeId>) -> bool {
+pub(crate) fn read_by_the_function(data: &Funcdata, roots: impl IntoIterator<Item = VarnodeId>) -> bool {
     let mut seen = crate::kuna_fasthash::FxHashSet::default();
     let mut queue = Vec::new();
     for root in roots {

@@ -72,7 +72,7 @@ const SIZEOF_UINTB: int4 = 8;
 /// flag-less `TypeOp::new(opc,0,..)` leaves the op with `getEvalType()==0`, which
 /// blocks `RuleCollapseConstants` from folding a constant SUBPIECE/PIECE the
 /// `SubvariableFlow` split produces.
-fn set_opcode_typed(data: &mut Funcdata, op: OpId, opc: OpCode) {
+pub(super) fn set_opcode_typed(data: &mut Funcdata, op: OpId, opc: OpCode) {
     data.op_set_opcode(op, crate::typeop::type_op_for(opc));
 }
 
@@ -162,11 +162,11 @@ fn lone_descend(data: &Funcdata, vn: VarnodeId) -> Option<OpId> {
 }
 
 #[inline]
-fn op_code(data: &Funcdata, op: OpId) -> OpCode {
+pub(super) fn op_code(data: &Funcdata, op: OpId) -> OpCode {
     data.obank().get(op).expect("double: stale op").code()
 }
 #[inline]
-fn op_get_in(data: &Funcdata, op: OpId, slot: int4) -> VarnodeId {
+pub(super) fn op_get_in(data: &Funcdata, op: OpId, slot: int4) -> VarnodeId {
     data.obank()
         .get(op)
         .expect("double: stale op")
@@ -174,7 +174,7 @@ fn op_get_in(data: &Funcdata, op: OpId, slot: int4) -> VarnodeId {
         .expect("double: missing input")
 }
 #[inline]
-fn op_get_out(data: &Funcdata, op: OpId) -> Option<VarnodeId> {
+pub(super) fn op_get_out(data: &Funcdata, op: OpId) -> Option<VarnodeId> {
     data.obank().get(op).expect("double: stale op").get_out()
 }
 #[inline]
@@ -194,7 +194,7 @@ fn op_get_order(data: &Funcdata, op: OpId) -> u32 {
     data.obank().get(op).expect("double: stale op").get_seq_num().get_order()
 }
 #[inline]
-fn op_get_addr(data: &Funcdata, op: OpId) -> Address {
+pub(super) fn op_get_addr(data: &Funcdata, op: OpId) -> Address {
     data.obank().get(op).expect("double: stale op").get_addr().clone()
 }
 #[inline]
@@ -1069,7 +1069,7 @@ fn access_space(data: &Funcdata, op: OpId) -> Option<&Rc<AddrSpace>> {
 
 /// Verify that two LOADs or STOREs occupy consecutive addresses in significance
 /// order. Return the operations in address order and their shared space.
-fn test_contiguous_pointers(
+pub(super) fn test_contiguous_pointers(
     data: &Funcdata,
     most: OpId,
     least: OpId,
@@ -1097,8 +1097,15 @@ fn test_contiguous_pointers(
     let bytes = vn_get_size(data, value) as uintb;
     let unit = uintb::from(space.get_word_size());
     if !bytes.is_multiple_of(unit)
-        || !adjacent_offsets(data, firstptr, op_get_in(data, second, 1), bytes / unit)
+        || !(adjacent_offsets(data, firstptr, op_get_in(data, second, 1), bytes / unit)
+            || data.get_arch().private_registers
+                && super::kuna_longaccess::follows(data, firstptr, op_get_in(data, second, 1), bytes / unit))
     {
+        return None;
+    }
+    // (kuna) A modelled pipeline retires one DATA word at a time. The recovery of its
+    // frame and of values in flight follows those words, and C reads CODE by words too.
+    if data.get_arch().private_registers && !super::kuna_longaccess::joins(data, first, second, space) {
         return None;
     }
     Some((first, second, space))
@@ -4911,7 +4918,7 @@ impl RuleDoubleLoad {
     ///
     /// `spc` is the address-space index referred to by the LOAD/STOREs.
     /// `indirects`, if `Some`, collects INDIRECTs caused by STOREs.
-    fn no_write_conflict(
+    pub(super) fn no_write_conflict(
         data: &Funcdata,
         mut op1: OpId,
         mut op2: OpId,
@@ -5119,7 +5126,7 @@ impl RuleDoubleStore {
 
     /// Test if outputs from `indirects` are used within the range bounded by
     /// `op1`/`op2` (C++ `RuleDoubleStore::testIndirectUse`).
-    fn test_indirect_use(data: &Funcdata, mut op1: OpId, mut op2: OpId, indirects: &[OpId]) -> bool {
+    pub(super) fn test_indirect_use(data: &Funcdata, mut op1: OpId, mut op2: OpId, indirects: &[OpId]) -> bool {
         if op_get_order(data, op2) < op_get_order(data, op1) {
             std::mem::swap(&mut op1, &mut op2);
         }
@@ -5160,7 +5167,7 @@ impl RuleDoubleStore {
     }
 
     /// Reassign INDIRECTs to a new STORE (C++ `RuleDoubleStore::reassignIndirects`).
-    fn reassign_indirects(data: &mut Funcdata, new_store: OpId, indirects: &[OpId]) {
+    pub(super) fn reassign_indirects(data: &mut Funcdata, new_store: OpId, indirects: &[OpId]) {
         // Search for INDIRECT pairs.  The earlier is deleted; the later gains the
         // earlier's input.
         for &op in indirects {
@@ -5188,6 +5195,49 @@ impl RuleDoubleStore {
             op_set_input(data, op, iopvn, 1); // Assign the INDIRECT to the new STORE
         }
     }
+}
+
+/// A LOAD of `size` bytes behind `after`, from the address that the LOAD `first` reads.
+pub(super) fn insert_load(
+    data: &mut Funcdata,
+    after: OpId,
+    first: OpId,
+    space: &Rc<AddrSpace>,
+    size: int4,
+) -> VarnodeId {
+    let addr = op_get_addr(data, after);
+    let load = data.new_op(2, addr);
+    let out = data.new_unique_out(size, load).expect("insert_load: out");
+    let spcvn = data.new_varnode_space(space);
+    set_opcode_typed(data, load, OpCode::CPUI_LOAD);
+    op_set_input(data, load, spcvn, 0);
+    let ptr = op_get_in(data, first, 1);
+    op_set_input(data, load, ptr, 1);
+    data.op_insert_after(load, after);
+    out
+}
+
+/// A STORE of `value` behind `after`, to the address that the STORE `first` writes.
+pub(super) fn insert_store(
+    data: &mut Funcdata,
+    after: OpId,
+    first: OpId,
+    space: &Rc<AddrSpace>,
+    value: VarnodeId,
+) -> OpId {
+    let addr = op_get_addr(data, after);
+    let store = data.new_op(3, addr);
+    let spcvn = data.new_varnode_space(space);
+    set_opcode_typed(data, store, OpCode::CPUI_STORE);
+    op_set_input(data, store, spcvn, 0);
+    let mut ptr = op_get_in(data, first, 1);
+    if vn_is_constant(data, ptr) {
+        ptr = data.new_constant(vn_get_size(data, ptr), vn_get_offset(data, ptr));
+    }
+    op_set_input(data, store, ptr, 1);
+    op_set_input(data, store, value, 2);
+    data.op_insert_after(store, after);
+    store
 }
 
 /// The value a pointer is computed from, `None` for a constant address, and the constant
@@ -5239,7 +5289,7 @@ fn may_read_store(data: &Funcdata, load: OpId, store: OpId, space: &AddrSpace) -
 /// mov esi,[esp]; mov [esp+4],edx` reads the first half, and with both stored at the
 /// second one it read a slot that nothing had written.  `no_write_conflict` has ruled out
 /// a call and placed both in one block.
-fn read_between(data: &Funcdata, a: OpId, b: OpId, space: &AddrSpace) -> bool {
+pub(super) fn read_between(data: &Funcdata, a: OpId, b: OpId, space: &AddrSpace) -> bool {
     let (first, second) = if op_get_order(data, a) < op_get_order(data, b) { (a, b) } else { (b, a) };
     let next = |op: OpId| data.obank().get(op).and_then(|op| op.basic_neighbours().1);
     std::iter::successors(next(first), |&op| next(op))
@@ -5260,6 +5310,10 @@ impl Rule for RuleDoubleStore {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        // (kuna) Carmel's stores are joined later ([`super::kuna_longaccess::RuleLongStore`]).
+        if data.get_arch().private_registers {
+            return 0;
+        }
         let vnlo = op_get_in(data, op, 2);
         if !vn_is_precis_lo(data, vnlo) {
             return 0;
@@ -5326,20 +5380,7 @@ impl Rule for RuleDoubleStore {
                     }
                     // Create new STORE op that combines the two smaller STOREs
                     let space = Rc::clone(space);
-                    let latest_addr = op_get_addr(data, latest);
-                    let newstore = data.new_op(3, latest_addr);
-                    let spcvn = data.new_varnode_space(&space);
-                    set_opcode_typed(data, newstore, OpCode::CPUI_STORE);
-                    op_set_input(data, newstore, spcvn, 0);
-                    let mut addrvn = op_get_in(data, storelo, 1);
-                    if vn_is_constant(data, addrvn) {
-                        addrvn =
-                            data.new_constant(vn_get_size(data, addrvn), vn_get_offset(data, addrvn));
-                    }
-                    op_set_input(data, newstore, addrvn, 1);
-                    op_set_input(data, newstore, whole, 2);
-                    // Guarantee -newstore- reads -addrvn- after it is defined.
-                    data.op_insert_after(newstore, latest);
+                    let newstore = insert_store(data, latest, storelo, &space, whole);
                     data.op_destroy(op); // Get rid of the original STOREs
                     data.op_destroy(store_op2);
                     RuleDoubleStore::reassign_indirects(data, newstore, &indirects);

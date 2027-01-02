@@ -60,6 +60,7 @@ pub mod kuna_retpushedhalf;
 pub mod kuna_epiloguepop; // (kuna) a register the epilogue pops to release the frame is not the return beside a float
 pub mod kuna_reloadarg; // (kuna) a register reloaded from the caller's frame is re-scored once the frame is heritaged
 pub mod kuna_directalias; // (kuna) a direct access at a known stack offset aliases only the bytes it touches
+pub(crate) mod kuna_registerstores;
 pub mod kuna_returnuncomputed;
 pub mod kuna_spillargtrial;
 pub mod kuna_heldvalue; // (kuna) which value a register holds before heritage folds the frame
@@ -136,6 +137,7 @@ pub mod kuna_stackpadarg; // (kuna) a stack argument slot whose upper bytes only
 pub mod kuna_varargsharedfloat; // (kuna) a counted variadic double that also feeds an earlier argument
 pub(crate) mod kuna_returnscratch;
 pub mod kuna_voidret; // (kuna) a function whose result a caller reads returns it
+pub mod kuna_writtenreturn; // (kuna) a pointer result every path writes only for the return
 pub mod kuna_callerreads; // (kuna) a function decompiled alone returns what its callers read
 pub mod kuna_callwide;
 pub mod kuna_bejoin; // (kuna) a big-endian pair joins its halves in the ABI's order when its low word is returned on purpose
@@ -152,7 +154,18 @@ pub mod kuna_floatregister;
 pub mod kuna_x87free;
 
 pub mod kuna_callmechanisms;
+pub(crate) mod kuna_pointerslots;
 pub(crate) mod kuna_registerslots;
+pub(crate) mod kuna_pairslots;
+pub(crate) mod kuna_sharedslots;
+pub(crate) mod kuna_loopkeep; // (kuna) a hardware loop's registers across a callee that never names them
+pub(crate) mod kuna_coldinputs; // (kuna) registers that only a pending write lets through are no arguments
+pub(crate) mod kuna_guarddemand; // (kuna) the guard bytes that Carmel functions need, from raw p-code
+pub(crate) mod kuna_valueparts; // (kuna) which bytes of a value an operation moves
+pub mod kuna_liveresults; // (kuna) the results of void functions that live code uses, for a spec with positional="all"
+pub mod kuna_callguards; // (kuna) a Carmel caller sets the guard bytes that its callee reads at the entry
+pub mod kuna_cycleargs; // (kuna) a caller decompiled before its callee stated its list drops the slots it leaves out
+pub mod kuna_terminalargs; // (kuna) an endless function takes the slots its callers place
 
 pub mod kuna_qualifiedcall;
 pub mod kuna_gotimportproto; // (kuna) a type-only declaration binds at a loader-proven MIPS GOT import call

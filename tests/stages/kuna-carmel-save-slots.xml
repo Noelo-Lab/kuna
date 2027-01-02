@@ -1,0 +1,34 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- saves: six nops; cmp(a0l,5); two nops; push(r2); if (neq1) skip; *r4 = a0l;
+     skip: r2 = r0; four nops; a0l = *r2; a0l += *r4; pop(r2); return. The push and the
+     other store are both in flight at the join, so the word where r2 is saved has its
+     address in the C. -->
+<bytechunk space="CODE" offset="0xba">
+00ecab 00ec2b 00ecab 00ec2b 00ecab 00ec2b 05008f 4242c2
+00ecab 00ec2b 0427b0 081e28 8050b1 80382c 00ecab 00ec2b
+00ecab 00ec2b 04a4b1 088410 0426b0 00d82b
+</bytechunk>
+<!-- deeper: the same after push(r6), so r2 is saved one word below the entry sp. -->
+<bytechunk space="CODE" offset="0xfc">
+00ecab 00ec2b 00ecab 00ec2b 00ecab 00ec2b 05008f 4242c2
+00ecab 00ec2b 0c27b0 042730 0c1e28 00ec2b 8050b1 80382c
+00ecab 00ec2b 00ecab 00ec2b 04a4b1 088410 0426b0 0c2630
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xba" name="saves"/>
+<symbol space="CODE" offset="0xfc" name="deeper"/>
+</binaryimage>
+<script>
+  <com>load function saves</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function deeper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel save slots: a save at the entry sp is a local" min="1" max="1">// stack \+ 0x0$</stringmatch>
+<stringmatch name="Carmel save slots: a save below it is a local" min="1" max="1">// stack - 0x2$</stringmatch>
+<stringmatch name="Carmel save slots: no save is without an object" min="0" max="0">Stack0000|Stack1fff|&amp;?Register0074|\)Register0074</stringmatch>
+</decompilertest>

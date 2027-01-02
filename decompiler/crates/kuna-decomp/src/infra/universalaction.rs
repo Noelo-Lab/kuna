@@ -684,6 +684,14 @@ pub fn universal_sched_with(
                 name: "mbapool",
                 rules: vec![rrow!("mbalast", "analysis", crate::kuna_mba::RuleMba::last("analysis"))],
             },
+            // (kuna) One store for a long that Carmel's pipeline writes as two words. Behind
+            // mainloop, whose `kuna_carmelstores` moves the two into the loop iteration that
+            // made them.
+            SchedNode::Pool {
+                flags: REPEAT,
+                name: "longstores",
+                rules: vec![rrow!("longstore", "typerecovery", crate::kuna_longaccess::RuleLongStore::new("typerecovery"))],
+            },
             act!(ActionLikelyTrash::boxed("protorecovery")),
             act!(ActionDirectWrite::boxed("protorecovery_a", true)),
             act!(ActionDirectWrite::boxed("protorecovery_b", false)),
@@ -889,6 +897,9 @@ pub fn universal_sched_with(
             act!(ActionStructureTransform::boxed("blockrecovery", true)),
             act!(ActionNormalizeBranches::boxed("normalizebranches")),
             act!(crate::kuna_armfloatargs::ActionArmFloatArgs::boxed("merge")),
+            // (kuna) callguards: a guard byte that no value reaches gets a warning at
+            // the call, before merging gives it a variable.
+            act!(crate::p4_calls::kuna_callguards::ActionCallGuards::boxed("merge")),
             act!(crate::p9_emit::kuna_returnselector::ActionReturnSelector::boxed("merge")),
             // (kuna) testsink step: a latch test of a carried value tests its
             // stepped value instead, before merging decides the test's flag.
@@ -906,6 +917,7 @@ pub fn universal_sched_with(
             act!(ActionMergeType::boxed("merge")),
             act!(ActionHideShadow::boxed("merge")),
             act!(ActionCopyMarker::boxed("merge")),
+            act!(crate::p4_calls::kuna_callguards::ActionPlaceCallGuards::boxed("merge")), // (kuna) callguards
             act!(crate::kuna_typevote::ActionTypeVote::boxed("typerecovery")),
             // (kuna) testsink: run a loop latch's statements ahead of the exit test
             // in front of them, so the latch block empties and the late

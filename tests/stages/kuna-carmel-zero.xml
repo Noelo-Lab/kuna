@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Shift A0 left eight places and arithmetically back, test it, and set a
+     bit in memory unless it is zero. The return also reads the shifted value. -->
+<bytechunk space="CODE" offset="0x0">
+1000be f0003e
+000ceb 00ec2b
+040080 3840ce
+02d930 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- One more place to the right: an input of 1 now tests zero. -->
+<bytechunk space="CODE" offset="0x24">
+1000be ee003e
+000ceb 00ec2b
+040080 3840ce
+02d930 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="low_word"/>
+<symbol space="CODE" offset="0x24" name="different"/>
+</binaryimage>
+<script>
+  <com>load function low_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function different</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function low_word</com>
+  <com>map return %est unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel zero: test the unshifted low word" min="1" max="1">if \(a2( != 0)?\)</stringmatch>
+<stringmatch name="Carmel zero: both numeric results still depend on limiting" min="2" max="2">NEG5\(ZEXT45\(!EQ5\(SEXT45\(.*ecfg &amp; 4</stringmatch>
+<stringmatch name="Carmel zero: return the limited signed result" min="1" max="1">return a2 &amp; ~v[0-9]+ \| \(\(int4\)a2 &gt;&gt; 0x1f \^ 0x7fffffU\) &amp; v[0-9]+;</stringmatch>
+<stringmatch name="Carmel zero: a longer right shift keeps the test" min="1" max="1">if \(!EQ5\(SAR5\(v[0-9]+,9\),ZEXT45\(0\)\)\)</stringmatch>
+<stringmatch name="Carmel zero: only Z bypasses the limit in the status" min="1" max="1">\(uint2\)\(a2 == 0\) &lt;&lt; 3 \| \(uint2\)SLT5\(v[0-9]+,ZEXT45\(0\)\) &lt;&lt; 4</stringmatch>
+</decompilertest>

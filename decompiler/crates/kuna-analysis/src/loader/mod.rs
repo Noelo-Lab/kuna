@@ -31,6 +31,8 @@
 //! defined-function reader lifted out of [`crate::loadimage_object`].
 
 pub mod arm_markers;
+// (kuna) Located TASKING Carmel images in separate word-addressed spaces.
+pub mod carmel_image;
 pub(crate) mod kuna_ppcaputarget;
 pub(crate) mod kuna_ppc64elfv2target;
 pub(crate) mod kuna_tricoretarget;

@@ -1,0 +1,28 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- r3 = 23; link(r3,-4) || r4 == r3; sp == r3 || a0l = r4; sp += 1; return.
+     The frame save retires inside this function, even on a live entry. -->
+<bytechunk space="CODE" offset="0x0">
+<!-- Two executed issues settle incoming register writes. -->
+00ec2b 00ec2b 00ec2b 00ec2b
+2e0631 00ec2b
+f8472c 06392c
+063c2c 08a031
+02302c 00ec2b
+00d82b 00ec2b
+fdffbf 9f02c6
+</bytechunk>
+<symbol space="CODE" offset="0" name="before_link"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0xf</com>
+  <com>load function before_link</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel frame: narrow save and old pointer" min="1" max="1">link\(r3, *-0x4\) *\|\| +r4 == r3</stringmatch>
+<stringmatch name="Carmel frame: full save" min="1" max="1">link\(r7, *-0x3\)</stringmatch>
+<stringmatch name="Carmel frame: read before save" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel frame: no payload escapes" min="0" max="0">(^|[ (;,])pending(Ready|Young)[ABVW] = </stringmatch>
+</decompilertest>

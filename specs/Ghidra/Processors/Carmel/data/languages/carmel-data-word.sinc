@@ -1,0 +1,417 @@
+# A narrow address uses the same step as a grouped update. Sample the
+# old address on its own side, independently of the step's destination.
+MemoryStep: Member is groupAction=0 & Member
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] { }
+MemoryStep: "("^GroupPosition^")" is groupAction=1 & GroupPosition { build GroupPosition; }
+MemoryStep: GroupPosition is groupAction>=2 & GroupPosition { build GroupPosition; }
+
+# A second access of the same kind sees the first unit step without
+# window correction. Correct the combined step just once. An indexed
+# second step instead uses the original pointer and its index alone.
+
+MemoryStep: Member is chainedUnit=1 & groupAction=0 & Member & MemberNext & FirstDelta
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+ <<SAMPLED>>
+    local old:2;
+    d2Read(old, Member);
+    MemberNext = old + FirstDelta;
+}
+MemoryStep: "("^Member^"+="^MemberIndex^")" is chainedUnit=1 & groupAction=1
+    & Member & MemberIndex & MemberNext & MemberLimit & MemberBase
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+ <<SAMPLED>>
+    local old:2;
+    local index:2;
+    d2Read(old, Member);
+    d2Read(index, MemberIndex);
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    indexAdd(MemberNext, old, index, mode, MemberLimit, MemberBase);
+}
+MemoryStep: Member^MemberUnit is chainedUnit=1 & groupAction>=2 & Member & MemberUnit & MemberNext
+    & FirstDelta & MemberLimit & MemberBase
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+ <<SAMPLED>>
+    local old:2;
+    d2Read(old, Member);
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    windowAdd(MemberNext, old, FirstDelta + MemberUnit, mode, MemberLimit, MemberBase);
+}
+
+# Full mode can stop a conditional left side with its steps. The second user
+# of a pointer then finds in stepMask whether the first one has moved it,
+# and if not, writes its own step.
+define register offset=0x129b size=1 stepMask;
+define register offset=0x129c size=2 stepValue;
+StepGate: "ifexe(ce1)" is rightSide=0 [ skwPortOpen=1; leftMayStop=1; ] {
+    export 0x100:2;
+ <<SAMPLED>>
+    stepMask = 0;
+}
+StepGate: "ifexe(ce2)" is rightSide=1 [ skwPortOpen=1; ] { export 0x200:2; }
+macro stepBit(bit, member) { bit = 1:1 << ((&:2 member - &:2 r0) >> 1); }
+macro stepDone(moved, member) {
+    local bit:1;
+    stepBit(bit, member);
+    moved = (stepMask & bit) != 0;
+}
+StepMark: "" is leftMayStop=1 & groupAction!=0 & chainedUnit=0 & pointerClash=0 & Member {
+ <<SAMPLED>>
+    local bit:1;
+    stepBit(bit, Member);
+    stepMask = stepMask | bit;
+}
+WordOffset: "" is leftMayStop=1 & chainedUnit=1 & FirstDelta & Member {
+    export stepValue;
+ <<SAMPLED>>
+    local moved:1;
+    stepDone(moved, Member);
+    stepValue = FirstDelta * zext(moved);
+}
+MemberValue: "" is leftMayStop=1 & pointerClash=1 & Member & MemberNext {
+    export stepValue;
+ <<COMMIT>>
+    local moved:1;
+    stepDone(moved, Member);
+    stepValue = MemberNext | -zext(moved);
+}
+MemoryStep: "("^Member^"+="^MemberIndex^")" is leftMayStop=1 & chainedUnit=1 & groupAction=1
+    & Member & MemberIndex & MemberNext & MemberLimit & MemberBase
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+ <<SAMPLED>>
+    local old:2;
+    local index:2;
+    d2Read(old, Member);
+    d2Read(index, MemberIndex);
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    indexAdd(MemberNext, old, index, mode, MemberLimit, MemberBase);
+ <<COMMIT>>
+    local moved:1;
+    stepDone(moved, Member);
+    if (moved) goto <done>;
+    d2Early(Member, MemberNext);
+  <done>
+}
+MemoryStep: Member^MemberUnit is leftMayStop=1 & chainedUnit=1 & groupAction>=2 & Member & MemberUnit & MemberNext
+    & WordOffset & MemberLimit & MemberBase
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] {
+ <<SAMPLED>>
+    local old:2;
+    d2Read(old, Member);
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    windowAdd(MemberNext, old, WordOffset + MemberUnit, mode, MemberLimit, MemberBase);
+ <<COMMIT>>
+    local moved:1;
+    stepDone(moved, Member);
+    if (moved) goto <done>;
+    d2Early(Member, MemberNext);
+  <done>
+}
+# A direct write does not participate in step forwarding. There is no
+# established second address after it collides with the first step.
+AddressValue: "" is pointerClash=1 & (longAccess=1 | leftMayStop=1) & SkwRefuse { build SkwRefuse; export 0xffff:2; }
+MemberValue: "" is leftMayStop=1 & pointerClash=1 & directPointer=groupNumber+1 & SkwRefuse { build SkwRefuse; export 0xffff:2; }
+WordOffset: "" is chainedUnit=1 & directPointer=groupNumber+1 & SkwRefuse { build SkwRefuse; export 0:2; }
+
+# Each bank can see a different first unit step in the same issue.
+ReadStep: MemoryStep is groupNumber & groupAction & MemoryStep & StepMark
+    [ dataReads=dataReads+1; groupComma=0; chainedUnit=unitReads>>groupNumber; firstDecrement=decrementReads>>groupNumber;
+      unitReads=unitReads | ((groupAction>>1)<<groupNumber);
+      decrementReads=decrementReads | ((groupAction & 1)<<groupNumber); ] { build MemoryStep; }
+ReadWord: "*"^ReadStep is sourceIndex & addressMode & ReadStep & Member & Input & WordOffset
+    [ groupNumber=sourceIndex; groupAction=addressMode; ] {
+    export Input;
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Input, (at + WordOffset));
+}
+
+# The register uses the data port even when DATA uses the same pointer.
+# Move the memory word aside before sampling the register: the other side
+# may still cancel that register read, but not the memory word.
+SumInput: arData6 is loadCode>=16 & arData6 & Input {
+ <<SAMPLED>>
+    Input = arData6;
+}
+SumInput: addressDst6 is loadCode<16 & addressDst6 & Input {
+ <<SAMPLED>>
+    d2Read(Input, addressDst6);
+}
+SumInput: addressDst6 is rightSide=0 & loadCode<16 & loadGroup & addressDst6 [ leftBus=loadGroup+1; ] {
+ <<SAMPLED>>
+    d2Read(leftInput, addressDst6);
+}
+SumInput: addressDst6 is rightSide=1 & loadCode<16 & leftBus=loadGroup+1 & addressDst6 {
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+SumInput: addressDst6 is rightSide=1 & loadCode<16 & frameBus=loadGroup+1 & addressDst6 [ needsNop=1; ] { }
+SumInput: addressDst6 is rightSide=1 & loadCode<16 & leftBus=3 & addressDst6 & SkwRefuse { build SkwRefuse; }
+SumInput: addressDst6 is rightSide=1 & loadCode<16 & leftBus=loadGroup+1 & skwPortOpen=1 & addressDst6 & SkwRefuse { build SkwRefuse; }
+
+FirstRead: "*"^ReadStep is stepIndex & pointerStoreMode & ReadStep & Member & Other & WordOffset
+    [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] {
+    export Other;
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Other, (at + WordOffset));
+}
+
+StoreAddress: "" is stepOp=0xc54 & storeIndex & storeMode
+    [ groupNumber=storeIndex; groupAction=storeMode; ] { }
+StoreAddress: "" is wideCopyOp=0x628 & stepIndex & pointerStoreMode
+    [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+# Keep the first store's pointer and direction apart from reads. Those
+# can step another pointer after this store, even within the left side.
+StoreStep: MemoryStep is groupNumber & groupAction & MemoryStep & StepMark
+    [ groupComma=0; chainedUnit=firstUnit & ((1<<storePointer)>>groupNumber);
+      firstDecrement=storeDecrement; storePointer=groupNumber; storeDecrement=groupAction;
+      firstUnit=groupAction >> 1; singleStore=1; ] {
+    build MemoryStep;
+}
+WriteWord: "*"^StoreStep is StoreAddress & StoreStep & Member & Other & WordOffset {
+    export Other;
+ <<SAMPLED>>
+    d2Read(Other, Member);
+    Other = Other + WordOffset;
+}
+
+# A non-updating index always uses linear addition, even in reverse mode.
+IndexedAddress: "("^Member^"+"^MemberIndex^")" is Member & MemberIndex & Other {
+    export Other;
+ <<SAMPLED>>
+    local index:2;
+    d2Read(Other, Member);
+    d2Read(index, MemberIndex);
+    Other = Other + index;
+}
+IndexedPlace: "*"^IndexedAddress is groupNumber & IndexedAddress
+    [ lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] { export IndexedAddress; }
+IndexedWord: IndexedPlace is IndexedPlace [ dataReads=dataReads+1; ] { export IndexedPlace; }
+
+# The first factor or comparison input goes in Other, the second in Input.
+# IndexedAddress itself uses Other, so build an indexed second operand first.
+StepFirst: "*"^ReadStep is arLow4 & word8to7 & ReadStep & Member & Other & WordOffset
+    [ groupNumber=arLow4; groupAction=word8to7; ] {
+    export Other;
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Other, (at + WordOffset));
+}
+IndexedSecond: IndexedWord is sourceIndex & IndexedWord & Input [ groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+IndexedFirst: IndexedWord is IndexedWord & Other {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Other, IndexedWord);
+}
+
+# Both addressing forms read a signed word. Guard writes take only its
+# low byte and preserve the other four bytes and all flags.
+LoadPart: ReadWord is (copyOp=0x18ee | copyOp=0x18d7 | copyOp=0x1854) & ReadWord { export ReadWord; }
+LoadPart: IndexedWord is (arUnary7=0x63bc | arUnary7=0x637a | arUnary7=0x6158) & sourceIndex & IndexedWord & Input
+    [ groupNumber=sourceIndex; ] {
+    export Input;
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+Whole: arAcc6 is (copyOp=0x18ee | copyOp=0x1854) & arAcc6 { export arAcc6; }
+Whole: arAcc4 is (arUnary7=0x63bc | arUnary7=0x6158) & arAcc4 { export arAcc4; }
+GuardPart: guard6 is copyOp=0x18d7 & guard6 { export guard6; }
+GuardPart: guard4 is arUnary7=0x637a & guard4 { export guard4; }
+GuardLoad: GuardPart is rightSide=0 & GuardPart & halfIndex [ leftAcc=halfIndex+1; leftPart=3; ] { export GuardPart; }
+GuardLoad: GuardPart is rightSide=1 & GuardPart & halfIndex [ rightAcc=halfIndex+1; ] { export GuardPart; }
+GuardLoad: GuardPart is rightSide=1 & leftAcc=halfIndex+1 & GuardPart & SkwRefuse { build SkwRefuse; export GuardPart; }
+GuardResult: GuardLoad is pred=0 & GuardLoad & Input {
+ <<COMMIT>>
+    GuardLoad = Input:1;
+}
+GuardResult: GuardLoad is pred=1 & GuardLoad & Input & MoveEnable {
+ <<COMMIT>>
+    if ((est & MoveEnable) == 0) goto <done>;
+    GuardLoad = Input:1;
+  <done>
+}
+LoadPartIndex: "" is (copyOp=0x18ee | copyOp=0x18d7 | copyOp=0x1854) & stepIndex [ halfIndex=stepIndex; ] { }
+LoadPartIndex: "" is (arUnary7=0x63bc | arUnary7=0x637a | arUnary7=0x6158) & arLow4 [ halfIndex=arLow4; ] { }
+Move: MoveWideResult "=" LoadPart is (copyOp=0x18ee | arUnary7=0x63bc) & LoadPartIndex & MoveWideResult & LoadPart & Wide & FlagBank {
+ <<EVALUATE>>
+    Wide = sext(LoadPart);
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build LoadPart;
+    build MoveWideResult;
+}
+Move: GuardResult "=" LoadPart is (copyOp=0x18d7 | arUnary7=0x637a) & LoadPartIndex & GuardResult & LoadPart {
+ <<COMMIT>>
+    build LoadPart;
+    build GuardResult;
+}
+
+Half: arHalf4 is addressShort=0x31ac & arHalf4 { export arHalf4; }
+Move: HalfResult "=" IndexedWord is addressShort=0x31ac & arLow4<6 & arLow4 & arHigh4
+    & sourceIndex & HalfResult & IndexedWord & Input & Result & FlagBank
+    [ groupNumber=sourceIndex; halfIndex=arLow4; halfHigh=arHigh4; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+ <<EVALUATE>>
+    Result = Input;
+    moveFlags(Result, FlagBank);
+ <<COMMIT>>
+    build HalfResult;
+}
+# Every store below has its address in Other and its word in Input. A
+# suppressed one does not reach the FFT detector either.
+StoreResult: "" is pred=0 & Other & Input {
+ <<COMMIT>>
+    storeRegister(Other, Input);
+}
+StoreResult: "" is pred=1 & Other & Input & MoveEnable {
+ <<COMMIT>>
+    if ((est & MoveEnable) == 0) goto <done>;
+    storeRegister(Other, Input);
+  <done>
+}
+Move: IndexedPlace "=" DataInput is addressShort=0x3164 & storeIndex & IndexedPlace & DataInput & StoreResult
+    [ groupNumber=storeIndex; singleStore=1; ] {
+ <<COMMIT>>
+    build StoreResult;
+}
+
+Half: stepDst is stepOp=0xc69 & stepDst { export stepDst; }
+Move: HalfResult "=" ReadWord is stepOp=0xc69 & stepIndex<6 & stepIndex & stepHigh & HalfResult & ReadWord & Result & FlagBank
+    [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<EVALUATE>>
+    Result = ReadWord;
+    moveFlags(Result, FlagBank);
+ <<COMMIT>>
+    build ReadWord;
+    build HalfResult;
+}
+Move: WriteWord "=" WordInput is wideCopyOp=0x628 & WriteWord & WordInput & StoreResult {
+ <<COMMIT>>
+    build WriteWord;
+    build StoreResult;
+}
+Move: WriteWord "=" DataInput is stepOp=0xc54 & WriteWord & DataInput & StoreResult {
+ <<COMMIT>>
+    build WriteWord;
+    build StoreResult;
+}
+
+# A move into a pointer samples an accumulator in OF, not EX.
+EarlyMove: arWord5 "=" dataSrc is stepOp=0xc4d & arCode5<16 & arWord5 & arGroup5
+    & dataSrc & singlePrior & Result & LatePort [ lateGroup=arGroup5; ] {
+ <<SAMPLED>>
+    ofRead(Result, dataSrc, singlePrior);
+ <<COMMIT>>
+    d2Late(arWord5, Result);
+}
+EarlyMove: minmax "=" dataSrc is stepOp=0xc4d & arCode5=26 & MinmaxPort & minmax
+    & dataSrc & singlePrior & Result & LatePort [ lateGroup=0; minmaxMoved=1; ] {
+ <<SAMPLED>>
+    ofRead(Result, dataSrc, singlePrior);
+ <<COMMIT>>
+    lateMinmax(Result);
+}
+Move: HistoryResult "=" ReadWord is stepOp=0xc69 & stepIndex=6 & stepHigh=1 & HistoryResult & ReadWord & Result {
+ <<EVALUATE>>
+    Result = ReadWord;
+ <<COMMIT>>
+    build ReadWord;
+    build HistoryResult;
+}
+Move: HistoryResult "=" IndexedWord is addressShort=0x31ac & arLow4=6 & arHigh4=1 & sourceIndex & HistoryResult & IndexedWord & Result
+    [ groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Result, IndexedWord);
+ <<COMMIT>>
+    build HistoryResult;
+}
+
+# ff and x take a word of DATA in OF, so only D1 can stop the write. One
+# issue has a single path for writes of x and minmax. minmaxMoved and
+# xLoaded show the right side that the left one has used it.
+EarlyMove: arData6 "=" ReadWord is stepOp=0xc69 & stepHigh=0 & stepIndex & arData6 & ReadWord & FactorWrite [ halfIndex=stepIndex; ] {
+ <<COMMIT>>
+    build ReadWord;
+    arData6 = ReadWord;
+}
+EarlyMove: arData4 "=" IndexedWord is addressShort=0x31ac & arHigh4=0 & arLow4 & arData4 & sourceIndex & IndexedWord & Input & FactorWrite
+    [ groupNumber=sourceIndex; halfIndex=arLow4; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+ <<COMMIT>>
+    arData4 = Input;
+}
+XPort: "" is rightSide=0 [ xLoaded=1; ] { }
+XPort: "" is rightSide=1 & minmaxMoved=0 & xLoaded=0 { }
+XPort: "" is rightSide=1 & (minmaxMoved=1 | xLoaded=1) unimpl
+MinmaxPort: "" is minmaxBest=0 & xLoaded=1 unimpl
+EarlyMove: ProductX "=" ReadWord is stepOp=0xc69 & stepHigh=1 & stepIndex=7 & ProductX & ReadWord & XPort {
+ <<COMMIT>>
+    build ReadWord;
+    ProductX = ReadWord;
+}
+EarlyMove: ProductX "=" IndexedWord is addressShort=0x31ac & arHigh4=1 & arLow4=7 & ProductX & sourceIndex & IndexedWord & Input & XPort
+    [ groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+ <<COMMIT>>
+    ProductX = Input;
+}
+EarlyMove: addressDst6 "=" ReadWord is wideCopyOp=0x625 & addressDst6 & loadGroup
+    & ReadWord & Result & LatePort [ lateGroup=loadGroup; ] {
+ <<SAMPLED>>
+    build ReadWord;
+    Result = ReadWord;
+ <<COMMIT>>
+    build ReadWord;
+    d2Late(addressDst6, Result);
+}
+
+# The mode field is immediate. A nonconstant pointer follows the OF
+# path of an ordinary move, even when the mode has already changed.
+ModePointer: modeDst7 is stepOp=0xb00 & modeDst7 & shiftGroup7 [ lateGroup=shiftGroup7; ] { export modeDst7; }
+ModePointer: modeDst6 is copyOp=0x1602 & modeDst6 & loadGroup [ lateGroup=loadGroup; ] { export modeDst6; }
+ModePointer: modeDst8 is wideCopyOp=0x581 & modeDst8 & shiftGroup8 [ lateGroup=shiftGroup8; ] { export modeDst8; }
+ModeSource: modeHalf is stepOp=0xb00 & modeHalf & modePrior & Result {
+ <<SAMPLED>>
+    ofRead(Result, modeHalf, modePrior);
+}
+ModeSource: IndexedWord is copyOp=0x1602 & word5to3 & IndexedWord & Result [ groupNumber=word5to3; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Result, IndexedWord);
+}
+ModeSource: "*"^ReadStep is wideCopyOp=0x581 & word5to3 & word7to6 & ReadStep & Member & WordOffset & Result
+    [ groupNumber=word5to3; groupAction=word7to6; ] {
+ <<SAMPLED>>
+    local at:2;
+    d2Read(at, Member);
+    sampleData(Result, (at + WordOffset));
+}
+Word: ModePointer "=" "load("^ModeSource^"," narrowMode^")" is pred=0 & modeLoadBusy=0
+    & ((stepOp=0xb00 & word5to3<6) | copyOp=0x1602 | wideCopyOp=0x581)
+    & ModePointer & ModeSource & narrowMode & nearCount & LatePort & Result [ modeLoadBusy=1; ] {
+ <<COMMIT>>
+    build ModeSource;
+    setPointerMode(ModePointer, nearCount:2);
+    d2Late(ModePointer, Result);
+}
+
+# Two stores fit in one issue, not a stack pair or link plus a third word.
+StoreCapacity: "" is singleStore=0 { }
+StoreCapacity: "" is singleStore=1 & doubleStore=0 { }
+StoreCapacity: "" is epsilon unimpl

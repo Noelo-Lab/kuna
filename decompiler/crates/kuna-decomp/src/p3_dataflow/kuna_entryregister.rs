@@ -73,12 +73,27 @@ pub fn merge(track: &mut TrackedSet, stated: &[TrackedContext]) {
 /// every function; without `own`, those bytes have no stated value.
 pub fn at_entry(arch: &Architecture, entry: &Address, own: bool) -> TrackedSet {
     let mut values = arch.assumed_entry_registers.clone();
+    if let Some(refuted) = arch.refuted_entry_registers.as_ref().and_then(|all| all.get(entry)) {
+        leave_out(&mut values, refuted);
+    }
     match arch.stated_entry_registers.get(entry) {
         Some(stated) if own => merge(&mut values, stated),
         Some(stated) => leave_out(&mut values, stated),
         None => {}
     }
     values
+}
+
+/// Note where a value stated for every function is false: `passed` has the values that the
+/// known callers of a function pass in the register at `loc`.
+pub(crate) fn refute<'a>(arch: &mut Architecture, loc: &VarnodeData, passed: impl Iterator<Item = (Address, &'a [u64])>) {
+    let refuted = arch.refuted_entry_registers.get_or_insert_with(Default::default);
+    let Some(stated) = arch.assumed_entry_registers.iter().find(|value| value.loc == *loc) else { return };
+    for (entry, values) in passed {
+        for &val in values.iter().filter(|&&val| val != stated.val) {
+            refuted.entry(entry.clone()).or_default().push(TrackedContext { loc: loc.clone(), val });
+        }
+    }
 }
 
 /// Drop the values that share a byte with one of `stated`.
@@ -110,7 +125,10 @@ pub(crate) fn seed(arch: &mut Architecture, data: &mut Funcdata) {
         .collect();
     callees.sort_unstable();
     callees.dedup();
-    let userops = crate::kuna_rustabi::probe_user_ops(arch);
+    let userops = crate::kuna_rustabi::ProbeUserOps {
+        inert: crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::stop_ids(arch),
+        ..crate::kuna_rustabi::probe_user_ops(arch)
+    };
     for callee in callees {
         let Some(space) = callee.get_space().map(|space| space.get_index()) else { continue };
         for &register in &stated {

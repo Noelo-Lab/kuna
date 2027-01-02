@@ -1,0 +1,54 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- trace(eq1), as a word on the left. -->
+<bytechunk space="CODE" offset="0x0">
+1c2c30 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- trace(neq2) || trace(neq1): both histories take neq1. -->
+<bytechunk space="CODE" offset="0xc">
+5e2c30 1e2c30
+00d82b 00ec2b
+</bytechunk>
+<!-- ifexe(ce2) trace(lt2) on the right. -->
+<bytechunk space="CODE" offset="0x18">
+00ec2b 652c30
+00d82b 00ec2b
+</bytechunk>
+<!-- The orders of both sides, a pin, a pair with a branch and a guarded condition. -->
+<bytechunk space="CODE" offset="0x24">
+162c30 662c30
+282c30 00ec2b
+022c30 181028
+f00000 c0e2cd
+132c30 000830
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="trace_zero"/>
+<symbol space="CODE" offset="0xc" name="trace_two"/>
+<symbol space="CODE" offset="0x18" name="trace_guarded"/>
+</binaryimage>
+<script>
+  <com>disassemble 0xc 0x15</com>
+  <com>load function trace_zero</com>
+  <com>map return %btr1 unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function trace_two</com>
+  <com>map return %btr2 unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function trace_guarded</com>
+  <com>map return %btr2 unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel trace: codes of both sides" min="1" max="1">trace\(ge1u\) *\|\| *trace\(lt2u\)</stringmatch>
+<stringmatch name="Carmel trace: a pin has a name" min="1" max="1">trace\(i0\) *\|\| *nop</stringmatch>
+<stringmatch name="Carmel trace: beside a conditional jump" min="1" max="1">trace\(nc1\) *\|\| *if \(ce1\) goto 0x16</stringmatch>
+<stringmatch name="Carmel trace: a guarded condition" min="1" max="1">ifexe\(ce1\) *ce2 = static\(v1, *v1, *v1, *0xf0\)</stringmatch>
+<stringmatch name="Carmel trace: a guard on the left" min="1" max="1">ifexe\(ce1\) *trace\(nce1\) *\|\| *addl\(a0,r0\)</stringmatch>
+<stringmatch name="Carmel trace: the flag enters at the right" min="1" max="1">return \(uint2\)v1 &lt;&lt; 1 \| \(uint2\)\(\(uint1\)\(v2 &gt;&gt; 3\) &amp; 0xff &amp; 1\);</stringmatch>
+<stringmatch name="Carmel trace: two traces take the common code" min="1" max="1">return \(uint2\)v1 &lt;&lt; 1 \| \(uint2\)!\(bool\)\(\(uint1\)\(v2 &gt;&gt; 3\) &amp; 0xff &amp; 1\);</stringmatch>
+<stringmatch name="Carmel trace: a guard selects the shift" min="1" max="1">v[0-9]+ = v[0-9]+ &lt;&lt; 1 \| \(uint2\)\(\(\(uint1\)\(v[0-9]+ &gt;&gt; 10\) &amp; 0xff &amp; 1\) != \(\(uint1\)\(v[0-9]+ &gt;&gt; 7\) &amp; 0xff &amp; 1\)\);</stringmatch>
+</decompilertest>

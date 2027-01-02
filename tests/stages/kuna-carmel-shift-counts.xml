@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = a0l << a0h as a narrow and as a full word, and
+     insert(a0l, a0h, a1) with the position in a1h. A shifter takes the low
+     seven bits of the word as a signed number. The C has to say so with
+     operations on a word: a char of this target is no shorter. -->
+<bytechunk space="CODE" offset="0x0">
+10c23e 00ec2b
+00d82b 00ec2b
+000098 2121f3
+00d82b 00ec2b
+ffff89 3121f9
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="narrow_count"/>
+<symbol space="CODE" offset="0xc" name="full_count"/>
+<symbol space="CODE" offset="0x18" name="field_position"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x1</com>
+  <com>disassemble 0x4 0x5</com>
+  <com>disassemble 0x8 0x9</com>
+  <com>load function narrow_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function full_count</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function field_position</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel shift counts: a shift by a register" min="2" max="2">a0l +&lt;&lt;= a0h</stringmatch>
+<stringmatch name="Carmel shift counts: an insertion at a register" min="1" max="1">insert\(a0l,a0h,a1\)</stringmatch>
+<stringmatch name="Carmel shift counts: seven bits of a word" min="3" max="3">&lt;&lt; 9\) &gt;&gt; 9;</stringmatch>
+<stringmatch name="Carmel shift counts: no cast to a char" min="0" max="0">\(char\)</stringmatch>
+</decompilertest>

@@ -1,0 +1,71 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A routine that uses a block inside whatever block its caller runs:
+     push(pstatus); push(lc); push(lsa); push(lea); repeat (3) block {3} with
+     a0l = inc(a0l); then the four pops in reverse, three nops and return. -->
+<bytechunk space="CODE" offset="0x0">
+ca2730 00ec2b
+c82730 00ec2b
+043630 00ec2b
+063630 00ec2b
+33032a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20ac21 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+063230 00ec2b
+043230 00ec2b
+c82630 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x84">
+c82630 00ec2b
+00ec2b ca2630
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="borrow_block"/>
+</binaryimage>
+<script>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x2c</com>
+  <com>disassemble 0x2c 0x30</com>
+  <com>load function borrow_block</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel loop restore: the status is popped on the right" min="1" max="1">nop *\|\| +pop\(pstatus\)</stringmatch>
+<stringmatch name="Carmel loop restore: the block keeps its own count" min="1" max="1">^  lc = 3;$</stringmatch>
+<stringmatch name="Carmel loop restore: one loop with one step" min="1" max="1">^    a0 = \(uint2\)a0 \+ 1;$</stringmatch>
+<stringmatch name="Carmel loop restore: the mask comes back from the saved word" min="1" max="1">^  v9 = v[0-9]+ &gt;&gt; 4 &amp; 1;$
+^  if \(v9\)$
+^    _disable\(\);$
+^  interruptMask = v9;$</stringmatch>
+<stringmatch name="Carmel loop restore: no combination without a result" min="0" max="0">loopStateError</stringmatch>
+</decompilertest>

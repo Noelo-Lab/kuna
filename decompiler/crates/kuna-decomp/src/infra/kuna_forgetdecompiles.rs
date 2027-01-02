@@ -90,6 +90,7 @@ impl Architecture {
         self.kuna_protoorder_types.clear();
         self.kuna_protoorder_variadic.clear();
         self.kuna_returned_outputs.clear();
+        self.kuna_callee_parameters.clear();
         self.kuna_callret_types.clear();
         self.kuna_narrowret.clear();
         self.kuna_callret_refused.clear();
@@ -106,6 +107,10 @@ impl Architecture {
         self.kuna_structflow = Default::default();
         self.kuna_callerargs = Default::default();
         self.kuna_voidret = Default::default();
+        self.kuna_cycleargs = Default::default();
+        self.kuna_liveresults = Default::default();
+        self.kuna_callguards = Default::default();
+        self.kuna_terminalargs = Default::default();
         self.kuna_gottailcall = Default::default();
         // The per-image caches.
         self.kuna_callee_write_cache.clear();
@@ -114,6 +119,10 @@ impl Architecture {
         self.kuna_wide = Default::default();
         self.kuna_callee_dead_cache.clear();
         self.kuna_carried_walks.clear();
+        self.kuna_loopkeep_cache.clear();
+        self.kuna_carmel_queues = None;
+        self.refuted_entry_registers = None;
+        self.kuna_loop_callee_owners.clear();
         self.kuna_callee_memory_cache.clear();
         self.kuna_swift_self_first_cache.clear();
         self.kuna_callee_forward_cache.clear();
@@ -165,7 +174,7 @@ mod tests {
                 "declared_proto_models_at", "dos_exit_sites", "dynreloc_const", "eh_sections", "error_noreturn_callsites",
                 "explicit_proto_models_at", "format_call_overrides", "format_stack_args", "func_sizes", "function_import_slots",
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
-                "kept_at_calls", "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
+                "kept_at_calls", "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs", "kuna_declared_jumps",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
                 "kuna_ppc32_pc_bodies", "kuna_ppc32_pc_calls",
                 "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
@@ -173,7 +182,7 @@ mod tests {
                 "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
                 "loader_swift_enum_cases", "loader_transfer_sites", "loader_vftables", "mmio_field_masks", "msvcsig_import_slots",
                 "noreturn_import_slots", "noreturn_refusals", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
-                "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
+                "opbehaviors", "options", "pipeline_registers", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
                 "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "slot_barrier", "split_records",
                 "stated_data_names", "stated_entries", "stated_entry_registers", "stated_jump_targets", "stated_kept_registers",

@@ -1615,6 +1615,15 @@ pub struct PrintC {
     /// (kuna `storesink`) The stores printed in both arms of the select they
     /// follow, planned per function before its declarations.
     store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
+    /// (kuna `carmelc`) The saturating operations printed as calls of `ccarm`'s
+    /// own functions, planned per function before its declarations.
+    pub(super) tasking_idioms: super::kuna_taskingidioms::Idioms,
+    /// (kuna) The operations whose machine result can wrap, planned per function
+    /// ([`super::kuna_wordhelpers`]).
+    pub(super) wrapping: std::collections::BTreeMap<OpId, super::kuna_wordhelpers::Wrap>,
+    /// (kuna) The stores of two CODE words that print as one call
+    /// ([`crate::kuna_codespace::pairs`]).
+    code_pairs: Vec<(OpId, OpId)>,
     /// (kuna `stackguard fold`) The TLS base variables printed as their register.
     tls_folds: std::collections::BTreeSet<crate::context::HighVariableId>,
     /// (kuna `storesink`) The store being printed in place of an arm's
@@ -1675,7 +1684,7 @@ pub struct PrintC {
     /// collides in the C function scope. Body references consume the same map.
     local_name_overrides: std::collections::HashMap<crate::context::HighVariableId, String>,
     indirect_input_aliases: std::collections::HashSet<crate::context::HighVariableId>,
-    signature_param_names: std::collections::HashMap<i32, String>,
+    pub(super) signature_param_names: std::collections::HashMap<i32, String>,
     pub(crate) go_suppressed_labels: std::collections::HashSet<BlockId>,
     /// Strict subpieces suppressed in favor of their overlap group's unique
     /// whole-value declaration. References resolve through the whole owner.
@@ -1718,6 +1727,9 @@ pub struct PrintC {
     /// printed: the cast to `signed char` around it already truncates, so its own
     /// `(char)` is left out.
     signed_piece: Option<OpId>,
+    /// The assignment whose constant prints as a `long`
+    /// (`kuna_wordhelpers.rs (long_arm)`).
+    long_constant: Option<OpId>,
     /// (kuna `castimplied`) The op being printed as the statement `lhs = <op>;`.
     stmt_op: Option<OpId>,
     /// The narrow product whose result conversion the enclosing cast already prints.
@@ -1728,15 +1740,21 @@ pub struct PrintC {
     globalref: crate::kuna_globalref::Plan,
     named_globals: crate::kuna_namedglobals::References,
     mmio_masks: std::collections::BTreeMap<OpId, (VarnodeId, String)>,
+    /// (kuna) The local that keeps the entry stack pointer, in a function that uses it.
+    /// See [`crate::kuna_callerstack`].
+    pub(super) entry_stack: Option<String>,
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
-    unit_calls: crate::kuna_unitcalls::Calls,
+    pub(super) unit_calls: crate::kuna_unitcalls::Calls,
+    /// The narrow parameters this function's C extends on entry. See
+    /// [`crate::kuna_wordhelpers`].
+    pub(super) word_parameters: std::collections::BTreeSet<crate::context::HighVariableId>,
     /// (kuna) The data imports the function names through their GOT slots, at
     /// every type it reads each at, for the export to declare.
     import_data_names: std::collections::BTreeMap<String, ImportDataTypes>,
     /// The registers this function's C names as variables. See
     /// [`crate::kuna_unitregisters`].
-    unit_registers: crate::kuna_unitregisters::Registers,
+    pub(super) unit_registers: crate::kuna_unitregisters::Registers,
     /// (kuna `wintypes constants`) The SDK names the function's C printed for
     /// constants, with their values. See [`crate::kuna_winconstants`].
     unit_constants: std::collections::BTreeMap<&'static str, String>,
@@ -1772,6 +1790,13 @@ impl Default for PrintC {
     }
 }
 
+/// (kuna `selectarith`) One value of a printed select.
+enum SelectArm {
+    Literal(String),
+    /// A five-byte value where C has no literal of its type.
+    Wide(uintb),
+}
+
 /// The types one function reads a data import at (`PrintC::import_data_names`):
 /// each distinct type of a load through the import's GOT slot, and each distinct
 /// sized type an address of the import points to, which counts only where no
@@ -1802,6 +1827,9 @@ impl PrintC {
             tailform_skip: None,
             select_skip: Vec::new(),
             store_sinks: Vec::new(),
+            tasking_idioms: Default::default(),
+            wrapping: Default::default(),
+            code_pairs: Vec::new(),
             tls_folds: Default::default(),
             sink_value: None,
             void_tail_default: None,
@@ -1836,12 +1864,15 @@ impl PrintC {
             cast_implied: crate::kuna_castimplied::ImpliedCasts::default(),
             signed_char: false,
             signed_piece: None,
+            long_constant: None,
             stmt_op: None,
             narrow_product_cast: None,
             globalref: crate::kuna_globalref::Plan::default(),
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
+            entry_stack: None,
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            word_parameters: std::collections::BTreeSet::new(),
             import_data_names: std::collections::BTreeMap::new(),
             unit_registers: crate::kuna_unitregisters::Registers::default(),
             unit_constants: std::collections::BTreeMap::new(),
@@ -2225,6 +2256,8 @@ impl PrintC {
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.store_sinks.clear();
+        self.tasking_idioms = Default::default();
+        self.code_pairs.clear();
         self.tls_folds.clear();
         self.sink_value = None;
         self.stmt_op = None;
@@ -2734,6 +2767,8 @@ struct PartialWalk {
     finalcast: Option<std::rc::Rc<crate::dtype::Datatype>>,
     unnamed_in: Option<std::rc::Rc<crate::dtype::Datatype>>,
     result_type: Option<std::rc::Rc<crate::dtype::Datatype>>,
+    /// The type of the member the path names, before any cast.
+    member: Option<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 /// The bytes a `__builtin_memset` or `__builtin_memmove` writes
@@ -2832,7 +2867,7 @@ impl PrintC {
 
     /// Record `warning` on the line of the comment `token` just written; a
     /// markup pass records nothing.
-    fn record_warning(&mut self, mut warning: crate::kuna_functionwarnings::Warning, token: &str) {
+    pub(super) fn record_warning(&mut self, mut warning: crate::kuna_functionwarnings::Warning, token: &str) {
         if let PrintEmit::NoMarkup(emit) = &mut self.emit {
             warning.line = emit.position().line - token.matches('\n').count();
             self.warnings.push(warning);
@@ -3036,6 +3071,7 @@ impl PrintC {
         self.sign_plan = crate::kuna_typeround::plan(
             fd,
             arch.signedness,
+            arch.signedness_floor(),
             cast_sign,
             arch.types_impl(),
             |high| {
@@ -3075,6 +3111,8 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::for_function();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.entry_stack = None;
+        self.word_parameters.clear();
         self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.unit_constants.clear();
@@ -3134,7 +3172,10 @@ impl PrintC {
         } else {
             None
         };
-        if let Some(plan) = atomic_return {
+        if self.tasking_interrupt(fd).is_some() {
+            // The compiler's interrupt epilogue owns both the latch and the mask.
+            self.emit_comment_group(fd, None);
+        } else if let Some(plan) = atomic_return {
             crate::kuna_renderfault::check(fd.get_address().get_offset());
             if let Some(block) = fd.obank().get(plan.atomic).and_then(|op| op.get_parent()) {
                 self.commsorter.setup_block_list(fd.bblocks_ref().block(block).get_index());
@@ -3145,7 +3186,18 @@ impl PrintC {
             self.emit_comment_group(fd, None);
         } else {
             debug_assert_eq!(fd.undecided_block(), None, "a block with two ways out has no branch");
+            self.code_pairs = crate::kuna_codespace::pairs(fd, |op| {
+                self.is_suppressed_statement(fd, op)
+                    || fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out)).is_some_and(|v| v.is_implied())
+            });
+            debug_assert_eq!(fd.undecided_block(), None, "a block with two ways out has no branch");
+            self.plan_wrapping(fd);
             self.store_sinks = self.plan_store_sinks(fd, arch);
+            self.tasking_idioms = if self.out_lang == crate::kuna_lang::OutLang::C && fd.get_arch().tasking_c {
+                super::kuna_taskingidioms::plan(fd)
+            } else {
+                Default::default()
+            };
             self.tls_folds = if self.out_lang == crate::kuna_lang::OutLang::C {
                 crate::p9_emit::kuna_tlsfold::plan(fd, arch)
             } else {
@@ -3168,6 +3220,9 @@ impl PrintC {
             }
             crate::kuna_renderfault::check(fd.get_address().get_offset());
             if fd.sblocks_get_size() != 0 {
+                self.emit_entry_stack(fd, arch);
+                self.emit_entry_guards(fd, arch);
+                self.emit_word_parameters(fd);
                 self.emit_function_body(fd, arch);
             } else {
                 self.pending_loop_plans = None;
@@ -3488,6 +3543,16 @@ impl PrintC {
         }
     }
 
+    /// A later storage override can replace the prototype seen during flow.
+    fn tasking_interrupt(&self, fd: &Funcdata) -> Option<u8> {
+        let vector = fd.carmel_empty_vector?;
+        let proto = fd.get_func_proto();
+        (self.out_lang == crate::kuna_lang::OutLang::C && proto.has_store()
+            && proto.num_params() == 0 && !proto.is_dotdotdot()
+            && proto.get_output_type()?.get_metatype() == crate::dtype::type_metatype::TYPE_VOID)
+            .then_some(vector)
+    }
+
     fn emit_prototype_declaration_c(
         &mut self,
         fd: &Funcdata,
@@ -3521,6 +3586,10 @@ impl PrintC {
         self.emit.tag_type(&ret_type, SyntaxHighlight::TypeColor, markup);
         self.emit.end_return_type(idret);
         self.emit.spaces(1, 0);
+        if let Some(vector) = self.tasking_interrupt(fd) {
+            self.emit.print(&format!("_interrupt({vector})"), SyntaxHighlight::KeywordColor);
+            self.emit.spaces(1, 0);
+        }
         let id1g = self.emit.open_group();
         // emitSymbolScope(fd->getSymbol()): Ghidra mode's display name is bare.
         if let Some(remote) = arch.remote_scope.as_ref() {
@@ -3595,6 +3664,7 @@ impl PrintC {
                 off,
             );
         }
+        let entry_stack = self.uses_saved_return(fd, arch).then(crate::kuna_callerstack::note);
         // Collect the matching header WARNING comments (the commentdb borrow is
         // released before the `&mut self.emit` writes).
         let headers: Vec<String> = arch
@@ -3603,6 +3673,8 @@ impl PrintC {
             .filter(|c| c.tp == comment_type::warningheader)
             .map(|c| c.text.clone())
             .chain(arch.unset_reads.then(|| crate::kuna_unsetreads::warning(fd, arch)).flatten())
+            .chain(crate::kuna_porterror::note(fd, arch))
+            .chain(entry_stack)
             .collect();
         for text in headers {
             // (kuna compactc) A structuring note is left out in either style.
@@ -3781,6 +3853,8 @@ impl PrintC {
             }
             s
         };
+        // (kuna) Accumulators that hold a parameter and a byte that is not part of it.
+        let mut guards = Vec::new();
         let named = SameNamed::new(fd);
         let vlist: Vec<crate::context::VarnodeId> = fd.vbank().iter_loc().collect();
         for (k, vn) in vlist.into_iter().enumerate() {
@@ -3805,6 +3879,10 @@ impl PrintC {
             }
             // (kuna storesink) A select printed as stores in its arms is no longer read.
             if self.store_sinks.iter().any(|sink| sink.high == high) || self.for_dead_temps.contains(&high) {
+                continue;
+            }
+            // (kuna `carmelc`) A part of a value that a call computes is not set.
+            if self.tasking_idioms.leaves_unused(high) {
                 continue;
             }
             // A `&symbol` reference's offset is a CONSTANT operand of the PTRSUB
@@ -3868,6 +3946,13 @@ impl PrintC {
             //     spacebase reference (`&a`, `&myval.b`, `&c` in passPtrToArray) is
             //     NOT flagged, so its stack-symbol decl still prints.
             if high_is_global(fd, high) {
+                continue;
+            }
+            if self.prints_words()
+                && param_names.contains(name.as_str())
+                && crate::p9_emit::kuna_widedouble::is_guard_input(fd, high)
+            {
+                guards.push((high, name));
                 continue;
             }
             // STUB A — C++ `emitScopeVarDecls`: `if (entry->isPiece()) continue;`
@@ -4062,7 +4147,7 @@ impl PrintC {
             self.local_name_aliases.extend(collapsed);
         }
         decls.sort_by(|a, b| a.1.cmp(&b.1));
-        if decls.is_empty() {
+        if decls.is_empty() && guards.is_empty() {
             return false;
         }
         // (kuna) The scalar analogue of the composite collapse above, keyed on the
@@ -4148,6 +4233,9 @@ impl PrintC {
                 }
             }
         }
+        // One local each: the parameter's name denotes neither.
+        self.local_name_standalones.extend(guards.iter().map(|(high, _)| *high));
+        decls.append(&mut guards);
         // Existing collapses remove declarations proven to denote one Symbol.
         // Repeated names left here are distinct HighVariables: suffix them in
         // deterministic declaration order, reserving parameters, global/callee
@@ -4174,6 +4262,8 @@ impl PrintC {
         }
         crate::kuna_declorder::order_decls(&mut decls, arch.decl_order, arch.name_style_angr);
         let mut source_comments = self.storage_comments(fd, arch, decls.iter().map(|(high, _)| *high));
+        // (kuna `carmelc tasking`) One line for the locals of a type.
+        let mut lines = (self.prints_words() && arch.tasking_c).then(super::kuna_wordhelpers::DeclarationLines::default);
         for (high, name) in &decls {
             // C++ `emitVarDecl(sym)` always writes the declared symbol's id
             // (prettyprint.cc:154 `writeUnsignedInteger(ATTRIB_SYMREF, sym->getId())`),
@@ -4257,6 +4347,10 @@ impl PrintC {
                 ty: declared,
             });
             self.pointer_decls.record(name, &decl_type, &decl_back, array_count.is_some());
+            if let Some(lines) = lines.as_mut().filter(|_| array_count.is_none() && decl_back.is_empty()) {
+                lines.add(&decl_type, name, markup);
+                continue;
+            }
             self.emit.tag_line();
             let id = self.emit.begin_var_decl(&markup);
             match self.lang().forms.decl {
@@ -4298,6 +4392,9 @@ impl PrintC {
                     self.emit.tag_comment(&format!("// {ctext}"), SyntaxHighlight::CommentColor, &spc, off);
                 }
             }
+        }
+        if let Some(lines) = &lines {
+            self.emit_declaration_lines(lines);
         }
         // Blank separating line before the body (C++ emits a tag_line after the
         // last decl; the body's first statement then starts on its own line).
@@ -4419,7 +4516,7 @@ impl PrintC {
     }
 
     /// Resolve the emitted spelling of a named HighVariable in this function.
-    fn emitted_high_name(
+    pub(super) fn emitted_high_name(
         &self,
         fd: &Funcdata,
         high: crate::context::HighVariableId,
@@ -5640,7 +5737,7 @@ impl PrintC {
             if let Some(out) = o.get_out() {
                 if fd.vbank().get(out).map(|v| v.is_implied()).unwrap_or(false)
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
                 {
                     continue;
                 }
@@ -5727,7 +5824,7 @@ impl PrintC {
     fn needs_storage_assignment(&self, fd: &Funcdata, op: OpId) -> bool {
         self.out_lang == crate::kuna_lang::OutLang::C
             && crate::kuna_stackviews::enabled(fd)
-            && (crate::kuna_stackbytes::assignment(fd, op).is_some()
+            && (crate::kuna_stackbytes::materializes(fd, op)
                 || crate::kuna_stackassign::assignment(fd, op).is_some())
     }
 
@@ -5737,12 +5834,13 @@ impl PrintC {
         };
         if operation.not_printed()
             && !(self.out_lang == crate::kuna_lang::OutLang::C
-                && crate::kuna_stackbytes::assignment(fd, op).is_some())
+                && crate::kuna_stackbytes::materializes(fd, op))
         {
             return true;
         }
         crate::kuna_entryregister::restates_shared_storage(fd, op)
             || crate::p9_emit::kuna_stackmarkers::nonprinting(fd, op)
+            || self.tasking_idioms.absorbs(op)
     }
 
     /// (kuna) Is `blk` a `0`/`1` select diamond that the S8 `iteboolean` pass
@@ -5974,6 +6072,7 @@ impl PrintC {
         self.emit.spaces(1, 0);
         let arm_drops = self.conditional_arm_drops(fd, arch, &m);
         self.cast_implied.set_arm_drops(arm_drops);
+        self.long_constant = m.else_op.and_then(|other| self.long_assignment(fd, arch, [m.true_op, other]));
         self.op_push_ir(fd, arch, m.true_op, None);
         if !ternary {
             // The arm has to be fully drained before the `}` token, which is
@@ -5992,6 +6091,7 @@ impl PrintC {
             Some(op) => self.op_push_ir(fd, arch, op, None),
             None => self.push_vn_explicit_ir(fd, arch, m.dest, m.true_op),
         }
+        self.long_constant = None;
         self.cast_implied.set_arm_drops(Vec::new());
         if !ternary {
             self.recurse();
@@ -6070,7 +6170,7 @@ impl PrintC {
         if !crate::kuna_selectarith::integer_destination(&ty) || ty.get_size() != sel.size {
             return false;
         }
-        let [a, b] = self.select_arm_tokens(&sel, &ty);
+        let [a, b] = self.conditional_arms(self.select_arms(&sel, &ty), sel.size);
         self.push_op(&tokens::CONDITIONAL, Some(op_key(def)));
         self.push_op(&tokens::GROUPING, Some(op_key(def)));
         self.context.push_mod();
@@ -6102,18 +6202,50 @@ impl PrintC {
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id);
     }
 
-    fn push_select_arm(&mut self, tok: String, op: OpId) {
-        self.push_atom(&Atom::with_op(tok, TagType::Syntax, crate::printlanguage::SyntaxHighlight::const_color, op_key(op)));
+    fn push_select_arm(&mut self, arm: SelectArm, op: OpId) {
+        match arm {
+            SelectArm::Literal(tok) => self.push_atom(&Atom::with_op(
+                tok, TagType::Syntax, crate::printlanguage::SyntaxHighlight::const_color, op_key(op),
+            )),
+            SelectArm::Wide(value) => self.push_wide_constant(op, value),
+        }
     }
 
-    /// The two literals of `sel` in a destination of type `ty`.
-    fn select_arm_tokens(&self, sel: &crate::kuna_selectarith::Select, ty: &crate::dtype::Datatype) -> [String; 2] {
+    /// The two values of `sel` in a destination of type `ty`.
+    fn select_arms(&self, sel: &crate::kuna_selectarith::Select, ty: &crate::dtype::Datatype) -> [SelectArm; 2] {
+        if self.is_structure_constant(sel.size) {
+            return [sel.on_true, sel.on_false].map(SelectArm::Wide);
+        }
         let signed = ty.get_metatype() == crate::dtype::type_metatype::TYPE_INT;
         let signs = crate::kuna_selectarith::arm_signs([sel.on_true, sel.on_false], sel.size, signed);
         [
             self.select_arm_token(sel.on_true, sel.size, ty, signs[0]),
             self.select_arm_token(sel.on_false, sel.size, ty, signs[1]),
         ]
+        .map(SelectArm::Literal)
+    }
+
+    /// The literals of a select of these values.
+    #[cfg(test)]
+    pub(super) fn printed_arms(&self, values: [uintb; 2], size: int4, ty: &crate::dtype::Datatype) -> [String; 2] {
+        let sel = crate::kuna_selectarith::Select {
+            cond: VarnodeId::default(), reader: OpId::default(), size, on_true: values[0], on_false: values[1],
+        };
+        self.conditional_arms(self.select_arms(&sel, ty), size).map(|arm| match arm {
+            SelectArm::Literal(text) => text,
+            SelectArm::Wide(value) => value.to_string(),
+        })
+    }
+
+    /// `arms` as the operands of one `?:`, whose type is that of both.
+    fn conditional_arms(&self, mut arms: [SelectArm; 2], size: int4) -> [SelectArm; 2] {
+        if let [SelectArm::Literal(a), SelectArm::Literal(b)] = &mut arms {
+            let long = self.prints_words().then(|| super::kuna_wordhelpers::long_arm([a, b], size)).flatten();
+            if let Some(arm) = long {
+                [a, b][arm].push('L');
+            }
+        }
+        arms
     }
 
     /// `( C ) ? A : B` on an empty RPN stack.
@@ -6123,10 +6255,10 @@ impl PrintC {
         arch: &Architecture,
         op: OpId,
         sel: &crate::kuna_selectarith::Select,
-        arms: [String; 2],
+        arms: [SelectArm; 2],
     ) {
         use crate::prettyprint::Emit;
-        let [a, b] = arms;
+        let [a, b] = self.conditional_arms(arms, sel.size);
         self.push_select_condition(fd, arch, sel);
         self.emit.spaces(1, 0);
         self.emit.tag_op(tokens::CONDITIONAL.print1, SyntaxHighlight::NoColor, &MarkupRef::none());
@@ -6154,7 +6286,7 @@ impl PrintC {
         if !crate::kuna_selectarith::integer_destination(&ty) || ty.get_size() != sel.size {
             return false;
         }
-        let arms = self.select_arm_tokens(&sel, &ty);
+        let arms = self.select_arms(&sel, &ty);
         self.push_vn_explicit_ir(fd, arch, out, op);
         self.emit.spaces(1, 0);
         self.emit.tag_op(tokens::ASSIGNMENT.print1, SyntaxHighlight::NoColor, &MarkupRef::none());
@@ -6176,14 +6308,14 @@ impl PrintC {
     ) -> bool {
         use crate::prettyprint::Emit;
         let Some(ty) = fd.get_func_proto().get_output_type().cloned() else { return false };
-        let arms = self.select_arm_tokens(&sel, &ty);
+        let arms = self.select_arms(&sel, &ty);
         let markup = self.op_markup(fd, ret);
-        let statement = |pc: &mut Self, value: Option<String>, arms: Option<[String; 2]>| {
+        let statement = |pc: &mut Self, value: Option<SelectArm>, arms: Option<[SelectArm; 2]>| {
             let sid = pc.emit.begin_statement(&markup);
             pc.emit.tag_op(pc.lang().kw_return, SyntaxHighlight::KeywordColor, &markup);
             pc.emit.spaces(1, 0);
             match (value, arms) {
-                (Some(tok), _) => pc.push_select_arm(tok, ret),
+                (Some(arm), _) => pc.push_select_arm(arm, ret),
                 (None, Some(arms)) => pc.emit_select_value(fd, arch, ret, &sel, arms),
                 (None, None) => {}
             }
@@ -6491,7 +6623,7 @@ impl PrintC {
                 continue;
             }
             let implied = o.get_out().and_then(|out| fd.vbank().get(out)).is_some_and(|v| v.is_implied());
-            if !implied || crate::kuna_stackbytes::assignment(fd, inst).is_some() {
+            if !implied || crate::kuna_stackbytes::materializes(fd, inst) {
                 return false;
             }
         }
@@ -6969,7 +7101,7 @@ impl PrintC {
             if o.get_out().is_some_and(|out| {
                 fd.vbank().get(out).is_some_and(|v| v.is_implied())
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
             }) {
                 continue;
             }
@@ -7012,7 +7144,7 @@ impl PrintC {
             if o.get_out().is_some_and(|out| {
                 fd.vbank().get(out).is_some_and(|v| v.is_implied())
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && crate::kuna_stackbytes::materializes(fd, inst))
             }) {
                 continue;
             }
@@ -7081,6 +7213,7 @@ impl PrintC {
                 || Some(inst) == self.tailform_skip
                 || self.select_skip.contains(&inst)
                 || self.store_sinks.iter().any(|sink| sink.store == inst)
+                || self.code_pairs.iter().any(|&(_, odd)| odd == inst)
             {
                 continue;
             }
@@ -7099,7 +7232,7 @@ impl PrintC {
             if let Some(out) = o.get_out() {
                 if fd.vbank().get(out).map(|v| v.is_implied()).unwrap_or(false)
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && (crate::kuna_stackbytes::assignment(fd, inst).is_some()
+                        && (crate::kuna_stackbytes::materializes(fd, inst)
                             || crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst)))
                 {
                     continue;
@@ -7317,6 +7450,12 @@ impl PrintC {
             (Some(a), Some(b)) if a == b => {}
             _ => return false,
         }
+        if self.rt_ctx.ccarm && self.out_lang == crate::kuna_lang::OutLang::C && super::kuna_wideword::involves(fd, op) {
+            return false;
+        }
+        if self.word_excess(fd, op).is_some() || self.word_read_excess(fd, arch, in0).is_some() {
+            return false;
+        }
         // `r[2] >>= 3` has no place for the cast that keeps the sign of an element or a field.
         let is_cast = |(_, walk): (String, PartialWalk)| walk.finalcast.is_some() && !walk.stack.is_empty();
         if super::kuna_piecesign::reads_sign(opc) && self.piece_walk(fd, arch, in0, op, 0, true).is_some_and(is_cast) {
@@ -7336,6 +7475,10 @@ impl PrintC {
         }
         if self.out_lang == crate::kuna_lang::OutLang::C
             && self.widened_add_plan(fd, arch, op).is_some() { return false; }
+        // `a += b` computes in the type of `a`.
+        if self.wrapping_type(fd, arch, op).is_some() || self.calls_helper(fd, op) {
+            return false;
+        }
         if opc == OpCode::CPUI_INT_MULT && self.narrow_multiply_plan(fd, arch, op).is_some() {
             return false;
         }
@@ -7406,6 +7549,14 @@ impl PrintC {
             return;
         }
         if self.out_lang == crate::kuna_lang::OutLang::C {
+            if let Some((out, piece)) = crate::kuna_stackbytes::native_word(fd, op) {
+                // The merged low half already names the destination. Print
+                // its extraction from the original scalar, not a self-copy.
+                self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
+                self.push_vn_explicit_ir(fd, arch, out, op);
+                self.op_push_ir(fd, arch, piece, Some(op));
+                return;
+            }
             if let Some(assignment) = crate::kuna_stackbytes::assignment(fd, op) {
                 self.emit_byte_assignment_ir(fd, arch, op, assignment);
                 return;
@@ -7436,6 +7587,7 @@ impl PrintC {
         if self.out_lang != crate::kuna_lang::OutLang::Go
             && self.options.inplace_ops
             && !self.context.is_set(modifiers::COMMA_SEPARATE)
+            && !self.tasking_idioms.is_call(op)
             && self.emit_inplace_op(fd, arch, op)
         {
             return;
@@ -7518,6 +7670,9 @@ impl PrintC {
     /// Only `opIntSext`/`opIntZext` consume it (the extension-cast-implied test,
     /// printc.cc:806-830); every other override ignores it.
     pub(crate) fn op_push_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, read_op: Option<OpId>) {
+        if self.push_tasking_call(fd, arch, op) {
+            return;
+        }
         let opc = fd.obank().get(op).expect("op_push_ir: stale op").code();
         if matches!(opc, OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL) {
             self.range_entry = Some((op, self.context.mods()));
@@ -7553,7 +7708,21 @@ impl PrintC {
             self.context.push_mod();
             self.context.unset_mod(clear);
         }
+        let excess = self.word_excess(fd, op);
+        if let Some(excess) = excess {
+            self.push_excess_open(excess, op);
+        }
+        let restored = self.restored_type(fd, arch, op);
+        if let Some(ty) = &restored {
+            self.push_cast_open(ty, op);
+        }
         self.op_push_ir_inner(fd, arch, op, read_op, opc);
+        if let Some(ty) = &restored {
+            self.push_cast_close(ty);
+        }
+        if let Some(excess) = excess {
+            self.push_excess_close(excess, op);
+        }
         if scope_off_cond {
             self.context.pop_mod();
         }
@@ -7570,8 +7739,22 @@ impl PrintC {
         opc: OpCode,
     ) {
         if self.out_lang == crate::kuna_lang::OutLang::C {
+            if self.rt_ctx.ccarm
+                && (self.op_wide_ir(fd, arch, op) || self.op_shift_ir(fd, arch, op) || self.op_buffer_start_ir(fd, arch, op))
+            {
+                return;
+            }
             if opc == OpCode::CPUI_INT_ADD && self.op_named_pointer_add_ir(fd, arch, op, read_op) {
                 return;
+            }
+            if opc == OpCode::CPUI_CAST && self.rt_ctx.ccarm {
+                if let Some((address, load, ty)) = crate::kuna_aggregatecast::record_load(fd, op) {
+                    self.push_op(&tokens::DEREFERENCE, Some(op_key(load)));
+                    self.push_cast_open(&ty, op);
+                    self.push_vn_ir(fd, arch, address, load);
+                    self.push_cast_close(&ty);
+                    return;
+                }
             }
             if let Some(transfer) = crate::kuna_aggregatecast::storage_transfer(fd, op) {
                 self.op_aggregate_transfer_ir(fd, arch, op, transfer);
@@ -7581,6 +7764,9 @@ impl PrintC {
         let printed = |vn, slot| self.partial_piece_type(fd, arch, vn, op, slot);
         if let Some(transfer) = crate::kuna_bitcast::storage_transfer(fd, op, printed) {
             self.op_bit_transfer_ir(fd, arch, op, transfer);
+            return;
+        }
+        if self.push_float_sign(fd, arch, op) {
             return;
         }
         if !matches!(opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
@@ -7725,6 +7911,17 @@ impl PrintC {
             // COPY (printc.cc:501 opCopy): just push the input.
             OpCode::CPUI_COPY => {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
+                    if let Some(local) = self.entry_stack.as_ref().filter(|_| arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op)) {
+                        self.push_atom(&Atom::with_op(
+                            if fd.obank().get(op).and_then(|o| o.get_out()).is_some_and(|v| fd.vn_type_def_facing(v).get_ptr_to().is_some()) {
+                                local.clone()
+                            } else {
+                                format!("(unsigned int){local}")
+                            }, TagType::VarToken,
+                            crate::printlanguage::SyntaxHighlight::var_color, op_key(op),
+                        ));
+                        return;
+                    }
                     if self.out_lang == crate::kuna_lang::OutLang::Go {
                         let target = fd.obank().get(op).and_then(|o| o.get_out()).map(|out| fd.vn_type_def_facing(out));
                         if let Some(target) = target { self.push_go_value_as(fd, arch, vn, op, &target); }
@@ -7859,6 +8056,15 @@ impl PrintC {
                 self.push_vn_ir(fd, arch, plan.rhs, op);
                 if let Some(ty) = &plan.signed { self.push_cast_close(ty); }
                 return;
+            }
+            if let Some(unsigned) = self.wrapping_type(fd, arch, op) {
+                let operand = |slot| fd.obank().get(op).and_then(|o| o.get_in(slot));
+                if let (Some(lhs), Some(rhs)) = (operand(0), operand(1)) {
+                    self.push_op(tok, Some(op_key(op)));
+                    self.push_wrapping_operand(fd, arch, lhs, op, &unsigned);
+                    self.push_vn_ir(fd, arch, rhs, op);
+                    return;
+                }
             }
             if tok.print1 == "*" {
                 if let Some(plan) = self.narrow_multiply_plan(fd, arch, op) {
@@ -8210,9 +8416,13 @@ impl PrintC {
         {
             return;
         }
+        let unsigned = self.wrapping_type(fd, arch, op);
         self.push_op(tok, Some(op_key(op)));
         if let Some(v0) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
-            self.push_vn_ir(fd, arch, v0, op);
+            match &unsigned {
+                Some(ty) => self.push_wrapping_operand(fd, arch, v0, op, ty),
+                None => self.push_vn_ir(fd, arch, v0, op),
+            }
         }
     }
 
@@ -8337,12 +8547,16 @@ impl PrintC {
         {
             return;
         }
-        let name = func_operator_name(fd, op, opc);
+        let name = func_operator_name(fd, op, opc, self.rt_ctx.ccarm);
         self.unit_calls.record(fd, op, &name);
+        let word_cast = self.word_result_cast(fd, op);
+        if let Some(ty) = &word_cast {
+            self.push_cast_open(ty, op);
+        }
         self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
         // The name is pushed as an *operator* token (C++ `optoken`, no_color).
         self.push_atom(&Atom::with_op(
-            name,
+            name.clone(),
             TagType::OpToken,
             crate::printlanguage::SyntaxHighlight::no_color,
             op_key(op),
@@ -8357,7 +8571,9 @@ impl PrintC {
             // (the comma chain nests right), push in forward order.
             for i in 0..nin {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
-                    self.push_vn_ir(fd, arch, vn, op);
+                    if !self.push_word_operand(fd, arch, vn, op, &name) {
+                        self.push_vn_ir(fd, arch, vn, op);
+                    }
                 }
             }
         } else {
@@ -8367,6 +8583,9 @@ impl PrintC {
                 TagType::BlankToken,
                 crate::printlanguage::SyntaxHighlight::no_color,
             ));
+        }
+        if let Some(ty) = &word_cast {
+            self.push_cast_close(ty);
         }
     }
 
@@ -8554,6 +8773,8 @@ impl PrintC {
                     crate::printlanguage::SyntaxHighlight::no_color,
                 ));
             }
+        } else if self.push_port_access(fd, arch, op, display) {
+            // A port has no name to assign to or read.
         } else if display == userop_flags::ANNOTATION_ASSIGNMENT {
             // C++ (printc.cc:713): pushOp(assignment); pushVn(in2); pushVn(in1).
             // The C++ pushes onto a LIFO that reverses, so in(1) (the volatile
@@ -8568,7 +8789,12 @@ impl PrintC {
                 self.push_vn_ir(fd, arch, vn, op);
             }
             if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(2)) {
+                let cast = (self.out_lang == crate::kuna_lang::OutLang::C && !self.options.nocasts
+                    && crate::kuna_wordc::applies(arch))
+                    .then(|| crate::kuna_worddata::scalar_store_cast(fd, arch, op, vn)).flatten();
+                if let Some(ty) = &cast { self.push_cast_open(ty, op); }
                 self.push_vn_ir(fd, arch, vn, op);
+                if let Some(ty) = &cast { self.push_cast_close(ty); }
             }
         } else if display == userop_flags::NO_OPERATOR {
             if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
@@ -8780,11 +9006,18 @@ impl PrintC {
 
     /// Opens the union that stores a float result's bits in the explicit word variable
     /// `op` assigns ([`crate::kuna_bitcast::word_result`]); the result expression closes it.
-    fn push_word_result_open(&mut self, fd: &Funcdata, _arch: &Architecture, op: OpId) {
+    fn push_word_result_open(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         if self.out_lang != crate::kuna_lang::OutLang::C {
             return;
         }
         let Some(ty) = crate::kuna_bitcast::word_result(fd, op) else { return };
+        if self.rt_ctx.ccarm {
+            match ty.get_size() {
+                4 => self.push_float_bits_open(arch, op, ty.get_metatype() == type_metatype::TYPE_INT),
+                _ => self.push_double_bits_open(op),
+            }
+            return;
+        }
         let float = if ty.get_size() == 4 { "float" } else { "double" };
         let word = type_name_for_decl(&ty, self.rt_ctx.clone()).0;
         self.push_bitcast_open(op, float, &word);
@@ -8799,6 +9032,10 @@ impl PrintC {
         static RUST_BITS: OpToken = op_token("(", ").to_bits()", 2, 66, false, TokenType::Postsurround, 0, 0);
         if self.out_lang == crate::kuna_lang::OutLang::Go {
             self.op_go_bit_transfer(fd, arch, op, transfer);
+            return;
+        }
+        if transfer.size == 8 && self.prints_words() {
+            self.push_double_transfer(fd, arch, op, transfer.input, transfer.to_float);
             return;
         }
         let rust = self.out_lang == crate::kuna_lang::OutLang::Rust;
@@ -8847,7 +9084,11 @@ impl PrintC {
             };
             let float = if transfer.size == 4 { "float" } else { "double" };
             let (from, to) = if transfer.to_float { (word, float) } else { (float, word) };
-            self.push_bitcast_open(op, from, to);
+            match (self.rt_ctx.ccarm, transfer.to_float) {
+                (true, true) => self.push_bits_float_open(op),
+                (true, false) => self.push_float_bits_open(arch, op, signed),
+                _ => self.push_bitcast_open(op, from, to),
+            }
             let source_word = transfer.source_pointer.then(|| {
                 arch.types().get_base(transfer.size, type_metatype::TYPE_UINT).unwrap()
             });
@@ -9132,7 +9373,7 @@ impl PrintC {
     /// address instead of giving the machine value.  Print the machine value in
     /// the space's own address units: the object's base address plus the
     /// distance from the object, which C computes from the two pointers.
-    fn push_ptr_machine_int_cast(
+    pub(super) fn push_ptr_machine_int_cast(
         &mut self,
         fd: &Funcdata,
         arch: &Architecture,
@@ -9199,7 +9440,15 @@ impl PrintC {
         ));
         self.push_cast_close(&byteptr);
         if word_size > 1 {
-            self.push_constant_ir_fmt_sign(word_size as uintb, 4, op, display_format::NONE, false);
+            if crate::kuna_wordc::applies(arch)
+                && arch.manage().get_default_data_space().is_some_and(|s| s.get_index() == base.space.get_index())
+            {
+                // A DATA word spans one ccarm char but two host chars. Keep
+                // the subtraction signed even when sizeof has unsigned type.
+                self.push_atom(&Atom::syntax("(int)sizeof(int2)".to_string(), TagType::Syntax, crate::printlanguage::SyntaxHighlight::const_color));
+            } else {
+                self.push_constant_ir_fmt_sign(word_size as uintb, 4, op, display_format::NONE, false);
+            }
         }
         self.push_constant_ir_fmt_sign(base.addr, target.get_size(), op, display_format::NONE, false);
         self.push_cast_close(target);
@@ -9400,7 +9649,8 @@ impl PrintC {
     /// C has no such type: `undefined3` is an `unsigned int`, and a cast of it extends nothing.
     fn odd_sign_extension(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, outtype: &std::rc::Rc<crate::dtype::Datatype>) -> bool {
         use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
-        if self.options.nocasts || self.out_lang != crate::kuna_lang::OutLang::C {
+        // The word C of Carmel restores the sign with `SEXT34` (`kuna_wordhelpers.rs`).
+        if self.options.nocasts || self.rt_ctx.ccarm || self.out_lang != crate::kuna_lang::OutLang::C {
             return false;
         }
         let Some((input, size)) = fd.obank().get(op).and_then(|op| op.get_in(0)).and_then(|vn| Some((vn, fd.vbank().get(vn)?.get_size()))) else { return false };
@@ -9665,6 +9915,14 @@ impl PrintC {
                 return;
             }
         }
+        // A C cast of a `float` variable to a word would convert its number.
+        let input = fd.obank().get(op).and_then(|o| o.get_in(0)).and_then(|vn| fd.vbank().get(vn));
+        if self.prints_words() && input.is_some_and(|v| v.get_size() == 4 && !v.is_constant())
+            && self.is_stored_float(fd, arch, op, 0)
+        {
+            self.op_func_ir(fd, arch, op);
+            return;
+        }
         if let Some((transfer, target)) =
             crate::kuna_bitcast::truncated_float_storage(fd, op)
         {
@@ -9887,6 +10145,19 @@ impl PrintC {
         let op_ref = ctx.op_ref(op);
         let read_ref = read_op.map(|r| ctx.op_ref(r));
         strat.is_extension_cast_implied(&ctx, op_ref, read_ref)
+    }
+
+    /// (kuna) Does the zero extension `op`, read by `read_op`, print as a cast to its
+    /// unsigned type? It is left out where C extends by itself.
+    pub(super) fn zext_prints_cast(&self, fd: &Funcdata, arch: &Architecture, op: OpId, read_op: OpId) -> bool {
+        let Some(strat) = cast_strategy_for(arch) else { return false };
+        self.sext_zext_facing_types(fd, op).is_some_and(|(outtype, intype)| {
+            outtype.get_metatype() == crate::dtype::type_metatype::TYPE_UINT
+                && strat.is_zext_cast(&outtype, &intype)
+                && !(self.options.hide_exts && self.is_extension_cast_implied(fd, &strat, op, Some(read_op)))
+                && !self.widen_drops(fd, arch, op, Some(read_op))
+                && !self.implied_cast_drops(fd, arch, op, Some(read_op))
+        })
     }
 
     /// (kuna) The type the selector `vn` of the switch `op` prints cast to when
@@ -10519,6 +10790,40 @@ impl PrintC {
         self.emit.tag_line();
     }
 
+    /// (kuna) `base`, with a suffix if the function or the program uses the name for
+    /// something else, for a local that keeps the result of the function `provider`.
+    pub(super) fn unused_local(&self, fd: &Funcdata, arch: &Architecture, base: &str, provider: &str) -> String {
+        let mut occupied: Vec<String> = fd.high_bank().iter()
+            .filter_map(|(high, _)| self.emitted_high_name(fd, high)).collect();
+        occupied.extend(self.signature_param_names.values().cloned());
+        occupied.push(provider.to_owned());
+        let occupied = declaration_occupied_names(fd, occupied);
+        crate::kuna_dedupvardecls::DeclNameUniquifier::new(
+            std::iter::empty::<&str>(), occupied.iter().map(String::as_str),
+        ).unique_with(base, &global_names_taken(fd, arch))
+    }
+
+    /// (kuna) Declare the local that keeps the entry stack pointer, if the function uses
+    /// it. The environment knows the value of this entry only until another function runs,
+    /// so the declaration takes it, ahead of every statement.
+    fn emit_entry_stack(&mut self, fd: &Funcdata, arch: &Architecture) {
+        use crate::kuna_callerstack::{ENTRY_LOCAL, ENTRY_SP};
+        if !self.uses_saved_return(fd, arch) {
+            return;
+        }
+        let name = self.unused_local(fd, arch, ENTRY_LOCAL, ENTRY_SP);
+        // A pointer to DATA has two bytes.
+        self.unit_calls.record_sized(ENTRY_SP, 2);
+        self.emit.tag_line();
+        self.emit.print("void *", SyntaxHighlight::TypeColor);
+        self.emit.print(&name, SyntaxHighlight::VarColor);
+        self.emit.print(" = ", SyntaxHighlight::NoColor);
+        self.emit.print(ENTRY_SP, SyntaxHighlight::FuncnameColor);
+        self.emit.print("();", SyntaxHighlight::NoColor);
+        self.emit.tag_line();
+        self.entry_stack = Some(name);
+    }
+
     fn push_call_argument_ir(
         &mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId, slot: i32,
         proto: Option<&crate::fspec::FuncProto>,
@@ -10764,7 +11069,14 @@ impl PrintC {
                 return;
             }
         }
+        let excess = self.word_read_excess(fd, arch, vn);
+        if let Some(excess) = excess {
+            self.push_excess_open(excess, op);
+        }
         self.push_vn_explicit_ir(fd, arch, self.loop_tests.leaf(vn), op); // (kuna looptest)
+        if let Some(excess) = excess {
+            self.push_excess_close(excess, op);
+        }
     }
 
     /// C++ `PrintC::pushImpliedField` (printc.cc:2161-2192): an implied Varnode
@@ -10952,6 +11264,12 @@ impl PrintC {
             }
         }
 
+        if self.push_computed_port(fd, arch, op, None)
+            || self.push_code_access(fd, arch, op)
+            || self.push_constant_data(fd, arch, op)
+        {
+            return;
+        }
         let ptr = match fd.obank().get(op).and_then(|o| o.get_in(1)) {
             Some(v) => v,
             None => return,
@@ -11049,6 +11367,11 @@ impl PrintC {
         if self.emit_wide_store(fd, arch, op) {
             return;
         }
+        if self.push_computed_port(fd, arch, op, fd.obank().get(op).and_then(|o| o.get_in(2)))
+            || self.push_code_access(fd, arch, op)
+        {
+            return;
+        }
         let mods = self.context.mods();
         self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
         let ptr = match fd.obank().get(op).and_then(|o| o.get_in(1)) {
@@ -11056,6 +11379,12 @@ impl PrintC {
             None => return,
         };
         let val = fd.obank().get(op).and_then(|o| o.get_in(2));
+        if self.push_constant_data(fd, arch, op) {
+            if let Some(val) = val {
+                self.push_store_value(fd, arch, val, op, mods);
+            }
+            return;
+        }
         if self.push_post_increment(fd, arch, op, ptr, true) {
             if let Some(val) = val {
                 self.push_store_value(fd, arch, val, op, mods);
@@ -11211,10 +11540,14 @@ impl PrintC {
                     && fd.vbank().get(source).is_some_and(|value| value.get_size() == ty.get_size()));
             if let Some(float) = float {
                 // Byte projections consume the representation of the replayed LOAD.
-                let (front, back) = declarator_parts(&float, self.rt_ctx.clone());
-                let word = arch.types().get_base(float.get_size(), crate::dtype::type_metatype::TYPE_UINT).unwrap();
-                let (word_front, word_back) = declarator_parts(&word, self.rt_ctx.clone());
-                self.push_bitcast_open(op, &format!("{front}{back}"), &format!("{word_front}{word_back}"));
+                if self.rt_ctx.ccarm && float.get_size() == 4 {
+                    self.push_float_bits_open(arch, op, false);
+                } else {
+                    let (front, back) = declarator_parts(&float, self.rt_ctx.clone());
+                    let word = arch.types().get_base(float.get_size(), crate::dtype::type_metatype::TYPE_UINT).unwrap();
+                    let (word_front, word_back) = declarator_parts(&word, self.rt_ctx.clone());
+                    self.push_bitcast_open(op, &format!("{front}{back}"), &format!("{word_front}{word_back}"));
+                }
             }
             let saved_mods = self.context.mods();
             self.context.set_mods(mods);
@@ -11295,6 +11628,17 @@ impl PrintC {
             } else {
                 None
             };
+            if arch.tasking_c && size == 2 && range.offset == 0
+                && fd.vbank().get(assignment.output).is_some_and(|v| v.get_size() == size && v.get_space().get_word_size() == 2)
+                && crate::kuna_stackviews::access_type(fd, assignment.output, op, -1).is_some()
+            {
+                if let Some((source, read_op)) = scalar_source {
+                    self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
+                    self.push_vn_explicit_ir(fd, arch, assignment.output, op);
+                    self.push_stackbyte_source_ir(fd, arch, source, op, mods, read_op);
+                    continue;
+                }
+            }
             let (front, back) = if let Some((source, _)) = scalar_source {
                 let source_size = fd.vbank().get(source).unwrap().get_size();
                 let datatype = factory.get_base(source_size, type_metatype::TYPE_UINT).unwrap();
@@ -11808,19 +12152,37 @@ impl PrintC {
         // render `base[index]`.
         let in0 = fd.obank().get(op).and_then(|o| o.get_in(0));
         let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
-        if let Some(in0) = in0 {
-            self.push_vn_ir_m(fd, arch, in0, op, m);
-        }
-        // (kuna) An index into an absolute location is an unsigned byte offset
-        // of the pointer's width; an index into a variable base stays a signed
-        // delta (`p[-1]`).  When the offset can carry the sum past the pointer
-        // width, reduce the sum there: the machine wraps, C does not.
         let byte_stride = fd
             .obank()
             .get(op)
             .and_then(|o| o.get_in(2))
             .and_then(|v| fd.vbank().get(v))
             .is_some_and(|v| v.is_constant() && v.get_offset() == 1);
+        if let Some(base) = in0 {
+            // The target spells an unknown byte pointer as void *. Its unit
+            // stride still means one DATA word, even under an outer cast.
+            let word_pointer = (!printval && byte_stride && self.rt_ctx.ccarm && self.rt_ctx.enabled
+                && !self.options.nocasts && self.out_lang == crate::kuna_lang::OutLang::C)
+                .then(|| {
+                    use crate::dtype::type_metatype::{TYPE_UINT, TYPE_UNKNOWN};
+                    let ty = self.printed_operand_type(fd, base, op);
+                    let unit = ty.get_word_size()?;
+                    let to = ty.get_ptr_to()?;
+                    if unit != 2 || ty.get_size() != 2 || to.get_metatype() != TYPE_UNKNOWN || to.get_size() != 1 {
+                        return None;
+                    }
+                    let types = arch.types();
+                    let word = types.get_base(unit as int4, TYPE_UINT).ok()?;
+                    types.get_type_pointer(ty.get_size(), word, unit).ok()
+                }).flatten();
+            if let Some(ty) = &word_pointer { self.push_cast_open(ty, op); }
+            self.push_vn_ir_m(fd, arch, base, op, m);
+            if let Some(ty) = &word_pointer { self.push_cast_close(ty); }
+        }
+        // (kuna) An index into an absolute location is an unsigned byte offset
+        // of the pointer's width; an index into a variable base stays a signed
+        // delta (`p[-1]`).  When the offset can carry the sum past the pointer
+        // width, reduce the sum there: the machine wraps, C does not.
         let absolute = in0.filter(|_| byte_stride).and_then(|base| Self::absolute_location_base(fd, base));
         let address_index = match (absolute, in0, in1) {
             (Some(base), Some(base_vn), Some(index)) => fd
@@ -12031,9 +12393,8 @@ impl PrintC {
         allow_cast: bool,
     ) -> bool {
         let whole = std::rc::Rc::clone(&sym_type);
-        let PartialWalk { mut stack, finalcast, unnamed_in, .. } =
-            self.partial_walk(fd, arch, sym_type, off_in, sz_in, vn, op, slot, allow_cast);
-        self.push_partial_walk(fd, arch, name, &whole, &mut stack, finalcast, unnamed_in, sz_in, vn, op)
+        let walk = self.partial_walk(fd, arch, sym_type, off_in, sz_in, vn, op, slot, allow_cast);
+        self.push_partial_walk(fd, arch, name, &whole, walk, sz_in, vn, op)
     }
 
     /// The member walk of [`Self::push_partial_symbol_ir`] (C++ `pushPartialSymbol`'s
@@ -12070,6 +12431,7 @@ impl PrintC {
         // (kuna `partialaccess`) The type an artificial `._<off>_<sz>_` member was
         // taken out of.
         let mut unnamed_in: Option<std::rc::Rc<crate::dtype::Datatype>> = None;
+        let mut truncated: Option<std::rc::Rc<crate::dtype::Datatype>> = None;
         let volatile_annotation = fd.vbank().get(vn).is_some_and(|v| v.is_annotation() && v.is_volatile());
         let facing_type = crate::kuna_aggregatefields::edge_type(fd, vn, op, slot);
 
@@ -12161,6 +12523,10 @@ impl PrintC {
                 } else {
                     None
                 };
+                let field = self.assigned_pointer(fd, vn, op, sz)
+                    .and_then(|_| super::kuna_wordhelpers::pointer_member(&cur, off, sz))
+                    .and_then(|n| cur.get_field(n).map(|f| (n, f.offset, f.name.clone(), f.ident, std::rc::Rc::clone(&f.field_type))))
+                    .or(field);
                 match field {
                     Some((_n, foff, fname, fident, ftype)) => {
                         // newoff = offset - field->offset; truncation must fit the
@@ -12210,6 +12576,7 @@ impl PrintC {
                     let off_u = if off >= 0 { off as uint4 } else { 0 };
                     if strat.is_subpiece_cast_endian(&outtype, &cur, off_u, is_big) {
                         finalcast = Some(outtype);
+                        truncated = Some(std::rc::Rc::clone(&cur));
                         ct = None;
                         succeeded = true;
                     }
@@ -12266,8 +12633,9 @@ impl PrintC {
                 }
             }
         }
+        let member = truncated.or_else(|| ct.clone());
         let result_type = finalcast.clone().or(ct);
-        PartialWalk { stack, finalcast, unnamed_in, result_type }
+        PartialWalk { stack, finalcast, unnamed_in, result_type, member }
     }
 
     /// Emit a walked partial access: the member path over `name`, whose whole
@@ -12282,13 +12650,12 @@ impl PrintC {
         arch: &Architecture,
         name: &str,
         whole: &std::rc::Rc<crate::dtype::Datatype>,
-        stack: &mut Vec<PartialEntry>,
-        finalcast: Option<std::rc::Rc<crate::dtype::Datatype>>,
-        unnamed_in: Option<std::rc::Rc<crate::dtype::Datatype>>,
+        walk: PartialWalk,
         sz_in: int4,
         vn: VarnodeId,
         op: OpId,
     ) -> bool {
+        let PartialWalk { mut stack, finalcast, unnamed_in, member, .. } = walk;
         // No member tokens collected and no trailing cast: this is a whole-symbol
         // cover, render bare (the caller emits the plain name).
         if stack.is_empty() && finalcast.is_none() {
@@ -12311,7 +12678,7 @@ impl PrintC {
                         self.push_go_call("unsafe.Pointer", op);
                         self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
                     }
-                    self.push_partial_path(name, stack, vn, op);
+                    self.push_partial_path(name, &stack, vn, op);
                     if matches!(view, crate::kuna_gobyteview::View::Integer(_)) {
                         self.push_constant_ir_fmt_sign(offset as uintb, 0, op, display_format::NONE, false);
                     }
@@ -12320,11 +12687,12 @@ impl PrintC {
             }
         }
 
+        let overlapped = self.overlapped_object(fd, arch, vn);
         let piece = match stack.last() {
             Some(PartialEntry::Unnamed(o, s))
                 if *s > 0 && self.options.partial_access && self.out_lang == crate::kuna_lang::OutLang::C =>
             {
-                crate::kuna_partialaccess::Piece::plan(fd, arch, vn, op, *o, *s, sz_in == 0, unnamed_in.as_deref())
+                crate::kuna_partialaccess::Piece::plan(fd, arch, vn, op, *o, *s, sz_in == 0, overlapped, unnamed_in.as_deref())
             }
             _ => None,
         };
@@ -12344,7 +12712,15 @@ impl PrintC {
             }
             _ => None,
         };
-        self.push_partial_path(name, stack, vn, op);
+        if let Some(member) = member.as_ref().filter(|_| overlapped) {
+            self.push_volatile_view(member, op);
+        } else if let Some(pointer) = member.as_ref().filter(|member| super::kuna_wordhelpers::is_word(member))
+            .and_then(|member| self.assigned_pointer(fd, vn, op, member.get_size()))
+        {
+            self.push_word_view(&pointer, op);
+            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        }
+        self.push_partial_path(name, &stack, vn, op);
         if let Some(fc) = &final_cast_open {
             self.push_cast_close(fc);
         }
@@ -12471,7 +12847,7 @@ impl PrintC {
 
     /// The type of the member or cast this access actually prints, including
     /// the typed pointer used when no member names the Symbol's bytes.
-    fn partial_piece_type(
+    pub(super) fn partial_piece_type(
         &self,
         fd: &Funcdata,
         arch: &Architecture,
@@ -12510,7 +12886,7 @@ impl PrintC {
         if *size <= 0 {
             return None;
         }
-        match crate::kuna_partialaccess::Piece::plan(fd, arch, vn, op, *off, *size, false, walk.unnamed_in.as_deref())? {
+        match crate::kuna_partialaccess::Piece::plan(fd, arch, vn, op, *off, *size, false, false, walk.unnamed_in.as_deref())? {
             crate::kuna_partialaccess::Piece::Pointer {
                 pointee: crate::kuna_partialaccess::Pointee::Typed(pointer),
                 ..
@@ -12842,6 +13218,15 @@ impl PrintC {
         let size = if size != 0 { size } else { vsize };
 
         if let Some((name, sym_off, sym_type)) = entry {
+            // A volatile annotation has no high variable. Record the mapped
+            // register here, where its address and printed name are still paired.
+            if let Some(ty) = arch.pipeline_register_type(&name) {
+                if vaddr.get_space().is_some_and(|space| {
+                    arch.translate().get_register_name(space, vaddr.get_offset(), ty.get_size()) == name
+                }) {
+                    self.unit_registers.record(&name, ty.get_size(), ty, self.rt_ctx.clone());
+                }
+            }
             if sym_off == 0 {
                 self.named_globals.record(fd, arch, &vaddr, &name);
             } else if sym_off > 0 && vaddr.get_offset() >= sym_off as u64 {
@@ -12929,7 +13314,10 @@ impl PrintC {
         let name = if !regname.is_empty() {
             self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
-        } else if kuna_global_naming(spc) {
+        } else if kuna_global_naming(arch, spc) {
+            if crate::kuna_wordc::applies(arch) && self.push_data_words(fd, arch, vn, op, &vaddr, size) {
+                return;
+            }
             self.globalref.record_volatile(arch, &vaddr, size);
             kuna_global_data_name(fd, arch, &vaddr)
         } else {
@@ -12972,6 +13360,10 @@ impl PrintC {
         }
         if v.is_constant() {
             let (off, sz) = (v.get_offset(), v.get_size());
+            if self.is_structure_constant(sz) {
+                self.push_wide_constant(op, off);
+                return;
+            }
             // C++ `PrintLanguage::pushVnExplicit` (printlanguage.cc:227) calls
             // `pushConstant(vn->getOffset(), ct, ...)` with `ct =
             // vn->getHighTypeReadFacing(op)`.  `pushConstant` (printc.cc:1813)
@@ -12979,6 +13371,12 @@ impl PrintC {
             // by `push_float` (the decimal literal), every other metatype reaches
             // `push_integer` with `ct->getDisplayFormat()` as its `displayFormat`.
             let ct = fd.vn_type_read_facing(vn, op);
+            if sz == 8 && self.prints_words() && crate::p9_emit::kuna_widedouble::is_double_word(&ct)
+                && ct.get_metatype() != crate::dtype::type_metatype::TYPE_FLOAT
+            {
+                self.push_double_constant(off, op);
+                return;
+            }
             // (kuna `wintypes constants`) The SDK's name for a value in a slot
             // the Windows metadata ties to a set of them.
             if self.out_lang == crate::kuna_lang::OutLang::C && arch.sdk_constants.is_some() && !v.is_synthetic_literal() {
@@ -13104,7 +13502,8 @@ impl PrintC {
                 // typecast and the force_hex, so the pointer constant printed as `0`.
                 if (self.options.null || self.out_lang == crate::kuna_lang::OutLang::Go) && off == 0 {
                     self.push_atom(&Atom::with_op_vn(
-                        self.lang().null_literal.to_string(),
+                        if self.rt_ctx.ccarm && crate::kuna_worddata::sets_number(fd, arch, op) { "0" }
+                        else { self.lang().null_literal }.to_string(),
                         if self.out_lang == crate::kuna_lang::OutLang::Rust { TagType::LiteralToken }
                         else { TagType::VarToken },
                         if self.out_lang == crate::kuna_lang::OutLang::Go { crate::printlanguage::SyntaxHighlight::const_color }
@@ -13180,6 +13579,10 @@ impl PrintC {
             if let Some(unsigned) = self.widen_suffix(fd, arch, vn, op) {
                 lit.suffix_as_long(arch, unsigned);
             }
+            if self.long_constant == Some(op) {
+                lit.force_sized = true;
+                lit.size_suffix = "L";
+            }
             self.push_constant_ir_fmt_sign_flags(
                 off,
                 sz,
@@ -13234,9 +13637,19 @@ impl PrintC {
                 {
                     return;
                 }
+                if self.push_labelled_word(fd, arch, vn, op) {
+                    return;
+                }
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
                     let site = self.named_globals.record_named(fd, arch, vn, write, &name);
+                    // A named persistent register is still a register, not a
+                    // program object at the same offset in the DATA space.
+                    if site.is_none() && sym_off <= 0 {
+                        if let Some(ty) = sym_type.as_ref() {
+                            self.unit_registers.record_mapped(fd, arch, high, &name, ty, &self.rt_ctx);
+                        }
+                    }
                     if let Some(site) = site.filter(|_| self.options.header_carries_types) {
                         self.named_globals.note_site(vn_key(vn), site);
                     }
@@ -13415,6 +13828,11 @@ impl PrintC {
                         }
                     }
                 }
+                if let Some(whole) = sym_type.as_ref().filter(|ty| ty.get_size() == v.get_size()) {
+                    if self.overlapped_object(fd, arch, vn) {
+                        self.push_volatile_view(whole, op);
+                    }
+                }
                 self.push_atom(&Atom::with_op_vn(
                     name,
                     TagType::VarToken,
@@ -13448,7 +13866,7 @@ impl PrintC {
             match a.get_space() {
                 Some(s) => {
                     arch.translate().get_register_name(s, a.get_offset(), sz).is_empty()
-                        && kuna_global_naming(s)
+                        && kuna_global_naming(arch, s)
                 }
                 None => false,
             }
@@ -13487,6 +13905,18 @@ impl PrintC {
                 }
             }
         }
+        if !stack_pointer_storage && self.push_data_words(fd, arch, vn, op, &loc, size) {
+            return;
+        }
+        if stack_pointer_storage && arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op) {
+            if let Some(local) = &self.entry_stack {
+                self.push_atom(&Atom::with_op_vn(
+                    local.clone(), TagType::VarToken, crate::printlanguage::SyntaxHighlight::var_color,
+                    op_key(op), vn_key(vn),
+                ));
+                return;
+            }
+        }
         let name = match if stack_pointer_storage {
             kuna_storage_location_name(&loc)
         } else {
@@ -13507,6 +13937,247 @@ impl PrintC {
             op_key(op),
             vn_key(vn),
         ));
+    }
+
+    fn push_word_view(&mut self, view: &std::rc::Rc<crate::dtype::Datatype>, op: OpId) {
+        self.push_op(&tokens::DEREFERENCE, Some(op_key(op)));
+        self.push_op(&tokens::TYPECAST, Some(op_key(op)));
+        self.push_atom(&Atom::syntax(
+            declaration_text(view, "*", self.rt_ctx.clone()),
+            TagType::TypeToken,
+            crate::printlanguage::SyntaxHighlight::type_color,
+        ));
+    }
+
+    /// (kuna) Is `vn` in a declared DATA object, and overlapped there by an
+    /// access of another width ([`crate::kuna_worddata::overlapped`])?
+    fn overlapped_object(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId) -> bool {
+        if self.out_lang != crate::kuna_lang::OutLang::C || !crate::kuna_wordc::applies(arch) {
+            return false;
+        }
+        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
+        let Some(loc) = self.named_globals.storage_of(fd, data, vn) else { return false };
+        fd.vbank().get(vn).is_some_and(|v| crate::kuna_worddata::overlapped(fd, arch, &loc, v.get_size()))
+    }
+
+    /// (kuna) Open `*(volatile T *)&` for the object or member of type `ty`
+    /// pushed next. An array has no value to read, and is left as it is.
+    fn push_volatile_view(&mut self, ty: &std::rc::Rc<crate::dtype::Datatype>, op: OpId) {
+        use crate::kuna_typequal::{effective_qualifiers, qualified_type, VOLATILE};
+        if ty.get_metatype() == crate::dtype::type_metatype::TYPE_ARRAY || effective_qualifiers(ty) & VOLATILE != 0 {
+            return;
+        }
+        self.push_word_view(&qualified_type(std::rc::Rc::clone(ty), VOLATILE), op);
+        self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+    }
+
+    /// (kuna) A volatile access of a fixed EXT port or IO word, `ext_read(n)` or
+    /// `ext_write(n, value)` ([`crate::kuna_extports`]).
+    fn push_port_access(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, display: uint4) -> bool {
+        use crate::userop::userop_flags::{ANNOTATION_ASSIGNMENT, NO_OPERATOR};
+        let Some(access) = fd.obank().get(op).filter(|_| self.out_lang == crate::kuna_lang::OutLang::C) else {
+            return false;
+        };
+        let write = match display {
+            ANNOTATION_ASSIGNMENT => true,
+            NO_OPERATOR => false,
+            _ => return false,
+        };
+        let Some(value) = (if write { access.get_in(2) } else { access.get_out() }) else { return false };
+        let size = fd.vbank().get(value).map_or(0, |v| v.get_size());
+        let Some(port) = access.get_in(1)
+            .and_then(|v| fd.vbank().get(v))
+            .filter(|v| v.is_annotation())
+            .and_then(|v| crate::kuna_extports::fixed(fd, arch, v.get_addr(), size))
+        else {
+            return false;
+        };
+        let name = if write { port.outside.write } else { port.outside.read };
+        self.unit_calls.record(fd, op, name);
+        self.push_port_call(fd, op, name, (!write).then_some(value));
+        if write {
+            self.push_op(&tokens::COMMA, Some(op_key(op)));
+        }
+        self.push_atom(&Atom::with_op(
+            port.text,
+            TagType::Syntax,
+            crate::printlanguage::SyntaxHighlight::const_color,
+            op_key(op),
+        ));
+        if write {
+            self.push_port_word(fd, arch, op, value, 2);
+            self.push_vn_ir(fd, arch, value, op);
+        }
+        true
+    }
+
+    /// (kuna) A `LOAD` or, with a `value`, a `STORE` of a computed EXT port or IO word.
+    fn push_computed_port(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, value: Option<VarnodeId>) -> bool {
+        if self.out_lang != crate::kuna_lang::OutLang::C {
+            return false;
+        }
+        let Some((outside, port)) = crate::kuna_extports::computed(fd, arch, op) else { return false };
+        let mods = self.context.mods();
+        let name = if value.is_some() { outside.write_port } else { outside.read_port };
+        self.unit_calls.record(fd, op, name);
+        self.push_port_call(fd, op, name, fd.obank().get(op).and_then(|o| o.get_out()));
+        if value.is_some() {
+            self.push_op(&tokens::COMMA, Some(op_key(op)));
+        }
+        self.push_port_word(fd, arch, op, port, outside.number_size);
+        if !self.push_post_increment(fd, arch, op, port, false) {
+            self.push_vn_ir(fd, arch, port, op);
+        }
+        if let Some(value) = value {
+            self.push_port_word(fd, arch, op, value, 2);
+            self.push_store_value(fd, arch, value, op, mods);
+        }
+        true
+    }
+
+    /// (kuna) A `LOAD` or `STORE` of a CODE word, or the store of a pair of them
+    /// ([`crate::kuna_codespace`]).
+    fn push_code_access(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
+        let Some(access) = crate::kuna_codespace::access(fd, op) else { return false };
+        let mods = self.context.mods();
+        let odd = self.code_pairs.iter().find(|&&(even, _)| even == op).map(|&(_, odd)| odd);
+        let name = if odd.is_some() { crate::kuna_codespace::WRITE_PAIR } else { &access.name };
+        self.unit_calls.record(fd, op, name);
+        let input = |op: OpId| fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE).and_then(|o| Some((op, o.get_in(2)?)));
+        let values = std::iter::once(op).chain(odd).filter_map(input);
+        self.push_port_call(fd, op, name, fd.obank().get(op).and_then(|o| o.get_out()));
+        for _ in values.clone() {
+            self.push_op(&tokens::COMMA, Some(op_key(op)));
+        }
+        self.push_port_word(fd, arch, op, access.at, 4);
+        if !self.push_post_increment(fd, arch, op, access.at, false) {
+            self.push_vn_ir(fd, arch, access.at, op);
+        }
+        for (store, value) in values {
+            self.push_port_word(fd, arch, store, value, 4);
+            self.push_store_value(fd, arch, value, store, mods);
+        }
+        true
+    }
+
+    /// The call `name(`, converted to the type of what it `read`s. The assignment to a
+    /// signed variable converts by itself.
+    fn push_port_call(&mut self, fd: &Funcdata, op: OpId, name: &str, read: Option<VarnodeId>) {
+        use type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+        let read = read.and_then(|v| fd.vbank().get(v));
+        let assigned = read.is_some_and(|v| v.is_explicit());
+        let ty = read.map(|v| std::rc::Rc::clone(v.get_type())).filter(|ty| match ty.get_metatype() {
+            TYPE_UINT | TYPE_UNKNOWN => false,
+            TYPE_INT => !assigned || ty.is_char_print() || ty.is_enum_type(),
+            _ => true,
+        });
+        if let Some(ty) = ty {
+            self.push_cast_open(&ty, op);
+        }
+        self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
+        self.push_atom(&Atom::with_op(
+            name,
+            TagType::OpToken,
+            crate::printlanguage::SyntaxHighlight::funcname_color,
+            op_key(op),
+        ));
+    }
+
+    /// The arguments of the port calls are integers, so a pointer needs a cast.
+    fn push_port_word(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId, argument: VarnodeId, size: int4) {
+        use type_metatype::{TYPE_INT, TYPE_UINT, TYPE_UNKNOWN};
+        let integer = fd.vbank().get(argument)
+            .is_none_or(|v| matches!(v.get_type().get_metatype(), TYPE_INT | TYPE_UINT | TYPE_UNKNOWN));
+        if let Some(word) = arch.types().get_base(size, TYPE_UINT).ok().filter(|_| !integer) {
+            self.push_cast_open(&word, op);
+        }
+    }
+
+    /// (kuna) A labelled DATA word.
+    fn push_labelled_word(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> bool {
+        if !crate::kuna_wordc::applies(arch) {
+            return false;
+        }
+        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
+        let Some(loc) = self.named_globals.storage_of(fd, data, vn) else { return false };
+        let size = fd.vbank().get(vn).map_or(0, |v| v.get_size());
+        if crate::kuna_worddata::label(fd, &loc).is_some() {
+            return self.push_data_words(fd, arch, vn, op, &loc, size);
+        }
+        false
+    }
+
+    /// (kuna) `dat_<addr>`, `*(T *)&dat_<addr>` or `*(T *)0x<word>` for DATA
+    /// words without a declared type ([`crate::kuna_worddata`]).
+    fn push_data_words(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        loc: &kuna_base::address::Address,
+        size: int4,
+    ) -> bool {
+        if self.out_lang != crate::kuna_lang::OutLang::C {
+            return false;
+        }
+        let Some(access) = crate::p3_dataflow::kuna_storecopyeffects::read_value(fd, vn)
+            .or_else(|| fd.vbank().get(vn))
+            .and_then(|v| crate::kuna_worddata::access(fd, arch, loc, size, v.get_type()))
+        else {
+            return false;
+        };
+        self.push_data_access(fd, access, vn, op, loc);
+        true
+    }
+
+    /// (kuna) The words that a `LOAD` or `STORE` through a constant address
+    /// names, in its own memory. Address 0 is a word there like any other, so it
+    /// must not reach the constant printer, which takes it for the null pointer.
+    fn push_constant_data(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) -> bool {
+        if self.out_lang != crate::kuna_lang::OutLang::C {
+            return false;
+        }
+        let Some((ptr, loc, size, ty)) = crate::kuna_worddata::constant(fd, arch, op) else { return false };
+        let declared = self.named_globals.containing(fd, arch, &loc, size, true);
+        let Some(access) = crate::kuna_worddata::through_constant(fd, arch, &loc, size, &ty, declared) else {
+            return false;
+        };
+        self.push_data_access(fd, access, ptr, op, &loc);
+        true
+    }
+
+    fn push_data_access(
+        &mut self,
+        fd: &Funcdata,
+        access: crate::kuna_worddata::Access,
+        vn: VarnodeId,
+        op: OpId,
+        loc: &kuna_base::address::Address,
+    ) {
+        if let Some(view) = &access.view {
+            self.push_word_view(view, op);
+            if access.object.is_some() {
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+            }
+        }
+        let sign = access.sign.filter(|_| fd.obank().get(op).is_some_and(|o| !crate::kuna_worddata::assigns(fd, o, vn)));
+        if let Some(sign) = &sign {
+            self.push_cast_open(sign, op);
+        }
+        if let Some(ty) = access.object {
+            self.named_globals.record_word(loc.get_space().expect("word storage").get_index(), loc.get_offset(), &access.base, ty);
+        }
+        self.push_atom(&Atom::with_op_vn(
+            access.base,
+            TagType::VarToken,
+            crate::printlanguage::SyntaxHighlight::special_color,
+            op_key(op),
+            vn_key(vn),
+        ));
+        if let Some(sign) = &sign {
+            self.push_cast_close(sign);
+        }
     }
 
     /// C++ `PrintC::opPtrsub` (printc.cc:953).  `&ptr->field` / `ptr->field`
@@ -13556,7 +14227,14 @@ impl PrintC {
         let constant_offset = fd.obank().get(op).and_then(|o| o.get_in(1))
             .and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.is_constant());
         if !valueon && constant_offset && self.out_lang() == crate::kuna_lang::OutLang::C {
-            if let Some(address) = loc.as_ref().and_then(|loc| crate::kuna_callerstack::address(arch, fd, loc, ptr_size)) {
+            let unnamed = |loc| crate::p6_variables::kuna_joinedparams::unnamed_start(fd, loc);
+            let saved_return = self.entry_stack.as_ref().and_then(|local| {
+                let words = crate::kuna_callerstack::saved_return(arch, fd, loc.as_ref()?)?;
+                Some(crate::kuna_callerstack::above(local, words))
+            });
+            if let Some(address) = saved_return.or_else(|| loc.as_ref().and_then(|loc| {
+                crate::kuna_callerstack::address(arch, fd, loc, ptr_size).or_else(|| unnamed(loc))
+            })) {
                 self.push_atom(&Atom::with_op(
                     address,
                     TagType::VarToken,
@@ -13593,48 +14271,55 @@ impl PrintC {
             return false;
         }
         fd.obank().iter_alive().any(|op| {
-            let Some(o) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_PTRSUB) else {
-                return false;
-            };
-            let Some(in0) = o.get_in(0) else {
-                return false;
-            };
-            let Some(base) = fd.vbank().get(in0) else {
-                return false;
-            };
-            let Some(offset) = o.get_in(1).and_then(|v| fd.vbank().get(v)).filter(|v| v.is_constant()) else {
-                return false;
-            };
-            if offset.get_high().and_then(|h| self.emitted_high_symbol(fd, h)).is_some() {
-                return false;
-            }
-            let Some(output) = o.get_out().and_then(|v| fd.vbank().get(v)) else {
-                return false;
-            };
-            if output.is_implied() && output.descend_iter().all(|useop| {
-                fd.obank().get(useop).is_some_and(|u| {
-                    matches!(u.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
-                        && u.get_in(1) == o.get_out()
-                })
-            }) {
-                return false;
-            }
-            let Some(ptype) = ptrsub_pointer_type(fd, in0, op) else {
-                return false;
-            };
-            let ct = if ptype.is_formal_pointer_rel()
-                && ptype.evaluate_thru_parent(offset.get_offset()) == Some(true)
-            {
-                ptype.get_rel_parent()
-            } else {
-                ptype.get_ptr_to()
-            };
-            ct
-                .as_ref()
-                .and_then(|ct| spacebase_unnamed_address(arch, fd, op, ct, offset.get_offset(), base.get_size()))
-                .and_then(|loc| crate::kuna_callerstack::address(arch, fd, &loc, base.get_size()))
-                .is_some()
+            self.unnamed_address(fd, arch, op)
+                .is_some_and(|(loc, size)| crate::kuna_callerstack::address(arch, fd, &loc, size).is_some())
         })
+    }
+
+    /// (kuna) Whether the C of a Carmel function uses the address of its saved return
+    /// address, which needs the entry stack pointer.
+    fn uses_saved_return(&self, fd: &Funcdata, arch: &Architecture) -> bool {
+        self.out_lang() == crate::kuna_lang::OutLang::C
+            && arch.remote_scope.is_none()
+            && crate::kuna_wordc::applies(arch)
+            && ((arch.tasking_c && Self::link_inputs(fd, arch).next().is_some())
+                || fd.obank().iter_alive().any(|op| {
+                    (arch.tasking_c && crate::kuna_callerstack::copied_sp(fd, op))
+                        || self.unnamed_address(fd, arch, op)
+                            .is_some_and(|(loc, _)| crate::kuna_callerstack::saved_return(arch, fd, &loc).is_some())
+                }))
+    }
+
+    /// The storage and the pointer size of `op`, if it is a frame address that prints as
+    /// an address and that no symbol names. One that only loads and stores go through
+    /// prints as the object there.
+    fn unnamed_address(&self, fd: &Funcdata, arch: &Architecture, op: OpId) -> Option<(Address, int4)> {
+        let o = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_PTRSUB)?;
+        let in0 = o.get_in(0)?;
+        let base = fd.vbank().get(in0)?;
+        let offset = o.get_in(1).and_then(|v| fd.vbank().get(v)).filter(|v| v.is_constant())?;
+        if offset.get_high().and_then(|h| self.emitted_high_symbol(fd, h)).is_some() {
+            return None;
+        }
+        let output = o.get_out().and_then(|v| fd.vbank().get(v))?;
+        if output.is_implied() && output.descend_iter().all(|useop| {
+            fd.obank().get(useop).is_some_and(|u| {
+                matches!(u.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE)
+                    && u.get_in(1) == o.get_out()
+            })
+        }) {
+            return None;
+        }
+        let ptype = ptrsub_pointer_type(fd, in0, op)?;
+        let ct = if ptype.is_formal_pointer_rel()
+            && ptype.evaluate_thru_parent(offset.get_offset()) == Some(true)
+        {
+            ptype.get_rel_parent()
+        } else {
+            ptype.get_ptr_to()
+        }?;
+        let loc = spacebase_unnamed_address(arch, fd, op, &ct, offset.get_offset(), base.get_size())?;
+        Some((loc, base.get_size()))
     }
 
     /// (kuna `globalref`) `&dat_<addr>`: the address of the global a constant
@@ -14172,7 +14857,7 @@ impl PrintC {
             if !valueon {
                 // EMIT  &name  (printc.cc:1095)
                 let tok = self.lang_token(&tokens::ADDRESSOF);
-            self.push_op(tok, Some(op_key(op)));
+                self.push_op(tok, Some(op_key(op)));
             } else if arrayvalue {
                 // EMIT  name  with a trailing subscript (printc.cc:1099)
                 self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
@@ -14546,7 +15231,7 @@ impl PrintC {
     /// (kuna `castternary`) The token the constant `vn` prints as where `op`
     /// reads it, when it takes the integer path of
     /// [`push_vn_explicit_ir`](Self::push_vn_explicit_ir).
-    fn integer_constant_token(
+    pub(super) fn integer_constant_token(
         &self,
         fd: &Funcdata,
         arch: &Architecture,
@@ -14631,13 +15316,17 @@ impl PrintC {
             sz,
             force_unsigned,
             force_sized,
-            true, // doEmitWideCharPrefix() — PrintC
+            !(self.rt_ctx.ccarm && sz == 2), // a two-byte char is not wide here
             size_suffix,
         );
         if display_fmt == display_format::FORCE_CHAR
             && self.lang().forms.char_lit == crate::kuna_lang::CharForm::RustByte
         {
             format!("b{tok}")
+        } else if print_negsign && self.rt_ctx.ccarm && self.out_lang == crate::kuna_lang::OutLang::C
+            && matches!(display_fmt, display_format::FORCE_HEX | display_format::FORCE_DEC | display_format::FORCE_OCT)
+        {
+            super::kuna_wordhelpers::negative_literal(&tok, val, sz).unwrap_or(tok)
         } else {
             tok
         }
@@ -14672,6 +15361,14 @@ impl PrintC {
             self.push_constant_ir_fmt_sign(val, ct.get_size(), op, display_fmt, is_signed);
             return;
         }
+        // The target's ordinary char fills a word. Avoid encoding a signed
+        // word as a wide or multibyte host character.
+        if self.rt_ctx.ccarm && ct.get_size() == 2 && display_fmt == display_format::NONE
+            && !(0x20..=0x7e).contains(&val)
+        {
+            self.push_constant_ir_fmt_sign(val, 2, op, display_format::NONE, is_signed);
+            return;
+        }
         // (kuna) `'\xc8'` is -56 or 200 by the sign of the target's `char`, so a
         // `signed char` or `unsigned char` byte above 0x7f prints as a number, as
         // does a byte compared with one. Rust's `b'a'` is a `u8`, so a `signed
@@ -14679,6 +15376,8 @@ impl PrintC {
         if ct.get_size() == 1 && display_fmt == display_format::NONE {
             let stated = if ct.is_core_type() { compared_byte_sign(fd, op, vn) } else { Some(is_signed) };
             let rust = self.lang().forms.char_lit == crate::kuna_lang::CharForm::RustByte;
+            // Its `char` is a word, where `'\x80'` is positive.
+            let stated = stated.or(self.rt_ctx.ccarm.then_some(is_signed));
             if let Some(sign) = stated.filter(|&sign| val >= 0x80 || (sign && rust)) {
                 self.push_constant_ir_fmt_sign(val, 1, op, display_format::NONE, sign);
                 return;
@@ -14702,6 +15401,9 @@ impl PrintC {
     /// 4 bytes, since an unsuffixed literal is a `double`.
     fn push_float_ir(&mut self, arch: &Architecture, val: uintb, sz: int4, op: OpId) {
         use kuna_num::float::floatclass;
+        if self.push_float_literal_bits(arch, val, sz, op) {
+            return;
+        }
         let force_scinote = self.context.is_set(modifiers::FORCE_SCINOTE);
         if self.out_lang == crate::kuna_lang::OutLang::Go && matches!(sz, 4 | 8) {
             if let Some(format) = arch.translate().get_float_format(sz) {
@@ -15283,7 +15985,7 @@ fn ptrsub_resolves(ptype: &crate::dtype::Datatype) -> bool {
 /// variable's type, and one member of the variable may still carry a
 /// narrower pointer (`unsigned int *` for a global also assigned a
 /// `struct_N *`), which cannot name the member.
-fn high_pointer_type(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+pub(super) fn high_pointer_type(fd: &Funcdata, vn: VarnodeId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
     let high = fd.vbank().get(vn)?.get_high()?;
     if let Some(t) = fd.high_bank().get(high).and_then(|h| h.kuna_symbol_type()) {
         return Some(std::rc::Rc::clone(t));
@@ -15544,6 +16246,11 @@ pub(crate) fn compose_type_body(
     let mut out = String::new();
     match &ct.kind {
         DatatypeKind::Struct { field, bitfield } => {
+            if rt.ccarm {
+                if let Some(text) = crate::kuna_wordc::structure(ct, name, &rt) {
+                    return text;
+                }
+            }
             out.push_str(&format!("struct {name} {{\n"));
             let have_bits = !bitfield.is_empty();
             // Both lists are in memory order. A container can start before
@@ -15799,6 +16506,7 @@ impl RealTypeCtx {
             enabled: arch.realtypes,
             ctypes: arch.ctypes,
             model: crate::kuna_ctypes::CDataModel::from_types(&*arch.types()),
+            ccarm: crate::kuna_wordc::applies(arch),
             c_type_definition: false,
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
@@ -15954,9 +16662,13 @@ fn high_name_has_scalar_whole_sibling(
 
 /// Whether `spc` should use the kuna angr-style `dat_<addr>` global naming (a
 /// RAM/data space, not the stack).  (kuna) `kunaAngrNaming` gate, printc.cc:1961.
-fn kuna_global_naming(spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
+/// Where C declares each such name, it stands for a DATA address alone: the same
+/// offset in another space is other storage.
+fn kuna_global_naming(arch: &Architecture, spc: &std::rc::Rc<kuna_base::space::AddrSpace>) -> bool {
     use kuna_base::space::spacetype;
     matches!(spc.get_type(), spacetype::IPTR_PROCESSOR)
+        && (!crate::kuna_wordc::applies(arch)
+            || arch.manage().get_default_data_space().is_some_and(|data| data.get_index() == spc.get_index()))
 }
 
 /// (kuna) `kunaGlobalDataName(Address)` — `dat_<hex address>` in the units of `space`; ghidra-mode
@@ -16059,7 +16771,7 @@ fn kuna_unnamed_location_name(
     if !regname.is_empty() {
         return Some(regname);
     }
-    if kuna_global_naming(spc) {
+    if kuna_global_naming(arch, spc) {
         return Some(kuna_global_data_name(fd, arch, loc));
     }
     let mut s = String::new();
@@ -16204,7 +16916,8 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
         let h = self.fd.high_bank().get(high)?;
         if h
             .kuna_symbol_type()
-            .is_some_and(|t| matches!(t.get_metatype(), TYPE_ARRAY | TYPE_STRUCT | TYPE_UNION))
+            .is_some_and(|t| matches!(t.get_metatype(), TYPE_ARRAY | TYPE_STRUCT)
+                || t.get_metatype() == TYPE_UNION && !(self.fd.get_arch().tasking_c && t.get_name().starts_with("stack_views_")))
         {
             return None;
         }
@@ -16508,8 +17221,9 @@ impl CastContext for PrintCastContext<'_> {
 /// `in0.size`+`out.size` (typeop.cc:1124/1150/2129), CONCAT appends
 /// `in0.size`+`in1.size` (typeop.cc:2050), and CARRY/SCARRY/SBORROW append
 /// `in0.size` (typeop.cc:1342/1358/1374).  Matches the raw-printer's
-/// `operator_name` (funcdata_printraw.rs).
-fn func_operator_name(fd: &Funcdata, op: OpId, opc: OpCode) -> String {
+/// `operator_name` (funcdata_printraw.rs). LZCOUNT appends `in0.size` only for
+/// `ccarm`, whose header defines the helper ([`crate::kuna_wordhelpers`]).
+fn func_operator_name(fd: &Funcdata, op: OpId, opc: OpCode, ccarm: bool) -> String {
     use OpCode::*;
     let base = opcode_print_name(opc);
     let in_size = |i: int4| -> Option<int4> {
@@ -16537,7 +17251,8 @@ fn func_operator_name(fd: &Funcdata, op: OpId, opc: OpCode) -> String {
             (Some(a), Some(b)) => format!("{base}{a}{b}"),
             _ => base,
         },
-        CPUI_INT_CARRY | CPUI_INT_SCARRY | CPUI_INT_SBORROW => match in_size(0) {
+        CPUI_LZCOUNT if !ccarm => base,
+        CPUI_INT_CARRY | CPUI_INT_SCARRY | CPUI_INT_SBORROW | CPUI_LZCOUNT => match in_size(0) {
             Some(a) => format!("{base}{a}"),
             None => base,
         },

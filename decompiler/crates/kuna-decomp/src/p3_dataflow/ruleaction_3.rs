@@ -645,6 +645,9 @@ impl Rule for RuleIndirectCollapse {
                 if crate::kuna_octeoneffects::keeps_unaliased_guard(data, indop, output.get_addr(), output.get_size()) {
                     return 0;
                 }
+                if super::kuna_stackstoreguard::keeps_walk_guard(data, indop, output.get_addr(), output.get_size()) {
+                    return 0;
+                }
                 if data.get_call_specs_index(indop).is_some_and(|index| {
                     crate::kuna_calleeprotostack::declared_pointer_reaches(
                         data, data.get_call_specs(index), output.get_addr(), output.get_size(),
@@ -753,6 +756,7 @@ fn multi_branch(data: &Funcdata, vn: VarnodeId, out: VarnodeId, def: VarnodeId, 
     }
     if !nofunc
         && !crate::p3_dataflow::kuna_indexaliasguard::keeps_forced_join(data, out, def, vn)
+        && !crate::p3_dataflow::kuna_storecopyeffects::joins_word(data, out)
         && crate::expression::functional_equality(def, vn, data.vbank(), data.obank())
     {
         return MultiBranch::Match;
@@ -2000,6 +2004,9 @@ impl Rule for RulePropagateCopy {
             if is_marker && crate::p3_dataflow::kuna_globalfieldstore::keeps_store(data, vn, invn) {
                 continue;
             }
+            if crate::p3_dataflow::kuna_storecopyeffects::carries_word(data, op, vn) {
+                continue;
+            }
             if !is_marker
                 && (crate::p3_dataflow::kuna_indexaliasguard::keeps_store_before_load(data, op, vn)
                     || crate::p3_dataflow::kuna_indexaliasguard::keeps_forced_self_copy(data, op, vn))
@@ -2017,6 +2024,9 @@ impl Rule for RulePropagateCopy {
                 }
                 if data.vbank().get(vn).expect("RulePropagateCopy: stale vn").is_addr_force() {
                     continue; // Don't propagate if we are keeping the COPY anyway
+                }
+                if super::kuna_haltloopguard::crosses_loop(data, copyop, vn, op) {
+                    continue;
                 }
                 if crate::p3_dataflow::kuna_indexaliasguard::keeps_store_guard_input(data, op, vn) {
                     continue;

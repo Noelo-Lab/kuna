@@ -1,0 +1,237 @@
+# Bit instructions on DATA and accumulators. Only Z of the side changes, from the
+# whole new value or, for testbit, from the bit alone. A changed word goes back
+# whole and unscaled, and does not reach the FFT detector.
+macro bitFlags(value, shift) { arFlags(0:1, 0:1, 0:1, value == 0, 0:1, 0:1, 8:2, shift); }
+
+@define BIT_ACC "(word11to10=0 & bitPad=0 & arLow7<6)"
+@define BIT_INDEXED "(word11to9=2 & word5to5=0)"
+@define BIT_STEPPED "(word11to11=1 & word5to5=0)"
+@define BIT_MEMORY "($(BIT_INDEXED) | $(BIT_STEPPED))"
+@define BIT_CHANGES "(word12to12=0 | word13to13=0)"
+
+# As a constant it says which bytes of the accumulator a test does not read.
+BitWideMask: bitWideMask is bitNumber [ bitWideMask = 1 << bitNumber; ] { export *[const]:5 bitWideMask; }
+BitWideOp: "" is bitName=0 & bitNumber & Wide { <<COMMIT>> Wide = Wide & ~(1:5 << bitNumber); }
+BitWideOp: "" is bitName=1 & bitNumber & Wide { <<COMMIT>> Wide = Wide | (1:5 << bitNumber); }
+BitWideOp: "" is bitName=2 & bitNumber & Wide { <<COMMIT>> Wide = Wide ^ (1:5 << bitNumber); }
+BitWideOp: "" is bitName=3 & BitWideMask & Wide { <<COMMIT>> Wide = Wide & BitWideMask; }
+BitWordOp: "" is bitName=0 & modeBit & Input & Result { <<COMMIT>> Result = Input & ~(1:2 << modeBit); }
+BitWordOp: "" is bitName=1 & modeBit & Input & Result { <<COMMIT>> Result = Input | (1:2 << modeBit); }
+BitWordOp: "" is bitName=2 & modeBit & Input & Result { <<COMMIT>> Result = Input ^ (1:2 << modeBit); }
+BitWordOp: "" is bitName=3 & modeBit & Input & Result { <<COMMIT>> Result = Input & (1:2 << modeBit); }
+
+# A word changed in place takes its address as a store does: behind *r++ of a
+# load it sees the old pointer, behind that of a store the stepped one.
+StoreAddress: "" is bitHead=0xc3 & word11to11=1 & stepIndex & pointerStoreMode
+    [ groupNumber=stepIndex; groupAction=pointerStoreMode; ] { }
+BitWrite: WriteWord is word11to11=1 & WriteWord [ dataReads=dataReads+1; ] { export WriteWord; }
+BitWrite: IndexedWord is word11to11=0 & stepIndex & IndexedWord [ groupNumber=stepIndex; singleStore=1; ] { export IndexedWord; }
+BitRead: FirstRead is word11to11=1 & FirstRead { export FirstRead; }
+BitRead: IndexedFirst is word11to11=0 & stepIndex & IndexedFirst & Other [ groupNumber=stepIndex; ] { export Other; }
+
+# D1 admits the read and the pointer step, EX the result, Z and the store.
+BitGate: "ifexe(ce1)" is rightSide=0 { export 0x100:2; }
+BitGate: "ifexe(ce2)" is rightSide=1 { export 0x200:2; }
+# How a suppressed write meets another one to the same accumulator is not known.
+BitGate: "ifexe(ce1)" is rightSide=0 & word11to10=0 & $(BIT_CHANGES) [ leftPart=3; ] { export 0x100:2; }
+BitGate: "ifexe(ce2)" is rightSide=1 & word11to10=0 & $(BIT_CHANGES) & leftAcc=arLow7+1 & SkwRefuse { build SkwRefuse; export 0x200:2; }
+# Full mode can stop the step of the left side. What a right side finds that
+# chains to this step, or steps the same pointer, has not been measured.
+BitGate: "ifexe(ce1)" is rightSide=0 & word11to11=1 & (word10to10=1 | word9to9=1) [ leftMayStop=1; ] {
+    export 0x100:2;
+ <<SAMPLED>>
+    stepMask = 0;
+}
+
+WordOffset: "" is leftMayStop=1 & chainedUnit=1 & bitBusy=1 & rightSide=1 & SkwRefuse { build SkwRefuse; export 0:2; }
+MemberValue: "" is leftMayStop=1 & pointerClash=1 & bitBusy=1 & rightSide=1 & SkwRefuse { build SkwRefuse; export 0:2; }
+
+Whole: arAcc7 is bitHead=0xc3 & arAcc7 { export arAcc7; }
+BitInput: bitName^"("^arAcc7^","^bitNumber^")" is word11to10=0 & bitName & bitNumber & arLow7 & arAcc7 & Wide
+    [ halfIndex=arLow7; ] {
+ <<SAMPLED>>
+    Wide = arAcc7;
+}
+BitInput: bitName^"("^BitWrite^","^modeBit^")" is $(BIT_MEMORY) & $(BIT_CHANGES) & bitName & modeBit & BitWrite & Input {
+ <<SAMPLED>>
+    build BitWrite;
+    sampleData(Input, BitWrite);
+}
+BitInput: bitName^"("^BitRead^","^modeBit^")" is $(BIT_MEMORY) & word13to12=3 & bitName & modeBit & BitRead & Input {
+ <<SAMPLED>>
+    build BitRead;
+    Input = BitRead;
+}
+
+BitPut: "" is word13to12=3 { }
+BitPut: "" is word11to10=0 & $(BIT_CHANGES) & WideTarget { }
+BitPut: "" is $(BIT_MEMORY) & $(BIT_CHANGES) & Other & Result {
+ <<COMMIT>>
+    wbStore(Other, Result);
+}
+BitResult: "" is word11to10=0 & Wide & BitWideOp & FlagBank & BitPut {
+ <<COMMIT>>
+    build BitWideOp;
+    bitFlags(Wide, FlagBank);
+    build BitPut;
+}
+BitResult: "" is $(BIT_MEMORY) & Result & BitWordOp & FlagBank & BitPut {
+ <<COMMIT>>
+    build BitWordOp;
+    bitFlags(Result, FlagBank);
+    build BitPut;
+}
+
+# An issue has one bit unit, for either side.
+with Word : bitBusy=0 & bitHead=0xc3 & ($(BIT_ACC) | $(BIT_MEMORY)) {
+    :BitInput is pred=0 & BitInput & BitResult [ bitBusy=1; ] {
+     <<COMMIT>>
+        build BitInput;
+        build BitResult;
+    }
+    :BitGate BitInput is pred=1 & BitGate & BitInput & BitResult [ bitBusy=1; ] {
+        build BitGate;
+     <<SAMPLED>>
+        build BitGate;
+        if ((gateHistory & BitGate) == 0) goto <done>;
+        build BitInput;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & BitGate) == 0) goto <done>;
+        build BitInput;
+        if ((est & (BitGate << 4)) == 0) goto <done>;
+        build BitResult;
+      <done>
+    }
+}
+
+# A full word also reaches the halves, a long word and, for testbit alone, the
+# address registers. A number above 15 names no bit of a word: the shift gives 0.
+@define BIT_POINTER "(fdPlaceKind=2 & (fdPlaceMode=4 | fdPlaceMode=5))"
+@define FULL_BIT_WORD "(fdPlaceKind=0 | $(FULL_HALF) | ($(BIT_POINTER) & pair35to34=0))"
+@define FULL_BIT_WIDE "(fdPlaceKind=1 | $(FULL_ACC))"
+@define FULL_BIT_CHANGES "(pair35to35=1 | pair35to34=1)"
+FullBitWordOp: "" is fullBitName=0 & fullBitNumber { leftResult = leftInput & (1:2 << fullBitNumber); }
+FullBitWordOp: "" is fullBitName=1 & fullBitNumber { leftResult = leftInput | (1:2 << fullBitNumber); }
+FullBitWordOp: "" is fullBitName=2 & fullBitNumber { leftResult = leftInput ^ (1:2 << fullBitNumber); }
+FullBitWordOp: "" is fullBitName=3 & fullBitNumber { leftResult = leftInput & ~(1:2 << fullBitNumber); }
+FullBitWideMask: bitWideMask is fullBitNumber [ bitWideMask = 1 << fullBitNumber; ] { export *[const]:5 bitWideMask; }
+FullBitWideOp: "" is fullBitName=0 & FullBitWideMask { leftWide = leftWide & FullBitWideMask; }
+FullBitWideOp: "" is fullBitName=1 & fullBitNumber { leftWide = leftWide | (1:5 << fullBitNumber); }
+FullBitWideOp: "" is fullBitName=2 & fullBitNumber { leftWide = leftWide ^ (1:5 << fullBitNumber); }
+FullBitWideOp: "" is fullBitName=3 & fullBitNumber { leftWide = leftWide & ~(1:5 << fullBitNumber); }
+
+FullBitOld: FullPlace is fdPlaceKind=0 & FullPlace {
+    leftOther = FullPlace;
+    leftInput = *[DATA]:2 FullPlace;
+}
+FullBitOld: FullPlace is fdPlaceKind=1 & FullPlace {
+    local both:4;
+    readLong(both, FullPlace);
+    leftOther = FullPlace;
+    leftWide = zext(both);
+}
+FullBitOld: fullRegA is $(FULL_HALF) & fullRegA { leftInput = fullRegA; }
+FullBitOld: fullRegA is $(BIT_POINTER) & fullRegA { d2Read(leftInput, fullRegA); }
+FullBitOld: facc is $(FULL_ACC) & facc { leftWide = facc; }
+
+FullBitNew: "" is fullBitName=0 { }
+FullBitNew: "" is fdPlaceKind=0 & $(FULL_BIT_CHANGES) { wbStore(leftOther, leftResult); }
+FullBitNew: "" is fdPlaceKind=1 & $(FULL_BIT_CHANGES) {
+    storeLong(leftOther, leftWide);
+}
+FullBitNew: "" is $(FULL_HALF) & $(FULL_BIT_CHANGES) & fullRegA { fullRegA = leftResult; }
+FullBitNew: "" is $(FULL_ACC) & $(FULL_BIT_CHANGES) & facc { facc = leftWide; }
+
+FullBitResult: "" is $(FULL_BIT_WORD) & FullBitWordOp & FullBitNew {
+    build FullBitWordOp;
+    bitFlags(leftResult, 0:1);
+    build FullBitNew;
+}
+FullBitResult: "" is $(FULL_BIT_WIDE) & FullBitWideOp & FullBitNew {
+    build FullBitWideOp;
+    bitFlags(leftWide, 0:1);
+    build FullBitNew;
+}
+
+with : phase=2 & wide=1 & fullBitHead=0xcd0 & pair21to21=0 & reservedHi=0 {
+    with : ($(FULL_BIT_WORD) | $(FULL_BIT_WIDE)) {
+        :^fullBitName^"("^FullBitOld^","^fullBitNumber^")" is always=1 & fullBitName & fullBitNumber & FullBitOld & FullBitResult {
+            build FullBitOld;
+            build FullBitResult;
+        }
+        :^FullGate fullBitName^"("^FullBitOld^","^fullBitNumber^")" is always=0 & FullGate & fullBitName & fullBitNumber & FullBitOld & FullBitResult {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build FullBitOld;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            build FullBitResult;
+          <done>
+        }
+    }
+    # A change of an address register has no known write path.
+    :^fullBitName^"("^fullRegA^","^fullBitNumber^")" is always=1 & $(BIT_POINTER) & $(FULL_BIT_CHANGES) & fullBitName & fullRegA & fullBitNumber unimpl
+    :^FullGate fullBitName^"("^fullRegA^","^fullBitNumber^")" is always=0 & FullGate & $(BIT_POINTER) & $(FULL_BIT_CHANGES) & fullBitName & fullRegA & fullBitNumber unimpl
+}
+
+# A false condition stops a bit write to ecfg in full mode only, five issues after the
+# condition. Whether it also stops the flag of testbit is not known.
+with Word : pred=1 & bitBusy=0 & modeBusy=0 {
+    :JumpGate "clearbit(ecfg," modeBit^")" is modeOp=0x18630 & modeBit & JumpGate & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        if ((gateHistory & JumpGate) == 0) goto <done>;
+        ecfg = Input & ~(1:2 << modeBit);
+      <done>
+    }
+    :JumpGate "setbit(ecfg," modeBit^")" is modeOp=0x186b0 & modeBit & JumpGate & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        if ((gateHistory & JumpGate) == 0) goto <done>;
+        ecfg = (Input | (1:2 << modeBit)) & 0x3f;
+      <done>
+    }
+    :JumpGate "changebit(ecfg," modeBit^")" is modeOp=0x18730 & modeBit & JumpGate & Input [ bitBusy=1; modeBusy=1; ] {
+     <<SAMPLED>>
+        Input = ecfg;
+        if ((gateHistory & JumpGate) == 0) goto <done>;
+        ecfg = (Input ^ (1:2 << modeBit)) & 0x3f;
+      <done>
+    }
+}
+
+# EST changes in EX, not in OF like ecfg. The other side takes its
+# condition first. A pop writes the whole word, an exchange comes last.
+EstEdit: "" is poppedEst=1 { }
+EstEdit: "" is poppedEst=0 & bitName=0 & modeBit {
+ <<STATUS>>
+    ceWritten = 1;
+    est = est & ~(1:2 << modeBit);
+}
+EstEdit: "" is poppedEst=0 & bitName=1 & modeBit {
+ <<STATUS>>
+    ceWritten = 1;
+    est = (est | (1:2 << modeBit)) & 0x7fff;
+}
+EstEdit: "" is poppedEst=0 & bitName=2 & modeBit {
+ <<STATUS>>
+    ceWritten = 1;
+    local mask:2 = (1:2 << modeBit) & 0x7fff;
+    est = (est & ~mask) | (~estNow & mask);
+}
+# update_sr1 clears FFTS before a toggle on either side.
+EstEdit: "" is poppedEst=0 & bitName=2 & modeBit=14 {
+ <<STATUS>>
+    est = est ^ 0x4000;
+}
+with Word : bitBusy=0 & bitHead=0xc3 & word11to9=3 & word8to6=1 & word5to5=0 & $(BIT_CHANGES) {
+    :bitName^"(est,"^modeBit^")" is pred=0 & bitName & modeBit & EstEdit [ bitBusy=1; ] {
+     <<STATUS>>
+        build EstEdit;
+    }
+    :JumpGate bitName^"(est,"^modeBit^")" is pred=1 & JumpGate & bitName & modeBit & EstEdit [ bitBusy=1; ] {
+     <<STATUS>>
+        if ((gateHistory & JumpGate) == 0) goto <done>;
+        build EstEdit;
+      <done>
+    }
+}

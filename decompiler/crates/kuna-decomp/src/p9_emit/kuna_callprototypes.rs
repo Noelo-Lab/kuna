@@ -27,6 +27,7 @@ pub(crate) fn declared_import(fd: &Funcdata, call: &crate::fspec::FuncCallSpecs)
 pub fn declarations(arch: &Architecture, fd: &Funcdata) -> Result<Declarations, String> {
     let mut declarations = BTreeSet::new();
     let mut imports = crate::kuna_unitcalls::Calls::default();
+    let mut traps = crate::kuna_unitcalls::Calls::default();
     let mut callwide_prototypes = Vec::new();
     if let Some(contract) = crate::kuna_callwide::definition_prototype(fd, fd.get_display_name())? {
         callwide_prototypes.push(contract);
@@ -41,6 +42,9 @@ pub fn declarations(arch: &Architecture, fd: &Funcdata) -> Result<Declarations, 
             continue;
         }
         let name = call.fspec_printed_name(arch.kuna_name_style());
+        if crate::kuna_porterror::calls_entry(arch, &name) {
+            traps.record(fd, call.get_op(), &name);
+        }
         let wide = crate::kuna_callwide::call_prototype(fd, call, &name)?;
         let proto = call.proto();
         let import = declared_import(fd, call);
@@ -109,6 +113,7 @@ pub fn declarations(arch: &Architecture, fd: &Funcdata) -> Result<Declarations, 
         ));
     }
     declarations.extend(imports.import_declarations());
+    declarations.extend(traps.declarations());
     declarations.extend(arch.print().unit_calls().declarations());
     declarations.extend(arch.print().unit_constants());
     declarations.extend(arch.print().import_data_declarations(rt, || {

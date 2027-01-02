@@ -1,0 +1,82 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ce1 = dynamic(z1); four empty issues; a2l = a1l; ifexe(ce1) a0l = a2l; return.
+     The second move asks for the flags of the first. -->
+<bytechunk space="CODE" offset="0x0">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+42aa31 00ec2b
+05aa31 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- ce1 = dynamic(z1); four empty issues; a2l = a1l; ifexe(ce1) *r4++ = a0l;
+     *r4 = a0l; return. A dynamic condition stops the store but not the step. -->
+<bytechunk space="CODE" offset="0x3c">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+42aa31 00ec2b
+815231 00ec2b
+805031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- ifexe(ce1) a0l = a1l || ifexe(ce2) *r1++ = a0l; ifexe(ce1) a load of r0 || ifexe(ce2) gb1 = *(r1+rn1);
+     ifexe(ce1) a3 = (unsigned)200 || ifexe(ce2) *(long*)r1 = a2; and two writes of a0l, without p-code. -->
+<bytechunk space="CODE" offset="0x72">
+03aa31 215231
+3b2831 13bd31
+91b730 15e831
+03aa31 04aa31
+</bytechunk>
+<!-- ce1 = dynamic(z1); four empty issues; a2l = a1l;
+     ifexe(ce1) a3l = *r4++ || a0l = *r4; return. Only EX can stop the left result. -->
+<bytechunk space="CODE" offset="0x90">
+800088 62e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+42aa31 00ec2b
+e9a431 08a431
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x90" name="second_word"/>
+<symbol space="CODE" offset="0x0" name="copy_if"/>
+<symbol space="CODE" offset="0x3c" name="store_if"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0x26 0x2d</com>
+  <com>load function copy_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel guards: a move and a store" min="1" max="1">ifexe\(ce1\) a0l = a1l *\|\| +ifexe\(ce2\) \*r1\+\+ = a0l</stringmatch>
+<stringmatch name="Carmel guards: loads" min="1" max="1">ifexe\(ce1\) r0 = \*r5-- *\|\| +ifexe\(ce2\) gb1 = \*\(r1\+rn1\)</stringmatch>
+<stringmatch name="Carmel guards: a literal and a long store" min="1" max="1">ifexe\(ce1\) a3 = \(unsigned\)0xc8 *\|\| +ifexe\(ce2\) \*\(long\*\)r1 = a2</stringmatch>
+<stringmatch name="Carmel guards: the condition follows the move before it" min="2" max="2">v1 = a[24] == 0;</stringmatch>
+<stringmatch name="Carmel guards: the copy stands under the condition" min="1" max="1">^    a0 = a2;</stringmatch>
+<stringmatch name="Carmel guards: the store stands under the condition" min="1" max="1">^    \*a1 = a2;</stringmatch>
+<stringmatch name="Carmel guards: the step does not" min="1" max="1">^  a1\[1\] = a2;</stringmatch>
+<stringmatch name="Carmel guards: the right load follows the early step" min="1" max="1">^  return \(\(unsigned int \*\)a1\)\[1\];</stringmatch>
+</decompilertest>

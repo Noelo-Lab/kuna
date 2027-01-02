@@ -189,6 +189,7 @@ node integrations/web/test/decompile-worker.mjs
 # I. The decompiler page in headless Chrome over the DevTools protocol (skips without Chrome).
 node integrations/web/test/decompile-browser.mjs
 node integrations/web/test/decompile-data-browser.mjs [--shots DIR]
+node integrations/web/test/decompile-words-browser.mjs [--shots DIR]
 node integrations/web/test/decompile-hex-browser.mjs [--shots DIR]
 
 # J. Live sessions: tabs of one Chrome, then two Chrome processes over WebRTC.
@@ -228,6 +229,9 @@ node integrations/web/test/decompile-collab-rtc.mjs [--late 60]
   `Enter`/`Escape`/arrows) needs a browser — see the optional Chrome check below.
 - **`run-wasm.mjs`** is a small reusable CLI runner (used by `parity.mjs`; also handy for
   driving the wasm by hand under `node:wasi`).
+- **`decompile-words.mjs`** pins what the page shows of a program whose addresses count
+  words, on the engine's recorded answers for an AVR memory image: places in the code and
+  in other memories, bytes inside a word, pointers, uses and assembly links.
 - **`decompile-data.mjs`** pins the Data tab's rows on what the native `kuna_wasm`
   prints for `fixtures/globals.elf` and its stripped twin: values decoded by type
   (integers, text, pointers, arrays and structs), bytes that start as zeros, unlabelled

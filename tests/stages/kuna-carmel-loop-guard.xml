@@ -1,0 +1,68 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Keep a double in A1:A0 across a repeated call. The next iteration and
+     the return each use the low long of A0, never the guard byte. -->
+<bytechunk space="CODE" offset="0x3000">
+fbffbf 9f02c6 fd0088 9e61c3 ff0089 9e61c3 f4bf80 2442c6
+2009be 00c031 00008f 4a42c2 382028 00ec2b 50842a 00ec2b
+fdff80 804ec0 ee0080 0082cf 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 0e582c 00ec2b 00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x3300">00d82b 00ec2b</bytechunk>
+<symbol space="CODE" offset="0x3000" name="accumulate"/>
+<symbol space="CODE" offset="0x3300" name="add_pair"/>
+<!-- A guarded right-lane move followed by another guarded use of that lane.
+     Store the resulting half word so the destination is live. -->
+<bytechunk space="CODE" offset="0x3600">
+1c86b1 409631 f00080 e0e6cd 07d030 27aa31 098231 17026a
+025031 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x3600" name="choose_word"/>
+<!-- A loop branch with three slots. The middle slot copies A3L to A1L
+     only on CE2. No value from a previous issue can supply that copy. -->
+<bytechunk space="CODE" offset="0x0">
+001080 8042c6 003c2c 00ec2b 000080 8042c6 008aad 1a9231
+0e84b1 229431 1c86b1 409631 05008f 212191 0808bd 088231
+249a20 349a20 030090 e2e0cd 05008f 4642c2 c000a0 f1e2cd
+585028 00ec2b da1128 349a20 21ac21 00ec2b 63ac21 00ec2b
+185e28 00ec2b 82002b 00ec2b 288231 12026e 06f0b0 4e1f2b
+f00080 e0e6cd 07d030 27aa31 098231 17026a 621f2b 00ec2b
+005031 203431 00002b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="conditional_loop"/>
+<!-- Without a decompiled body for compare_word, the branch needs EST
+     from the call, not the value of a local with no definition. -->
+<bytechunk space="CODE" offset="0x4200">
+080080 0082cf 101c28 00ec2b 050090 8e60c3 00d82b 00ec2b
+00026a 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x4200" name="conditional_store"/>
+<symbol space="CODE" offset="0x4218" name="compare_word"/>
+</binaryimage>
+<script>
+  <com>option carmelc tasking</com>
+  <com>option stackviews on</com>
+  <com>parse line extern double add_pair(double *rhs,unsigned long low,unsigned long high);</com>
+  <com>parse line extern double accumulate(double x,int n);</com>
+  <com>load function accumulate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function choose_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern void conditional_loop(void);</com>
+  <com>load function conditional_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern void compare_word(int x);</com>
+  <com>load function conditional_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel loop guard: call stays in the loop" min="1" max="1">add_pair\(</stringmatch>
+<stringmatch name="Carmel loop guard: discarded padding needs no provider" min="0" max="0">callGuard0\(</stringmatch>
+<stringmatch name="Carmel loop guard: no preceding issue scratch input" min="0" max="0">rightResult</stringmatch>
+<stringmatch name="Carmel loop guard: conditional loop lifted" min="1" max="1">void conditional_loop\(</stringmatch>
+<stringmatch name="Carmel loop guard: read status after external call" min="1" max="1">callEst\(\)</stringmatch>
+</decompilertest>

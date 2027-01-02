@@ -1,0 +1,61 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- *r0 = max(a0l,a1l). Then ifexe(ce1) min(a0l,a1l). -->
+<bytechunk space="CODE" offset="0">
+020027 00ec2b
+00d82b 00ec2b
+238822 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- *(long*)r0 = min(a1,a2); a0 = *(long*)r0. The next issue still
+     reads the old long. The second copy waits one more issue. -->
+<bytechunk space="CODE" offset="0x18">
+142025 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+142025 00ec2b
+00ec2b 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Listed only: a condition on each side. -->
+<bytechunk space="CODE" offset="0x42">
+4d5226 3b9927
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="store_larger"/>
+<symbol space="CODE" offset="0xc" name="guarded_smaller"/>
+<symbol space="CODE" offset="0x18" name="long_early"/>
+<symbol space="CODE" offset="0x2a" name="long_late"/>
+</binaryimage>
+<script>
+
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x17</com>
+  <com>load function store_larger</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function guarded_smaller</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function long_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function long_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel choice stores: the long address is independent of both operands" min="2" max="2">\*\(long\*\)r0 = min\(a1,a2\)</stringmatch>
+<stringmatch name="Carmel choice stores: a condition on each side" min="1" max="1">ifexe\(ce1\) ?\*\(r1\+=rn1\) = maxbtr\(\(unsigned\)a2l,\(unsigned\)ff1\) *\|\| +ifexe\(ce2\) ?a4h = maxm\(a1h,\(r5\+=rn5\)\)</stringmatch>
+<stringmatch name="Carmel choice stores: a tie keeps the second word" min="1" max="1">\*a0 = \(int2\)\(a3 &amp; ~-\(uint2\)\(a3 &lt; a1\) \| a1 &amp;.*&gt;&gt; \(ecfg &gt;&gt; 5 &amp; 1\);</stringmatch>
+<stringmatch name="Carmel choice stores: both conditions admit the result" min="1" max="1">^  if \(\(\(uint2\)v[0-9]+ &lt;&lt; 2 &amp; 0x100U\) &amp;&amp; \(v[0-9]+ &amp; 0x1000\)\)$
+^    a0 = v[0-9]+;$</stringmatch>
+<stringmatch name="Carmel choice stores: the next issue reads the old long" min="1" max="1">^  v[0-9]+ = \*a0;$</stringmatch>
+<stringmatch name="Carmel choice stores: the issue after it reads the new one" min="1" max="1">return \*a0;</stringmatch>
+</decompilertest>

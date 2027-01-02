@@ -1,0 +1,117 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- any_push: push(lsa) in the first issue; nop; nop; pop(a0); return. -->
+<bytechunk space="CODE" offset="0x0">
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- first_push: the same, entered with two loads in flight. -->
+<bytechunk space="CODE" offset="0x3c">
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- third_push: behind two NOPs only the later load is in flight. -->
+<bytechunk space="CODE" offset="0x78">
+00ec2b 00ec2b
+00ec2b 00ec2b
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- fourth_push: behind three NOPs both have landed. -->
+<bytechunk space="CODE" offset="0xc0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="any_push"/>
+<symbol space="CODE" offset="0x3c" name="first_push"/>
+<symbol space="CODE" offset="0x78" name="third_push"/>
+<symbol space="CODE" offset="0xc0" name="fourth_push"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track est 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track ceNext 0</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pstatus 0x1a</com>
+  <com>load function any_push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set track lsaAge 3</com>
+  <com>load function first_push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function third_push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fourth_push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel slot pushes: the later load is on this level" min="3" max="3">if \(next_levelLsa1 == 2\)
+^ +v[0-9]+ = next_heldLsa1;$</stringmatch>
+<stringmatch name="Carmel slot pushes: the earlier load is on this level" min="2" max="2">if \(next_levelLsa2 == 2\)
+^ +v[0-9]+ = next_heldLsa2;$</stringmatch>
+<stringmatch name="Carmel slot pushes: an unknown entry can have three" min="1" max="1">next_levelLsa3 == 2
+^ +v[0-9]+ = next_heldLsa3;$</stringmatch>
+<stringmatch name="Carmel slot pushes: the oldest load on the level wins" min="1" max="1">^  if \(next_levelLsa1 == 2\)$
+^    v[0-9]+ = next_heldLsa1;$
+^  if \(next_levelLsa2 == 2\)$
+^    v[0-9]+ = next_heldLsa2;$</stringmatch>
+<stringmatch name="Carmel slot pushes: three results are selected" min="3" max="3">^  return v[0-9]+;$</stringmatch>
+<stringmatch name="Carmel slot pushes: the fourth issue reads the new start" min="1" max="1">^  return lsa;$</stringmatch>
+</decompilertest>

@@ -1,0 +1,247 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- counted runs a block a0l times, so with a zero it returns with that block open.
+     The outer block of calls_counted goes round only when it did not. computed_first
+     calls through r3 before its block, and can find any loop state behind it.
+     counted_chain has twelve blocks in a row that a zero count can leave open.
+     back_into_passed jumps back into the first of two such blocks after both.
+     calls_through_r3 is calls_counted with a constant pointer to counted. -->
+<bytechunk space="CODE" offset="0x30">
+0e80b1 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+00ec2b 00ec2b
+30022a 00ec2b
+dcffbf 0382cf
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x180">
+30ca2b 00ec2b
+00ec2b 00ec2b
+30022a 00ec2b
+8affbf 0382cf
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x300">
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x900">
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+64802a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+b81d28 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x9c0">
+00ec2b 00ec2b
+30022a 00ec2b
+30ca2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="DATA" offset="0x40" readonly="true">
+20000000
+</bytechunk>
+<symbol space="CODE" offset="0x30" name="leaf"/>
+<symbol space="CODE" offset="0x60" name="counted"/>
+<symbol space="CODE" offset="0xc0" name="calls_counted"/>
+<symbol space="CODE" offset="0x180" name="computed_first"/>
+<symbol space="CODE" offset="0x300" name="counted_chain"/>
+<symbol space="CODE" offset="0x900" name="back_into_passed"/>
+<symbol space="CODE" offset="0x9c0" name="calls_through_r3"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pstatus 0x10</com>
+  <com>load function calls_counted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function computed_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function counted_chain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function back_into_passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option readonly on</com>
+  <com>set track r3 0x20</com>
+  <com>load function calls_through_r3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel open blocks: all sixteen last checks go round" min="16" max="16">while \(2 &lt;= v[0-9]+\);</stringmatch>
+<stringmatch name="Carmel open blocks: the calls are inside their blocks" min="3" max="3">^    (?:[a-z0-9]+ = (?:\([a-z0-9 *]+\))?)?(?:leaf|counted)\([^;]*\);$</stringmatch>
+<stringmatch name="Carmel open blocks: a block left open does not go round" min="1" max="1">lea != 0x4e</stringmatch>
+<stringmatch name="Carmel open blocks: a computed call can leave its block open too" min="1" max="1">lea != 0x34e</stringmatch>
+<stringmatch name="Carmel open blocks: a passed block that is entered again still ends" min="1" max="1">lea == 0x30c</stringmatch>
+<stringmatch name="Carmel open blocks: no start stays computed" min="0" max="0">\)lsa\)\(</stringmatch>
+</decompilertest>

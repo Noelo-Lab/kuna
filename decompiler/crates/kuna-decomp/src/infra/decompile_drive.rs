@@ -38,6 +38,19 @@ pub enum DrivePurpose {
     SingleFunction,
 }
 
+/// Can an instruction at `addr` be read? A loader borrowed elsewhere says yes.
+fn code_bytes_mapped(arch: &Architecture, addr: &Address) -> bool {
+    // (kuna deobf) A recovered body's instruction has no bytes but is lifted.
+    if arch.translate().as_sleigh().and_then(|s| s.pcode_overlay()).is_some_and(|ov| ov.contains(addr)) {
+        return true;
+    }
+    let loader_rc = arch.translate().loader_rc();
+    let Ok(mut loader) = loader_rc.try_borrow_mut() else {
+        return true;
+    };
+    loader.load_fill(&mut [0u8; 1], addr).is_ok()
+}
+
 /// A [`FlowEnvironment`] backed by a borrowed [`Architecture`] — the real
 /// engine-backed shape the C++ `FlowInfo` uses (`glb->translate` for the
 /// decoder, `glb->inst[opc]` for the op-property resolution).
@@ -75,6 +88,10 @@ impl ArchFlowEnv {
 }
 
 impl FlowEnvironment for ArchFlowEnv {
+    fn keeps_loops(&self, entry: &Address) -> bool {
+        self.arch().kuna_carmel_queues.as_ref().is_none_or(|queues| queues.owns_blocks(entry.get_offset()))
+    }
+
     fn defers_return_classification(&self, fd: &Funcdata, op: crate::context::OpId) -> bool {
         self.ppc32_lr.is_some_and(|lr| crate::kuna_ppc32lrflow::is_lr_return(fd, op, lr))
     }
@@ -137,6 +154,11 @@ impl FlowEnvironment for ArchFlowEnv {
     fn translate(&self) -> &dyn Translate {
         self.arch().translate()
     }
+    fn callee_flow(&self, entry: &Address, instructions: u32) -> Option<FlowInfo<'_, Self>> {
+        use crate::flow::flow_flags as flags;
+        self.raw_flow(entry, instructions, flags::error_toomanyinstructions | flags::error_unimplemented
+            | flags::error_outofbounds | flags::error_reinterpreted)
+    }
     fn arm_decode_mode(&self, addr: &Address) -> Option<crate::kuna_armflowcontext::ArmDecodeMode> {
         self.arch().with_context_db(|db| {
             let var = db.get_variable(b"TMode").ok()?;
@@ -178,18 +200,7 @@ impl FlowEnvironment for ArchFlowEnv {
     /// target the walk is about to queue.  A loader already borrowed elsewhere
     /// reports `true` (queue it), which is the behaviour that predates the probe.
     fn code_bytes_mapped(&self, addr: &Address) -> bool {
-        // (kuna deobf) A recovered body's instruction has no bytes but is lifted.
-        if let Some(ov) = self.arch().translate().as_sleigh().and_then(|s| s.pcode_overlay()) {
-            if ov.contains(addr) {
-                return true;
-            }
-        }
-        let loader_rc = self.arch().translate().loader_rc();
-        let Ok(mut loader) = loader_rc.try_borrow_mut() else {
-            return true;
-        };
-        let mut probe = [0u8; 1];
-        loader.load_fill(&mut probe, addr).is_ok()
+        code_bytes_mapped(self.arch(), addr)
     }
     fn query_call(&self, entry: &Address) -> Option<String> {
         let arch = self.arch();
@@ -603,7 +614,7 @@ impl FlowEnvironment for ArchFlowEnv {
             return PcRead::No;
         }
         let arch = self.arch();
-        Facts::new(arch).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
+        Facts::for_pass(arch, false).map_or(PcRead::No, |facts| inspect(&facts, arch.translate(), site, dest.get_offset()))
     }
 
     fn prepare_flow_override(&self, fd: &mut Funcdata, site: &Address, kind: u32) -> KunaResult<()> {
@@ -924,6 +935,30 @@ impl FlowEnvironment for ArchFlowEnv {
 }
 
 impl ArchFlowEnv {
+    /// The raw flow of the function at `entry`, unless it has what the `refused` flags name.
+    fn raw_flow(&self, entry: &Address, instructions: u32, refused: u32) -> Option<FlowInfo<'_, Self>> {
+        // Isolate a raw, bounded callee. Do not run the action pipeline,
+        // publish another flow graph, or change the caller's flow options.
+        let arch = self.arch();
+        let _load = arch.load_scope();
+        let _context = arch.translate().decode_context_scope();
+        let mut marks = None;
+        loop {
+            let mut data = arch.new_funcdata("leaf", entry.clone(), 0).ok()?;
+            if arch.kuna_loop_callee_owners.contains(entry) {
+                crate::kuna_calleeoverride::seed(arch, &mut data);
+            }
+            data.kuna_late_marks = marks;
+            let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
+            let mut flow = FlowInfo::new(data, self);
+            flow.set_flags(refused);
+            flow.set_maximum_instructions(arch.max_instructions.min(instructions));
+            flow.generate_ops().ok()?;
+            if !crate::flow::kuna_latemarks::grown(&flow.data, known) { return Some(flow); }
+            marks = flow.data.kuna_late_marks.take();
+        }
+    }
+
     /// (kuna `calltrampoline` / `callpopret`) Classify both shapes from one
     /// bounded decode.  Tuple order is `(callpopret, calltrampoline)`.
     fn return_discard_verdicts(&self, dest: &Address) -> (bool, bool) {
@@ -1259,12 +1294,150 @@ pub(crate) fn follow_flow_on_fd(arch: &mut Architecture, fd: Funcdata) -> KunaRe
     publish_flow(arch, data)
 }
 
+/// Are the loop registers known behind the Carmel function at `at`, called in a block?
+pub(crate) fn has_known_exits(arch: &Architecture, at: &Address) -> bool {
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    crate::flow::kuna_carmelloops::has_known_exits(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
+}
+
+/// Find the guard bytes that the Carmel functions at `entries` need before the first of them
+/// is decompiled. A body that does not lift tells nothing.
+pub fn expect_guards<'a>(arch: &mut Architecture, entries: impl Iterator<Item = &'a Address>) {
+    use crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::{guards_left_alone, in_flight, Stops};
+    use crate::p4_calls::kuna_guarddemand::{solve, Flow};
+    if !arch.archid.starts_with("Carmel:") {
+        return;
+    }
+    use std::collections::BTreeMap;
+    let Some(in_flight) = in_flight(arch) else { return };
+    let lift = |at: &Address, instructions: u32| lift_carmel_callee(arch, at, instructions);
+    let mut flows = BTreeMap::new();
+    let mut places = BTreeMap::new();
+    let mut declared = BTreeSet::new();
+    for at in entries {
+        let Some(space) = at.get_space() else { continue };
+        let key = (space.get_index(), at.get_offset());
+        if arch.symboltab.function_proto_pieces_across_scopes(at).is_some() {
+            declared.insert(key);
+        }
+        let flow = lift(at, arch.max_instructions).and_then(|data| Flow::of(&data, arch, &in_flight, &BTreeMap::new()));
+        if let Some(flow) = flow {
+            flows.insert(key, flow);
+            places.insert(key, at);
+        }
+    }
+    // A callee can hand back the byte that its caller had. Look only at those whose byte
+    // seems to be read, and follow their callers again.
+    let (_, wanted) = solve(&flows, &declared);
+    let asked = |at: &Address| {
+        at.get_space().is_some_and(|space| wanted.get(&(space.get_index(), at.get_offset())).is_some_and(|w| w.contains(&true)))
+    };
+    let mut known = BTreeMap::new();
+    for (key, at) in &places {
+        let calls = &flows[key].calls;
+        if !calls.iter().any(|(callee, _)| wanted.get(callee).is_some_and(|w| w.contains(&true))) {
+            continue;
+        }
+        let Some(data) = lift(at, arch.max_instructions) else { continue };
+        let kept = guards_left_alone(arch, &data, asked, &mut known, lift);
+        if let Some(flow) = (!kept.is_empty()).then(|| Flow::of(&data, arch, &in_flight, &kept)).flatten() {
+            flows.insert(*key, flow);
+        }
+    }
+    let (needs, wanted) = solve(&flows, &declared);
+    crate::p4_calls::kuna_callguards::expect(arch, needs, wanted);
+}
+
+/// The functions that a Carmel function calls whose body [`lift_carmel_callee`] refuses.
+fn carmel_callees(arch: &Architecture, at: &Address) -> Vec<Address> {
+    let _load = arch.load_scope();
+    let _context = arch.translate().decode_context_scope();
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    env.raw_flow(at, u32::MAX, 0).map_or_else(Vec::new, |flow| {
+        flow.data.call_specs().iter().map(|fc| fc.get_entry_address().clone()).filter(|to| !to.is_invalid()).collect()
+    })
+}
+
+/// The raw flow of another Carmel function, up to its returns.
+fn lift_carmel_callee(arch: &Architecture, at: &Address, instructions: u32) -> Option<Funcdata> {
+    let _load = arch.load_scope();
+    let _context = arch.translate().decode_context_scope();
+    let env = ArchFlowEnv {
+        arch, ppc32_lr: None, return_discard_memo: Default::default(),
+        mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+    };
+    let mut flow = env.callee_flow(at, instructions)?;
+    flow.close_loops(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch)).ok()?;
+    flow.generate_blocks().ok()?;
+    flow.data.structure_reset();
+    Some(flow.data)
+}
+
+/// The mode registers of Carmel that a statement gives a value for at every entry: 0 for
+/// `ecfg` and 1 for `pacfg`.
+fn stated_modes(arch: &Architecture) -> Vec<(usize, kuna_num::pcoderaw::VarnodeData)> {
+    if arch.assumed_entry_registers.is_empty() || !arch.archid.starts_with("Carmel:") {
+        return Vec::new();
+    }
+    ["ecfg", "pacfg"].iter().enumerate()
+        .filter_map(|(i, name)| Some((i, arch.get_register_varnode(name.as_bytes()).ok()?)))
+        .filter(|(_, loc)| arch.assumed_entry_registers.iter().any(|value| value.loc == *loc))
+        .collect()
+}
+
 #[allow(clippy::mutable_key_type)]
-fn follow_lr_flow(arch: &mut Architecture, fd: Funcdata) -> KunaResult<Funcdata> {
+fn follow_lr_flow(arch: &mut Architecture, mut fd: Funcdata) -> KunaResult<Funcdata> {
     use crate::p2_lift::kuna_ppc32lrflow::{link_register, BranchPlans, Classification};
     let comments = fd.pending_comment_count();
     let lr = link_register(arch);
+    // Before any flow: it tells the loop analysis which callees touch the loops.
+    // Without TASKING C only a statement about the modes at every entry is checked with it.
+    let stated = arch.refuted_entry_registers.is_none() && !stated_modes(arch).is_empty();
+    if arch.archid.starts_with("Carmel:") && (stated || fd.get_arch().tasking_c && arch.kuna_carmel_queues.is_none()) {
+        use crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::survey;
+        // It reads the whole image, not this function, and a body that the budget cuts short
+        // would say nothing true.
+        let began = std::time::Instant::now();
+        let deadline = FN_DEADLINE.with(std::cell::Cell::take);
+        let queues = survey(arch, |at| lift_carmel_callee(arch, at, u32::MAX), |at| carmel_callees(arch, at), |at| {
+            let _load = arch.load_scope();
+            let env = ArchFlowEnv {
+                arch, ppc32_lr: None, return_discard_memo: Default::default(),
+                mapped_image: arch.translate().loader_rc().borrow().shared_bytes(),
+            };
+            crate::flow::kuna_carmelloops::too_deep(&env, crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch), at)
+        });
+        if stated {
+            let space = fd.get_address().get_space().cloned();
+            for (register, loc) in stated_modes(arch) {
+                let passed = queues.passed(register).filter_map(|(at, values)| Some((Address::new(space.clone()?, at), values)));
+                crate::kuna_entryregister::refute(arch, &loc, passed);
+            }
+            if arch.refuted_entry_registers.as_ref().is_some_and(|all| all.contains_key(fd.get_address())) {
+                fd.kuna_set_arch(arch.build_arch_handle_for_entry(Some(fd.get_address())));
+            }
+        }
+        if fd.get_arch().tasking_c {
+            arch.kuna_carmel_queues = Some(Rc::new(queues));
+        }
+        FN_DEADLINE.with(|d| d.set(deadline));
+        uncharge(arch, began.elapsed());
+    }
     let mut data = generate_flow(arch, fd, lr, None)?;
+    if arch.archid.starts_with("Carmel:") {
+        crate::p4_calls::kuna_loopkeep::seed(arch, &mut data);
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::apply(
+            &mut data, arch, |at, instructions| lift_carmel_callee(arch, at, instructions),
+        )?;
+        data.sort_call_specs();
+        crate::kuna_liveresults::drop_unused(&mut data, arch)?;
+    }
     let mut automatic = BranchPlans::new();
     let mut work = 0usize;
     let mut rounds = 0usize;
@@ -1317,9 +1490,16 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
-    crate::p8_structure::kuna_outlinecall::withdraw(arch);
-    let mut data = followed?;
+    let mut data = fd;
+    loop {
+        let known = crate::flow::kuna_latemarks::watch(arch, &mut data);
+        let followed = generate_flow_once(arch, data, ppc32_lr, lr_branches);
+        crate::p8_structure::kuna_outlinecall::withdraw(arch);
+        data = followed?;
+        if !crate::flow::kuna_latemarks::grown(&data, known) { break; }
+        data.clear();
+        data.truncate_pending_comments(comments);
+    }
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1379,6 +1559,9 @@ fn generate_flow_once(
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
+    if arch.archid.starts_with("Carmel:") {
+        flow.carmel_stops = Some(crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::Stops::new(arch));
+    }
     if let Some((baddr, eaddr)) = range {
         flow.set_range(baddr, eaddr);
     }
@@ -1521,6 +1704,14 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
         if !arch.ppc32_pic_imports.is_empty() {
             crate::kuna_ppc32piccalls::clear_stale_warnings(&mut arch.commentdb, &func_addr);
         }
+        // The survey can publish an ordinary-return warning before the
+        // asserted interrupt declaration is available to the final drive.
+        if data.carmel_empty_vector.is_some() {
+            use crate::p2_lift::kuna_returnbranch::kuna_carmelmask::INTERRUPT_WARNING;
+            arch.commentdb.retain_comments(|c| c.func_addr != func_addr
+                || c.tp != crate::architecture::comment_type::warningheader
+                || c.text.strip_prefix("WARNING: ") != Some(INTERRUPT_WARNING));
+        }
         if arch.mapped_flow_boundary_image {
             crate::kuna_mappedflowboundary::clear_stale_warnings(&mut arch.commentdb, &func_addr);
         }
@@ -1534,6 +1725,7 @@ fn publish_flow(arch: &mut Architecture, mut data: Funcdata) -> KunaResult<Funcd
             );
         }
         let pending = data.drain_pending_comments();
+        crate::p4_calls::kuna_callguards::clear_resolved_status(arch, &data);
         crate::kuna_gottailcall::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_pushedjump::clear_stale_warnings(arch, &func_addr, &pending);
         crate::kuna_deobf::clear_stale_warnings(arch, &func_addr, &pending);
@@ -1574,6 +1766,7 @@ fn run_jumptable_pipeline(
     partial.structure_reset();
     partial.sort_call_specs();
     partial.set_flag_raw(funcdata_flags::processing_started);
+    crate::p4_calls::kuna_loopkeep::seed(arch, partial);
     // Run the reduced "jumptable" universalAction root over the partial.
     let saved = arch.allacts.get_current_name().to_string();
     arch.allacts.set_current("jumptable")?;
@@ -1747,12 +1940,18 @@ fn run_pipeline(arch: &mut Architecture, fd: &mut Funcdata, action: &str) -> Kun
         }
         // (kuna `bejoin evidence`) A call resolved mid-pass to a proven
         // callee read it unproven: run the pass again with its verdict.
-        if !(reflow_requested && fd.has_restart_pending()) && !crate::kuna_bejoin::wide_callee_missed(arch, fd) {
+        let pending = (reflow_requested && fd.has_restart_pending()) || crate::kuna_bejoin::wide_callee_missed(arch, fd);
+        // (kuna) A target assumed for a computed call inside a hardware loop has
+        // to hold in the pass that is kept. Dropping one that does not is never
+        // left to the restart budget, and happens at most once.
+        let unsettled = (!pending || reflows >= MAX_REFLOW)
+            && crate::p4_calls::kuna_loopkeep::settle(arch, fd, !pending && reflows + 2 < MAX_REFLOW);
+        if !pending && !unsettled {
             crate::kuna_deobf::audit(arch, fd);
             drain_pipeline_comments(arch, fd);
             return Ok(total);
         }
-        if reflows >= MAX_REFLOW {
+        if reflows >= MAX_REFLOW && !unsettled {
             // Exceeded the cross-flow restart budget.  The last pass's analysis
             // is complete; re-following now would clear it and leave nothing
             // analyzed to print, so keep it and say more restarts were pending.
@@ -1836,6 +2035,9 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
     // (kuna `stackstoreguard`) A spoiled analysis is not the one that is printed.
     if !fd.stack_store_guard_spoiled() && crate::p3_dataflow::kuna_stackstoreguard::may_print_stale(fd) {
         fd.warning_header(UNGUARDED);
+    }
+    for note in guessed_callees(arch, fd) {
+        fd.warning_header(&note);
     }
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
@@ -2037,7 +2239,7 @@ fn bootstrap_split_callees(
             break;
         }
         *budget -= 1;
-        if let Some((stated, calls)) = recover_one_contract(arch, &prior, &entry, None) {
+        if let Some(Contract { stated, calls, .. }) = recover_one_contract(arch, &prior, &entry, None) {
             recovered.push((entry, stated, calls));
         }
     }
@@ -2069,6 +2271,172 @@ fn bootstrap_split_callees(
         }
         crate::p4_calls::kuna_calleereadarg::record_variadic_setups(root);
     }
+}
+
+/// How many functions below the one asked for [`state_callee_tree`] decompiles,
+/// and how many calls deep.
+const MAX_TREE_CALLEES: usize = 64;
+const MAX_TREE_DEPTH: usize = 8;
+
+/// The longest [`state_callee_tree`] may take: `decompile` is used interactively.
+const MAX_TREE_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What [`state_callee_tree`] learned about the parameters of a function it read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalleeParameters {
+    Known,
+    /// It shows none, and calls or jumps to a function that is not known, which may
+    /// take what it was passed.
+    HandedOn,
+    /// It, or a function below it, could not be read.
+    Unknown,
+}
+
+/// What [`state_callee_tree`] knows across the nested drives of one function.
+struct CalleeTree {
+    /// The functions being decompiled, from the one asked for down.
+    path: Vec<StatedKey>,
+    /// How many functions below the one asked for were read.
+    read: usize,
+    /// A limit left a function of the current subtree out.
+    cut: bool,
+}
+
+thread_local! {
+    static CALLEE_TREE: std::cell::RefCell<Option<CalleeTree>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Does the convention hand out each register class by position
+/// (`<input positional="all">`)? There a register the call sets says little about
+/// its arguments: an unset one in front of it is one too, and scratch looks the
+/// same as an argument.
+pub fn arguments_by_position(arch: &Architecture) -> bool {
+    arch.default_fp().is_some_and(|model| model.input().is_positional())
+}
+
+/// State the prototypes of the functions `root` calls, and of those they call in
+/// turn, callees first, the way a whole-binary run knows them.
+///
+/// A function decompiled alone has only its call sites to go by, which on a
+/// convention with [`arguments_by_position`] drops arguments the callee reads and
+/// passes registers it does not. Each nested drive runs this for its own calls
+/// before its pipeline. The callees get half of the time `root` has left, up to
+/// [`MAX_TREE_TIME`], which is not taken off `root`'s own. The members of a call
+/// cycle are read once each, in the order `protoorder cycles` reads them.
+/// [`guessed_callees`] names the callees this could not settle.
+///
+/// A callee-first run of a selection does this for the callees the selection leaves
+/// out: nothing else reads those.
+fn bootstrap_callee_tree(arch: &mut Architecture, root: &Funcdata, purpose: DrivePurpose) {
+    let selected = arch.kuna_tail_callee_batch || arch.kuna_gottailcall.rounds;
+    if CONTRACT_DEPTH.with(|d| d.get()) != 0 || !(purpose == DrivePurpose::SingleFunction || selected) {
+        if CALLEE_TREE.with_borrow(Option::is_some) {
+            state_callee_tree(arch, root);
+        }
+        return;
+    }
+    let Some(key) = crate::p4_calls::kuna_protoorder::stated_key(root.get_address()) else { return };
+    if !arch.protoorder.is_on() || root.num_calls() == 0 || !arguments_by_position(arch) {
+        return;
+    }
+    let deadline = arch.kuna_fn_deadline;
+    let now = std::time::Instant::now();
+    let time = deadline.map_or(MAX_TREE_TIME, |end| MAX_TREE_TIME.min(end.saturating_duration_since(now) / 2));
+    arch.kuna_fn_deadline = Some(now + time);
+    CALLEE_TREE.set(Some(CalleeTree { path: vec![key], read: 0, cut: false }));
+    state_callee_tree(arch, root);
+    CALLEE_TREE.set(None);
+    arch.kuna_fn_deadline = deadline;
+    uncharge(arch, now.elapsed());
+}
+
+/// [`bootstrap_callee_tree`] for the calls of `caller`.
+fn state_callee_tree(arch: &mut Architecture, caller: &Funcdata) {
+    let called: Vec<Address> =
+        (0..caller.num_calls()).map(|i| caller.get_call_specs(i).get_entry_address().clone()).collect();
+    let cut_before = called
+        .iter()
+        .filter_map(crate::p4_calls::kuna_protoorder::stated_key)
+        .any(|key| arch.kuna_callee_parameters.get(&key) == Some(&CalleeParameters::Unknown));
+    if cut_before {
+        CALLEE_TREE.with_borrow_mut(|tree| tree.iter_mut().for_each(|tree| tree.cut = true));
+    }
+    for entry in eligible_callees(arch, called, caller.get_address()) {
+        let late = arch.kuna_fn_deadline.is_some_and(|end| std::time::Instant::now() >= end);
+        let Some(key) = crate::p4_calls::kuna_protoorder::stated_key(&entry) else { continue };
+        let begun = CALLEE_TREE.with_borrow_mut(|tree| {
+            let tree = tree.as_mut()?;
+            if tree.path.contains(&key)
+                || arch.kuna_callee_parameters.contains_key(&key)
+                || arch.kuna_gottailcall.planned.contains(&key)
+                || !code_bytes_mapped(arch, &entry)
+            {
+                return None;
+            }
+            if late || tree.path.len() > MAX_TREE_DEPTH || tree.read >= MAX_TREE_CALLEES {
+                tree.cut = true;
+                arch.kuna_callee_parameters.insert(key, CalleeParameters::Unknown);
+                return None;
+            }
+            tree.read += 1;
+            tree.path.push(key);
+            Some(std::mem::take(&mut tree.cut))
+        });
+        let Some(cut_beside) = begun else { continue };
+        let prior = std::mem::take(&mut arch.kuna_protoorder_types);
+        let contract = recover_one_contract(arch, &prior, &entry, None);
+        let cut = CALLEE_TREE.with_borrow_mut(|tree| {
+            let Some(tree) = tree.as_mut() else { return false };
+            tree.path.pop();
+            let cut = tree.cut || !contract.as_ref().is_some_and(|contract| contract.settled);
+            tree.cut = cut || cut_beside;
+            cut
+        });
+        let parameters = match contract {
+            _ if cut => CalleeParameters::Unknown,
+            Some(contract) if contract.hands_on => CalleeParameters::HandedOn,
+            _ => CalleeParameters::Known,
+        };
+        arch.kuna_callee_parameters.insert(key, parameters);
+    }
+}
+
+/// The callees of `fd` whose arguments stand on the call alone, for the function's
+/// header, where the convention makes that a guess ([`arguments_by_position`]) and
+/// no prototype was declared: the image does not hold their code,
+/// [`bootstrap_callee_tree`] could not settle them, or they take nothing themselves
+/// and hand what the call passes on to an unknown function.
+fn guessed_callees(arch: &Architecture, fd: &Funcdata) -> Vec<String> {
+    if !arguments_by_position(arch) {
+        return Vec::new();
+    }
+    let (mut unread, mut unsettled) = (BTreeSet::new(), BTreeSet::new());
+    for fc in (0..fd.num_calls()).map(|i| fd.get_call_specs(i)) {
+        let entry = fc.get_entry_address();
+        let Some(key) = crate::p4_calls::kuna_protoorder::stated_key(entry) else { continue };
+        if entry.is_invalid() || arch.symboltab.function_proto_pieces_across_scopes(entry).is_some() {
+            continue;
+        }
+        let name = match fc.get_name() {
+            "" => crate::database::kuna_function_name(entry),
+            name => name.to_string(),
+        };
+        let passes = || fd.obank().get(fc.get_op()).is_some_and(|op| op.num_input() > 1);
+        if !code_bytes_mapped(arch, entry) {
+            unread.insert(name);
+        } else if arch.kuna_callee_parameters.get(&key).is_some_and(|&parameters| {
+            parameters == CalleeParameters::Unknown || (parameters == CalleeParameters::HandedOn && passes())
+        }) {
+            unsettled.insert(name);
+        }
+    }
+    [("the code is not loaded", unread), ("the parameters are not known", unsettled)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(why, names)| {
+            format!("Arguments guessed from the call, {why}: {}", names.into_iter().collect::<Vec<_>>().join(", "))
+        })
+        .collect()
 }
 
 /// How many tail-called callees a single-function drive decompiles first.
@@ -2185,7 +2553,9 @@ fn recover_contracts(
             break;
         }
         tried += 1;
-        if let Some((Some(types), _)) = recover_one_contract(arch, &prior, &entry, Some(MAX_TAIL_CALLEE_INSTRUCTIONS)) {
+        if let Some(Contract { stated: Some(types), .. }) =
+            recover_one_contract(arch, &prior, &entry, Some(MAX_TAIL_CALLEE_INSTRUCTIONS))
+        {
             if let Some(key) = crate::p4_calls::kuna_protoorder::stated_key(&entry) {
                 stated.push((key, types));
             }
@@ -2284,6 +2654,17 @@ pub fn with_caller_return_types(
         })
 }
 
+/// What [`recover_one_contract`] learned about a callee.
+struct Contract {
+    stated: Option<Rc<crate::kuna_protoorder::RecoveredTypes>>,
+    calls: Vec<Address>,
+    /// The callee's parameters are known: stated, declared, or none at all.
+    settled: bool,
+    /// The callee shows no parameters and calls or jumps to a function that is not
+    /// known, which may take what the callee was passed.
+    hands_on: bool,
+}
+
 /// Decompile one callee far enough to state its recovered parameter types, then
 /// restore the caller's drive state.  The restored state is the per-drive
 /// switches the callee drive rewrites; the statements are handed back explicitly
@@ -2299,7 +2680,7 @@ fn recover_one_contract(
     prior: &StatedMap,
     entry: &Address,
     instruction_limit: Option<u32>,
-) -> Option<(Option<Rc<crate::kuna_protoorder::RecoveredTypes>>, Vec<Address>)> {
+) -> Option<Contract> {
     arch.kuna_protoorder_types = prior.clone();
     recover_isolated_callee(arch, entry, 0, instruction_limit, Nesting::Contract, |arch, callee| {
         let calls = (0..callee.num_calls())
@@ -2309,7 +2690,8 @@ fn recover_one_contract(
             })
             .collect();
         let name = format!("sub_{:x}", entry.get_offset());
-        let _ = crate::p4_calls::kuna_protoorder::park_recovered(
+        use crate::p4_calls::kuna_protoorder::Decline;
+        let parked = crate::p4_calls::kuna_protoorder::park_recovered(
             arch,
             entry,
             &name,
@@ -2319,7 +2701,10 @@ fn recover_one_contract(
         );
         let stated = crate::p4_calls::kuna_protoorder::stated_key(entry)
             .and_then(|key| arch.kuna_protoorder_types.get(&key).cloned());
-        Some((stated, calls))
+        let settled = matches!(parked, Ok(_) | Err(Decline::Declared | Decline::Variadic | Decline::VoidVoid));
+        let hands_on = matches!(parked, Err(Decline::VoidVoid))
+            && (0..callee.num_calls()).any(|i| callee.get_call_specs(i).get_entry_address().is_invalid());
+        Some(Contract { stated, calls, settled, hands_on })
     })
 }
 
@@ -2844,6 +3229,7 @@ fn decompile_func_full_with_objects_inner(
         };
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
+    let mut callees_read = false;
     let mut attempt = |prefollowed: Option<Funcdata>,
                        guard: StoreGuard,
                        every: bool,
@@ -3076,6 +3462,9 @@ fn decompile_func_full_with_objects_inner(
         // (kuna `protoorder`) A drive with no callee-first run behind it states
         // the prototype of each callee the function tail-calls before its own
         // pipeline runs.
+        if !std::mem::replace(&mut callees_read, true) {
+            bootstrap_callee_tree(arch, &fd, purpose);
+        }
         if (purpose == DrivePurpose::SingleFunction || arch.kuna_tail_callee_batch)
             && CONTRACT_DEPTH.with(|d| d.get()) == 0
         {
@@ -3308,7 +3697,8 @@ fn decompile_func_full_with_objects_inner(
     // (kuna decompile-all watchdog) Disarm the deadline once the drive is over so
     // no later, non-drive pipeline run (console sub-queries) consults a stale one;
     // what is left of it goes with the function to bound its rendering.
-    let left = drive_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())).max(render_left);
+    let left =
+        arch.kuna_fn_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())).max(render_left);
     arch.kuna_fn_deadline = outer_deadline;
     result.and_then(|mut fd| {
         crate::kuna_stackobjectasserts::validate(&fd).map_err(KunaError::lowlevel)?;
@@ -3695,8 +4085,12 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// for a bit reinterpretation ([`crate::kuna_compactc`]), and for AArch64
 /// `KUNA_ENTRY_SP`, the stack pointer a function was entered with
 /// ([`crate::kuna_callerstack`]).
+/// Carmel's C compiler gets a separate prelude ([`crate::kuna_wordc`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
+    if arch.tasking_c && crate::kuna_wordc::applies(arch) {
+        return crate::kuna_wordc::tasking_prelude(arch.carmel_dynamic_ecfg);
+    }
     let mut out = String::new();
     out.push_str("/* kuna recompile prelude (generated): core scalar typedefs */\n");
     out.push_str("#include <stdbool.h>\n");
@@ -3790,6 +4184,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("typedef struct { unsigned char b[16]; } undefined16;\n");
     out.push_str("#endif\n");
     out.push_str("typedef struct { unsigned char b[32]; } undefined32;\n");
+    if crate::kuna_wordc::applies(arch) {
+        return crate::kuna_wordc::prelude(&out);
+    }
     out
 }
 

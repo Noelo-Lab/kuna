@@ -86,6 +86,7 @@ impl Image {
     /// The program, named `label`, before any of its code is decoded.
     pub fn load<L: LanguageSource + ?Sized>(&self, label: &str, boot: Bootstrap<'_, L>) -> Result<ConsoleProgram, KunaError> {
         let mut prog = boot.target(self.target.language).memory_map(label, &self.map)?;
+        prog.intel_hex = true;
         prog.record_image_entry(self.map.entries[0].address * WORD);
         // The generic XMEGA limit includes a separate boot section, not a PC width.
         let words = self.target.flash_bytes / WORD;

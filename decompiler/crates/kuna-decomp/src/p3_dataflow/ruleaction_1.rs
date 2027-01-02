@@ -2257,7 +2257,9 @@ impl Rule for RulePushMulti {
             }
             // (kuna) a global's join of stores kept for its loads stays; see
             // [`crate::p3_dataflow::kuna_pointeestorekeep::keeps_join`].
-            if crate::p3_dataflow::kuna_pointeestorekeep::keeps_join(data, op) {
+            if crate::p3_dataflow::kuna_pointeestorekeep::keeps_join(data, op)
+                || crate::p3_dataflow::kuna_storecopyeffects::joins_word(data, outvn)
+            {
                 return 0;
             }
             let substitute = match RulePushMulti::find_substitute(data, buf1[0], buf2[0], bl, earliest)
@@ -2289,7 +2291,11 @@ impl Rule for RulePushMulti {
             return 0;
         }
 
-        // C++ binds outvn here; already bound above.
+        if res == 1 && op1_code == OpCode::CPUI_INT_ADD
+            && crate::p6_variables::kuna_framejoin::keeps_offset(data, op1, op2)
+        {
+            return 0;
+        }
 
         // Move MULTIEQUAL output to op1
         data.op_set_output(op1, outvn).expect("RulePushMulti: opSetOutput");

@@ -1,0 +1,97 @@
+# A full comparison names two operands with the eight-bit codes of a full
+# sum. It has no destination: X is the first operand and Y the second. Two
+# words, or an accumulator beside another wide operand, make a pair. A
+# literal is always the second operand.
+@define CMP_BOUND "(binKind=2 & (binMode=6 | (binMode=7 & (binIndex=0 | binIndex=4))))"
+@define CMP_MINMAX "(binKind=2 & binMode=7 & binIndex=2)"
+@define CMP_MODES "(binKind=3 & binMode=0 & (binIndex=0 | binIndex=5))"
+@define CMP_POINTING "(binKind=3 & binMode=3 & binIndex=2)"
+# An earlier issue can write these registers, and the age of the value that
+# a comparison reads is unknown. The loop addresses have 24 bits.
+@define CMP_NAMED "((binKind=3 & binMode=0 & (binIndex=1 | binIndex=2 | binIndex=3 | binIndex=4)) | (binKind=3 & binMode=2 & binIndex>=4) | (binKind=2 & binMode=7 & binIndex=1))"
+@define CMP_LOOP "(binKind=3 & binMode=2 & (binIndex=2 | binIndex=3))"
+attach names [ cmpNameA cmpNameB ] [
+    _ "est" "ccfg1" "ccfg2" "ctbl" _ _ _ _ _ _ _ _ _ _ _ _ _ "lsa" "lea" "lc" "pstatus" "intbase" "user_io" _ _ _ _ _ _ _ _
+    _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ "astatus" _ _ _ _ _ _
+];
+
+CmpSize: "" is BinSize { }
+CmpSize: "" is ($(CMP_BOUND) | $(CMP_MINMAX) | $(CMP_MODES) | $(CMP_POINTING) | $(CMP_NAMED)) [ binWidths=binWidths<<1; ] { }
+CmpSize: "" is $(CMP_LOOP) [ binWidths=(binWidths<<1)+1; ] { }
+CmpSizeX: "" is binX & CmpSize [ binArg=binX; ] { }
+CmpSizeX: "" is binX=0x8f [ binOK=0; ] { }
+CmpSizeY: "" is binY & CmpSize [ binArg=binY; ] { }
+
+BinWord: fullRegA is binSide=0 & $(CMP_BOUND) & fullRegA {
+    local word:2;
+    d2Read(word, fullRegA);
+    export word;
+}
+BinWord: fullRegB is binSide=1 & $(CMP_BOUND) & fullRegB {
+    local word:2;
+    d2Read(word, fullRegB);
+    export word;
+}
+BinWord: minmax is $(CMP_MINMAX) & minmax {
+    export rightInput;
+ <<SAMPLED>>
+    ofRead(rightInput, minmax, ofMinmax);
+}
+BinWord: fullStateA is binSide=0 & $(CMP_MODES) & fullStateA { export fullStateA; }
+BinWord: fullStateB is binSide=1 & $(CMP_MODES) & fullStateB { export fullStateB; }
+BinWord: pacfg is $(CMP_POINTING) & pacfg { export pacfg; }
+BinWord: cmpNameA is binSide=0 & ($(CMP_NAMED) | $(CMP_LOOP)) & cmpNameA & SkwRefuse { build SkwRefuse; export leftOther; }
+BinWord: cmpNameB is binSide=1 & ($(CMP_NAMED) | $(CMP_LOOP)) & cmpNameB & SkwRefuse { build SkwRefuse; export leftOther; }
+
+# Two of r and rn in one group have a known conflict. With rm, rl, rf or
+# minmax in the pair the conflict is not known. The registers minmax and
+# fftv share another bus.
+CmpPorts: "" is epsilon { }
+CmpPorts: "" is binXKind=2 & binXMode>=4 & binYKind=2 & binYMode>=4 & binXGroup=binYGroup & (binXMode>=6 | (binXMode<6 & binYMode>=6)) unimpl
+CmpPorts: "" is ((binX=0xba & binY=0xc5) | (binX=0xc5 & binY=0xba)) unimpl
+CmpPorts: "" is binXKind=3 & binX=binY unimpl
+# Nor is a second access behind a step by a displacement. Only an index or
+# another displacement is known to start from the old pointer.
+CmpPorts: "" is binXKind=0 & binXMode=6 & binYKind=0 & (binYMode<4 | binYMode=6) & binXIndex=binYIndex unimpl
+
+# Both words are read before either pointer steps.
+CmpRead: BinFirst","BinLast is BinFirst & BinLast & BinShare & AddressCapacity & BinCapacity & CmpPorts & BinStepX & BinStepY {
+    build AddressCapacity;
+    build BinCapacity;
+    build CmpPorts;
+    build BinFirst;
+    build BinLast;
+    build BinShare;
+    build BinStepX;
+    build BinStepY;
+}
+CmpTest: "cmp" is binWidths=0 & binLogic=0 {
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    compareWords(a, b, 0:1);
+}
+CmpTest: "cmpu" is binWidths=0 & binLogic=1 {
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    compareUnsigned(a, b, 0:1);
+}
+CmpTest: "cmp" is binWidths=3 & binLogic=0 { compareWide(leftWide, leftAddend, 0:1); }
+CmpTest: "cmpu" is binWidths=3 & binLogic=1 { compareUnsigned(leftWide, leftAddend, 0:1); }
+
+@define CMP_PAIR "(binOK=1 & (binWidths=0 | (binWidths=3 & (binXKind=2 | binYKind=2))))"
+CmpIssue: CmpTest^"("^CmpRead^")" is $(CMP_PAIR) & always=1 & CmpTest & CmpRead {
+    build CmpRead;
+    build CmpTest;
+}
+CmpIssue: FullGate CmpTest^"("^CmpRead^")" is $(CMP_PAIR) & always=0 & FullGate & CmpTest & CmpRead {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build CmpRead;
+    if ((est & (FullGate << 4)) == 0) goto <done>;
+    build CmpTest;
+  <done>
+}
+CmpIssue: ".pair" lowWord,highWord is lowWord & highWord unimpl
+
+:^CmpIssue is phase=2 & wide=1 & compareOp=0x1848 & fullUnsigned & addressPlace & reservedHi & reservedLo
+    & CmpSizeX & CmpSizeY & CmpIssue
+    [ binD=0; binX=addressPlace; binY=(reservedHi<<6)+reservedLo; binLogic=fullUnsigned; binOK=1; ] { build CmpIssue; }

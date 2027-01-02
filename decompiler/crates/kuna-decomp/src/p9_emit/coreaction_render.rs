@@ -1183,6 +1183,19 @@ fn is_pointer(
     let vn_offset = data.vbank().get(vn)?.get_offset();
     let vn_size = data.vbank().get(vn)?.get_size();
     let op_addr = data.obank().get(op)?.get_addr().clone();
+    // Carmel compares LEA to the original fetch pair, not to a function
+    // pointer. Relocating a coincident entry would change the loop count.
+    if vn_size == 3 && glb.private_registers {
+        use crate::p0_knowledge::database::DatabaseArch as _;
+        let test = data.obank().get(op)?;
+        if matches!(test.code(), OpCode::CPUI_INT_EQUAL | OpCode::CPUI_INT_NOTEQUAL) {
+            let other = data.vbank().get(test.get_in(1 - slot)?)?;
+            if other.get_size() == 3 && glb.as_ref().translate().get_register_name(other.get_space(), other.get_offset(), 3) == "lea" {
+                return None;
+            }
+        }
+    }
+
 
     let mut needexacthit;
     let rampoint;
@@ -1192,6 +1205,16 @@ fn is_pointer(
             && !constant.is_type_lock()
             && copies_to_inferred_stack_base(data, op)
             && lacks_word_address_use(data, spc, vn, op, OpCode::CPUI_COPY, numeric, &op_addr)
+        {
+            return None;
+        }
+        // A pointer type that was only inferred makes no address of a bound.
+        let opc = data.obank().get(op)?.code();
+        if glb.tasking_c
+            && !constant.is_type_lock()
+            && matches!(opc, OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_COPY)
+            && !crate::unionresolve::looks_like_pointer(vn_offset, vn_size, spc.get_pointer_lower_bound(), spc.get_pointer_upper_bound())
+            && lacks_word_address_use(data, spc, vn, op, opc, numeric, &op_addr)
         {
             return None;
         }
@@ -1441,7 +1464,7 @@ impl Action for ActionDeindirect {
                     // Check for a possible external reference.
                     glb.query_function(v.get_addr()).filter(|(_, _, proto)|
                         !proto.is_no_return() || crate::kuna_x86gotslot::can_bind_import(data, op, v.get_addr()))
-                } else if v.is_constant() {
+                } else if v.is_constant() && !crate::p4_calls::kuna_loopkeep::holds_back(data) {
                     // Assume the function is in the same space as the calling function;
                     // convert the constant to a byte address in that space.
                     let sp = match data.get_address().get_space() {
@@ -1625,6 +1648,7 @@ fn directwrite_apply(data: &mut Funcdata, propagate_indirect: bool) -> ApplyResu
         let direct = if vn.is_input() {
             vn.is_persist() || vn.is_spacebase()
                 || data.get_func_proto().possible_input_param(vn.get_addr(), vn.get_size())
+                || crate::p4_calls::kuna_sharedslots::may_hold(data.get_func_proto(), vn.get_addr(), vn.get_size())
         } else if vn.is_written() {
             let op = data.obank().get(vn.get_def().expect("written vn has def")).expect("dw: stale def");
             if op.is_marker() {
@@ -1968,7 +1992,11 @@ impl Action for ActionDeadCode {
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:4146 — ActionDeadCode::apply.
         let res = deadcode_apply(data);
+        self.base.count += crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::settle_modes(data);
         if self.narrow_inputs {
+            self.base.count += crate::p4_calls::kuna_sharedslots::split_inputs(data);
+            self.base.count += crate::p4_calls::kuna_pairslots::join_arguments(data);
+            self.base.count += crate::p4_calls::kuna_pairslots::join_inputs(data);
             self.base.count += crate::kuna_narrowargs::narrow_inputs(data);
             self.base.count += crate::kuna_regnarrow::narrow_locals(data);
         }

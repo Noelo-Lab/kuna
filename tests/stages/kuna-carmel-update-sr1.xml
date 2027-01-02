@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- scaled: update_sr1, then *r2 = a0l.
+     unseen and seen: *r2 = a0l, then update_sr1 in the next issue or behind
+     one NOP. twice: update_sr1 two times.
+     At the end, three pairs, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00d42b 00ec2b 405031 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+405031 00ec2b 00d42b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+405031 00ec2b 00ec2b 00ec2b 00d42b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d42b 00ec2b 00d42b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00d42b a28f23 02802b 00d42b 02d630 00d42b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="scaled"/>
+<symbol space="CODE" offset="0x30" name="unseen"/>
+<symbol space="CODE" offset="0x60" name="seen"/>
+<symbol space="CODE" offset="0x96" name="twice"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track estNow 0</com>
+  <com>set track estPrior 0</com>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>disassemble 0x42 0x47</com>
+  <com>load function scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function unseen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function seen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel update_sr1: beside an ordinary word" min="1" max="1">update_sr1 *\|\| *max\(a2,a1\)</stringmatch>
+<stringmatch name="Carmel update_sr1: beside an exchange" min="1" max="1">bankxchg\(a2,est\) *\|\| *update_sr1</stringmatch>
+<stringmatch name="Carmel update_sr1: beside a mode bit" min="1" max="1">setbit\(ecfg, 0x1\) *\|\| *update_sr1</stringmatch>
+<stringmatch name="Carmel update_sr1: the next store is scaled by the new bit" min="1" max="1">\*v2 = a0 &gt;&gt; \(v1 &gt;&gt; 5\);</stringmatch>
+<stringmatch name="Carmel update_sr1: a store directly in front is not seen" min="1" max="1">ecfg = ecfg &amp; 0x1f \| v3 &gt;&gt; 9 &amp; 0x20;</stringmatch>
+<stringmatch name="Carmel update_sr1: a store two issues in front is seen" min="1" max="1">\(fftLimit &amp; 0x1f\) &lt; \(uint2\)\(\(uint2\)\(a0 &gt;&gt; 10 \^ a0 &gt;&gt; 0xf\) - \(a0 &gt;&gt; 0xf\)\)\) &lt;&lt; 0xe\) &gt;&gt; 9;</stringmatch>
+<stringmatch name="Carmel update_sr1: two in a row copy the same bit" min="1" max="1">ecfg = ecfg &amp; 0x1f \| v1 &gt;&gt; 9 &amp; 0x20;</stringmatch>
+</decompilertest>

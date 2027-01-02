@@ -1,0 +1,200 @@
+# Full field operations. They use the operands of a full sum: D is the
+# destination, X the source and Y the control. The control is a long, with
+# the length in its low half and the position in its high half. A literal
+# has them in its high and low byte.
+
+# The control can be an accumulator, ff12, a literal or a long. Only
+# an extract can reuse its source. Neither operation reuses the control.
+FieldTargetOK: "" is epsilon { }
+FieldTargetOK: "" is binD=0x87 | (arfSum=0x7c & binD=0x86) [ binOK=0; ] { }
+FieldSourceOK: "" is epsilon { }
+FieldSourceOK: "" is binX=0x8f [ binOK=0; ] { }
+FieldControlOK: "" is epsilon [ binOK=0; ] { }
+FieldControlOK: "" is binYKind=1 | binY=0x8f | binY=0x96 | (binYKind=2 & binYMode=1 & binYIndex<6) { }
+
+# binOp tells how to compute a field with a literal control, so that no
+# branch depends on a constant. It is 0 if a register or DATA has the control.
+# Extracts: 1 if the field ends within 16 bits, 2 within 40, 3 beyond.
+# Inserts: 1 to move the source to the left, 2 to the right.
+# Adding 64 - (limit + 1) produces a carry above each extract limit.
+FieldMethod: "" is epsilon [ binOp=0; ] { }
+FieldMethod: "" is binY=0x8f & shiftFullTop=0x3d & fieldLength & fieldPlace
+    [ binOp=1 + (((fieldLength & 31) + (fieldPlace & 31) + 47) >> 6) + (((fieldLength & 31) + (fieldPlace & 31) + 23) >> 6); ] { }
+FieldMethod: "" is binY=0x8f & arfSum=0x7c & fieldPlace [ binOp=1 + ((fieldPlace >> 6) & 1); ] { }
+FieldLayout: "" is BinPlace & BinSizeX & FieldTargetOK & FieldSourceOK & FieldControlOK & FieldMethod { }
+
+# leftResult gets the length and rightResult the position.
+FieldControl: BinLong is binKind=1 & BinLong { leftResult = BinLong:2; rightResult = BinLong(2); }
+FieldControl: binYAcc is binKind=2 & binYAcc { leftResult = binYAcc:2; rightResult = binYAcc(2); }
+FieldControl: ff12 is binArg=0x96 & ff12 { leftResult = ff2; rightResult = ff1; }
+FieldControl: fieldLength","fieldPlace is binArg=0x8f & fieldLength & fieldPlace [ binBytes=binBytes+2; ] {
+    leftResult = fieldLength;
+    rightResult = fieldPlace;
+}
+FieldLast: FieldControl is binY & FieldControl [ binArg=binY; ] { build FieldControl; }
+
+# The last addressed operand computes the step of a shared pointer.
+@define FIELD_SAMPLE "build BinTarget; build BinFirst; build FieldLast;"
+FieldText: BinTarget "=" "extracts("^BinFirst^","^FieldLast^")" is arfSum=0x7a & BinTarget & BinFirst & FieldLast { $(FIELD_SAMPLE) }
+FieldText: BinTarget "=" "extractz("^BinFirst^","^FieldLast^")" is arfSum=0x7b & BinTarget & BinFirst & FieldLast { $(FIELD_SAMPLE) }
+FieldText: "insert("^BinTarget^","^BinFirst^","^FieldLast^")" is arfSum=0x7c & BinTarget & BinFirst & FieldLast { $(FIELD_SAMPLE) }
+
+# An insert reads its destination too, through the address of the store.
+FieldOld: "" is epsilon { }
+FieldOld: "" is arfSum=0x7c & binOut=0 [ dataReads=dataReads+1; ] {
+    local word:2;
+    sampleData(word, leftInput);
+    leftAddend = sext(word);
+}
+FieldOld: "" is arfSum=0x7c & binOut=1 [ dataReads=dataReads+2; ] {
+    local both:4;
+    sampleLong(both, leftInput);
+    leftAddend = sext(both);
+}
+FieldOld: "" is arfSum=0x7c & binOut=2 & binHalf { leftAddend = sext(binHalf); }
+FieldOld: "" is arfSum=0x7c & binOut=3 & binAcc { leftAddend = binAcc; }
+
+FieldRead: FieldText is FieldText & FieldOld & AddressCapacity & BinCapacity & FullReads & BinStepD & BinStepX & BinStepY {
+    build AddressCapacity;
+    build BinCapacity;
+    build FieldText;
+    build FieldOld;
+    build FullReads;
+    build BinStepD;
+    build BinStepX;
+    build BinStepY;
+}
+
+# Every source is signed, also that of extractz: bits 39 to 16 of a word
+# repeat its sign. A field that ends within a word does not see them.
+# Compute it in 16 bits then, so that C needs no 40-bit integer.
+macro fieldMask(mask, length) {
+    mask = (1 << (length & 31)) - 1;
+}
+macro extractZeros(value, length, place) {
+    local mask:5;
+    fieldMask(mask, length);
+    value = (value >> (place & 31)) & mask;
+}
+FieldValue: "" is arfSum=0x7b { extractZeros(leftWide, leftResult, rightResult); }
+FieldValue: "" is arfSum=0x7b & binOp=1 & binWidths=0 {
+    local mask:2;
+    fieldMask(mask, leftResult);
+    local word:2 = leftWide:2;
+    word = (word >> (rightResult & 31)) & mask;
+    leftWide = zext(word);
+}
+
+# The sign of extracts is the source bit below the end of the field, even of
+# an empty one. A field that ends beyond bit 39 is always negative.
+macro signedField(value, length, place) {
+    value = (value << (40 - length - place)) s>> (40 - length);
+}
+macro negativeField(value, length, place) {
+    value = (value s>> place) | (0xffffffffff << length);
+}
+macro extractSign(value, control, position) {
+    local length:1 = control:1 & 31;
+    local place:1 = position:1 & 31;
+    if (length + place > 40) goto <beyond>;
+    signedField(value, length, place);
+    goto <done>;
+  <beyond>
+    negativeField(value, length, place);
+  <done>
+}
+FieldValue: "" is arfSum=0x7a & binOp=0 { extractSign(leftWide, leftResult, rightResult); }
+FieldValue: "" is arfSum=0x7a & (binOp=1 | binOp=2) {
+    local length:1 = leftResult:1 & 31;
+    local place:1 = rightResult:1 & 31;
+    signedField(leftWide, length, place);
+}
+FieldValue: "" is arfSum=0x7a & binOp=1 & binWidths=0 {
+    local length:1 = leftResult:1 & 31;
+    local place:1 = rightResult:1 & 31;
+    local word:2 = leftWide:2;
+    word = (word << (16 - length - place)) s>> (16 - length);
+    leftWide = sext(word);
+}
+FieldValue: "" is arfSum=0x7a & binOp=3 {
+    local length:1 = leftResult:1 & 31;
+    local place:1 = rightResult:1 & 31;
+    negativeField(leftWide, length, place);
+}
+
+# Five bits place the mask, but the source moves by a signed number of seven.
+macro mergeField(value, old, length, place) {
+    local mask:5;
+    fieldMask(mask, length);
+    mask = mask << (place & 31);
+    value = (old & ~mask) | (value & mask);
+}
+macro insertField(value, old, length, place) {
+    local distance:2 = (place:2 << 9) s>> 9;
+    if (distance s< 0) goto <right>;
+    value = value << distance;
+    goto <merge>;
+  <right>
+    value = value s>> (-distance);
+  <merge>
+    mergeField(value, old, length, place);
+}
+FieldValue: "" is arfSum=0x7c & binOp=0 { insertField(leftWide, leftAddend, leftResult, rightResult); }
+FieldValue: "" is arfSum=0x7c & binOp=1 {
+    leftWide = leftWide << (rightResult & 63);
+    mergeField(leftWide, leftAddend, leftResult, rightResult);
+}
+FieldValue: "" is arfSum=0x7c & binOp=2 {
+    leftWide = leftWide s>> (64 - (rightResult & 63));
+    mergeField(leftWide, leftAddend, leftResult, rightResult);
+}
+
+# Z looks at 16 bits for a word, at all 40 for an accumulator or a long. The
+# arithmetic modes neither limit nor scale a field, and FFTC ignores it.
+FieldPut: "" is binOut=0 {
+    leftResult = leftWide:2;
+    rightResult = zext(leftResult == 0);
+    wbStore(leftInput, leftResult);
+}
+FieldPut: "" is binOut=1 {
+    rightResult = zext(leftWide == 0);
+    local both:4 = leftWide:4;
+    storeLong(leftInput, both);
+}
+FieldPut: "" is binOut=2 & binHalf {
+    leftResult = leftWide:2;
+    rightResult = zext(leftResult == 0);
+    binHalf = leftResult;
+}
+FieldPut: "" is binOut=3 & binAcc {
+    rightResult = zext(leftWide == 0);
+    binAcc = leftWide;
+}
+macro insertFlags(zero) { arFlags(0:1, 0:1, 0:1, zero != 0, 0:1, 0:1, 8:2, 0:1); }
+macro extractFlags(zero, value) {
+    arFlags(0:1, 0:1, 0:1, (zero != 0) && (value s>= 0), value s< 0, 0:1, 0x18:2, 0:1);
+}
+FieldFlags: "" is arfSum=0x7c { insertFlags(rightResult); }
+FieldFlags: "" is shiftFullTop=0x3d { extractFlags(rightResult, leftWide); }
+FieldResult: "" is FieldValue & FieldPut & FieldFlags {
+    build FieldValue;
+    build FieldPut;
+    build FieldFlags;
+}
+
+# D1 admits the accesses and their steps. EX admits the result and the flags.
+FieldIssue: FieldRead is binOK=1 & always=1 & FieldRead & FieldResult {
+    build FieldRead;
+    build FieldResult;
+}
+FieldIssue: FullGate FieldRead is binOK=1 & always=0 & FullGate & FieldRead & FieldResult {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build FieldRead;
+    if ((est & (FullGate << 4)) == 0) goto <done>;
+    build FieldResult;
+  <done>
+}
+FieldIssue: ".pair" lowWord,highWord is lowWord & highWord unimpl
+
+:^FieldIssue is phase=2 & wide=1 & (shiftFullTop=0x3d | arfSum=0x7c) & arfDst & arfFirst & alu1Enable & reservedLo & FieldLayout & FieldIssue
+    [ binD=arfDst; binX=arfFirst; binY=(alu1Enable<<7) + ((1-alu1Enable)<<6) + reservedLo; binOK=1; ] { build FieldIssue; }

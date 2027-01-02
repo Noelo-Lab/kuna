@@ -1,0 +1,92 @@
+# A step uses a source, its own index and the window of the even/odd pair.
+# Bind them at match time: each of the four positions can set groupNumber.
+Member: r0 is groupNumber=0 & r0 { export r0; }
+Member: r1 is groupNumber=1 & r1 { export r1; }
+Member: r2 is groupNumber=2 & r2 { export r2; }
+Member: r3 is groupNumber=3 & r3 { export r3; }
+Member: r4 is groupNumber=4 & r4 { export r4; }
+Member: r5 is groupNumber=5 & r5 { export r5; }
+Member: r6 is groupNumber=6 & r6 { export r6; }
+Member: r7 is groupNumber=7 & r7 { export r7; }
+
+MemberIndex: rn0 is groupNumber=0 & rn0 { export rn0; }
+MemberIndex: rn1 is groupNumber=1 & rn1 { export rn1; }
+MemberIndex: rn2 is groupNumber=2 & rn2 { export rn2; }
+MemberIndex: rn3 is groupNumber=3 & rn3 { export rn3; }
+MemberIndex: rn4 is groupNumber=4 & rn4 { export rn4; }
+MemberIndex: rn5 is groupNumber=5 & rn5 { export rn5; }
+MemberIndex: rn6 is groupNumber=6 & rn6 { export rn6; }
+MemberIndex: rn7 is groupNumber=7 & rn7 { export rn7; }
+
+MemberLimit: "" is (groupNumber=0 | groupNumber=1) { export rm0; }
+MemberLimit: "" is (groupNumber=2 | groupNumber=3) { export rm2; }
+MemberLimit: "" is (groupNumber=4 | groupNumber=5) { export rm4; }
+MemberLimit: "" is (groupNumber=6 | groupNumber=7) { export rm6; }
+
+MemberBase: "" is (groupNumber=0 | groupNumber=1) { export rl0; }
+MemberBase: "" is (groupNumber=2 | groupNumber=3) { export rl2; }
+MemberBase: "" is (groupNumber=4 | groupNumber=5) { export rl4; }
+MemberBase: "" is (groupNumber=6 | groupNumber=7) { export rl6; }
+
+MemberNext: "" is groupNumber=0 { export nextR0; }
+MemberNext: "" is groupNumber=1 { export nextR1; }
+MemberNext: "" is groupNumber=2 { export nextR2; }
+MemberNext: "" is groupNumber=3 { export nextR3; }
+MemberNext: "" is groupNumber=4 { export nextR4; }
+MemberNext: "" is groupNumber=5 { export nextR5; }
+MemberNext: "" is groupNumber=6 { export nextR6; }
+MemberNext: "" is groupNumber=7 { export nextR7; }
+
+MemberValue: "" is pointerClash=0 & MemberNext { export MemberNext; }
+MemberValue: "" is pointerClash=1 { export 0xffff:2; }
+Separator: "" is groupComma=0 { }
+Separator: ", " is groupComma=1 { }
+MemberUnit: "++" is groupAction=2 { export 1:2; }
+MemberUnit: "--" is groupAction=3 { export 0xffff:2; }
+
+# The register stride in bytes equals the stride in bits of the mode field.
+MemberStep: Separator^Member^"+="^MemberIndex is groupAction=1 & Separator & Member & MemberIndex
+    & MemberLimit & MemberBase & MemberNext & MemberValue {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local base:2;
+    d2Read(base, Member);
+    local index:2;
+    d2Read(index, MemberIndex);
+    indexAdd(MemberNext, base, index, mode, MemberLimit, MemberBase);
+ <<COMMIT>>
+    d2Early(Member, MemberValue);
+}
+MemberStep: Separator^Member^MemberUnit is Separator & Member & MemberUnit
+    & MemberLimit & MemberBase & MemberNext & MemberValue {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local base:2;
+    d2Read(base, Member);
+    windowAdd(MemberNext, base, MemberUnit, mode, MemberLimit, MemberBase);
+ <<COMMIT>>
+    d2Early(Member, MemberValue);
+}
+
+# Which pointers a left side has moved that a condition can stop.
+StepMark: "" is epsilon { }
+
+# Position 0 or 1 in the ordered pairs 01, 02, 03, reserved, 12, 13, 23,
+# reserved. The second bank has the same codes with four added.
+GroupPosition: "" is groupAction=0 { }
+GroupPosition: MemberStep is groupAction!=0 & MemberStep
+    [ pointerClash=writtenPointers>>groupNumber; writtenPointers=writtenPointers | (1<<groupNumber);
+      lowUses=lowUses+1-(groupNumber>>2); highUses=highUses+(groupNumber>>2); ] { build MemberStep; }
+GroupA: GroupPosition is lowPair & updateA & GroupPosition & StepMark
+    [ groupNumber=((0x02110000 >> (lowPair*4)) & 3); groupAction=updateA; groupComma=0; ] { build GroupPosition; }
+GroupB: GroupPosition is lowPair & updateB & GroupPosition & StepMark
+    [ groupNumber=((0x03320321 >> (lowPair*4)) & 3); groupAction=updateB; groupComma=(updateA+3)>>2; ] { build GroupPosition; }
+GroupC: GroupPosition is highPair & updateC & GroupPosition & StepMark
+    [ groupNumber=((0x02110000 >> (highPair*4)) & 3) + 4; groupAction=updateC; groupComma=((updateA | updateB)+3)>>2; ] { build GroupPosition; }
+GroupD: GroupPosition is highPair & updateD & GroupPosition & StepMark
+    [ groupNumber=((0x03320321 >> (highPair*4)) & 3) + 4; groupAction=updateD; groupComma=((updateA | updateB | updateC)+3)>>2; ] { build GroupPosition; }
+
+@define GROUP_STEPS "(groupOp=0x59 & lowPairKind!=3 & highPairKind!=3 & (updateA!=0 | (updateA=0 & updateB!=0) | (updatesAB=0 & updateC!=0) | (updatesABC=0 & updateD!=0)))"
+EarlyMove: GroupA^GroupB^GroupC^GroupD is $(GROUP_STEPS) & GroupA & GroupB & GroupC & GroupD {
+    build GroupA; build GroupB; build GroupC; build GroupD;
+}

@@ -1,0 +1,83 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- After two issues that settle incoming results: callabs(*(long*)0x20) {1}.
+     Its slot sets a0l = 35 for the callee. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+2000b8 014ccf
+468031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- a1 = 0x18; nop; a1 = 0x20; goabs(a1): the jump still sees 0x18. -->
+<bytechunk space="CODE" offset="0x24">
+30c231 00ec2b
+00ec2b 00ec2b
+40c231 00ec2b
+10c92b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- 0x18 returns 42 and 0x20 returns 13. -->
+<bytechunk space="CODE" offset="0x48">
+548031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x60">
+1a8031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- goabs(a2) in a full word jumps through a0. -->
+<bytechunk space="CODE" offset="0x78">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00008a 0240cf
+00ec2b 00ec2b
+</bytechunk>
+<!-- The guard of the right side, with a step and three slots. -->
+<bytechunk space="CODE" offset="0x90">
+00ec2b 97c82b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="call_table"/>
+<symbol space="CODE" offset="0x24" name="old_target"/>
+<symbol space="CODE" offset="0x48" name="early"/>
+<symbol space="CODE" offset="0x60" name="late"/>
+<symbol space="CODE" offset="0x78" name="names_a2"/>
+</binaryimage>
+<script>
+  <com>parse line typedef void (*callback)(int);</com>
+  <com>map address data [DATA,0x20] callback handlers[2]</com>
+  <com>parse line extern void call_table(void);</com>
+  <com>parse line extern int early(void);</com>
+  <com>parse line extern int late(void);</com>
+  <com>parse line extern void names_a2(callback target);</com>
+  <com>disassemble 0x4 0x6</com>
+  <com>disassemble 0x2c 0x32</com>
+  <com>load function call_table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function old_target</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function names_a2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel absolute: a long in DATA" min="1" max="1">callabs\(\*\(long\*\)0x20\) \{1\}</stringmatch>
+<stringmatch name="Carmel absolute: a full word keeps the accumulator it names" min="1" max="1">goabs\(a2\)</stringmatch>
+<stringmatch name="Carmel absolute: guard and pointer step" min="1" max="1">ifexe\(ce2\) goabs\(\*\(long\*\)\(r1\+=rn1\)\) \{3\}</stringmatch>
+<stringmatch name="Carmel absolute: call through a DATA table" min="1" max="1">\(\*(\(code \*\))?handlers\[0\]\)\((0x23|35)\);</stringmatch>
+<stringmatch name="Carmel absolute: the target written two issues before" min="1" max="1">early\(\)</stringmatch>
+<stringmatch name="Carmel absolute: not the target written just before" min="0" max="0">late\(\)</stringmatch>
+<stringmatch name="Carmel absolute: a0 supplies the target of a full word" min="1" max="1">\(\*(\(code \*\))?target\)\(\);</stringmatch>
+</decompilertest>

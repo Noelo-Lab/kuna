@@ -1,0 +1,62 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- return {5}, with a0l = 5 and a0l = 3 in the last two slots. -->
+<bytechunk space="CODE" offset="0">
+0ad82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 0a8031 00ec2b 068031 00ec2b
+</bytechunk>
+<!-- return {4}, the same writes, then an empty clock. -->
+<bytechunk space="CODE" offset="0x30">
+08d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+0a8031 00ec2b 068031 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<!-- First issue: r0 = a0l. After two NOPs: a0l = r0; return. -->
+<bytechunk space="CODE" offset="0x60">
+003431 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00a031 00ec2b 00d82b 00ec2b
+</bytechunk>
+<!-- The last two slots now write a1h. The old value is bit 3, not bit 0. -->
+<bytechunk space="CODE" offset="0x90">
+0ad82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 050080 6442c6 030080 6442c6
+</bytechunk>
+<symbol space="CODE" offset="0x90" name="high_slot"/>
+<symbol space="CODE" offset="0" name="filled"/>
+<symbol space="CODE" offset="0x30" name="gap"/>
+<symbol space="CODE" offset="0x60" name="after_slots"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>load function filled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function gap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function after_slots</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function high_slot</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel slot state: before the last write" min="1" max="1">next_ofA0l = 5;</stringmatch>
+<stringmatch name="Carmel slot state: only the filled return keeps the old word" min="1" max="1">next_ofValid = 1;</stringmatch>
+<stringmatch name="Carmel slot state: a gap discards the saved word" min="2" max="2">next_ofValid = 0;</stringmatch>
+<stringmatch name="Carmel slot state: bit three names a1h" min="1" max="1">next_ofA1h = 5;
+next_ofValid = 8;</stringmatch>
+<stringmatch name="Carmel slot state: keep adjacent halves live" min="0" max="0">next_of(A1l|A0h)</stringmatch>
+<stringmatch name="Carmel slot state: first issue reads the previous half" min="1" max="1">if \(next_ofValid &amp; 1\)
+a0 = next_ofA0l;</stringmatch>
+</decompilertest>

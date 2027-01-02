@@ -1,0 +1,64 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     add: a0 = add2(a0,a1).
+     both: a0 = add2(a0,a1) || a1 = sub2(a0,a1).
+     store: *(long*)r0 = sub2(a0,a1).
+     load: a0 = add2(*(long*)r0,a1).
+     At the end, words of each form, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 021020 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 021020 823020 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 023820 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 020820 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+a40430 d03120 221820 00ec2b 100020 520920 d13120 00ec2b 513e20 552220 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="add"/>
+<symbol space="CODE" offset="0x2a" name="both"/>
+<symbol space="CODE" offset="0x54" name="store"/>
+<symbol space="CODE" offset="0x7e" name="load"/>
+</binaryimage>
+<script>
+  <com>parse line extern long add(long x,long y);</com>
+  <com>parse line extern unsigned int both(long x,long y);</com>
+  <com>parse line extern long load(int *p,long x,long y);</com>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>disassemble 0x38 0x41</com>
+  <com>load function add</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function both</com>
+  <com>map return %a1h unsigned short</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel half pairs: the right side of an ordinary pair" min="1" max="1">subl\(a2,\*r2\+\+\) *\|\| *a3 = sub2\(a5,a0\)</stringmatch>
+<stringmatch name="Carmel half pairs: a long destination" min="1" max="1">\*\(long\*\)r0 = add2\(a2,a1\) *\|\|</stringmatch>
+<stringmatch name="Carmel half pairs: a long in either place" min="1" max="1">a0 = add2\(a0,\*\(long\*\)\(r0\+=rn0\)\) *\|\| *a1 = add2\(\*\(long\*\)r5,a1\)</stringmatch>
+<stringmatch name="Carmel half pairs: a condition" min="1" max="1">ifexe\(ce1\) a3 = sub2\(a5,a0\) *\|\|</stringmatch>
+<stringmatch name="Carmel half pairs: two conditions" min="1" max="1">ifexe\(ce1\) \*\(long\*\)\(r4\+=rn4\) = sub2\(a5,a0\) *\|\| *ifexe\(ce2\) a2 = sub2\(a2,\*\(long\*\)\(r2\+=rn2\)\)</stringmatch>
+<stringmatch name="Carmel half pairs: no carry between the sums" min="1" max="1">\(uint4\)x &gt;&gt; 0x10\) \+ \(undefined3\)\(uint2\)\(\(uint4\)y &gt;&gt; 0x10\) &amp; 0xffffff\),0x10\),ZEXT45\(\(uint2\)\(int2\)\(\(uint2\)\(int2\)x \+ \(int2\)y\)\)\),0\);</stringmatch>
+<stringmatch name="Carmel half pairs: the right side reads the old value" min="1" max="1">return \(uint2\)\(int2\)\(\(uint4\)x &gt;&gt; 0x10\) - \(int2\)\(\(uint4\)y &gt;&gt; 0x10\);</stringmatch>
+<stringmatch name="Carmel half pairs: the low difference is stored" min="1" max="1">\*a0 = \(uint2\)a1 - a3;</stringmatch>
+<stringmatch name="Carmel half pairs: the high difference is stored" min="1" max="1">a0\[1\] = \(uint2\)a2 - a4;</stringmatch>
+<stringmatch name="Carmel half pairs: a long source" min="1" max="1">p\[1\] \+ \(undefined3\)\(uint2\)\(\(uint4\)y &gt;&gt; 0x10\) &amp; 0xffffff\),0x10\),ZEXT45\(\(uint2\)\(int2\)\(\(uint2\)\*p \+ \(int2\)y\)\)\),0\);</stringmatch>
+</decompilertest>

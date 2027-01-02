@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A circular buffer whose step the code reads at run time. No proof bounds such a walk,
+    so the end of the array was printed as the address of what follows it in the frame:
+    here the return address, which no declaration names.
+
+    gcc 15.2.0 -Os -fno-stack-protector -fcf-protection=none, .text at 0x100000:
+
+        void ring(volatile int *in, volatile int *out) {
+            int t[4], *p = t; t[0] = 5; t[1] = 6; t[2] = 7; t[3] = 8;
+            int step = *in;
+            for (int i = 0; i < 6; i++) { *p += 40 + i; p += step; if (p == t + 4) p = t; }
+            out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; out[3] = t[3]; }
+
+    Stage / sub-stage: P6 `endptrbound`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48b8050000000600000048630fba2800000048894424f048b807000000080000
+0048894424f8488d4424f04889c70110488d04884839e0480f44c7ffc283fa2e
+75ec8b4424f089068b4424f48946048b4424f88946088b4424fc89460cc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="ring"/>
+</binaryimage>
+<script>
+  <com>lo fu ring</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option endptrbound off</com>
+  <com>lo fu ring</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ONEPASTEND #1: the pointer is compared with the end of its array" min="1" max="1">^\s*if \(v2 == &amp;v4\[4\]\)$</stringmatch>
+<stringmatch name="ONEPASTEND #2: without the option the address names nothing" min="1" max="1">^\s*if \(v2 == \(int4 \*\)&amp;Stack0000000000000000\)$</stringmatch>
+<stringmatch name="ONEPASTEND #3: the loop walks the array" min="2" max="2">^\s*v2 = &amp;v2\[v1\];$</stringmatch>
+</decompilertest>

@@ -1,0 +1,42 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- { int i; long s = gl; for (i = 0; i < 4; i++) s += (long)tab[i] * gj; gl = s; }
+     ccarm -O0 keeps s in the frame. The store of its low word goes through the address
+     of the high word minus one, which is a merge of addresses in flight. The store had
+     no effect, so each round read the low word of gl. -->
+<bytechunk space="CODE" offset="0x342">
+fcffbf 9f02c6 05e0b8 2962c3 ff008a 9e61c3 009431 00ec2b fe009a 9e60c3 d0002b 00ec2b 0be08f 9662c2 fe00a7 b462c3 00ecab 00ec2b 9aac31 00ec2b ff00a7 2962c3 03e0b8 4462c3 92d558 00ec2b ff008a 9e61c3 00ecab 00ec2b fe00a7 6862c3 b4ae21 00ec2b fe009a 9e60c3 0894b1 00ec2b fe009a 9e40c2 902528 00ec2b ff00a7 2962c3 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b fcffbf 9f02c6 05e0b8 2962c3 ff008a 9e61c3 009431 00ec2b fe009a 9e60c3 e0002b 00ec2b 0be08f 9662c2 fe00a7 b462c3 00ecab 00ec2b 9aac31 00ec2b ff00a7 2962c3 03e0b8 4462c3 92d5d8 92d558 243f30 00ec2b ff008a 9e61c3 00ecab 00ec2b fe00a7 6862c3 b4ae21 00ec2b fe009a 9e60c3 0894b1 00ec2b fe009a 9e40c2 882528 00ec2b ff00a7 2962c3 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b fcffbf 9f02c6 00c431 00ec2b ff008a 9e61c3 009431 00ec2b fe009a 9e60c3 e0002b 00ec2b 0be08f 9662c2 fe00a7 b462c3 00ecab 00ec2b 9aac31 00ec2b ff00a7 2962c3 03e0b8 4462c3 92d5d8 92d558 243f30 00ec2b ff008a 9e61c3 00ecab 00ec2b fe00a7 6862c3 b4ae21 00ec2b fe009a 9e60c3 0894b1 00ec2b fe009a 9e40c2 882528 00ec2b ff00a7 2962c3 00808f 151581 243e30 00ec2b 02e092 e260c3 0e582c 00ec2b 00d82b 00ec2b ffffbf 9f02c6 07e0b8 2962c3 1612be f0123e 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b ffffbf 9f02c6 04e0b8 6862c3 0f008f 6a6ae6 07e09a f114f3 1012be f0123e 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b ffffbf 9f02c6 07e0b8 2962c3 09e0b8 2562c3 220d93 10123e f012be 14123e f0123e 00ec2b 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b ffffbf 9f02c6 07e0b8 2962c3 09e0b8 2562c3 140d87 243f30 09e0b8 2562c3 140d87 243f30 05e08a e261c3 0e582c 00ec2b 00d82b 00ec2b ffffbf 9f02c6 07e0b8 2932c2 09e08a f11483 1012be f0123e 05e08a e261c3 0e582c 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x342" name="dot"/>
+</binaryimage>
+<script>
+<com>set track ecfg 0</com>
+<com>set track wbReadyN 0</com>
+<com>set track wbYoungN 0</com>
+<com>set track d2P0 0</com>
+<com>set track d2P1 0</com>
+<com>set track lateD1 0</com>
+<com>set track lateD2 0</com>
+<com>set track lateDA 0</com>
+<com>set track lateOF 0</com>
+<com>set track extYoungAt 0</com>
+<com>set track extMiddleAt 0</com>
+<com>set track extReadyAt 0</com>
+<com>set track lsaAge 0</com>
+<com>set track leaAge 0</com>
+<com>set track lcAge 0</com>
+<com>set track statusAge 0</com>
+<com>set track countAge 0</com>
+<com>set track startAge 0</com>
+<com>set track onePass 0</com>
+<com>set track ofValid 0</com>
+<com>set track pstatus 0</com>
+<com>load function dot</com>
+<com>decompile</com>
+<com>print C</com>
+
+<com>quit</com>
+</script>
+<stringmatch name="Carmel long in the frame: each round reads the low word of the last sum" min="1" max="1">^    v[0-9]+ = \(int2\)v[0-9]+;$</stringmatch>
+<stringmatch name="Carmel long in the frame: both words are joined for the next sum" min="1" max="1">CONCAT22\(v[0-9]+,v[0-9]+\) \+ </stringmatch>
+</decompilertest>

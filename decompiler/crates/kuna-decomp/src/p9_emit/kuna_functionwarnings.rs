@@ -15,7 +15,7 @@ use crate::kuna_decodehalt::{
 use crate::printc::warning_slug;
 
 /// Engine warning stems `warning_slug` keeps unabbreviated, with their kinds.
-pub const STEMS: [(&str, &str); 20] = [
+pub const STEMS: [(&str, &str); 23] = [
     (BAD_INSTRUCTION_WARNING, "bad-instruction"),
     (BAD_INSTRUCTION_HEADER, "bad-instruction"),
     (UNIMPLEMENTED_WARNING, "unimplemented-instruction"),
@@ -33,6 +33,9 @@ pub const STEMS: [(&str, &str); 20] = [
     ("Second-stage recovery error", "jumptable"),
     ("Sanity check requires truncation of jumptable", "jumptable"),
     ("Nullable weak ", "weak-relocation"),
+    (crate::kuna_porterror::INCOMPLETE, "data-port-fault"),
+    (super::kuna_entryguard::INCOMPLETE, "entry-guard"),
+    (crate::kuna_callerstack::INCOMPLETE, "entry-stack"),
     ("structured blocks unavailable", "structuring-declined"),
     ("decompilation failed", "decompilation-failed"),
     (crate::kuna_unsetreads::STEM, "unset-read"),

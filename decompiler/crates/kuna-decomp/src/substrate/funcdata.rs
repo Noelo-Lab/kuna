@@ -235,6 +235,8 @@ pub struct Funcdata {
     /// a float struct in, where the next call takes them: written by the call,
     /// though its convention's effect list does not say so.
     kuna_returned_members: Vec<(crate::context::OpId, Address, int4)>,
+    /// The single positional result entry, before copies change the RETURN operand.
+    pub(crate) kuna_result_entry: Option<usize>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -319,6 +321,8 @@ pub struct Funcdata {
     pub(crate) kuna_fpu_trunc_views: Vec<OpId>,
     /// Materialized allocation operations and their native lifetime-end blocks.
     pub(crate) kuna_stack_scopes: Vec<(OpId, BlockId)>,
+    /// Entry stores read through a post-call join, not a direct SSA use.
+    pub(crate) joined_frame_stores: Vec<VarnodeId>,
     /// Native restore values retained while call-input recovery is incomplete.
     pub(crate) kuna_stack_scope_holds: Vec<VarnodeId>,
     /// Native call-SP values retained only during dynamic stack recovery.
@@ -566,6 +570,16 @@ pub struct Funcdata {
     qlst: Vec<FuncCallSpecs>,
     /// Proofs belong to this entry's flow only, and are rebuilt after clear/restart.
     pub(crate) ppc32_pic_calls: std::collections::BTreeMap<u64, crate::kuna_ppc32piccalls::CallBinding>,
+    /// Calls whose stack arguments the caller is proven to count (Carmel).
+    pub(crate) kuna_reclaimed_args: std::collections::BTreeMap<
+        OpId,
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_reclaimedargs::Reclaimed,
+    >,
+    /// The registers each call is proven to leave as they were (Carmel).
+    pub(crate) kuna_kept_registers: std::collections::BTreeMap<
+        OpId,
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::Held,
+    >,
     /// (kuna tailform) Where flow warned that a call does not return.
     kuna_noreturn_notes: Vec<Address>,
     /// HighVariable merging engine (C++ `Merge covermerge`, `funcdata.hh:91`).
@@ -620,6 +634,18 @@ pub struct Funcdata {
     /// (kuna `slotbarrier`) The instructions that read memory atomically
     /// (`kuna_slotbarrier::seed`).
     pub(crate) atomic_reads: std::collections::BTreeSet<Address>,
+    pub(crate) kuna_loopkeep: crate::p4_calls::kuna_loopkeep::Kept,
+    /// An empty TASKING handler at a stated interrupt table entry.
+    pub(crate) carmel_empty_vector: Option<u8>,
+    /// (kuna `carmelc tasking`) Mode registers assumed zero at the entry, until it is
+    /// known whether a live statement depends on them.
+    pub(crate) kuna_assumed_modes:
+        crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_carmelqueues::Assumed,
+    /// (kuna) The constant targets assumed for this function's computed calls
+    /// ([`crate::p4_calls::kuna_loopkeep::settle`]). `clear` keeps them.
+    pub(crate) kuna_loop_targets: crate::p4_calls::kuna_loopkeep::Assumed,
+    /// (kuna) Marks that flow found too late ([`crate::flow::kuna_latemarks`]).
+    pub(crate) kuna_late_marks: crate::flow::kuna_latemarks::LateMarks,
     pub(crate) callee_memory: std::collections::HashMap<
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_calleememory::CalleeMemory>,
@@ -883,6 +909,18 @@ pub struct Funcdata {
     kuna_zext_word: Option<(Address, int4, bool)>,
     /// (kuna `voidret`) What each callee's last decompile recovered it returns.
     kuna_callee_returns: std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::kuna_voidret::Returns>,
+    /// (kuna) Nothing uses what this `void` function leaves in its result register
+    /// ([`crate::kuna_liveresults::keep_void`]).
+    pub(crate) kuna_kept_void: bool,
+    /// (kuna) Live code behind a call uses what this function leaves in its result
+    /// register ([`crate::kuna_liveresults`]): the functions it calls of which that is
+    /// so as well.
+    kuna_demanded_return: Option<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
+    /// (kuna) The guard bytes set ahead of the calls of each Carmel function.
+    pub(crate) kuna_call_guards:
+        std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::p4_calls::kuna_callguards::Guards>,
+    /// (kuna) And the bytes above the results of calls and returns.
+    pub(crate) kuna_result_guards: crate::p4_calls::kuna_callguards::ResultGuards,
     /// (kuna `floatbits`) The callees whose float return the bits of a
     /// float-register input made one.
     kuna_callee_float_bits: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
@@ -1124,6 +1162,7 @@ impl Funcdata {
             kuna_thumb_links: Vec::new(),
             kuna_x87_empty_returns: Vec::new(),
             kuna_stack_scopes: Vec::new(),
+            joined_frame_stores: Vec::new(),
             kuna_stack_scope_holds: Vec::new(),
             kuna_stack_call_sp: std::collections::BTreeMap::new(),
             kuna_stack_alloc_withdrawn: false,
@@ -1142,6 +1181,7 @@ impl Funcdata {
             kuna_unbound_calls: Vec::new(),
             kuna_bound_arguments: Vec::new(),
             kuna_returned_members: Vec::new(),
+            kuna_result_entry: None,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1249,6 +1289,8 @@ impl Funcdata {
             heritage: crate::heritage::Heritage::new(),
             qlst: Vec::new(),
             ppc32_pic_calls: Default::default(),
+            kuna_reclaimed_args: Default::default(),
+            kuna_kept_registers: Default::default(),
             kuna_noreturn_notes: Vec::new(),
             covermerge: None,
             cover_blocks: None,
@@ -1265,6 +1307,11 @@ impl Funcdata {
             stack_frame_published: None,
             spontaneous_indirects: false,
             atomic_reads: Default::default(),
+            kuna_loopkeep: Default::default(),
+            carmel_empty_vector: None,
+            kuna_assumed_modes: Default::default(),
+            kuna_loop_targets: Default::default(),
+            kuna_late_marks: None,
             callee_memory: std::collections::HashMap::new(),
             pending_comments: Vec::new(),
             kuna_tailmerge_dropped: Vec::new(),
@@ -1324,6 +1371,10 @@ impl Funcdata {
             kuna_signed_result: false,
             kuna_float_bits_return: false,
             kuna_callee_returns: std::collections::BTreeMap::new(),
+            kuna_kept_void: false,
+            kuna_demanded_return: None,
+            kuna_call_guards: std::collections::BTreeMap::new(),
+            kuna_result_guards: Default::default(),
             kuna_callee_float_bits: std::collections::BTreeSet::new(),
             kuna_callee_params: std::collections::BTreeMap::new(),
             kuna_callee_return_storage: std::collections::BTreeMap::new(),
@@ -2036,8 +2087,17 @@ impl Funcdata {
         stated: std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     ) {
         if let Some(sp) = entry.get_space() {
-            self.kuna_protoorder_types.insert((sp.get_index(), entry.get_offset()), stated);
+            self.kuna_set_protoorder_types_by((sp.get_index(), entry.get_offset()), stated);
         }
+    }
+
+    /// (kuna `protoorder types`) The same by the key that `Architecture` files it under.
+    pub fn kuna_set_protoorder_types_by(
+        &mut self,
+        key: (int4, kuna_base::types::uintb),
+        stated: std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
+    ) {
+        self.kuna_protoorder_types.insert(key, stated);
     }
 
     /// (kuna `callrettype`) Record what the callee filed under `key` returns.
@@ -2114,6 +2174,25 @@ impl Funcdata {
         returns: std::collections::BTreeMap<(int4, kuna_base::types::uintb), crate::kuna_voidret::Returns>,
     ) {
         self.kuna_callee_returns = returns;
+    }
+
+    /// (kuna) Seed that live code uses what this function leaves in its result register,
+    /// with the functions it calls of which that is so as well.
+    pub(crate) fn kuna_set_demanded_return(
+        &mut self,
+        callees: std::collections::BTreeSet<(int4, kuna_base::types::uintb)>,
+    ) {
+        self.kuna_demanded_return = Some(callees);
+    }
+
+    /// (kuna) Does live code use what the function keyed `callee` leaves there, too?
+    pub(crate) fn kuna_demanded_callee(&self, callee: (int4, kuna_base::types::uintb)) -> bool {
+        self.kuna_demanded_return.as_ref().is_some_and(|callees| callees.contains(&callee))
+    }
+
+    /// (kuna) Does live code use what this function leaves in its result register?
+    pub(crate) fn kuna_demanded_return(&self) -> bool {
+        self.kuna_demanded_return.is_some()
     }
 
     /// (kuna `voidret`) Note a `void` callee's result this function's return would be.
@@ -5770,6 +5849,8 @@ impl Funcdata {
         self.kuna_tailmerge_dropped.clear();
         self.kuna_tailmerge_calls.clear();
         self.ppc32_pic_calls.clear();
+        self.kuna_reclaimed_args.clear();
+        self.kuna_kept_registers.clear();
         self.kuna_noreturn_notes.clear();
         self.kuna_regnarrow_runs = 0;
         self.kuna_regnarrow_values.clear();
@@ -5783,6 +5864,7 @@ impl Funcdata {
         self.kuna_thumb_links.clear();
         self.kuna_x87_empty_returns.clear();
         self.kuna_stack_scopes.clear();
+        self.joined_frame_stores.clear();
         self.kuna_stack_scope_holds.clear();
         self.kuna_stack_call_sp.clear();
         self.kuna_stack_alloc_spoiled = None;
@@ -5799,6 +5881,7 @@ impl Funcdata {
         self.kuna_unbound_calls.clear();
         self.kuna_bound_arguments.clear();
         self.kuna_returned_members.clear();
+        self.kuna_result_entry = None;
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
@@ -5892,6 +5975,9 @@ impl Funcdata {
         self.stack_alias_holds = None;
         self.stack_frame_published = None;
         self.spontaneous_indirects = false;
+        self.kuna_loopkeep = Default::default();
+        self.carmel_empty_vector = None;
+        self.kuna_assumed_modes = Default::default();
         self.callee_memory.clear();
         self.clear_blocks();
         self.obank.clear();

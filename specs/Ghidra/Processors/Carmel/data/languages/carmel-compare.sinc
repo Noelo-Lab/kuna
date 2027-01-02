@@ -1,0 +1,50 @@
+# A comparison writes flags and no register. It samples two operands per side,
+# the first through the ports that moves and steps use.
+# Two words can't overflow 40 bits. Unsigned forms write C and Z, signed ones V, Z
+# and M. L only accumulates. ALIM, or S without SR1, keeps an overflow out of it.
+macro compareWords(first, second, shift) {
+    local flags:2 = (zext(first == second) << 3) | (zext(first s< second) << 4);
+    est = (est & ~(0x1a << shift)) | (flags << shift);
+}
+macro compareUnsigned(first, second, shift) {
+    local flags:2 = zext(first >= second) | (zext(first == second) << 3);
+    est = (est & ~(9 << shift)) | (flags << shift);
+}
+macro compareWide(first, second, shift) {
+    local over:1 = sborrow(first, second);
+    local sticky:1 = over && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
+    # M is bit 39 of the wrapped difference, also when it overflows.
+    local flags:2 = (zext(over) << 1) | (zext(sticky) << 2)
+        | (zext(first == second) << 3) | (zext((first - second) s< 0) << 4);
+    est = (est & ~(0x1a << shift)) | (flags << shift);
+}
+
+OtherHalf: dataSrc is dataSrc & Other {
+    export Other;
+ <<SAMPLED>>
+    Other = dataSrc;
+}
+
+# carmel-cmpmem.sinc admits CompareIssue with and without ifexe.
+CompareIssue: "cmp("^UpperInput^","^OtherHalf^")" is stepOp=0x826 & UpperInput & OtherHalf & FlagBank {
+ <<EVALUATE>>
+    compareWords(UpperInput, OtherHalf, FlagBank);
+}
+CompareIssue: "cmpu("^UpperInput^","^OtherHalf^")" is stepOp=0x82e & UpperInput & OtherHalf & FlagBank {
+ <<EVALUATE>>
+    compareUnsigned(UpperInput, OtherHalf, FlagBank);
+}
+CompareIssue: "cmp("^arAcc4^","^sourceAcc^")" is accCompareOp=0x413a & arAcc4 & sourceAcc & Wide & Addend & FlagBank {
+ <<SAMPLED>>
+    Wide = arAcc4;
+    Addend = sourceAcc;
+ <<EVALUATE>>
+    compareWide(Wide, Addend, FlagBank);
+}
+CompareIssue: "cmpu("^arAcc4^","^sourceAcc^")" is accCompareOp=0x417a & arAcc4 & sourceAcc & Wide & Addend & FlagBank {
+ <<SAMPLED>>
+    Wide = arAcc4;
+    Addend = sourceAcc;
+ <<EVALUATE>>
+    compareUnsigned(Wide, Addend, FlagBank);
+}

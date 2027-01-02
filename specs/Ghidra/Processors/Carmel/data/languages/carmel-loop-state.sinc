@@ -1,0 +1,243 @@
+# The registers of four loop levels, and what the stages still see of them.
+#
+# lc, lsa and lea always hold the newest values of the level in pstatus, and
+# the numbered registers those of the other levels. A pop lands in OF. A push
+# reads in D1, so for three clocks it gets the state from before the pop. A
+# pop selects its level in D2, one clock later. Each register keeps the words
+# before its last three pops, the newest first, with the level of each.
+# An age has bit n set for a pop n clocks ago.
+define register offset=0x1b00 size=3 [ heldLsa1 heldLsa2 heldLsa3 heldLea1 heldLea2 heldLea3 ];
+define register offset=0x1b14 size=2 [ heldLc1 heldLc2 heldLc3 heldStatus1 heldStatus2 heldStatus3 priorCount ];
+define register offset=0x1b24 size=1 [
+    levelLsa1 levelLsa2 levelLsa3 levelLea1 levelLea2 levelLea3 levelLc1 levelLc2 levelLc3
+    lsaAge leaAge lcAge statusAge countAge startAge
+];
+# A combination without an established result. The default emulator stops.
+# 1: a pop of loop state in the last six issues of a block. 2: the start of a
+# block read while its first two issues run. 3: an address read in the last two
+# issues of a nested block, when the fetch has closed the level. 4: continue
+# within three issues of a pop of the level, count or start, or of a count
+# loaded from a register or DATA.
+define pcodeop loopStateError;
+
+# Once for each clock, with or without an issue.
+macro loopBegin(count) {
+    lsaAge = lsaAge << count;
+    leaAge = leaAge << count;
+    lcAge = lcAge << count;
+    statusAge = statusAge << count;
+    countAge = countAge << count;
+    startAge = startAge << count;
+}
+
+# Without lp the level is 0, which names the registers of level 1. Of the
+# numbers above 4 the chip keeps two bits.
+macro levelOf(level, word) {
+    level = word & 7;
+    if ((word & 8) != 0) goto <running>;
+    level = 0;
+  <running>
+    if (level < 5) goto <done>;
+    level = level - 4;
+  <done>
+}
+macro levelNamed(level, word) {
+    levelOf(level, word);
+    if (level != 0) goto <done>;
+    level = 1;
+  <done>
+}
+
+# An indexed register store would alias data registers in the decompiler.
+macro keepLevel(level) {
+    if (level == 1) goto <one>;
+    if (level == 2) goto <two>;
+    if (level == 3) goto <three>;
+    lc4 = lc; lsa4 = lsa; lea4 = lea;
+    goto <done>;
+  <three>
+    lc3 = lc; lsa3 = lsa; lea3 = lea;
+    goto <done>;
+  <two>
+    lc2 = lc; lsa2 = lsa; lea2 = lea;
+    goto <done>;
+  <one>
+    lc1 = lc; lsa1 = lsa; lea1 = lea;
+  <done>
+}
+macro takeLevel(level) {
+    if (level == 1) goto <one>;
+    if (level == 2) goto <two>;
+    if (level == 3) goto <three>;
+    lc = lc4; lsa = lsa4; lea = lea4;
+    goto <done>;
+  <three>
+    lc = lc3; lsa = lsa3; lea = lea3;
+    goto <done>;
+  <two>
+    lc = lc2; lsa = lsa2; lea = lea2;
+    goto <done>;
+  <one>
+    lc = lc1; lsa = lsa1; lea = lea1;
+  <done>
+}
+
+# The word before the oldest of the pops in flight.
+macro statusBefore(out, flight) {
+    local left:1 = flight;
+    out = pstatus;
+    if (left == 0) goto <done>;
+    out = heldStatus1;
+    left = left & (left - 1);
+    if (left == 0) goto <done>;
+    out = heldStatus2;
+    left = left & (left - 1);
+    if (left == 0) goto <done>;
+    out = heldStatus3;
+  <done>
+}
+
+macro loopRead(out, live, r1, r2, r3, r4, held1, held2, held3, level1, level2, level3, age) {
+    out = live;
+    if (((statusAge | age) & 0xe) == 0) goto <done>;
+    local active:2;
+    levelNamed(active, pstatus);
+    local level:2 = active;
+    if ((statusAge & 0xe) == 0) goto <have>;
+    local word:2;
+    statusBefore(word, statusAge & 0xe);
+    levelNamed(level, word);
+    if (level == active) goto <have>;
+    out = r1;
+    if (level == 1) goto <have>;
+    out = r2;
+    if (level == 2) goto <have>;
+    out = r3;
+    if (level == 3) goto <have>;
+    out = r4;
+  <have>
+    local flight:1 = age & 0xe;
+    if (flight == 0) goto <done>;
+    if (level1 != level:1) goto <second>;
+    out = held1;
+  <second>
+    flight = flight & (flight - 1);
+    if (flight == 0) goto <done>;
+    if (level2 != level:1) goto <third>;
+    out = held2;
+  <third>
+    flight = flight & (flight - 1);
+    if (flight == 0) goto <done>;
+    if (level3 != level:1) goto <done>;
+    out = held3;
+  <done>
+}
+
+macro loopWrite(value, live, r1, r2, r3, r4, held1, held2, held3, level1, level2, level3, age) {
+    local active:2;
+    levelNamed(active, pstatus);
+    local level:2 = active;
+    if ((statusAge & 6) == 0) goto <named>;
+    local word:2;
+    statusBefore(word, statusAge & 6);
+    levelNamed(level, word);
+  <named>
+    held3 = held2; level3 = level2;
+    held2 = held1; level2 = level1;
+    level1 = level:1;
+    age = age | 1;
+    if (level != active) goto <other>;
+    held1 = live;
+    live = value;
+    goto <done>;
+  <other>
+    if (level == 1) goto <one>;
+    if (level == 2) goto <two>;
+    if (level == 3) goto <three>;
+    held1 = r4; r4 = value;
+    goto <done>;
+  <three>
+    held1 = r3; r3 = value;
+    goto <done>;
+  <two>
+    held1 = r2; r2 = value;
+    goto <done>;
+  <one>
+    held1 = r1; r1 = value;
+  <done>
+}
+
+macro popStatus(value) {
+    local word:2 = value;
+    heldStatus3 = heldStatus2;
+    heldStatus2 = heldStatus1;
+    heldStatus1 = pstatus;
+    statusAge = statusAge | 1;
+    local was:2;
+    levelNamed(was, pstatus);
+    local level:2;
+    levelOf(level, word);
+    pstatus = (pstatus & 0x20) | (word & 0x10) | (zext(level != 0) << 3) | level;
+    # Requests wait until the word is in EX, so C can change the mask here.
+    interruptMask = (word >> 4) & 1;
+    if (level != 0) goto <named>;
+    level = 1;
+  <named>
+    if (level == was) goto <done>;
+    keepLevel(was);
+    takeLevel(level);
+  <done>
+}
+
+# D1 reads a loop control two issues behind the fetch. In the last two
+# issues of a block the fetch has already counted this pass.
+BlockLast: at is epsilon [ at=inst_start & 0xfffffe; ] { export *[const]:3 at; }
+BlockNext: at is epsilon [ at=(inst_start & 0xfffffe) + 2; ] { export *[const]:3 at; }
+# The issue behind the first of two sequential words is in the same pair.
+BlockNext: at is wide=0 & serial=1 & oddPC=0 [ at=inst_start & 0xfffffe; ] { export *[const]:3 at; }
+macro passCounted(counted, last, next) {
+    # The loaded count reaches PA two clocks later than D1. For the next
+    # issue, look one clock ahead. A literal is ready at once.
+    counted = (pstatus & 8) != 0 && ((lea == last && (countAge & 0x3e) == 0)
+        || (lea != last && lea == next && (countAge & 0x1e) == 0));
+}
+# Push and move take the same D1 view of the address registers.
+macro readLoopStart(at) {
+    loopRead(at, lsa, lsa1, lsa2, lsa3, lsa4, heldLsa1, heldLsa2, heldLsa3, levelLsa1, levelLsa2, levelLsa3, lsaAge);
+    # The start lands while the first issue of the body runs. The third issue
+    # finds it. What the first two read is not known.
+    if ((startAge & 6) == 0) goto <known>;
+    loopStateError(2:1);
+  <known>
+}
+macro readLoopEnd(at) {
+    loopRead(at, lea, lea1, lea2, lea3, lea4, heldLea1, heldLea2, heldLea3, levelLea1, levelLea2, levelLea3, leaAge);
+}
+macro readCount(result, last, next) {
+    local counted:1;
+    passCounted(counted, last, next);
+    result = lc - zext(counted && lc != 0);
+    # A count from a register or DATA arrives in OF, behind the new level.
+    if (((statusAge | lcAge | countAge) & 0xe) == 0) goto <done>;
+    result = priorCount;
+    if ((countAge & 0xe) != 0) goto <done>;
+    loopRead(result, lc, lc1, lc2, lc3, lc4, heldLc1, heldLc2, heldLc3, levelLc1, levelLc2, levelLc3, lcAge);
+  <done>
+}
+macro readStatus(result, last, next) {
+    statusBefore(result, statusAge & 0xe);
+    if ((statusAge & 0xe) != 0) goto <done>;
+    local counted:1;
+    passCounted(counted, last, next);
+    if (!counted || lc != 1) goto <done>;
+    local level:2 = (pstatus & 7) - 1;
+    result = (pstatus & 0xfff0) | level | (zext(level != 0) << 3);
+  <done>
+}
+macro nestedClosed(last, next) {
+    local counted:1;
+    passCounted(counted, last, next);
+    if (!counted || lc != 1 || (pstatus & 7) < 2) goto <done>;
+    loopStateError(3:1);
+  <done>
+}

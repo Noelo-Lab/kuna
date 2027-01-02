@@ -1,0 +1,180 @@
+# addl, subl, addh and subh put one word into a whole accumulator: without its
+# sign at bit 0, or with it at bit 16. testbf0 and testbf1 look at the bits of the
+# second operand in the first one and write Z alone. All words in them are
+# unsigned, and so is a long. The accumulator is the only destination.
+attach names [ halfName ] [ "subl" "addl" "addh" "subh" ];
+attach names [ fieldName ] [ "testbf0" "testbf1" ];
+attach names [ halfFullName ] [ "subl" "subh" "testbf0" "testbf1" "addl" "addh" _ _ ];
+
+macro fieldFlag(zero, shift) { arFlags(0:1, 0:1, 0:1, zero, 0:1, 0:1, 8:2, shift); }
+
+Whole: arAcc6 is halfHead=0x180 & word9to9=0 & arAcc6 { export arAcc6; }
+Whole: arAcc4 is halfHead=0x180 & word9to9=1 & arAcc4 { export arAcc4; }
+HalfPlace: "" is word9to9=0 & stepIndex [ halfIndex=stepIndex; ] { }
+HalfPlace: "" is word9to9=1 & arLow4 [ halfIndex=arLow4; ] { }
+HalfWord: WordInput is word10to9=0 & WordInput { export WordInput; }
+HalfWord: ReadWord is word10to9=2 & ReadWord { export ReadWord; }
+HalfWord: IndexedWord is word10to9=3 & sourceIndex & IndexedWord & Input [ groupNumber=sourceIndex; ] {
+    export Input;
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+HalfAlign: "" is word12to12=0 & Input & Addend { <<EVALUATE>> Addend = zext(Input); }
+HalfAlign: "" is word12to12=1 & Input & Addend { <<EVALUATE>> Addend = sext(Input) << 16; }
+
+# The first operand of a test. Only it can be in memory.
+FieldWord: FirstRead is word11to11=0 & FirstRead { export FirstRead; }
+FieldWord: arData6 is word11to10=2 & arData6 & Other {
+    export Other;
+ <<SAMPLED>>
+    Other = arData6;
+}
+FieldWord: IndexedWord is word11to9=6 & stepIndex & IndexedWord & Other [ groupNumber=stepIndex; ] {
+    export Other;
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Other, IndexedWord);
+}
+LongPlace: "*(long*)"^LongUnits is halfHead=0x183 & word11to8=14 & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+LongAddress: LongPlace^LongStep is halfHead=0x183 & word11to8=14 & LongPlace & LongStep & Member & Other {
+    export Other;
+ <<SAMPLED>>
+    d2Read(Other, Member);
+}
+FieldLong: LongRead is word11to8=14 & LongRead & Addend {
+    export Addend;
+ <<SAMPLED>>
+    build LongRead;
+    Addend = LongRead & 0xffffffff;
+}
+FieldLong: arAcc4 is word11to8=15 & arAcc4 & Addend {
+    export Addend;
+ <<SAMPLED>>
+    Addend = arAcc4;
+}
+FieldWordTest: "" is fieldName=0 & Input & Other & FlagBank { <<EVALUATE>> fieldFlag((Other & Input) == 0, FlagBank); }
+FieldWordTest: "" is fieldName=1 & Input & Other & FlagBank { <<EVALUATE>> fieldFlag((~Other & Input) == 0, FlagBank); }
+FieldLongTest: "" is fieldName=0 & Wide & Addend & FlagBank { <<EVALUATE>> fieldFlag((Addend & Wide) == 0, FlagBank); }
+FieldLongTest: "" is fieldName=1 & Wide & Addend & FlagBank { <<EVALUATE>> fieldFlag((~Addend & Wide) == 0, FlagBank); }
+
+@define HALF_REGISTER "(word5to5=0 | word5to4=2 | word5to3=6 | word5to2=14)"
+@define HALF_LAST "(word3to3=0 | word3to2=2)"
+@define HALF_SUM "(halfHead=0x180 & ((word10to9=0 & stepIndex<6 & $(HALF_REGISTER)) | (word10to9=2 & stepIndex<6) | (word10to7=12 & arLow4<6)))"
+@define FIELD_WORD "(halfHead=0x183 & $(HALF_REGISTER) & (word11to11=0 | word11to9=6 | (word11to10=2 & (word9to9=0 | word9to8=2 | word9to7=6))))"
+@define FIELD_LONG "(halfHead=0x183 & $(HALF_LAST) & (word11to8=14 | (word11to7=30 & arLow4<6)))"
+
+# HalfIssue samples, computes and steps. HalfPut writes the accumulator.
+HalfIssue: halfName^"("^Whole^","^HalfWord^")" is $(HALF_SUM) & halfName & word12to11 & HalfPlace & Whole & HalfWord
+    & HalfAlign & WideOp & Wide [ aluOp=((word12to11 ^ (word12to11 >> 1)) & 1) << 2; ] {
+ <<SAMPLED>>
+    build HalfWord;
+    Wide = Whole;
+ <<EVALUATE>>
+    build HalfAlign;
+    build WideOp;
+ <<COMMIT>>
+    build HalfWord;
+}
+HalfIssue: fieldName^"("^FieldWord^","^WordInput^")" is $(FIELD_WORD) & fieldName & FieldWord & WordInput & FieldWordTest {
+ <<SAMPLED>>
+    build FieldWord;
+    build WordInput;
+ <<EVALUATE>>
+    build FieldWordTest;
+ <<COMMIT>>
+    build FieldWord;
+}
+HalfIssue: fieldName^"("^FieldLong^","^sourceAcc^")" is $(FIELD_LONG) & fieldName & FieldLong & sourceAcc & Wide & FieldLongTest {
+ <<SAMPLED>>
+    build FieldLong;
+    Wide = sourceAcc;
+ <<EVALUATE>>
+    build FieldLongTest;
+ <<COMMIT>>
+    build FieldLong;
+}
+HalfPut: "" is halfHead=0x183 { }
+# A second write to the accumulator of a guarded left side is refused.
+HalfPut: "" is halfHead=0x180 & pred & HalfPlace & WideTarget [ leftPart=leftPart | ((3*pred)*(1-rightSide)); ] {
+ <<COMMIT>>
+    build WideTarget;
+}
+
+with Word : ($(HALF_SUM) | $(FIELD_WORD) | $(FIELD_LONG)) {
+    :HalfIssue is pred=0 & HalfIssue & HalfPut {
+        build HalfIssue;
+        build HalfPut;
+    }
+    :StepGate HalfIssue is pred=1 & StepGate & HalfIssue & HalfPut {
+        build StepGate;
+        build HalfIssue;
+        build HalfPut;
+     <<SAMPLED>>
+        build StepGate;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build HalfIssue;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        if ((est & (StepGate << 4)) == 0) goto <done>;
+        build HalfIssue;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build HalfIssue;
+        if ((est & (StepGate << 4)) == 0) goto <done>;
+        build HalfPut;
+      <done>
+    }
+}
+
+# A full word has two operands of eight bits. The first of a sum is a whole
+# accumulator; elsewhere the units leave the destination as it was. No
+# address register comes first, and no fixed address last, in a test.
+@define HALF_LITERAL "(fdValueKind=2 & reservedLo=15)"
+@define HALF_FROM "($(HALF_LITERAL) | fdValueKind=0 | (fdValueKind=2 & (fdValueMode=2 | (fdValueMode=3 & fdValueNumber<6) | fdValueMode=4 | fdValueMode=5)))"
+@define FIELD_FROM "($(HALF_LITERAL) | (fdValueKind=0 & (pair21to21=0 | pair21to20=2 | fdValueMode=6)) | (fdValueKind=2 & (fdValueMode=2 | ((fdValueMode=1 | fdValueMode=3) & fdValueNumber<6) | fdValueMode=4 | fdValueMode=5)))"
+@define FIELD_IN "(fdPlaceKind<2 | (fdPlaceKind=2 & (fdPlaceMode=2 | ((fdPlaceMode=1 | fdPlaceMode=3) & fdPlaceNumber<6))))"
+@define HALF_FULL "(((halfFullName=0 | halfFullName=1 | halfFullName=4 | halfFullName=5) & $(FULL_ACC) & $(HALF_FROM)) | ((halfFullName=2 | halfFullName=3) & $(FIELD_IN) & $(FIELD_FROM)))"
+
+# Both addresses, then the reads, then both steps.
+HalfRead: halfFullName^"("^BinFirst^","^BinLast^")" is halfFullName & BinFirst & BinLast
+    & AddressCapacity & BinCapacity & FullReads & BinStepX & BinStepY {
+    build AddressCapacity;
+    build BinCapacity;
+    build BinFirst;
+    build BinLast;
+    build FullReads;
+    build BinStepX;
+    build BinStepY;
+}
+HalfWork: "" is halfFullName=0 & binAcc { arWide(binAcc, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), 0:1); }
+HalfWork: "" is halfFullName=4 & binAcc { arWide(binAcc, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), 0:1); }
+HalfWork: "" is halfFullName=1 & binAcc {
+    leftAddend = leftAddend << 16;
+    arWide(binAcc, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), 0:1);
+}
+HalfWork: "" is halfFullName=5 & binAcc {
+    leftAddend = leftAddend << 16;
+    arWide(binAcc, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), 0:1);
+}
+HalfWork: "" is halfFullName=2 { fieldFlag((leftWide & leftAddend) == 0, 0:1); }
+HalfWork: "" is halfFullName=3 { fieldFlag((~leftWide & leftAddend) == 0, 0:1); }
+# binOp only selects the sign of a word here: addh and subh keep it.
+with : phase=2 & wide=1 & halfFull=0x610 & $(HALF_FULL) {
+    :^HalfRead is always=1 & halfFullName & arfFirstL & reservedHi & reservedLo & HalfRead & HalfWork
+        [ binD=arfFirstL; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=((~halfFullName | (halfFullName>>1)) & 1) << 4; ] {
+        build HalfRead;
+        build HalfWork;
+    }
+    :^FullGate HalfRead is always=0 & FullGate & halfFullName & arfFirstL & reservedHi & reservedLo & HalfRead & HalfWork
+        [ binD=arfFirstL; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=((~halfFullName | (halfFullName>>1)) & 1) << 4; ] {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build HalfRead;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        build HalfWork;
+      <done>
+    }
+}

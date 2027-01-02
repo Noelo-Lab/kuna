@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0l = 23; a1l = 52. In parallel, a1l reads a0l before the shift.
+     In sequential issues it gets the shifted value. A left shift asks
+     ecfg.ALIM (bit 2) for its limit; a right shift always fits. -->
+<bytechunk space="CODE" offset="0x0">
+2e80b1 688231
+08083d 20aa31
+02aa31 00d82b
+2e80b1 688231
+0808bd 20aa31
+02aa31 00d82b
+06083d 00d82b
+7a0839 00d82b
+fcff8f 1121f1
+</bytechunk>
+<symbol space="CODE" offset="0" name="parallel"/>
+<symbol space="CODE" offset="0x12" name="serial"/>
+<symbol space="CODE" offset="0x24" name="limited"/>
+<symbol space="CODE" offset="0x2a" name="logical"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x5</com>
+  <com>disassemble 0x10 0x11</com>
+  <com>load function parallel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function serial</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function limited</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function logical</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel shifts: a shift beside a move" min="1" max="1">a0l &lt;&lt;= 0x4 *\|\| +a1l = a0l</stringmatch>
+<stringmatch name="Carmel shifts: a full word with a constant count" min="1" max="1">a0l += \(unsigned\)a0 &lt;&lt; -0x4</stringmatch>
+<stringmatch name="Carmel shifts: the right side reads the unshifted half" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel shifts: the next issue reads the shifted half" min="1" max="1">return (0x170|368);</stringmatch>
+<stringmatch name="Carmel shifts: a left shift can reach the limit" min="1" max="1">ecfg &amp; (0x)?4</stringmatch>
+<stringmatch name="Carmel shifts: a negative count shifts to the right" min="1" max="1">return \w+ &gt;&gt; 3;</stringmatch>
+</decompilertest>

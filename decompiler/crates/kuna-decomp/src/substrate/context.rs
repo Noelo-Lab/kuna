@@ -852,6 +852,8 @@ pub struct ArchContext {
     pub stack_addr_arg_trial: bool,
     /// (kuna) `option calleefilledarg`.
     pub callee_filled_arg: bool,
+    /// Carmel C emission only (`option carmelc tasking`).
+    pub tasking_c: bool,
     /// (kuna) `option copiedconst`.
     pub copied_const: bool,
     /// (kuna) `option importtestedarg`.
@@ -1046,6 +1048,8 @@ pub struct ArchContext {
     /// (kuna `signedness`) How the sign of a result is chosen. Read by
     /// [`result_type`](crate::kuna_resultsign::result_type).
     pub signedness: crate::kuna_typeround::SignPolicy,
+    /// (kuna `signedness`) [`Architecture::signedness_floor`](crate::architecture::Architecture::signedness_floor).
+    pub signedness_floor: kuna_base::types::int4,
     /// (kuna `callrettype`) The output language is C, which converts a `void *`
     /// to or from a pointer to an object on assignment, so a refused call result
     /// assigned across that pair needs no cast. Read by
@@ -1297,6 +1301,15 @@ pub struct ArchContext {
     pub array_size: int4,
     /// Keep physical frame writes live when conservative stack aliasing is requested.
     pub stack_alias_deadstore: bool,
+    /// For this pipeline only the registers marked global carry state in C
+    /// across calls (`Architecture::pipeline_registers`).
+    pub private_registers: bool,
+    /// (kuna) C reads and writes CODE by calls, not through a pointer: see
+    /// [`crate::kuna_codespace`].
+    pub code_calls: bool,
+    /// A PIECE no wider than this is a partial write of a general register, not a
+    /// join of lanes ([`crate::p4_calls::kuna_laneglue`]).
+    pub lane_join_width: int4,
     /// Operation-specific typed views over shared physical frame storage.
     pub stack_views: bool,
     /// Opt-in dynamic stack allocation.
@@ -1476,6 +1489,12 @@ pub struct ArchContext {
     /// load-linked or store-conditional left without its upstream fixup (ghidra
     /// mode) remains; see `kuna_octeoneffects::userop_ids`.
     pub octeon_memory_userops: Vec<(u32, crate::kuna_octeoneffects::Effect)>,
+    /// The Carmel ABI reserves the word at entry SP for the callee.
+    pub(crate) carmel_entry_word: bool,
+    /// (kuna) The operations that close and open Carmel's interrupt mask.
+    pub carmel_mask_userops: Vec<u32>,
+    /// (kuna) Unresolved Carmel call results (`kuna_callguards.rs`).
+    pub(crate) carmel_call_guards: [Option<u32>; crate::p4_calls::kuna_callguards::BEHIND_CALL.len()],
     /// (kuna) The processor's segment operations by address-space index (C++
     /// `userops.segmentop`); empty when the spec declares none.
     pub segment_ops: Vec<Option<Rc<crate::kuna_segmentize::SegmentDef>>>,
@@ -1999,6 +2018,7 @@ impl ArchContext {
             exception_return_userops: Vec::new(),
             stack_addr_arg_trial: false,
             callee_filled_arg: true,
+            tasking_c: false,
             copied_const: true,
             import_tested_arg: false,
             frame_record_kept: false,
@@ -2080,6 +2100,7 @@ impl ArchContext {
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
             signedness: crate::kuna_typeround::SignPolicy::Upstream, // (kuna) option signedness
+            signedness_floor: 4,         // (kuna) option signedness
             call_ret_void_c: false,      // (kuna) option callrettype, C output
             float_globals: None,         // (kuna) option floatglobals
             float_globals_pending: false,
@@ -2159,6 +2180,9 @@ impl ArchContext {
             counted_walk: false,         // countedwalk (Architecture::reset_defaults sets the shipped default)
             array_size: 0,               // arraysize (Architecture::reset_defaults sets the shipped default)
             stack_alias_deadstore: false,
+            private_registers: false,
+            code_calls: false,
+            lane_join_width: crate::p4_calls::kuna_laneglue::GENERAL_WIDTH,
             stack_views: false, // stackviews (opt-in)
             stack_alloc: false, // stackalloc (opt-in)
             stack_alloc_scopes: false,
@@ -2205,6 +2229,9 @@ impl ArchContext {
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_ehb: None,
             octeon_memory_userops: Vec::new(),
+            carmel_entry_word: false,
+            carmel_mask_userops: Vec::new(),
+            carmel_call_guards: Default::default(),
             segment_ops: Vec::new(),
             syscall_regs: false,
             horizon_svc: None,

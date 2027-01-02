@@ -1,0 +1,412 @@
+# The guard byte that a call left above a0 or a1, where the decompiler does not
+# know it. No instruction has these.
+define pcodeop callGuard0;
+define pcodeop callGuard1;
+define pcodeop callEst;
+
+# Count DATA word reads in this issue, one nibble per zone. Locations in
+# the same bank cause a stall, not another pipeline clock. A third read in
+# one zone raises vector 2 with unreliable operand data. Don't substitute a
+# normal result. The default emulator stops at the unhandled userop.
+define pcodeop dataPortError;
+define register offset=0x129a size=1 [ readZones ];
+
+macro readPort(at) {
+    readZones = readZones + (1:1 << ((at >> 15) << 2));
+}
+macro sampleData(dst, address) {
+    local at:2 = address;
+    readPort(at);
+    dst = *[DATA]:2 at;
+}
+macro checkReads() {
+    if ((readZones & 15) < 3 && readZones < 0x30) goto <ok>;
+    dataPortError(2:1);
+  <ok>
+}
+# astatus has two bits. With bit 0 set, two reads in one bank stop the
+# program instead of waiting. What bit 1 watches is not known. No access here
+# looks at either bit, so stop where one of them becomes set. A word that
+# restores the bits as they are, or clears them, changes nothing else.
+define pcodeop portTrapArmed;
+macro setAstatus(word) {
+    local bits:2 = word & 3;
+# The equal case comes first so that a save and restore folds in C.
+    if (bits == (astatus & 3)) goto <known>;
+    if ((bits & ~astatus) == 0) goto <known>;
+    portTrapArmed(bits);
+  <known>
+    astatus = bits;
+}
+# Only emit the check when the decoded operands can exceed two reads.
+# Stack traffic has its own address source. A conditional return reads its
+# link even when not taken, before the first delay issue.
+PairedReads: "" is epsilon { }
+PairedReads: "" is dataReads>2 & stackReads=0 { <<SAMPLED>> checkReads(); }
+PairedReads: "" is dataReads>1 & stackReads=1 {
+ <<SAMPLED>>
+    local top:2;
+    d2Read(top, sp);
+    readPort(top + 1);
+    checkReads();
+}
+PairedReads: "" is dataReads>0 & stackReads=2 {
+ <<SAMPLED>>
+    local top:2;
+    d2Read(top, sp);
+    readPort(top + 1);
+    readPort(top + 2);
+    checkReads();
+}
+FullReads: "" is epsilon { }
+FullReads: "" is dataReads>2 { checkReads(); }
+
+# Each issue can store two words. A read in the following issue still
+# sees the old memory. The issue after that sees the stores in order.
+# At cold entry both counts are zero; a transfer does not reset them.
+define register offset=0x1400 size=1 [ wbReadyN wbYoungN ];
+define register offset=0x1402 size=2 [ wbReadyA wbReadyV wbReadyB wbReadyW ];
+define register offset=0x140a size=2 [ wbYoungA wbYoungV wbYoungB wbYoungW ];
+
+# C storage shared at a function boundary. The execution state above
+# remains private to the lift; only live words need to cross a call.
+define register offset=0x1420 size=1 [ pendingReadyN pendingYoungN ];
+define register offset=0x1422 size=2 [ pendingReadyA pendingReadyV pendingReadyB pendingReadyW ];
+define register offset=0x142a size=2 [ pendingYoungA pendingYoungV pendingYoungB pendingYoungW ];
+
+macro wbRetire() {
+    if (wbReadyN == 0) goto <done>;
+    *[DATA]:2 wbReadyA = wbReadyV;
+    if (wbReadyN == 1) goto <done>;
+    *[DATA]:2 wbReadyB = wbReadyW;
+  <done>
+}
+
+macro wbBegin() {
+    wbRetire();
+    wbReadyN = wbYoungN;
+    if (wbYoungN == 0) goto <clear>;
+    wbReadyA = wbYoungA;
+    wbReadyV = wbYoungV;
+    if (wbYoungN == 1) goto <clear>;
+    wbReadyB = wbYoungB;
+    wbReadyW = wbYoungW;
+  <clear>
+    wbYoungN = 0;
+}
+
+macro wbStore(address, value) {
+    local at:2 = address;
+    local word:2 = value;
+    if (wbYoungN != 0) goto <second>;
+    wbYoungA = at;
+    wbYoungV = word;
+    wbYoungN = 1;
+    goto <done>;
+  <second>
+    wbYoungB = at;
+    wbYoungW = word;
+    wbYoungN = 2;
+  <done>
+}
+
+# An issue can write one word outside the core, to EXT or to IO. The next two
+# issues still read the old word, the third reads the new one. Bit 15 marks
+# a write to EXT on its way and bit 31 one to IO, so that zero is a cold start.
+define register offset=0x1454 size=4 [ extYoungAt extMiddleAt extReadyAt ];
+define register offset=0x1434 size=2 [ extYoungV extMiddleV extReadyV ];
+# The same words between functions in C.
+define register offset=0x1440 size=4 [ pendingExtYoungAt pendingExtMiddleAt pendingExtReadyAt ];
+define register offset=0x144c size=2 [ pendingExtYoungV pendingExtMiddleV pendingExtReadyV ];
+
+macro extBegin() {
+# Two tests in a row: a nested one splits the end of a function in C.
+    if (extReadyAt s<= 0) goto <io>;
+    local port:2 = extReadyAt:2 & 0x1ff;
+    *[EXT]:2 port = extReadyV;
+  <io>
+    if (extReadyAt s>= 0) goto <done>;
+    local at:3 = extReadyAt:3;
+    *[IO]:2 at = extReadyV;
+  <done>
+    extReadyAt = extMiddleAt;
+    extReadyV = extMiddleV;
+    extMiddleAt = extYoungAt;
+    extMiddleV = extYoungV;
+    extYoungAt = 0;
+}
+macro extIdle(count) {
+    extBegin();
+    if (count == 1:1) goto <done>;
+    extBegin();
+    if (count == 2:1) goto <done>;
+    extBegin();
+  <done>
+}
+macro extWrite(at, value) {
+    extYoungAt = zext(at | 0x8000);
+    extYoungV = value;
+}
+macro ioWrite(at, value) {
+    extYoungAt = zext(at) | 0x80000000;
+    extYoungV = value;
+}
+
+
+
+# OF reads a word before the preceding issue writes its EX result.
+# Capture after sampling both sides, but before either result is evaluated.
+define register offset=0x1700 size=2 [ ofA0l ofA0h ofA1l ofA1h ofA2l ofA2h ofA3l ofA3h ofA4l ofA4h ofA5l ofA5h ];
+define register offset=0x1718 size=2 ofMinmax;
+define register offset=0x171a size=2 loopCount;
+# One bit for each word above. A call can pass only the words that differ
+# from the live registers. An empty clock clears them all.
+define register offset=0x1742 size=2 ofValid;
+macro captureOF() {
+    # Preserve word boundaries: reading four bytes here would join
+    # independent half-word arguments and return values during heritage.
+    ofA0l = a0l;
+    ofA0h = a0h;
+    ofA1l = a1l;
+    ofA1h = a1h;
+    ofA2l = a2l;
+    ofA2h = a2h;
+    ofA3l = a3l;
+    ofA3h = a3h;
+    ofA4l = a4l;
+    ofA4h = a4h;
+    ofA5l = a5l;
+    ofA5h = a5h;
+    ofMinmax = minmax;
+    ofValid = 0x1fff;
+}
+macro ofRead(value, live, prior) {
+    value = live;
+    local bit:2 = 1:2 << ((&:2 prior - &:2 ofA0l) >> 1);
+    if ((ofValid & bit) == 0) goto <done>;
+    value = prior;
+  <done>
+}
+
+# Moves and pops write minmax in OF. The address selected by a minm or
+# maxm lands in EX, too late for the next issue's OF read.
+macro lateMinmax(value) {
+    minmax = value;
+    ofMinmax = value;
+}
+
+# Each pair holds the two D1 enables: dynamic and static always pass,
+# full and mode zero use the stored CE bits. Shift before the new dynamic
+# sample. Bits 8 and 9 then describe the issue five clocks earlier.
+define register offset=0x1690 size=2 gateHistory;
+define register offset=0x1760 size=2 [ estNow estPrior estOlder ];
+# The CE bits that D1 takes at the next clock, where est has them. They are
+# those that this issue found, so a write of est counts one clock later. Only
+# a condition instruction and a mode-zero lookup replace them.
+define register offset=0x1766 size=2 ceNext;
+# Written beside each change of ccfg1, ccfg2, ctbl or a CE bit, except for what
+# a condition gets from its table. Nothing reads it: a function that never
+# names it leaves the conditions of its caller alone.
+define register offset=0x1768 size=1 ceWritten;
+# est before this issue looks up its dynamic conditions.
+define register offset=0x1d00 size=2 estFound;
+macro gateAdvance(count, following) {
+    local mode:2 = ((ccfg1 >> 12) & 1) | ((ccfg2 >> 11) & 2);
+    local pass:2 = ((following >> 12) & 3) | mode;
+    local first:2 = ((ceNext >> 12) & 3) | mode;
+    local width:1 = count << 1;
+    gateHistory = (gateHistory << width) | ((pass * 0x5555) & ~(0xffff:2 << width));
+    gateHistory = gateHistory ^ ((pass ^ first) << (width - 2));
+}
+
+# Lay the flags out once in selector order. Move each bit separately so
+# a known selector can reduce to its own input, even with several readers.
+# Selectors 14 and 15 read zero, not FFTS or the marker on a saved est.
+macro conditionFlags(flags, status) {
+    flags = (status & 0x3a00) | ((status & 0x0001) << 2) | ((status & 0x0040) >> 3)
+        | ((status & 0x0004) << 2) | ((status & 0x0100) >> 3) | ((status & 0x0010) << 2)
+        | ((status & 0x0400) >> 3) | ((status & 0x0008) << 5) | ((status & 0x0020) << 5)
+        | ((status >> 1) & 1) | ((status >> 6) & 2);
+}
+
+macro conditionBit(value, flags, config, table) {
+    local a:2 = (flags >> ((config >> 8) & 15)) & 1;
+    local b:2 = (flags >> ((config >> 4) & 15)) & 1;
+    local c:2 = (flags >> (config & 15)) & 1;
+    value = ((table & 0xff) >> ((a << 2) | (b << 1) | c)) & 1;
+}
+
+macro conditionOf(value, status, config, table) {
+    local flags:2;
+    conditionFlags(flags, status);
+    conditionBit(value, flags, config, table);
+}
+
+macro sampleCondition(value, config, table) {
+    conditionOf(value, est, config, table);
+}
+
+# An empty transfer clock does not write CE. In mode zero D1 still looks
+# up the flags: the first clock uses the older sample, then the final
+# flags of the last slot also reach the first issue after the gap.
+macro gateGap(count) {
+    local later:2 = est;
+    local fromFlags:2;
+    if ((ccfg1 & 0x3000) != 0) goto <side2>;
+    sampleCondition(fromFlags, ccfg1, ctbl);
+    later = (later & 0xefff) | (fromFlags << 12);
+  <side2>
+    if ((ccfg2 & 0x3000) != 0) goto <shift>;
+    sampleCondition(fromFlags, ccfg2, ctbl >> 8);
+    later = (later & 0xdfff) | (fromFlags << 13);
+  <shift>
+    gateAdvance(count, later);
+    ceNext = later;
+}
+
+# A push or dynamic test sees a loaded or popped mode or table in the next
+# issue. D1 sees it at distance five, as after a condition instruction: the
+# next gateAdvance takes the new mode with the CE bits.
+#
+# Mode zero, set only by a move or pop, looks its condition up in every issue
+# like the dynamic mode but also stops D1. At distance five D1 already goes
+# by the new table, while a flag counts only from distance six. So look this
+# issue's condition up again with the new word, for the entry of the next clock.
+macro loadedGate(config, table, channel) {
+    if ((config & 0x3000) != 0) goto <done>;
+    local found:2;
+    conditionOf(found, estNow, config, table);
+    ceNext = (ceNext & ~(1:2 << (12 + channel))) | (found << (12 + channel));
+  <done>
+}
+
+macro loadConfig(dst, word, table, channel) {
+    ceWritten = 1;
+    dst = word & 0x3fff;
+    loadedGate(dst, table, channel);
+}
+macro loadTable(word) {
+    ceWritten = 1;
+    ctbl = word;
+    loadedGate(ccfg1, ctbl, 0:1);
+    loadedGate(ccfg2, ctbl >> 8, 1:1);
+}
+
+# D1 and DA views of the control words. est itself is the EX view, pacfg
+# and intbase are the D1 view. A move of est to DATA reads it in DA, two
+# issues before EX: it takes the word that the issue two before found.
+# Bit 15 of est does not exist and marks a snapshot, so that all zeros
+# are a cold start, with no change of est on its way.
+# A load of pacfg or intbase lands in OF, three clocks behind the D1 of
+# its own issue. The two share a bus, so one entry for each clock is
+# enough: the word below its kind, 0 for none, 1 for pacfg, 2 for intbase.
+define register offset=0x1770 size=4 [ lateD1 lateD2 lateDA lateOF ];
+# Carries the exact tagged update when a slot leaves it in flight.
+define register offset=0x1780 size=4 [ pendingD1 pendingD2 pendingDA pendingOF ];
+define register offset=0x17c0 size=2 [ activeMode vectorBase fftLimit interruptMask ];
+define register offset=0x1770 size=2 [ lateD1Word lateD1Kind _ _ _ _ lateOFWord lateOFKind ];
+
+macro lateLand() {
+    if (lateD1Kind == 0) goto <done>;
+    if (lateD1Kind == 2) goto <base>;
+    pacfg = lateD1Word;
+    goto <done>;
+  <base>
+    intbase = lateD1Word;
+  <done>
+}
+macro controlBegin() {
+    lateLand();
+    lateD1 = lateD2;
+    lateD2 = lateDA;
+    lateDA = lateOF;
+    lateOF = 0;
+    estOlder = estPrior;
+    estPrior = estNow;
+}
+# After the sample of the dynamic conditions, before any flag changes.
+macro estSnapshot() {
+    estNow = est | 0x8000;
+}
+macro controlIdle(count) {
+    controlBegin();
+    estSnapshot();
+    if (count == 1:1) goto <done>;
+    controlBegin();
+    estSnapshot();
+    if (count == 2:1) goto <done>;
+    controlBegin();
+    estSnapshot();
+    if (count == 3:1) goto <done>;
+    controlBegin();
+  <done>
+}
+
+macro dataEst(out) {
+    out = estOlder;
+    if ((out & 0x8000) != 0) goto <done>;
+    out = estPrior;
+    if ((out & 0x8000) != 0) goto <done>;
+    out = estNow;
+  <done>
+    out = out & 0x7fff;
+}
+# All of est in EX. Call it after every flag that the issue writes.
+macro loadEst(word) {
+    ceWritten = 1;
+    est = word & 0x7fff;
+}
+macro latePacfg(word) {
+    lateOFWord = word;
+    lateOFKind = 1;
+}
+macro lateIntbase(word) {
+    lateOFWord = word & 0x1fff;
+    lateOFKind = 2;
+}
+
+# Shared storage for C at calls and returns. The lift advances only the
+# private copies, and never advances a clock to cross a function.
+define register offset=0x1c00 size=3 [
+    next_heldLsa1 next_heldLsa2 next_heldLsa3 next_heldLea1 next_heldLea2 next_heldLea3
+    next_previousStart
+];
+define register offset=0x1c18 size=2 [
+    next_heldLc1 next_heldLc2 next_heldLc3 next_heldStatus1 next_heldStatus2 next_heldStatus3
+    next_priorCount
+];
+define register offset=0x1c28 size=1 [
+    next_levelLsa1 next_levelLsa2 next_levelLsa3 next_levelLea1 next_levelLea2 next_levelLea3
+    next_levelLc1 next_levelLc2 next_levelLc3 next_lsaAge next_leaAge next_lcAge
+    next_statusAge next_countAge next_startAge next_onePass
+];
+
+define register offset=0x1c38 size=2 [
+    next_ofValid next_ofA0l next_ofA0h next_ofA1l next_ofA1h next_ofA2l next_ofA2h
+    next_ofA3l next_ofA3h next_ofA4l next_ofA4h next_ofA5l next_ofA5h next_ofMinmax
+];
+
+# Bits 39 to 32 of a0, a1 and a2 as a caller leaves them for a function whose C
+# takes 32-bit arguments. No instruction names these.
+define register offset=0x1c54 size=2 [ entryGuard0 entryGuard1 entryGuard2 ];
+# The same bits of a0 and a1 as a function leaves them for its caller.
+define register offset=0x1c5a size=2 [ resultGuard0 resultGuard1 ];
+# A comparison helper can leave the result in the execution status word.
+define register offset=0x1c5e size=2 [ resultEst ];
+
+@include "carmel-loop-state.sinc"
+
+# Only unfilled clocks after the last delay issue. No operand sampling.
+macro pipeGap(count) {
+    ofValid = 0;
+    gateGap(count);
+    controlIdle(count);
+    d2Idle(count);
+    extIdle(count);
+    loopBegin(count);
+    wbBegin();
+    if (count == 1:1) goto <done>;
+    wbRetire();
+    wbReadyN = 0;
+  <done>
+}

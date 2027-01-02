@@ -266,6 +266,9 @@ impl Rule for RuleLoadVarnode {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        if crate::kuna_codespace::accesses(data, op) {
+            return 0; // (kuna) C has no object there
+        }
         let refvn = out_vn(data, op);
         let is_ph = data.vbank().get(refvn).is_some_and(|v| v.is_spacebase_placeholder());
         let (baseoff, offoff, delayed_call) = match Self::check_spacebase(data, op) {
@@ -370,6 +373,9 @@ impl Rule for RuleStoreVarnode {
     }
 
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        if crate::kuna_codespace::accesses(data, op) {
+            return 0; // (kuna) C has no object there
+        }
         let (baseoff, offoff) = match RuleLoadVarnode::check_spacebase(data, op) {
             Some(v) => v,
             None => return 0,
@@ -377,13 +383,33 @@ impl Rule for RuleStoreVarnode {
         let size = size_of(data, in_vn(data, op, 2));
         let offoff = kuna_base::space::AddrSpace::address_to_byte(offoff, baseoff.get_word_size());
         let addr = Address::new(Rc::clone(&baseoff), offoff);
+        if size == 2 && data.get_arch().carmel_entry_word && baseoff.get_name() == "DATA"
+            && super::kuna_storecopyeffects::overlaps_long_read(data, &addr)
+        {
+            let ptr = in_vn(data, op, 1);
+            if let Some(v) = data.vbank_mut().get_mut(ptr).filter(|v| v.is_constant()) {
+                v.set_ptr_check();
+            }
+            return 0;
+        }
         if !super::kuna_storecopyeffects::can_materialize(data, op, &addr, size) {
             return 0;
         }
         crate::kuna_stackparamviews::record_store(data, &addr, size);
         crate::kuna_localstackviews::record_store(data, op, &addr, size);
         let outvn = data.new_varnode_out_unlaned(size, &addr, op).expect("newVarnodeOut");
-        data.vbank_mut().get_mut(outvn).expect("RuleStoreVarnode: stale out").set_stack_store();
+        // A later LOAD can still turn into a volatile read. That operation
+        // names the address, not this definition, so keep the write alive.
+        let keep = super::kuna_storecopyeffects::untyped_data(data, &addr, size);
+        let out = data.vbank_mut().get_mut(outvn).expect("RuleStoreVarnode: stale out");
+        out.set_stack_store();
+        if keep {
+            out.set_addr_force();
+        }
+        if crate::p6_variables::kuna_framejoin::joined_reload(data, op, &baseoff, offoff, size) {
+            data.vbank_mut().get_mut(outvn).expect("stack store").set_auto_live_hold();
+            data.joined_frame_stores.push(outvn);
+        }
         data.op_remove_input(op, 1);
         data.op_remove_input(op, 0);
         set_opcode(data, op, OpCode::CPUI_COPY);
@@ -959,8 +985,11 @@ impl Rule for RuleConcatZext {
         if code(data, zextop) != OpCode::CPUI_INT_ZEXT {
             return 0;
         }
-        hi = in_vn(data, zextop, 0);
         let lo = in_vn(data, op, 1);
+        if crate::p4_calls::kuna_pairslots::is_pair_value(data, [hi, lo].map(|vn| size_of(data, vn))) {
+            return 0;
+        }
+        hi = in_vn(data, zextop, 0);
         if is_free(data, hi) {
             return 0;
         }

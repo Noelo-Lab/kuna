@@ -52,7 +52,8 @@ pub(crate) fn callee_first_plan(
 /// types as it finishes, so a member decompiled later and every caller outside
 /// the component read them.  An earlier member does not see a later one's
 /// statement: a second round was measured and costs far more than it recovers
-/// (docs/spec/04-calls-and-prototypes.md).
+/// (docs/spec/04-calls-and-prototypes.md).  Only a member that passed a slot
+/// the later one leaves out is decompiled again (`kuna_decomp::kuna_cycleargs`).
 fn plan_from_components(
     edges: &[Vec<usize>],
     self_recursive: &[bool],

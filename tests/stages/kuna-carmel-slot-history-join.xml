@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- If neq1, jump straight to the return. Otherwise push and pop pstatus.
+     The age is initially zero, but the paths disagree at the return. -->
+<bytechunk space="CODE" offset="0x0">
+181e28 00ec2b
+ca2730 00ec2b
+ca2630 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="maybe_pop"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track ceNext 0</com>
+  <com>set track estNow 0x8000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pstatus 0x19</com>
+  <com>load function maybe_pop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel history join: the skipped pop keeps the first word" min="1" max="1">^  v[0-9]+ = next_heldStatus1;$</stringmatch>
+<stringmatch name="Carmel history join: the skipped pop keeps the second word" min="1" max="1">^  v[0-9]+ = next_heldStatus2;$</stringmatch>
+<stringmatch name="Carmel history join: the pop shifts the first word into the second" min="1" max="1">^    v[0-9]+ = next_heldStatus1;$</stringmatch>
+<stringmatch name="Carmel history join: the pop shifts the second word into the third" min="1" max="1">^    next_heldStatus3 = next_heldStatus2;$</stringmatch>
+<stringmatch name="Carmel history join: both paths carry the first word" min="1" max="1">^  next_heldStatus1 = v[0-9]+;$</stringmatch>
+<stringmatch name="Carmel history join: age the pop by the return clocks" min="1" max="1">^  next_statusAge = (SEXT12\(v[0-9]+ &lt;&lt; 6\)|v[0-9]+ &lt;&lt; 6 &amp; 0xff);$</stringmatch>
+</decompilertest>

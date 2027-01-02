@@ -414,7 +414,7 @@ impl ConsoleProgram {
             return Ok(self
                 .odd_entry_name(vma)
                 .or_else(|| self.function_symbol_name(&addr))
-                .unwrap_or_else(|| self.arch().name_function(&addr)));
+                .unwrap_or_else(|| self.name_without_symbol(&addr).0));
         }
         let mut seeds = self.seeded.list.clone();
         match self.seeded.position(vma) {
@@ -608,9 +608,12 @@ impl ConsoleProgram {
         if let Some(odd) = &odd_addr {
             self.pending_prototype_entries.remove(odd);
         }
-        self.loader_aliases.remove(&vma);
-        if has_isa_bit {
-            self.loader_aliases.remove(&(vma | 1));
+        // Located labels belong to the image, even without a function here.
+        if self.located.is_none() {
+            self.loader_aliases.remove(&vma);
+            if has_isa_bit {
+                self.loader_aliases.remove(&(vma | 1));
+            }
         }
         if let Ok(at) = self.loader_function_entries.binary_search(&vma) {
             self.loader_function_entries.remove(at);
@@ -731,14 +734,14 @@ impl ConsoleProgram {
                 (name, origin)
             }
             None => {
+                let (name, origin) = self.name_without_symbol(&addr);
                 let arch = self.arch_mut();
-                let name = arch.name_function(&addr);
                 let type_code = arch.types().get_type_code()?;
                 let min_size = arch.min_funcsymbol_size;
                 if let Some(global) = arch.symboltab.get_global_scope() {
                     arch.symboltab.add_function(global, &addr, &name, min_size, type_code)?;
                 }
-                (name, placeholder)
+                (name, origin)
             }
         };
         self.register_symbol(&name, addr, origin);

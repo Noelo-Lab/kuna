@@ -1,0 +1,1093 @@
+define endian=little;
+define alignment=3;
+define space CODE type=ram_space size=3 wordsize=3 default;
+define space DATA type=ram_space size=2 wordsize=2;
+define space EXT type=ram_space size=2 wordsize=2;
+define space IO type=ram_space size=3 wordsize=3;
+define space register type=register_space size=2;
+
+@include "carmel-registers.sinc"
+
+define register offset=0x1000 size=32 contextreg;
+define context contextreg
+    phase=(0,1) noflow
+    oddPC=(2,2) noflow
+    wide=(3,3) noflow
+    # Only the root reads wide, before either narrow side decodes.
+    longAccess=(3,3) noflow
+    hasTransfer=(4,4) noflow
+    groupNumber=(5,7) noflow
+    groupAction=(8,9) noflow
+    rightSide=(10,10) noflow
+    leftBus=(11,12) noflow
+    leftAcc=(13,15) noflow
+    leftPart=(16,17) noflow
+    halfIndex=(18,20) noflow
+    halfHigh=(21,21) noflow
+    factorKind=(22,23) noflow
+    repeatsFirst=(22,22) noflow
+    repeatsSecond=(23,23) noflow
+    pointerClash=(24,24) noflow
+    writesStack=(25,25) noflow
+    groupComma=(26,26) noflow
+    aluOp=(27,30) noflow
+    firstDecrement=(31,31) noflow
+    writtenPointers=(32,47) noflow
+    lowUses=(48,50) noflow
+    highUses=(51,53) noflow
+    frameBus=(54,55) noflow
+    needsNop=(56,56) noflow
+    skwPortOpen=(57,57) noflow
+    firstUnit=(58,58) noflow
+    chainedUnit=(59,59) noflow
+    fdMode=(60,62) noflow
+    fdLong=(63,63) noflow
+    testCode=(64,69) noflow
+    middleFlag=(70,73) noflow
+    middleSelector=(70,73) noflow
+    factorWrites=(70,71) noflow
+    unknownPorts=(72,73) noflow
+    hasClear=(74,74) noflow
+    invalidClear=(75,75) noflow
+    rightAcc=(76,78) noflow
+    clearBits=(79,90) noflow
+    clearOverlap=(91,92) noflow
+    loopEnd=(93,93) noflow
+    singleStore=(94,94) noflow
+    doubleStore=(95,95) noflow
+    unitReads=(96,103) noflow
+    decrementReads=(104,111) noflow
+    modeLoadBusy=(112,112) noflow
+    minmaxBest=(113,113) noflow
+    minmaxMoved=(114,114) noflow
+    choiceCode=(115,116) noflow
+    bitBusy=(60,60) noflow
+    # ClearCheck repurposes this bit after both sides have decoded.
+    modeBusy=(91,91) noflow
+    latePorts=(61,62) noflow
+    lateGroup=(63,63) noflow
+    upperOffset=(118,118) noflow
+    # Narrow products. Neither lane keeps these beyond its own word, except
+    # that the right one sees whether the left one can stop.
+    prodPlace=(64,66) noflow
+    prodLeft=(67,69) noflow
+    leftMayStop=(117,117) noflow
+    prodRight=(119,120) noflow
+    mulOp=(119,122) noflow
+    # Narrow fields finish decoding before the other side can use these bits.
+    laneBad=(118,118) noflow
+    laneFrom=(119,121) noflow
+    laneLong=(122,122) noflow
+    dataReads=(123,125) noflow
+    stackReads=(126,127) noflow
+    maskBusy=(137,137) noflow
+    loopNear=(138,138) noflow
+    copyNear=(139,139) noflow
+    sr1Busy=(144,144) noflow
+    poppedEst=(145,145) noflow
+    storePointer=(128,130) noflow
+    storeDecrement=(131,131) noflow
+    # A program copy has no store port of its own.
+    copyPointer=(128,130) noflow
+    copySteps=(131,131) noflow
+    directPointer=(132,135) noflow
+    # Banks where one side has a long, or an early write from outside both banks.
+    longBanks=(140,141) noflow
+    fixedBanks=(142,143) noflow
+    xLoaded=(136,136) noflow
+
+    # Full arithmetic borrows the narrow lane and port selectors. The
+    # fields for address allocation and pointer steps stay independent.
+    binD=(8,15) noflow
+    binDKind=(8,9) noflow
+    binDMode=(10,12) noflow
+    binDIndex=(13,15) noflow
+    binAcc=(13,15) noflow
+    binHalf=(12,15) noflow
+    blockAcc=(12,15) noflow
+    blockHalf=(12,15) noflow
+    blockPrior=(12,15) noflow
+    binX=(16,23) noflow
+    binXKind=(16,17) noflow
+    binXMode=(18,20) noflow
+    binXIndex=(21,23) noflow
+    binXGroup=(21,21) noflow
+    binXAcc=(21,23) noflow
+    binXReg=(18,23) noflow
+    binSide=(25,25) noflow
+    binBytes=(26,28) noflow
+    binUpdate=(29,30) noflow
+    binY=(64,71) noflow
+    binYKind=(64,65) noflow
+    binYMode=(66,68) noflow
+    binYIndex=(69,71) noflow
+    binYGroup=(69,69) noflow
+    binYAcc=(69,71) noflow
+    binYReg=(66,71) noflow
+    binOp=(72,76) noflow
+    binLogic=(72,72) noflow
+    chooseMax=(73,73) noflow
+    chooseKind=(74,75) noflow
+    chooseThree=(76,76) noflow
+    binOut=(77,78) noflow
+    binOutWide=(78,78) noflow
+    binWidths=(79,80) noflow
+    binOK=(81,81) noflow
+    binArg=(82,89) noflow
+    binKind=(82,83) noflow
+    binLongForm=(83,83) noflow
+    binMode=(84,86) noflow
+    binIndex=(87,89) noflow
+
+    # A CLIW reuses the narrow decode fields. The four 24-bit words are
+    # in increasing address order, least significant first. Leave room
+    # between them for the masks collected while binding the six units.
+    clSlot=(5,6) noflow
+    clDWide=(7,7) noflow
+    clFWide=(8,8) noflow
+    clSWide=(9,9) noflow
+    clLong12=(11,11) noflow
+    clLong34=(12,12) noflow
+    clReads=(13,16) noflow
+    clWrites=(17,18) noflow
+    clRn=(19,20) noflow
+    clRnReg=(19,20) noflow
+    clGate=(21,21) noflow
+    clMove=(22,24) noflow
+    clMovePort=(23,24) noflow
+    clPresent=(25,25) noflow
+    clClash=(26,26) noflow
+    clSource=(27,31) noflow
+    clSourceHalf=(28,31) noflow
+    clSourceAcc=(29,31) noflow
+    clFactor=(28,31) noflow
+    clOp=(32,37) noflow
+    clD=(38,42) noflow
+    clDestPort=(41,42) noflow
+    clF=(43,47) noflow
+    clS=(48,52) noflow
+    clL=(53,56) noflow
+    clR=(57,60) noflow
+    clDual=(61,61) noflow
+
+    clDef0=(160,183) noflow
+    clA2Op=(160,165) noflow
+    clA2First=(166,170) noflow
+    clA2Second=(171,175) noflow
+    clA2Dest=(176,180) noflow
+    clMove2=(181,183) noflow
+    clDef1=(192,215) noflow
+    clRnLo=(192,192) noflow
+    clM2Op=(193,197) noflow
+    clM2Left=(198,201) noflow
+    clM2Right=(202,205) noflow
+    clM2Add=(206,210) noflow
+    clM2Dest=(211,215) noflow
+    clDef2=(224,247) noflow
+    clA1Lo=(224,228) noflow
+    clA1First=(229,233) noflow
+    clA1Second=(234,238) noflow
+    clA1Dest=(239,243) noflow
+    clMove1=(244,246) noflow
+    clRnHi=(247,247) noflow
+    clDef3=(128,151) noflow
+    clM1Op=(128,132) noflow
+    clM1Left=(133,136) noflow
+    clM1Right=(137,140) noflow
+    clM1Add=(141,145) noflow
+    clM1Dest=(146,150) noflow
+    clA1Hi=(151,151) noflow
+    clLoUsed=(152,159) noflow
+    clHiUsed=(184,191) noflow
+    clPeer=(216,220) noflow
+    clPeerWide=(222,222) noflow
+    clReadRn=(221,221) noflow
+    clPart=(248,255) noflow
+
+    # What either side exchanges, laid out as in the full word. A CLIW,
+    # which borrows these bits, stands alone.
+    bankSwap=(152,167) noflow
+    bankEcfg=(152,152) noflow
+    bankEst=(153,153) noflow
+    bankA3=(154,154) noflow
+    bankA2=(155,155) noflow
+    bankRm0=(159,159) noflow
+    bankR1=(166,166) noflow
+    bankR0=(167,167) noflow
+
+    # Multiplier units of a CLIW: what one does, and how to print it.
+    cmDo=(64,67) noflow
+    cmSigns=(68,69) noflow
+    cmRound=(70,70) noflow
+    cmShift=(71,71) noflow
+    cmFrom=(72,73) noflow
+    cmSame=(74,74) noflow
+    cmSquare=(75,75) noflow
+    cmOut=(76,78) noflow
+
+    # ALU slots of a CLIW.
+    caDual=(80,80) noflow
+    caBad=(81,81) noflow
+    caMinmax=(82,82) noflow
+
+    # CLIW ports. unitReads and decrementReads (96,111) keep their meaning.
+    cpWritten=(112,119) noflow
+    cpBanks=(120,123) noflow
+    cpPort=(124,125) noflow
+    cpNeed=(126,126) noflow
+    cpBad=(127,127) noflow
+;
+
+# Issue-local operands, not architectural state.
+define register offset=0x1100 size=2 [ leftInput rightInput leftResult rightResult ];
+define register offset=0x1110 size=5 [ leftWide rightWide ];
+define register offset=0x1120 size=2 [ nextR0 nextR1 nextR2 nextR3 nextR4 nextR5 nextR6 nextR7 ];
+define register offset=0x1280 size=2 [ leftOther rightOther ];
+define register offset=0x1290 size=5 [ leftAddend rightAddend ];
+
+define token narrow(24)
+    serial=(23,23)
+    nword=(0,22)
+    repeatOp=(10,22)
+    repeatCount=(0,9)
+    repeatLimit=(0,9)
+    blockOp=(15,22)
+    blockCount=(8,14)
+    blockOffset=(2,7)
+    blockSlots=(0,1)
+    countedBlock=(14,22)
+    countRegister=(9,13)
+    countPrior=(9,12)
+    countPointer=(13,13)
+    countIndex=(9,11)
+    countBank=(11,11)
+    singleIndexed=(4,22)
+    countOffset=(3,8)
+    countDelay=(0,2)
+    singleRegister=(1,5)
+    singlePrior=(1,4)
+    singlePointer=(5,5)
+    singleOp=(6,22)
+    nopcode=(13,22)
+    clearMask=(1,12)
+    bankOp=(14,22)
+    bankAddresses=(2,13)
+    bankNearA=(2,5)
+    bankNearB=(6,9)
+    bankNearAB=(2,9)
+    bankNearC=(10,13)
+    bankNearAcc=(1,1)
+    clear0=(11,12)
+    clear1=(9,10)
+    clear2=(7,8)
+    clear3=(5,6)
+    clear4=(3,4)
+    clear5=(1,2)
+    accOp=(12,22)
+    nacc=(9,11)
+    nhalf=(9,12)
+    naddr=(9,12)
+    pointerNum=(9,12)
+    groupOp=(15,22)
+    lowPair=(12,14)
+    highPair=(9,11)
+    lowPairKind=(12,13)
+    highPairKind=(9,10)
+    updateA=(7,8)
+    updateB=(5,6)
+    updateC=(3,4)
+    updateD=(1,2)
+    updatesAB=(5,8)
+    updatesABC=(3,8)
+    frameNegative=(8,8)
+    addressOp=(12,22)
+    addressShort=(8,22)
+    addressStack=(9,22)
+    addressDst4=(4,7)
+    addressDst6=(6,9)
+    addressId4=(4,7)
+    addressId6=(6,9)
+    loadCode=(6,10)
+    loadGroup=(8,8)
+    addressMode=(4,5)
+    addressPtr=(1,3)
+    addressIndex=(1,3)
+    addressRm=(2,3)
+    addressRl=(2,3)
+    selfPtr=(9,11)
+    frameBank=(11,11)
+    selfRm=(10,11)
+    selfRl=(10,11)
+    accIndex=(9,11)
+    boundDst=(9,11)
+    accHigh=(12,12)
+    stepOp=(10,22)
+    halfHead=(13,22)
+    halfName=(11,12)
+    fieldName=(12,12)
+    laneHead=(16,22)
+    laneKind=(17,17)
+    lane10=(10,16)
+    lane11=(11,16)
+    lane12=(12,16)
+    lane13=(13,16)
+    laneHalf5=(5,8)
+    word11to7=(7,11)
+    word10to7=(7,10)
+    storeIndex=(5,7)
+    storeMode=(8,9)
+    pointerStoreMode=(9,10)
+    stepDst=(6,9)
+    stepIndex=(6,8)
+    stepHigh=(9,9)
+    copyOp=(9,22)
+    copyDst=(5,8)
+    copyIndex=(5,7)
+    copyHigh=(8,8)
+    dataSrc=(1,4)
+    dataCode=(1,4)
+    wideCopyOp=(11,22)
+    wideDst=(8,10)
+    wideIndex=(8,10)
+    sourceBank=(5,7)
+    sourceKind=(4,7)
+    sourceIndex=(1,3)
+    sourceAcc=(1,3)
+    stackWordOp=(6,22)
+    stepSrc=(1,5)
+    stepCode=(1,5)
+    choiceTop=(17,22)
+    choiceMax=(16,16)
+    choiceKind=(14,15)
+    choiceUnsigned=(13,13)
+    choiceForm7=(7,12)
+    choiceForm8=(8,12)
+    choiceForm10=(10,12)
+    bestTop=(18,22)
+    bestMax=(17,17)
+    bestKind=(15,16)
+    bestUnsigned=(14,14)
+    bestHalf=(13,13)
+    bestForm=(11,13)
+    bestStep=(4,4)
+    bestCode=(5,8)
+    bestSource=(5,8)
+    stepGroup=(3,3)
+    skwBank=(4,5)
+    skwData=(5,5)
+    skwUpper=(4,4)
+    skwMask=(2,2)
+    skwBound=(1,3)
+    moveBound4=(4,6)
+    moveBound5=(5,7)
+    moveBound6=(6,8)
+    skwGuard=(1,3)
+    skwPairOp=(9,22)
+    skwLow=(5,8)
+    skwLowCode=(5,8)
+    skwHigh=(1,4)
+    skwHighCode=(1,4)
+    literal8=(1,8) signed
+    unsigned8=(1,8)
+    displacement=(3,12) signed
+    traceHead=(7,22)
+    traceName=(1,6)
+    traceNextName=(1,6)
+    traceCode=(1,6)
+    traceNextCode=(1,6)
+    traceKind=(1,5)
+    testOp=(15,22)
+    testCondition=(9,14)
+    testKind=(9,13)
+    testOffset=(2,8) signed
+    testSlots=(0,1)
+    testReturnOp=(9,22)
+    returnCondition=(3,8)
+    returnKind=(3,7)
+    returnSlots=(0,2)
+    nearCount=(1,2)
+    narrowMode=(1,2)
+    modeHalf=(3,6)
+    modePrior=(3,6)
+    modeDst6=(6,8)
+    modeDst7=(7,9)
+    modeDst8=(8,10)
+    retCount=(1,3)
+    retOp=(4,22)
+    productHead=(20,22)
+    productSign=(18,19)
+    productForm=(12,17)
+    productShort=(13,17)
+    productLow=(1,3)
+    productReg=(4,8)
+    productCode=(4,8)
+    productGroup=(6,6)
+    word8to6=(6,8)
+    macHead=(19,22)
+    macSign=(16,17)
+    macMinus=(18,18)
+    macForm=(12,15)
+    productNine=(9,17)
+    macSeven=(9,15)
+    auxForm=(11,15)
+    auxFactor=(6,7)
+    auxHalf=(8,11)
+    arOp=(18,22)
+    arTop=(21,22)
+    arSign=(18,22)
+    arOpLow=(18,21)
+    arForm10=(10,17)
+    arForm11=(11,17)
+    arForm12=(12,17)
+    arForm13=(13,17)
+    arForm14=(14,17)
+    arForm15=(15,17)
+    arHalf11=(11,14)
+    arCode11=(11,14)
+    oneTail7=(7,12)
+    oneTail8=(8,12)
+    arUnary7=(7,22)
+    arUnary8=(8,22)
+    arUnary9=(9,22)
+    bitHead=(14,22)
+    bitName=(12,13)
+    bitPad=(6,6)
+    bitNumber=(1,5)
+    modeBit=(1,4)
+    modeOp=(5,22)
+    arAcc4=(4,6)
+    arLow4=(4,6)
+    guard4=(4,6)
+    guard6=(6,8)
+    arHalf4=(4,7)
+    targetHigh=(4,6)
+    targetPriorLow=(4,6)
+    targetPriorHigh=(4,6)
+    arHigh4=(7,7)
+    arWord5=(5,9)
+    arCode5=(5,9)
+    arGroup5=(7,7)
+    arAcc6=(6,8)
+    arData4=(4,7)
+    arData6=(6,9)
+    arAcc7=(7,9)
+    arLow7=(7,9)
+    arHalf7=(7,10)
+    arHigh7=(10,10)
+    arAcc10=(10,12)
+    arLow10=(10,12)
+    arHalf10=(10,13)
+    arCode10=(10,13)
+    arHigh10=(13,13)
+    arAbsolute=(13,13)
+    pred=(0,0)
+    trapVector=(0,7)
+    accCompareOp=(7,22)
+    shiftTop=(19,22)
+    shiftSigned=(18,18)
+    shiftOp11=(11,17)
+    shiftOp13=(13,17)
+    shiftOp14=(14,17)
+    shiftOp16=(16,17)
+    shiftAcc5=(5,7)
+    shiftAcc10=(10,12)
+    shiftAcc11=(11,13)
+    shiftAcc13=(13,15)
+    shiftIndex5=(5,7)
+    shiftIndex10=(10,12)
+    shiftIndex11=(11,13)
+    shiftIndex12=(12,14)
+    shiftIndex13=(13,15)
+    shiftHalf10=(10,13)
+    shiftNibble10=(10,13)
+    shiftHigh10=(13,13)
+    shiftHalf12=(12,15)
+    shiftNibble12=(12,15)
+    shiftHigh12=(15,15)
+    shiftWord5=(5,9)
+    shiftCode5=(5,9)
+    shiftGroup5=(7,7)
+    shiftWord7=(7,11)
+    shiftCode7=(7,11)
+    shiftGroup7=(9,9)
+    shiftWord8=(8,12)
+    shiftCode8=(8,12)
+    shiftGroup8=(10,10)
+    shiftConst6=(1,6) signed
+    shiftConst7=(1,7) signed
+    word11to10=(10,11)
+    word11to11=(11,11)
+    word12to11=(11,12)
+    word12to12=(12,12)
+    word3to2=(2,3)
+    word3to3=(3,3)
+    word4to2=(2,4)
+    word4to3=(3,4)
+    word4to4=(4,4)
+    word5to2=(2,5)
+    word5to3=(3,5)
+    word5to4=(4,5)
+    word5to5=(5,5)
+    word6to5=(5,6)
+    word6to6=(6,6)
+    word8to7=(7,8)
+    word8to8=(8,8)
+    word9to6=(6,9)
+    word9to7=(7,9)
+    word9to8=(8,9)
+    word9to9=(9,9)
+    word10to10=(10,10)
+    word10to9=(9,10)
+    word11to8=(8,11)
+    word11to9=(9,11)
+    word12to10=(10,12)
+    word12to9=(9,12)
+    word13to12=(12,13)
+    word13to13=(13,13)
+    word14to13=(13,14)
+    word14to14=(14,14)
+    word15to14=(14,15)
+    word15to15=(15,15)
+    word7to6=(6,7)
+    word7to7=(7,7)
+;
+
+define token pair(48)
+    pairTop=(47,47)
+    prefix=(44,47)
+    highWord=(24,47)
+    lowWord=(0,23)
+    always=(23,23)
+    fullCondition=(22,23)
+    repeatWide=(24,47)
+    repeatPad=(16,21)
+    repeatNumber=(0,15)
+    blockWide=(38,47)
+    blockPad=(34,34)
+    blockBare=(34,34)
+    blockUnused=(30,33)
+    blockKind=(28,29)
+    blockMode=(25,27)
+    blockTop=(24,24)
+    blockHigh=(24,33)
+    blockLow=(20,21)
+    blockDistance=(0,19)
+    blockDelay=(35,37)
+    branchOp=(38,47)
+    chooseCode2=(34,37)
+    chooseRegister=(33,33)
+    chooseCode3=(36,39)
+    chooseDst=(28,35)
+    chooseFirst=(24,27)
+    chooseFirstLow=(21,21)
+    chooseLast=(16,20)
+    chooseCodeM=(36,37)
+    chooseKeepDst=(31,35)
+    chooseKeepSrc=(26,30)
+    absoluteCall=(34,34)
+    conditionOp=(37,47)
+    copyPad=(34,36)
+    copyPairs=(1,15)
+    copyTotal=(1,15)
+    copySpare=(0,0)
+    passHead=(10,23)
+    passes10=(0,9)
+    passNone=(0,9)
+    passHeadRight=(34,47)
+    passesRight=(24,33)
+    passNoneRight=(24,33)
+    passNone16=(0,15)
+    codeInto=(26,28)
+    codeIntoHigh=(26,28)
+    codeIntoPrior=(26,28)
+    codeIntoPriorHigh=(26,28)
+    codeFrom=(16,18)
+    codeFromHigh=(16,18)
+    codeFromPrior=(16,18)
+    codeFromPriorHigh=(16,18)
+    unaryKind=(34,36)
+    ceReserved=(35,36)
+    ceChannels=(33,34)
+    cePad=(32,32)
+    ceMode=(30,31)
+    ceHigh=(24,31)
+    ceLow=(16,21)
+    firstFlag=(26,29)
+    middleHi=(24,25)
+    middleLo=(20,21)
+    thirdFlag=(16,19)
+    firstTop=(28,29)
+    firstThird=(27,27)
+    middleThird=(21,21)
+    thirdTop=(18,19)
+    thirdThird=(17,17)
+    ceUnused=(8,15)
+    ceTable=(0,7)
+    testPad=(32,32)
+    farCondition=(26,31)
+    farTestKind=(26,30)
+    farCount=(35,37)
+    branchAction=(33,34)
+    branchPad=(26,32)
+    offsetHi=(24,25)
+    offsetLo=(0,21)
+    literalIndex=(26,28)
+    facc=(26,28)
+    fhalf=(26,29)
+    faddr=(26,29)
+    frameHead=(29,47)
+    frameSign=(15,21)
+    addressPlace=(26,33)
+    addressBank=(29,33)
+    windowDest=(26,28)
+    windowClass=(27,27)
+    fullBitHead=(36,47)
+    fullBitName=(34,35)
+    fullBitNumber=(16,20)
+    loadHead=(36,47)
+    loadMode=(34,35)
+    loadSetting=(34,35)
+    addressFull=(40,47)
+    farSrcId=(33,39)
+    farSrcGroup=(36,39)
+    farPtr=(33,35)
+    farNum=(33,35)
+    farRm=(34,35)
+    farRl=(34,35)
+    farDstId=(26,32)
+    farDstGroup=(29,32)
+    farDst=(26,28)
+    reservedLo=(16,21)
+    reservedHi=(24,25)
+    literal16=(0,15) signed
+    unsigned16=(0,15)
+    frame=(40,43)
+    indexHi=(39,39)
+    indexLo=(0,9)
+    ma1=(34,38)
+    rw1=(32,33)
+    ma2=(27,31)
+    rw2=(25,26)
+    alu1Enable=(24,24)
+    otherEnables=(20,22)
+    ma3=(15,19)
+    ma4=(10,14)
+    stackOp=(27,47)
+    stackPush=(26,26)
+    fdOp=(34,47)
+    fdPlaceKind=(32,33)
+    fdPlaceMode=(29,31)
+    fdPlaceNumber=(26,28)
+    fdValueKind=(24,25)
+    fdValueMode=(19,21)
+    fdValueNumber=(16,18)
+    fdAddress=(16,19)
+    fdPrior=(16,19)
+    fdWindow=(16,18)
+    fdDisplacement=(0,7) signed
+    upperDisplacement=(8,15) signed
+    fdFixed=(0,15)
+    bankPad=(20,21)
+    bankFarA=(0,3)
+    bankFarB=(4,7)
+    bankFarC=(8,11)
+    bankFarAB=(0,7)
+    bankFarD=(12,15)
+    bankFarABC=(0,11)
+    bankFarE=(16,19)
+    extOp=(35,47)
+    extTarget=(26,34)
+    extPortHi=(24,26)
+    extPortLo=(16,21)
+    extPlaceKind=(33,34)
+    extPlaceMode=(30,32)
+    extPlaceNumber=(27,29)
+    extHalf=(27,30)
+    extPointer=(27,30)
+    skwPairPad=(17,21)
+    skwPairPush=(16,16)
+    skwFirstCode=(8,15)
+    skwFirstBank=(11,15)
+    skwFirstNum=(8,10)
+    skwFirstGuard=(8,10)
+    skwFirstHalf=(8,11)
+    skwSecondCode=(0,7)
+    skwSecondBank=(3,7)
+    skwSecondNum=(0,2)
+    skwSecondGuard=(0,2)
+    skwSecondHalf=(0,3)
+    arfWordC=(16,21)
+    fieldLength=(8,15)
+    fieldPlace=(0,7)
+    arfSum=(41,47)
+    arfDst=(33,40)
+    arfFirst=(25,32)
+    arfWordB=(25,30)
+    arfBits=(42,47)
+    arfLogic=(42,43)
+    arfDstL=(34,41)
+    arfFirstL=(26,33)
+    compareOp=(35,47)
+    fullUnsigned=(34,34)
+    fullRegA=(26,31)
+    fdState=(16,18)
+    halfFull=(37,47)
+    halfFullName=(34,36)
+    halvesOp=(39,40)
+    halvesTo=(32,38)
+    halvesOne=(25,31)
+    pair31to31=(31,31)
+    pair38to38=(38,38)
+    toState=(26,28)
+    fullStateA=(26,28)
+    cmpNameA=(26,31)
+    guardA=(26,28)
+    guardB=(16,18)
+    fullRegB=(16,21)
+    fullStateB=(16,18)
+    cmpNameB=(16,21)
+    fullAccB=(16,18)
+    shiftFullTop=(42,47)
+    shiftFullSigned=(41,41)
+    pair21to17=(17,21)
+    pair21to18=(18,21)
+    pair21to19=(19,21)
+    pair21to20=(20,21)
+    pair28to27=(27,28)
+    pair28to28=(28,28)
+    pair35to34=(34,35)
+    pair35to35=(35,35)
+    pair21to21=(21,21)
+    mulThree=(44,47)
+    mulAlone=(42,47)
+    mulRound=(40,47)
+    mulFour=(38,47)
+    mulPad=(36,37)
+    mulCall2=(40,43)
+    mulCall4=(32,35)
+    mulSign2=(40,41)
+    mulToSlot2=(32,37)
+    mulToKind2=(38,39)
+    mulToSlot4=(24,29)
+    mulToKind4=(30,31)
+    mulKind1=(31,31)
+    mulSlot1=(25,30)
+    mulKind2=(24,24)
+    mulCode2=(16,21)
+    mulKind3=(21,21)
+    mulFar3=(17,17)
+    mulReg3=(15,20)
+    mulSlot3=(15,20)
+    mulKind4=(14,14)
+    mulFar4=(10,10)
+    mulReg4=(8,13)
+    mulSlot4=(8,13)
+    mulKind5=(6,7)
+    mulMode5=(3,5)
+    mulNum5=(0,2)
+    mulFar5=(2,2)
+    mulReg5=(0,5)
+    mulSlot5=(0,5)
+    mulAcc5=(0,2)
+    mulLast=(0,7)
+;
+
+attach variables [ arAcc4 arAcc6 arAcc7 arAcc10 binAcc binXAcc binYAcc mulAcc5 ] [ a0 a1 a2 a3 a4 a5 _ _ ];
+attach variables [ countRegister singleRegister ] [
+    a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+];
+attach variables [ arHalf4 arHalf7 arHalf10 binHalf blockHalf ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ arData4 arData6 laneHalf5 ] [ a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ arWord5 ] [
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+    a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _
+];
+attach variables [ arfWordB arfWordC binXReg binYReg mulReg3 mulReg4 mulReg5 ] [
+    _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+    _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+];
+attach variables [ nacc facc wideDst sourceAcc shiftAcc5 shiftAcc10 shiftAcc11 shiftAcc13 fullAccB ] [ a0 a1 a2 a3 a4 a5 _ _ ];
+attach variables [ nhalf fhalf extHalf stepDst copyDst shiftHalf10 shiftHalf12 arHalf11 ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ dataSrc bestSource ] [ a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ stepSrc shiftWord5 shiftWord7 shiftWord8 ] [
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+    a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _
+];
+attach variables [ fullRegA fullRegB ] [
+    _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    a0l a1l a2l a3l a4l a5l ff1 ff2 a0h a1h a2h a3h a4h a5h _ _
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+    rl0 rl2 rm0 rm2 rl4 rl6 rm4 rm6 rf0 _ minmax _ rf4 _ _ _
+];
+attach names [ traceName traceNextName ] [
+    "c1" "nc1" "v1" "nv1" "e1" "ne1" "l1" "nl1" "ce1" "nce1" "ge1" "ge1u" "gt1" "gt1u" "eq1" "neq1"
+    "le1" "le1u" "lt1" "lt1u" "i0" "ni0" "i1" "ni1" "i2" "ni2" "i3" "ni3" _ _ _ _
+    "c2" "nc2" "v2" "nv2" "e2" "ne2" "l2" "nl2" "ce2" "nce2" "ge2" "ge2u" "gt2" "gt2u" "eq2" "neq2"
+    "le2" "le2u" "lt2" "lt2u" _ _ _ _ _ _ _ _ _ _ _ _
+];
+attach variables [ fdState toState ] [ ecfg est ccfg1 ccfg2 ctbl fftv btr1 btr2 ];
+attach variables [ fullStateA fullStateB ] [ ecfg est ccfg1 ccfg2 ctbl fftv _ _ ];
+attach variables [ naddr faddr extPointer addressDst4 addressDst6 fdAddress ] [
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+];
+attach variables [ addressPtr selfPtr farPtr farDst modeDst6 modeDst7 modeDst8 ] [ r0 r1 r2 r3 r4 r5 r6 r7 ];
+attach variables [ addressIndex ] [ rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7 ];
+attach variables [ windowDest skwBound fdWindow moveBound4 moveBound5 moveBound6 boundDst ] [ rl0 rl2 rm0 rm2 rl4 rl6 rm4 rm6 ];
+attach variables [ skwLow ] [ r0 r1 r2 r3 rn0 rn1 rn2 rn3 rl0 rl2 rm0 rm2 rf0 _ _ _ ];
+attach variables [ skwHigh ] [ r4 r5 r6 r7 rn4 rn5 rn6 rn7 rl4 rl6 rm4 rm6 rf4 _ _ _ ];
+attach variables [ skwGuard skwFirstGuard skwSecondGuard guard4 guard6 guardA guardB ] [ gb0 gb1 gb2 gb3 gb4 gb5 _ _ ];
+attach variables [ skwFirstHalf skwSecondHalf ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach names [ bitName ] [ "clearbit" "setbit" "changebit" "testbit" ];
+attach names [ fullBitName ] [ "testbit" "setbit" "changebit" "clearbit" ];
+attach names [ loadMode narrowMode ] [ "lin" "bitr" "reg" "spec" ];
+attach variables [ modeHalf ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach names [ firstFlag middleFlag thirdFlag ] [
+    "v1" "v2" "c1" "c2" "l1" "l2" "m1" "m2" "z1" "z2" "e1" "e2" "ce1" "ce2" _ _
+];
+attach variables [ addressRm selfRm farRm ] [ rm0 rm2 rm4 rm6 ];
+attach variables [ addressRl selfRl farRl ] [ rl0 rl2 rl4 rl6 ];
+
+# A word moved to either half always fits. Preserve sticky L.
+macro moveFlags(value, shift) {
+    local flags:2 = (zext(value == 0) << 3) | (zext(value s< 0) << 4);
+    est = (est & 0x7fff & ~(0x3b << shift)) | (flags << shift);
+}
+macro setLiteral(dst, value) {
+    dst = value;
+    moveFlags(dst, 0:1);
+}
+
+# Both displacements are relative to the issuing PC, not its successor.
+nearTarget: dest is displacement [ dest = (inst_start + displacement) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+farTarget: dest is offsetHi & offsetLo [ dest = (inst_start + (offsetHi << 22) + offsetLo) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+
+@include "carmel-d2.sinc"
+@include "carmel-pipeline.sinc"
+attach variables [ countPrior singlePrior modePrior fdPrior blockPrior ] [ ofA0l ofA1l ofA2l ofA3l ofA4l ofA5l _ _ ofA0h ofA1h ofA2h ofA3h ofA4h ofA5h _ _ ];
+
+NearSlots: "" is nearCount=0 { pipeGap(3:1); }
+NearSlots: " {1}" is nearCount=1 { delayslot_issues(1); pipeGap(2:1); }
+NearSlots: " {2}" is nearCount=2 { delayslot_issues(2); pipeGap(1:1); }
+NearSlots: " {3}" is nearCount=3 { delayslot_issues(3); }
+
+# Larger fields still count towards the saved PC, but do not add slots.
+FarSlots: "" is farCount=0 { pipeGap(3:1); }
+FarSlots: " {1}" is farCount=1 { delayslot_issues(1); pipeGap(2:1); }
+FarSlots: " {2}" is farCount=2 { delayslot_issues(2); pipeGap(1:1); }
+FarSlots: " {3}" is farCount=3 { delayslot_issues(3); }
+FarSlots: " {4}" is farCount=4 { delayslot_issues(3); }
+FarSlots: " {5}" is farCount=5 { delayslot_issues(3); }
+FarSlots: " {6}" is farCount=6 { delayslot_issues(3); }
+FarSlots: " {7}" is farCount=7 { delayslot_issues(3); }
+ReturnSlots: "" is retCount=0 { pipeGap(5:1); }
+ReturnSlots: " {1}" is retCount=1 { delayslot_issues(1); pipeGap(4:1); }
+ReturnSlots: " {2}" is retCount=2 { delayslot_issues(2); pipeGap(3:1); }
+ReturnSlots: " {3}" is retCount=3 { delayslot_issues(3); pipeGap(2:1); }
+ReturnSlots: " {4}" is retCount=4 { delayslot_issues(4); pipeGap(1:1); }
+ReturnSlots: " {5}" is retCount=5 { delayslot_issues(5); }
+ReturnSlots: " {6}" is retCount=6 { delayslot_issues(5); }
+ReturnSlots: " {7}" is retCount=7 { delayslot_issues(5); }
+
+# A call saves one pair per encoded slot. When a slot is a single
+# sequential word, resumption can skip past the end of the delay group.
+nearResume: dest is nearCount [ dest = ((inst_start & 0xfffffe) + 2 + (nearCount << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+farResume: dest is farCount [ dest = ((inst_start & 0xfffffe) + 2 + (farCount << 1)) & 0xffffff; ] {
+    export *[CODE]:3 dest;
+}
+macro saveLink(top, resume) {
+    # Convert the byte offset of the label to a CODE word address.
+    local link:4 = &:4 resume / 3;
+    wbStore(top, link(2));
+    wbStore(top - 1, link:2);
+}
+
+macro pushReturn(resume) {
+    local top:2;
+    d2Read(top, sp);
+    saveLink(top, resume);
+    d2Early(sp, top - 2);
+}
+
+macro readLink(link, top) {
+    # The high half can wrap from DATA word 0xffff to word 0.
+    local lo:2 = *[DATA]:2 (top + 1);
+    local hi:2 = *[DATA]:2 (top + 2);
+    link = zext(lo) | (zext(hi) << 16);
+}
+
+@include "carmel-interrupt.sinc"
+@include "carmel-branch.sinc"
+
+# Either side may request the one transfer unit. Don't execute two jumps
+# in sequence if an invalid pair requests it twice.
+Lane: "nop" is nword=0x2bec00 { }
+Lane: "goto" nearTarget^NearSlots is hasTransfer=0 & nopcode=0x158 & pred=0 & nearTarget & NearSlots
+    [ hasTransfer=1; ] { build NearSlots; goto nearTarget; }
+Lane: "call" nearTarget^NearSlots is hasTransfer=0 & writesStack=0 & nopcode=0x159 & pred=0 & nearTarget & NearSlots & nearResume
+    [ hasTransfer=1; writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+    pushReturn(nearResume);
+    build NearSlots;
+    call nearTarget;
+    goto nearResume;
+}
+Lane: ReturnAction^ReturnSlots is hasTransfer=0 & writesStack=0 & ReturnAction & pred=0 & ReturnSlots
+    [ hasTransfer=1; writesStack=1; stackReads=2; ] {
+    local top:2;
+    d2Read(top, sp);
+    local link:3;
+    readLink(link, top);
+    d2Early(sp, top + 2);
+    build ReturnSlots;
+    build ReturnAction;
+    return [link];
+}
+Lane: ".word" nword is nword unimpl
+
+@include "carmel-ports.sinc"
+@include "carmel-step.sinc"
+@include "carmel-move.sinc"
+@include "carmel-arith.sinc"
+@include "carmel-fields.sinc"
+@include "carmel-shift.sinc"
+
+@include "carmel-address.sinc"
+@include "carmel-group.sinc"
+@include "carmel-stack.sinc"
+@include "carmel-stack-words.sinc"
+@include "carmel-data-full.sinc"
+@include "carmel-ext.sinc"
+@include "carmel-io.sinc"
+@include "carmel-compare.sinc"
+@include "carmel-unary.sinc"
+@include "carmel-data-word.sinc"
+@include "carmel-wordmoves.sinc"
+@include "carmel-data-long.sinc"
+@include "carmel-pushfull.sinc"
+@include "carmel-absolute.sinc"
+@include "carmel-clear.sinc"
+@include "carmel-moveu.sinc"
+@include "carmel-divide.sinc"
+@include "carmel-movepred.sinc"
+@include "carmel-data-copies.sinc"
+@include "carmel-multiply.sinc"
+@include "carmel-mac-lanes.sinc"
+@include "carmel-cmpmem.sinc"
+@include "carmel-binary.sinc"
+@include "carmel-compare-full.sinc"
+@include "carmel-product-full.sinc"
+@include "carmel-choice.sinc"
+@include "carmel-choice-full.sinc"
+@include "carmel-limitops.sinc"
+@include "carmel-halfops.sinc"
+@include "carmel-memunary.sinc"
+@include "carmel-memalu.sinc"
+@include "carmel-halfpair.sinc"
+@include "carmel-fields-full.sinc"
+@include "carmel-field-lanes.sinc"
+@include "carmel-shiftdata.sinc"
+@include "carmel-bitops.sinc"
+@include "carmel-repeat.sinc"
+
+Word: Lane is Lane { build Lane; }
+
+Left: Word is Word { build Word; }
+# Operation selectors are local to a lane. Its patterns resolve before
+# suboperands can set the selector for the new product or sum.
+Right: Word is Word [ rightSide=1; aluOp=0; ] { build Word; }
+@include "carmel-trace.sinc"
+
+@include "carmel-conditions.sinc"
+@include "carmel-stack-state.sinc"
+@include "carmel-stack-loops.sinc"
+@include "carmel-continue.sinc"
+@include "carmel-astatus.sinc"
+@include "carmel-state-moves.sinc"
+@include "carmel-sr1.sinc"
+@include "carmel-bank.sinc"
+@include "carmel-cliw.sinc"
+
+# Both channels see the previous flags, including the previous CE bits.
+macro pipeBegin() {
+    readZones = 0;
+    estFound = est;
+    gateAdvance(1:1, est);
+    controlBegin();
+    d2Begin();
+    wbBegin();
+    extBegin();
+    loopBegin(1:1);
+    local flags:2;
+    local first:2;
+    local second:2;
+    conditionFlags(flags, est);
+    conditionBit(first, flags, ccfg1, ctbl);
+    conditionBit(second, flags, ccfg2, ctbl >> 8);
+    local dynamic1:2 = ~(ccfg1 >> 1) & 0x1000;
+    local dynamic2:2 = ~ccfg2 & 0x2000;
+    est = (est & ~(dynamic1 | dynamic2)) | ((first << 12) & dynamic1) | ((second << 13) & dynamic2);
+    estSnapshot();
+    ceNext = est;
+}
+
+@include "carmel-program.sinc"
+
+# Read both sides, compute both results, commit, then transfer control.
+# Delay issues enter through this same root, each with fresh operands.
+ThisIssue: here is epsilon [ here=inst_start; ] { export *[CODE]:3 here; }
+:^instruction is phase=0 & ThisIssue & BlockEnd & instruction [ phase=1; oddPC=inst_start & 1; ] {
+    pipeBegin();
+    crossbuild ThisIssue,SAMPLED;
+    captureOF();
+    crossbuild ThisIssue,EVALUATE;
+    crossbuild ThisIssue,COMMIT;
+    crossbuild ThisIssue,STATUS;
+    build instruction;
+    build BlockEnd;
+}
+:^instruction is phase=1 & oddPC=0 & instruction [ phase=2; wide=pairTop; ] { build instruction; }
+:^Left is phase=1 & oddPC=1 & Left & BankSwap { build Left; }
+:^Left is phase=2 & wide=0 & serial=1 & Left & BankSwap { build Left; }
+
+Partner: "" is needsNop=0 { }
+Partner: "" is needsNop=1 & nword=0x2bec00 { }
+Partner: "" is epsilon unimpl
+:^Left "||" Right is phase=2 & wide=0 & serial=0 & Left ; Right & AddressCapacity & Partner & ClearCheck & StoreCapacity & PairedReads & Sr1Store & Sr1Beside & BankSwap {
+    build StoreCapacity;
+    build Sr1Store;
+    build ClearCheck;
+    build Partner;
+    build AddressCapacity;
+    build Left;
+    build Right;
+}
+
+with : phase=2 & wide=1 {
+    :goto farTarget^FarSlots is hasTransfer=0 & branchOp=0x33e & branchAction=0 & branchPad=0 & always=1 & farTarget & FarSlots {
+        build FarSlots;
+        goto farTarget;
+    }
+    :call farTarget^FarSlots is hasTransfer=0 & branchOp=0x33e & branchAction=1 & branchPad=0 & always=1 & farTarget & FarSlots & farResume {
+        pushReturn(farResume);
+        build FarSlots;
+        call farTarget;
+        goto farResume;
+    }
+    # The four definition words are not part of the reference.
+    # The extra index bit on later cores has no established mapping.
+    :cliw index^ClPacket is prefix=0xd & indexHi=1 & indexLo & ClPacket
+        [ index=0x400 | indexLo; clPresent=0; ] unimpl
+    :cliw indexLo^ClPacket is prefix=0xd & indexHi=0 & indexLo & ClPacket
+        [ fetch(0xe80000 + 4 * (indexLo & 255), clPresent, clDef0, clDef1, clDef2, clDef3); ] {
+        build ClPacket;
+    }
+    :".pair" lowWord,highWord is lowWord & highWord unimpl
+}

@@ -1,0 +1,260 @@
+# Only the left side has a shifter. The count is a
+# signed 7-bit number, and a negative one shifts to the right. It takes a
+# whole word: C has no smaller type here, so no cast could cut it to a byte.
+define register offset=0x1132 size=2 [ shiftCount ];
+
+macro shiftBy(value, src, count, arithmetic) {
+    if (count s< 0) goto <right>;
+    value = 0;
+    if (count s>= 40) goto <done>;
+    value = src << count;
+    goto <done>;
+  <right>
+    local distance:2 = -count;
+    if (distance < 40) goto <short>;
+    value = 0;
+    if (!arithmetic) goto <done>;
+    value = src s>> 39;
+    goto <done>;
+  <short>
+    if (!arithmetic) goto <logical>;
+    value = src s>> distance;
+    goto <done>;
+  <logical>
+    value = src >> distance;
+  <done>
+}
+
+# A count of 0 keeps C. L is sticky, and V never changes.
+macro shiftFlags(last, limited, zero, value, extension, count) {
+    local flags:2 = zext(last & (count != 0)) | (zext(limited) << 2) | (zext(zero) << 3)
+        | (zext(value s< 0) << 4) | (zext(extension) << 5);
+    est = (est & 0x7fff & ~(0x38:2 | zext(count != 0))) | flags;
+}
+
+macro finishLong(dst, value, last, count, arithmetic, room) {
+    local low:4 = value:4;
+    local extension:1 = sext(low) != value;
+    local limited:1 = arithmetic && (count s> room) && extension && ((ecfg & 4) != 0);
+    shiftFlags(last, limited, value == 0, value, extension, count);
+    limitWide(dst, value, limited);
+}
+
+# C is the last bit out of 40. ALIM compares all of the bits 31 to 39, but a
+# count of up to `room` always leaves a 32-bit number.
+macro shiftLong(dst, src, n, arithmetic, room) {
+    local input:5 = src;
+    local count:2 = n;
+    local value:5;
+    shiftBy(value, input, count, arithmetic);
+    local at:2 = 0;
+    if (count == 0) goto <found>;
+    at = ~count;
+    if (count s> 0) goto <left>;
+    if (at s< 40) goto <found>;
+    at = 39;
+    goto <found>;
+  <left>
+    at = 40 - count;
+    if (at s>= 0) goto <found>;
+    at = 0;
+  <found>
+    local last:5 = input >> at;
+    finishLong(dst, value, last:1 & 1, count, arithmetic, room);
+}
+
+# A count in the instruction is known, and so is the direction. The other one would
+# read bits that the shift does not. `at` is the place of the last bit out: for a count
+# of 0 there is none, and past the end it is the last bit of the accumulator.
+macro shiftLeftBy(dst, src, count, at, arithmetic, room) {
+    local input:5 = src;
+    local last:5 = input >> at;
+    finishLong(dst, input << count, last:1 & 1, count, arithmetic, room);
+}
+macro shiftRightBy(dst, src, count, at, shifted, arithmetic, room) {
+    local last:5 = src s>> at;
+    finishLong(dst, shifted, last:1 & 1, count, arithmetic, room);
+}
+
+# A half takes bits 16 to 31. C is the bit beside it: 32 after a left shift,
+# 15 after a right one.
+macro shiftHalf(dst, word, value, count, arithmetic, room) {
+    local last:5 = value >> (15 + (count s> 0) * 17);
+    local high:3 = value(2);
+    local low:4 = value:4;
+    local extension:1 = sext(low) != value;
+    local limited:1 = arithmetic && (count s> room) && extension && ((ecfg & 4) != 0);
+    shiftFlags(last:1 & 1, limited, high == 0, value, extension, count);
+    limitHalf(dst, word, limited, value s< 0);
+}
+macro shiftHigh(dst, src, n, arithmetic) {
+    local count:2 = n;
+    local value:5;
+    shiftBy(value, src, count, arithmetic);
+    local word:2 = value(2);
+    shiftHalf(dst, word, value, count, arithmetic, 0xfff8:2);
+}
+
+# For a word only bits 15 through 39 of the shifter are observable.
+# Work relative to bit 16 so carry and the guard bits fit in a long.
+macro shiftWord(dst, src, n, arithmetic) {
+    local input:2 = src;
+    local count:2 = n;
+    local last:1 = 0;
+    local word:2 = input;
+    local high:4 = 0;
+    local limited:1 = 0;
+    local extension:1 = 0;
+    if (count s< 0) goto <right>;
+    local base:4 = zext(input) | (zext(arithmetic && (input s< 0)) * 0xff0000);
+    if (count >= 24) goto <leftDone>;
+    high = (base << count) & 0xffffff;
+  <leftDone>
+    last = (high & 0x10000) != 0;
+    word = high:2;
+    extension = ((high + 0x8000) & 0xffffff) >= 0x10000;
+    limited = arithmetic && extension && ((ecfg & 4) != 0);
+    local sign:1 = (high & 0x800000) != 0;
+    local negative:1 = sign << 7;
+    shiftFlags(last, limited, high == 0, negative, extension, count);
+    limitHalf(dst, word, limited, sign);
+    goto <done>;
+  <right>
+    local distance:2 = -count;
+    if (distance > 16) goto <fill>;
+    last = ((input >> (distance - 1)) & 1) != 0;
+    if (distance == 16) goto <fillWord>;
+    if (!arithmetic) goto <logical>;
+    word = input s>> distance;
+    goto <rightDone>;
+  <logical>
+    word = input >> distance;
+    goto <rightDone>;
+  <fill>
+    last = arithmetic && (input s< 0);
+  <fillWord>
+    word = 0;
+    if (!arithmetic) goto <rightDone>;
+    word = input s>> 15;
+  <rightDone>
+    shiftFlags(last, 0:1, word == 0, word, 0:1, count);
+    dst = word;
+  <done>
+}
+macro shiftWiden(dst, src, n, arithmetic) {
+    local number:5 = sext(src);
+    if (arithmetic) goto <extended>;
+    number = zext(src);
+  <extended>
+    shiftLong(dst, number, n, arithmetic, 16:2);
+}
+macro sampleCount(src) {
+    shiftCount = (src:2 << 9) s>> 9;
+}
+
+ShiftKind: "" is shiftSigned=1 { export 1:1; }
+ShiftKind: "(unsigned)" is shiftSigned=0 { export 0:1; }
+
+# Both sides may name one accumulator. The right side then needs its number.
+ShiftAcc: wideDst is shiftOp11=0x7e & wideDst & wideIndex [ leftAcc=wideIndex+1; ] { export wideDst; }
+ShiftAcc: shiftAcc10 is shiftOp13=0x1d & shiftAcc10 & shiftIndex10 [ leftAcc=shiftIndex10+1; ] { export shiftAcc10; }
+ShiftAcc: shiftAcc11 is shiftOp14=8 & shiftAcc11 & shiftIndex11 [ leftAcc=shiftIndex11+1; ] { export shiftAcc11; }
+ShiftAcc: shiftAcc13 is shiftOp16=0 & shiftAcc13 & shiftIndex13 [ leftAcc=shiftIndex13+1; ] { export shiftAcc13; }
+
+Half: shiftHalf10 is shiftTop=7 & shiftOp14=0xb & shiftHalf10 { export shiftHalf10; }
+Half: shiftHalf12 is shiftTop=7 & shiftOp16=1 & shiftHalf12 { export shiftHalf12; }
+ShiftHalf: HalfTarget is shiftOp14=0xb & HalfTarget & shiftIndex10 & shiftHigh10
+    [ halfIndex=shiftIndex10; halfHigh=shiftHigh10; ] { }
+ShiftHalf: HalfTarget is shiftOp16=1 & HalfTarget & shiftIndex12 & shiftHigh12
+    [ halfIndex=shiftIndex12; halfHigh=shiftHigh12; ] { }
+
+ShiftAccSource: shiftAcc5 is shiftOp11=0x7e & shiftAcc5 {
+    export leftWide;
+ <<SAMPLED>>
+    leftWide = shiftAcc5;
+}
+ShiftAccSource: wideDst is shiftOp14=8 & wideDst {
+    export leftWide;
+ <<SAMPLED>>
+    leftWide = wideDst;
+}
+
+# An address register also claims its data port, as in WordInput.
+@define SHIFT_WORD5 "(shiftOp13=0x1d | shiftOp14=0xb | shiftOp14=0xc | shiftOp14=0xd)"
+ShiftReg: shiftWord5 is $(SHIFT_WORD5) & shiftWord5 { export shiftWord5; }
+ShiftReg: shiftWord7 is shiftOp16=1 & shiftWord7 { export shiftWord7; }
+ShiftReg: shiftWord8 is shiftOp16=0 & shiftWord8 { export shiftWord8; }
+ShiftPort: "" is epsilon { }
+ShiftPort: "" is $(SHIFT_WORD5) & shiftCode5<16 & shiftGroup5 [ leftBus=shiftGroup5+1; ] { }
+ShiftPort: "" is shiftOp16=1 & shiftCode7<16 & shiftGroup7 [ leftBus=shiftGroup7+1; ] { }
+ShiftPort: "" is shiftOp16=0 & shiftCode8<16 & shiftGroup8 [ leftBus=shiftGroup8+1; ] { }
+ShiftWordSource: ShiftReg^ShiftPort is ShiftReg & ShiftPort {
+    export leftInput;
+ <<SAMPLED>>
+    leftInput = ShiftReg;
+}
+ShiftWordSource: ShiftReg^ShiftPort is ShiftReg & ShiftPort & (($(SHIFT_WORD5) & shiftCode5<16) | (shiftOp16=1 & shiftCode7<16) | (shiftOp16=0 & shiftCode8<16)) {
+    export leftInput;
+ <<SAMPLED>>
+    d2Read(leftInput, ShiftReg);
+}
+
+ShiftCount: dataSrc is (shiftOp11=0x7e | $(SHIFT_WORD5)) & dataSrc {
+    export shiftCount;
+ <<SAMPLED>>
+    sampleCount(dataSrc);
+}
+ShiftCount: shiftConst6 is shiftOp16=1 & shiftConst6 { export *[const]:2 shiftConst6; }
+ShiftCount: shiftConst7 is (shiftOp16=0 | shiftOp14=8) & shiftConst7 { export *[const]:2 shiftConst7; }
+
+ShiftLeftEdge: at is shiftConst7 [ at = (40 - shiftConst7) & ~((40 - shiftConst7) >> 31); ] { export *[const]:2 at; }
+ShiftRightEdge: at is shiftConst7 [ at = -1 - shiftConst7; ] { export *[const]:2 at; }
+ShiftDistance: at is shiftConst7 [ at = -shiftConst7; ] { export *[const]:2 at; }
+
+# The text before the count is shorter when the destination is the source.
+ShiftAccTo: ShiftAcc "=" ShiftKind^ShiftAccSource "<<" is ShiftAcc & ShiftKind & ShiftAccSource { export ShiftAcc; }
+ShiftAccTo: ShiftKind^ShiftAcc "<<=" is ((shiftOp11=0x7e & wideIndex=shiftIndex5) | (shiftOp14=8 & shiftIndex11=wideIndex)) & ShiftAcc & ShiftKind & ShiftAccSource { export ShiftAcc; }
+ShiftHalfTo: ShiftHalf "=" ShiftKind^ShiftWordSource "<<" is ShiftHalf & ShiftKind & ShiftWordSource { }
+ShiftHalfTo: ShiftKind^ShiftHalf "<<=" is ((shiftOp14=0xb & shiftCode5=shiftNibble10+16) | (shiftOp16=1 & shiftCode7=shiftNibble12+16)) & ShiftHalf & ShiftKind & ShiftWordSource { }
+
+# The other words of this opcode use memory. Word codes 30 and 31 name inputs
+# of the left side, so they mean nothing here.
+@define SHIFT_ACC_ACC "((shiftOp11=0x7e & (word10to10=0 | word10to9=2) & (word7to7=0 | word7to6=2) & (word4to4=0 | word4to3=2 | word4to2=6)) | (shiftOp14=8 & (word13to13=0 | word13to12=2) & (word10to10=0 | word10to9=2)))"
+@define SHIFT_ACC_WORD "((shiftOp13=0x1d & (word12to12=0 | word12to11=2) & (word9to9=0 | word9to8=2 | word9to7=6 | word9to6=14) & (word4to4=0 | word4to3=2 | word4to2=6)) | (shiftOp16=0 & (word15to15=0 | word15to14=2) & (word12to12=0 | word12to11=2 | word12to10=6 | word12to9=14)))"
+@define SHIFT_HALF_WORD "((shiftOp14=0xb & (word12to12=0 | word12to11=2) & (word9to9=0 | word9to8=2 | word9to7=6 | word9to6=14) & (word4to4=0 | word4to3=2 | word4to2=6)) | (shiftOp16=1 & (word14to14=0 | word14to13=2) & (word11to11=0 | word11to10=2 | word11to9=6 | word11to8=14)))"
+with Left : shiftTop=7 & pred=0 {
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & ShiftAccTo & ShiftCount & ShiftKind {
+     <<EVALUATE>>
+        shiftLong(leftWide, leftWide, ShiftCount, ShiftKind, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=0 & ShiftAccTo & ShiftCount & ShiftKind & ShiftLeftEdge {
+     <<EVALUATE>>
+        shiftLeftBy(leftWide, leftWide, ShiftCount, ShiftLeftEdge, ShiftKind, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=1 & shiftSigned=1 & ShiftAccTo & ShiftCount & ShiftKind & ShiftRightEdge & ShiftDistance {
+     <<EVALUATE>>
+        shiftRightBy(leftWide, leftWide, ShiftCount, ShiftRightEdge, leftWide s>> ShiftDistance, 1:1, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAccTo ShiftCount is $(SHIFT_ACC_ACC) & shiftOp14=8 & word7to7=1 & shiftSigned=0 & ShiftAccTo & ShiftCount & ShiftKind & ShiftRightEdge & ShiftDistance {
+     <<EVALUATE>>
+        shiftRightBy(leftWide, leftWide, ShiftCount, ShiftRightEdge, leftWide >> ShiftDistance, 0:1, 0xfff8:2);
+     <<COMMIT>>
+        ShiftAccTo = leftWide;
+    }
+    :ShiftAcc "=" ShiftKind^ShiftWordSource "<<" ShiftCount is $(SHIFT_ACC_WORD) & ShiftAcc & ShiftKind & ShiftWordSource & ShiftCount {
+     <<EVALUATE>>
+        shiftWiden(leftWide, ShiftWordSource, ShiftCount, ShiftKind);
+     <<COMMIT>>
+        ShiftAcc = leftWide;
+    }
+    :ShiftHalfTo ShiftCount is $(SHIFT_HALF_WORD) & ShiftHalfTo & ShiftCount & ShiftKind {
+     <<EVALUATE>>
+        shiftWord(leftResult, leftInput, ShiftCount, ShiftKind);
+    }
+}

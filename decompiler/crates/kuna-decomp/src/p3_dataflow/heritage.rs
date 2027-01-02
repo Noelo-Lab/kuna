@@ -1880,7 +1880,14 @@ impl Heritage {
                 self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
             }
             if high_ptr_possible && !every_store {
+                let resolved = guarded_stores.len();
                 self.guard_merged_frame_stores(fd, addr, size, write, &mut guarded_stores);
+                // A slot whose only write is a STORE still to resolve (`*p = 5` for `p =
+                // t`) had no write for `indexed_enabled` to see. A later pass takes that
+                // STORE for the slot's value, which an indexed STORE may then overwrite.
+                if guarded_stores.len() > resolved && !guard_stack_indexed && !stack_effects && fd.stack_store_guard() {
+                    self.guard_indexed_stores(fd, addr, size, write, &mut guarded_stores);
+                }
             }
             for guard in self.store_guard.iter_mut().filter(|guard| guarded_stores.contains(&guard.op)) {
                 guard.slots.push((addr.get_offset(), size));
@@ -2119,6 +2126,7 @@ impl Heritage {
                         && !self.protostack_is_aliased(fd, &spc,
                             spc.wrap_offset(addr.get_offset().wrapping_add(size.saturating_sub(1) as uintb)), 1))
                     || crate::kuna_calleememory::preserves(fd, fc, addr, size)
+                    || crate::p4_calls::kuna_loopkeep::preserves(fd, fc, &trans_addr, size)
                     || ((fl & varnode_flags::persist) != 0
                         && self.global_call_ranges.preserves(fd, fc, addr, size)))
             {
@@ -2207,6 +2215,9 @@ impl Heritage {
                     &trans_addr,
                     size,
                 ) || crate::p4_calls::kuna_argkeep::keeps_for_reader(fd, fc, &trans_addr, size)
+                    || crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::preserves(
+                        fd, fc, &trans_addr, size,
+                    )
                     || msvc_cookie_return);
             if assumed && effecttype == effect_type::UNAFFECTED {
                 preserved = crate::p4_calls::kuna_calleepreserves::callee_preserves_range(fd, fc, &trans_addr, size);
@@ -2300,7 +2311,10 @@ impl Heritage {
             // `markIndirectCreation` in0 flag).
             let mut possibleoutput = false;
             if !preserved && !kept && fc.is_output_active() && tryregister {
-                let output_character = fc.proto().characterize_as_output(&trans_addr, size);
+                let mut output_character = fc.proto().characterize_as_output(&trans_addr, size);
+                if crate::p4_calls::kuna_pairslots::second_call_result(fd, fc, &trans_addr, size).is_some() {
+                    output_character = Containment::ContainedBy;
+                }
                 if output_character != Containment::NoContainment {
                     if effecttype != effect_type::KILLEDBYCALL && fc.proto().is_auto_killed_by_call() {
                         effecttype = effect_type::KILLEDBYCALL;
@@ -2416,8 +2430,18 @@ impl Heritage {
             // collectOutputTrialVarnodes/buildOutputFromTrials promotes to the CALL's
             // output (heritage.cc:1522-1526).
             else if effecttype == effect_type::KILLEDBYCALL {
-                let indop = fd.new_indirect_creation(op, addr, size, possibleoutput);
-                if let Some(out) = fd.obank().get(indop).and_then(|o| o.get_out()) {
+                let kept = if possibleoutput {
+                    None
+                } else {
+                    crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::partial(fd, fc, &trans_addr, size)
+                };
+                let out = if let Some(mask) = kept {
+                    Some(Self::guard_kept_bytes(fd, op, addr, size, mask))
+                } else {
+                    let indop = fd.new_indirect_creation(op, addr, size, possibleoutput);
+                    fd.obank().get(indop).and_then(|o| o.get_out())
+                };
+                if let Some(out) = out {
                     if let Some(v) = fd.vbank_mut().get_mut(out) {
                         v.set_active_heritage();
                     }
@@ -2513,12 +2537,24 @@ impl Heritage {
         vararg_exact: bool,
     ) {
         use crate::fspec::Containment;
+        if crate::p6_variables::kuna_joinedparams::linked_stack(fd, fc, trans_addr) {
+            return;
+        }
         if !crate::kuna_armfloatreturn::call_input_allowed(fd, fc, trans_addr, size) {
             for piece in crate::kuna_armfloatargs::stated_singles(fd, fc, trans_addr, size) {
                 let diff = piece.get_offset().wrapping_sub(trans_addr.get_offset());
                 let trunc_addr = addr + diff as i64;
                 if fc.get_active_input().which_trial(&trunc_addr, 4) < 0 {
                     Self::truncated_input_trial(fd, fc, addr, size, &trunc_addr, 4);
+                }
+            }
+            return;
+        }
+        if let Some(slots) = crate::p4_calls::kuna_sharedslots::call_slots(fd, fc, trans_addr, size) {
+            for (slot, slot_size) in slots {
+                let at = addr + slot.get_offset().wrapping_sub(trans_addr.get_offset()) as i64;
+                if fc.get_active_input().which_trial(&at, slot_size) < 0 {
+                    Self::truncated_input_trial(fd, fc, addr, size, &at, slot_size);
                 }
             }
             return;
@@ -2994,6 +3030,59 @@ impl Heritage {
         write.push(vn_collect);
     }
 
+    /// Heritage can group unmodified bytes on either side of a clobbered
+    /// accumulator word. Extract only proven survivors before the call.
+    fn guard_kept_bytes(
+        fd: &mut crate::funcdata::Funcdata,
+        call: crate::context::OpId,
+        addr: &Address,
+        size: int4,
+        mut mask: u128,
+    ) -> crate::context::VarnodeId {
+        use kuna_num::opcodes::OpCode;
+        let pc = fd.obank().get(call).expect("call").get_addr().clone();
+        let mut insert = call;
+        let mut at = 0;
+        let mut result = None;
+        loop {
+            let kept = mask & 1 != 0;
+            let run = if kept { mask.trailing_ones() } else { mask.trailing_zeros() };
+            let width = (run as int4).min(size - at);
+            let part = addr + i64::from(at);
+            let piece = if kept {
+                let input = fd.new_varnode(size, addr, None);
+                fd.vbank_mut().get_mut(input).unwrap().set_active_heritage();
+                let sub = fd.new_op(2, pc.clone());
+                fd.op_set_opcode(sub, typeop_skeleton(OpCode::CPUI_SUBPIECE));
+                let _ = fd.op_set_input(sub, input, 0);
+                let skip = if addr.is_big_endian() { size - at - width } else { at };
+                let offset = fd.new_constant(4, skip as u64);
+                let _ = fd.op_set_input(sub, offset, 1);
+                let out = fd.new_varnode_out(width, &part, sub).unwrap();
+                fd.op_insert_before(sub, call);
+                out
+            } else {
+                let ind = fd.new_indirect_creation(call, &part, width, false);
+                fd.obank().get(ind).and_then(|o| o.get_out()).unwrap()
+            };
+            at += width;
+            let value = if let Some(previous) = result {
+                let concat = fd.new_op(2, pc.clone());
+                let slot = int4::from(addr.is_big_endian());
+                fd.op_set_opcode(concat, typeop_skeleton(OpCode::CPUI_PIECE));
+                let _ = fd.op_set_input(concat, piece, slot);
+                let _ = fd.op_set_input(concat, previous, 1 - slot);
+                let out = fd.new_varnode_out(at, addr, concat).unwrap();
+                fd.op_insert_after(concat, insert);
+                insert = concat;
+                out
+            } else { piece };
+            if at == size { return value; }
+            result = Some(value);
+            mask >>= width;
+        }
+    }
+
     /// Preserve a call's exact logical output slice inside a wider killed
     /// register range, while leaving every flanking byte killed by the call.
     ///
@@ -3328,7 +3417,10 @@ impl Heritage {
             && !crate::p4_calls::kuna_voidret::planted_overlaps(fd, addr, size)
         {
             let output_character = fd.get_func_proto().characterize_as_output(addr, size);
-            if output_character == crate::fspec::Containment::ContainedBy {
+            let second = crate::p4_calls::kuna_pairslots::second_result(fd.get_func_proto(), addr, size);
+            if let Some(half) = second {
+                self.guard_return_piece(fd, addr, size, &half.input.get_addr(), half.input.size as int4, true);
+            } else if output_character == crate::fspec::Containment::ContainedBy {
                 self.guard_returns_overlapping(fd, addr, size);
             } else if output_character != crate::fspec::Containment::NoContainment {
                 if let Some(active) = fd.get_active_output_mut() {
@@ -3407,6 +3499,62 @@ impl Heritage {
         self.guard_returns_in_range(fd, addr, size, addr, size, true, split);
     }
 
+    /// Read the result piece `[trunc_addr, trunc_addr+piece_size)` of the
+    /// heritaged range `[addr, addr+size)` at each RETURN, with a trial for it.
+    fn guard_return_piece(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        size: int4,
+        trunc_addr: &Address,
+        piece_size: int4,
+        primary: bool,
+    ) {
+        use kuna_num::opcodes::OpCode;
+        if let Some(active) = fd.get_active_output_mut() {
+            active.register_trial(trunc_addr, piece_size);
+            if !primary {
+                // The wide range alone is no evidence that the caller returns
+                // this extra word. Activate it only after a whole-pair proof.
+                let index = active.get_num_trials() - 1;
+                active.get_trial_mut(index).mark_inactive();
+            }
+        }
+        // offset = least-significant bytes to truncate (endian-adjusted).
+        let mut offset = (trunc_addr.get_offset().wrapping_sub(addr.get_offset())) as i64 as int4;
+        if trunc_addr.is_big_endian() {
+            offset = (size - piece_size) - offset;
+        }
+        let return_ops: Vec<crate::context::OpId> =
+            fd.obank().iter_code(OpCode::CPUI_RETURN).collect();
+        for op in return_ops {
+            let o = match fd.obank().get(op) {
+                Some(o) => o,
+                None => continue,
+            };
+            if o.is_dead() || o.get_halt_type() != 0 {
+                continue;
+            }
+            let op_addr = o.get_addr().clone();
+            let n = o.num_input();
+            let invn = fd.new_varnode(size, addr, None);
+            let sub_op = fd.new_op(2, op_addr);
+            fd.op_set_opcode(sub_op, typeop_skeleton(OpCode::CPUI_SUBPIECE));
+            let _ = fd.op_set_input(sub_op, invn, 0);
+            let coff = fd.new_constant(4, offset as i64 as u64);
+            let _ = fd.op_set_input(sub_op, coff, 1);
+            fd.op_insert_before(sub_op, op);
+            let ret_val = fd
+                .new_varnode_out(piece_size, trunc_addr, sub_op)
+                .expect("guardReturnsOverlapping: new ret_val");
+            fd.vbank_mut()
+                .get_mut(invn)
+                .expect("guardReturnsOverlapping: invn")
+                .set_active_heritage();
+            let _ = fd.op_insert_input(op, ret_val, n);
+        }
+    }
+
     fn guard_returns_in_range(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -3417,7 +3565,6 @@ impl Heritage {
         primary: bool,
         split: bool,
     ) {
-        use kuna_num::opcodes::OpCode;
         use kuna_num::pcoderaw::VarnodeData;
         let mut vdata = VarnodeData::default();
         if !fd.get_func_proto().get_biggest_contained_output(range, range_size, &mut vdata) {
@@ -3440,48 +3587,7 @@ impl Heritage {
             self.guard_returns_in_range(fd, addr, size, range, before, false, true);
         }
         let trunc_addr = Address::new(Rc::clone(&vspace), vdata.offset);
-        if let Some(active) = fd.get_active_output_mut() {
-            active.register_trial(&trunc_addr, vdata.size as int4);
-            if !primary {
-                // The wide range alone is no evidence that the caller returns
-                // this extra word. Activate it only after a whole-pair proof.
-                let index = active.get_num_trials() - 1;
-                active.get_trial_mut(index).mark_inactive();
-            }
-        }
-        // offset = least-significant bytes to truncate (endian-adjusted).
-        let mut offset = (vdata.offset.wrapping_sub(addr.get_offset())) as i64 as int4;
-        if vspace.is_big_endian() {
-            offset = (size - vdata.size as int4) - offset;
-        }
-        let return_ops: Vec<crate::context::OpId> =
-            fd.obank().iter_code(OpCode::CPUI_RETURN).collect();
-        for op in return_ops {
-            let o = match fd.obank().get(op) {
-                Some(o) => o,
-                None => continue,
-            };
-            if o.is_dead() || o.get_halt_type() != 0 {
-                continue;
-            }
-            let op_addr = o.get_addr().clone();
-            let n = o.num_input();
-            let invn = fd.new_varnode(size, addr, None);
-            let sub_op = fd.new_op(2, op_addr);
-            fd.op_set_opcode(sub_op, typeop_skeleton(OpCode::CPUI_SUBPIECE));
-            let _ = fd.op_set_input(sub_op, invn, 0);
-            let coff = fd.new_constant(4, offset as i64 as u64);
-            let _ = fd.op_set_input(sub_op, coff, 1);
-            fd.op_insert_before(sub_op, op);
-            let ret_val = fd
-                .new_varnode_out(vdata.size as int4, &trunc_addr, sub_op)
-                .expect("guardReturnsOverlapping: new ret_val");
-            fd.vbank_mut()
-                .get_mut(invn)
-                .expect("guardReturnsOverlapping: invn")
-                .set_active_heritage();
-            let _ = fd.op_insert_input(op, ret_val, n);
-        }
+        self.guard_return_piece(fd, addr, size, &trunc_addr, piece_size, primary);
         let after = range_size - before - piece_size;
         if split && after > 0 {
             self.guard_returns_in_range(fd, addr, size, &(&trunc_addr + piece_size as i64), after, false, true);
@@ -3680,6 +3786,8 @@ impl Heritage {
             return;
         }
         self.global_store_guards += stores.len();
+        // A store into a private register is dead without a reader.
+        let forced = persist || !fd.get_arch().private_registers;
         for op in stores {
             let indop = super::kuna_renamereads::new_indirect(
                 fd, op, addr, size, pcodeop_flags::indirect_store, &mut self.rename_reads, &mut self.guard_iops,
@@ -3687,7 +3795,9 @@ impl Heritage {
             if let Some(out) = fd.obank().get(indop).and_then(|o| o.get_out()) {
                 if let Some(v) = fd.vbank_mut().get_mut(out) {
                     v.set_active_heritage();
-                    v.set_addr_force();
+                    if forced {
+                        v.set_addr_force();
+                    }
                 }
                 write.push(out);
             }
@@ -3976,8 +4086,15 @@ impl Heritage {
             match fd.get_call_specs_index(op) {
                 None => true, // Assume indirect effect
                 Some(i) => {
-                    let effect = fd.get_call_specs(i).has_effect_translate(addr, size);
+                    let call = fd.get_call_specs(i);
+                    let effect = call.has_effect_translate(addr, size);
+                    // A partial return can split a wider register after guard_calls.
+                    // Use the same all-path proof for each untouched piece.
                     effect != crate::fspec::effect_type::UNAFFECTED
+                        && !(effect == crate::fspec::effect_type::KILLEDBYCALL
+                            && crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::preserves(
+                                fd, call, addr, size,
+                            ))
                 }
             }
         } else {

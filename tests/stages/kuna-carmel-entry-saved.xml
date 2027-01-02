@@ -1,0 +1,69 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A register that the function preserves has the caller's value on entry, not zero.
+     store: two nops; *0x5000 = r6.
+     saved: push(r6); r6 = *0x5012, stored at 0x5001; pop(r1), stored at 0x5000.
+     A word at an even address may take the next one as its pair, so the nops matter.
+     balanced: push(r6); nop; pop(r6). With no pointer write hidden at the entry, the two cancel.
+     whole: push(gb5); push(a5); pop(a5); pop(gb5). Its parts come from one snapshot.
+     passed: *0x5000 = r1, which the function does not preserve. Inferred, r1 is a parameter.
+     omitted: the same with a declared prototype that has none.
+     half: *0x5000 = a0h under a prototype that declares a0l alone. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 0050a6e260c3 00d82b 00ec2b
+00ec2b
+0c2730 00ec2b 00ec2b 1250b89862c2 00ecab 00ec2b 0150a6e260c3 0226b0 00ec2b 00ec2b 00ec2b 0050a1e260c3 00d82b 00ec2b
+0c27b0 00ec2b 0c26b0 00ec2b 00d82b 00ec2b
+0050a1e260c3 00d82b 00ec2b
+5a27b0 8a3730 00ec2b 00ec2b 00ecab 8a3330 5a26b0 00d82b
+0050a1e260c3 00d82b 00ec2b
+005098e260c3 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="store"/>
+<symbol space="CODE" offset="0x15" name="saved"/>
+<symbol space="CODE" offset="0x48" name="balanced"/>
+<symbol space="CODE" offset="0x5a" name="passed"/>
+<symbol space="CODE" offset="0x66" name="whole"/>
+<symbol space="CODE" offset="0x7e" name="omitted"/>
+<symbol space="CODE" offset="0x8a" name="half"/>
+</binaryimage>
+<script>
+  <com>parse line extern void omitted(void);</com>
+  <com>parse line extern void half(int n);</com>
+  <com>load function store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function saved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map entry-register balanced pendingP0 0</com>
+  <com>map entry-register balanced pendingP1 0</com>
+  <com>load function balanced</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function passed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function whole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function omitted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel entry register: a preserved register that the body reads comes from the caller" min="2" max="2">^  v[0-9]+ = entryR6\(\);$</stringmatch>
+<stringmatch name="Carmel entry register: a read says who supplies it" min="2" max="2">^  /\* WARNING: Incomplete without entry state\. The environment supplies the caller's r6 in entryR6\(\)\. \*/$</stringmatch>
+<stringmatch name="Carmel entry register: a save that its reload cancels needs nothing, nor does another register" min="4" max="4"> = entry(R6|A5|Gb5)\(\);$</stringmatch>
+<stringmatch name="Carmel entry register: a value still hidden from early readers replaces it" min="1" max="1">&amp; 0x40\) &amp;&amp; \(v[0-9]+ = pendingR6,</stringmatch>
+<stringmatch name="Carmel entry register: each part of an accumulator is asked for once" min="1" max="1">^  unsigned long a5AtEntry = entryA5\(\);$</stringmatch>
+<stringmatch name="Carmel entry register: and its guard byte too" min="1" max="1">^  unsigned int gb5AtEntry = entryGb5\(\);$</stringmatch>
+<stringmatch name="Carmel entry register: one that a declared prototype omits is state, and the prototype stays" min="1" max="1">^void omitted\(void\)$</stringmatch>
+<stringmatch name="Carmel entry register: only the omitted one asks, not the inferred parameter" min="1" max="1">entryR1\(\);$</stringmatch>
+<stringmatch name="Carmel entry register: a half beside a declared one comes from the snapshot" min="1" max="1">^  v[0-9]+ = \((unsigned )?int\)\(a0AtEntry &gt;&gt; 0x10\);$</stringmatch>
+<stringmatch name="Carmel entry register: both warnings say that the prototype was declared" min="2" max="2">No parameter of the declared prototype brings all of (r1|a0), which</stringmatch>
+<stringmatch name="Carmel entry register: nothing here is without a provider" min="0" max="0">entryStateUnknown</stringmatch>
+</decompilertest>

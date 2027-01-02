@@ -1,0 +1,177 @@
+macro reverseWord(dst, src) {
+    local v:2 = ((src & 0x5555) << 1) | ((src >> 1) & 0x5555);
+    v = ((v & 0x3333) << 2) | ((v >> 2) & 0x3333);
+    v = ((v & 0x0f0f) << 4) | ((v >> 4) & 0x0f0f);
+    dst = (v << 8) | (v >> 8);
+}
+
+# A regular window starts at the containing power-of-two boundary. A
+# special window starts at rl. Correct at most once, even far outside it.
+macro windowFix(dst, base, delta, mode, limit, start) {
+    limit = limit & 0xfff;
+    if (mode == 3) goto <compare>;
+    local high:1 = lzcount(limit);
+    local mask:2 = 0xffff >> high;
+    start = base & ~mask;
+  <compare>
+    if (dst - start <= limit) goto <done>;
+    local length:2 = limit + 1;
+    if (delta s< 0) goto <negative>;
+    dst = dst - length;
+    goto <done>;
+  <negative>
+    dst = dst + length;
+  <done>
+}
+macro windowAdd(dst, base, delta, mode, rm, rl) {
+    dst = base + delta;
+    if (mode < 2) goto <done>;
+    local limit:2;
+    local start:2;
+    d2Read(limit, rm);
+    d2Read(start, rl);
+    windowFix(dst, base, delta, mode, limit, start);
+  <done>
+}
+
+# Only an indexed step can reverse the carry direction.
+macro indexAdd(dst, base, index, mode, rm, rl) {
+    if (mode == 1) goto <reversed>;
+    windowAdd(dst, base, index, mode, rm, rl);
+    goto <finish>;
+  <reversed>
+    local a:2;
+    local b:2;
+    reverseWord(a, base);
+    reverseWord(b, index);
+    a = a + b;
+    reverseWord(dst, a);
+  <finish>
+}
+
+# Values cross sections in the result register of their own side. The
+# selector is bound before the next word can change the context. Each
+# D2 writer claims one bit, including individual steps of a group.
+AddressValue: "" is pointerClash=0 & Result { export Result; }
+AddressValue: "" is pointerClash=1 { export 0xffff:2; }
+
+PointerStep: addressPtr is addressMode=0 & addressPtr & Result {
+ <<SAMPLED>>
+    d2Read(Result, addressPtr);
+}
+PointerStep: addressPtr^"+"^addressIndex is addressMode=1 & addressPtr & addressIndex & sourceIndex & addressRm & addressRl & Result {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (sourceIndex:1 * 2)) & 3;
+    local base:2;
+    d2Read(base, addressPtr);
+    local index:2;
+    d2Read(index, addressIndex);
+    indexAdd(Result, base, index, mode, addressRm, addressRl);
+}
+UnitStep: "+1" is addressMode=2 { export 1:2; }
+UnitStep: "-1" is addressMode=3 { export 0xffff:2; }
+PointerStep: addressPtr^UnitStep is UnitStep & addressPtr & sourceIndex & addressRm & addressRl & Result {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (sourceIndex:1 * 2)) & 3;
+    local base:2;
+    d2Read(base, addressPtr);
+    windowAdd(Result, base, UnitStep, mode, addressRm, addressRl);
+}
+
+SelfSource: selfPtr is selfPtr { export selfPtr; }
+
+EarlyMove: naddr "=" literal8 is nopcode=0x188 & naddr & literal8 & pointerNum & AddressValue & Result
+    [ directPointer=pointerNum+1; pointerClash=(writtenPointers>>pointerNum) | (longBanks>>((pointerNum>>2) & 1));
+      writtenPointers=writtenPointers | (1<<pointerNum); fixedBanks=fixedBanks | (1<<((pointerNum>>2) & 1)); ] {
+ <<SAMPLED>>
+    Result = literal8;
+ <<COMMIT>>
+    d2Early(naddr, AddressValue);
+}
+
+# The words that EarlyMove takes from here and from a group of steps.
+@define ADDRESS_MOVES "(retOp=0x2c3e0 | addressShort=0x2c32 | stepOp=0xb0e | addressOp=0x2c2 | (writesStack=0 & (retOp=0x2c3c0 | addressStack=0x1618)))"
+with EarlyMove : epsilon {
+    :addressPtr "==" sp is retOp=0x2c3e0 & addressPtr & sp & sourceIndex & AddressValue & Result
+        [ directPointer=sourceIndex+1; pointerClash=(writtenPointers>>sourceIndex) | (longBanks>>(sourceIndex>>2));
+          writtenPointers=writtenPointers | (1<<sourceIndex); fixedBanks=fixedBanks | (1<<(sourceIndex>>2)); ] {
+     <<SAMPLED>>
+        d2Read(Result, sp);
+     <<COMMIT>>
+        d2Early(addressPtr, AddressValue);
+    }
+    :addressDst4 "==" addressIndex is addressShort=0x2c32 & addressDst4 & addressIndex & addressId4 & AddressValue & Result
+        [ directPointer=addressId4+1; pointerClash=writtenPointers>>addressId4; writtenPointers=writtenPointers | (1<<addressId4);
+          lowUses=lowUses+1-(sourceIndex>>2); highUses=highUses+(sourceIndex>>2); ] {
+     <<SAMPLED>>
+        d2Read(Result, addressIndex);
+     <<COMMIT>>
+        d2Early(addressDst4, AddressValue);
+    }
+    :addressDst6 "==" PointerStep is stepOp=0xb0e & addressDst6 & PointerStep & addressId6 & AddressValue
+        [ directPointer=addressId6+1; pointerClash=writtenPointers>>addressId6; writtenPointers=writtenPointers | (1<<addressId6);
+          lowUses=lowUses+1-(sourceIndex>>2); highUses=highUses+(sourceIndex>>2); ] {
+     <<COMMIT>>
+        d2Early(addressDst6, AddressValue);
+    }
+    :selfPtr "==" SelfSource^"+"^literal8 is addressOp=0x2c2 & selfPtr & SelfSource & literal8 & selfRm & selfRl & accIndex & AddressValue & Result
+        [ directPointer=accIndex+1; pointerClash=writtenPointers>>accIndex; writtenPointers=writtenPointers | (1<<accIndex);
+          lowUses=lowUses+1-(accIndex>>2); highUses=highUses+(accIndex>>2); ] {
+     <<SAMPLED>>
+        local mode:2 = (pacfg >> (accIndex:1 * 2)) & 3;
+        local base:2;
+        d2Read(base, SelfSource);
+        windowAdd(Result, base, literal8:2, mode, selfRm, selfRl);
+     <<COMMIT>>
+        d2Early(selfPtr, AddressValue);
+    }
+    :sp "==" addressPtr is writesStack=0 & retOp=0x2c3c0 & sp & addressPtr & Result
+        [ writesStack=1; lowUses=lowUses+1-(sourceIndex>>2); highUses=highUses+(sourceIndex>>2); ] {
+     <<SAMPLED>>
+        d2Read(Result, addressPtr);
+     <<COMMIT>>
+        d2Early(sp, Result);
+    }
+    :sp "==" "sp+"^literal8 is writesStack=0 & addressStack=0x1618 & sp & literal8 & Result [ writesStack=1; ] {
+     <<SAMPLED>>
+        d2Read(Result, sp);
+        Result = Result + literal8;
+     <<COMMIT>>
+        d2Early(sp, Result);
+    }
+}
+
+AddressDestination: farDst is farDstGroup=4 & farDst { export farDst; }
+AddressDestination: sp is farDstId=0x3b & sp { export sp; }
+AddressSum: farPtr^"+"^literal16 is farSrcGroup=4 & farPtr & farNum & farRm & farRl & literal16 {
+    local mode:2 = (pacfg >> (farNum:1 * 2)) & 3;
+    local sum:2;
+    local base:2;
+    d2Read(base, farPtr);
+    windowAdd(sum, base, literal16:2, mode, farRm, farRl);
+    export sum;
+}
+AddressSum: sp^"+"^literal16 is farSrcId=0x3b & sp & literal16 {
+    local sum:2;
+    d2Read(sum, sp);
+    sum = sum + literal16;
+    export sum;
+}
+# Keep reserved operands in the full-word fallback, not a failed subtable.
+:^AddressDestination "==" AddressSum is phase=2 & wide=1 & addressFull=0xc0 & always=1 & reservedHi=0 & reservedLo=0
+    & (farDstGroup=4 | farDstId=0x3b) & (farSrcGroup=4 | farSrcId=0x3b) & AddressDestination & AddressSum {
+    d2Early(AddressDestination, AddressSum);
+}
+
+macro setPointerMode(dst, setting) {
+    local shift:2 = &:2 dst - &:2 r0;
+    pacfg = (pacfg & ~(3 << shift)) | (setting << shift);
+}
+
+# A literal takes the address unit's early write path.
+:^farDst "=" "load("^literal16^"," loadMode^")" is phase=2 & wide=1 & always=1 & loadHead=0xc26
+    & addressBank=0x14 & offsetHi=2 & reservedLo=0xf
+    & farDst & literal16 & loadMode & loadSetting {
+    setPointerMode(farDst, loadSetting:2);
+    d2Early(farDst, literal16);
+}

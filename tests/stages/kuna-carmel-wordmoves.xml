@@ -1,0 +1,76 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     copy: *r4 = *r0.
+     early and arrived: rl0 = 23; a0l = 52; nop; rl0 = a0l; then a0l = rl0
+     at a distance of two or three issues.
+     exchange: *r0 = *r4 || *r4 = *r0.
+     step: *r4++ = *r0++, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+004931 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+170080 c042c6
+688031 00ec2b
+00ec2b 00ec2b
+003631 00ec2b
+00ec2b 00ec2b
+20a031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+170080 c042c6
+688031 00ec2b
+00ec2b 00ec2b
+003631 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+20a031 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+084831 004931
+00d82b 00ec2b
+00ec2b 00ec2b
+204d31 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="copy"/>
+<symbol space="CODE" offset="0x24" name="early"/>
+<symbol space="CODE" offset="0x66" name="arrived"/>
+<symbol space="CODE" offset="0xae" name="exchange"/>
+<symbol space="CODE" offset="0xd2" name="step"/>
+</binaryimage>
+<script>
+  <com>disassemble 0 0x4b</com>
+  <com>load function copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function arrived</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel word moves: a copy and an exchange read before they store" min="2" max="2">^ *\*\w+ = \*\w+;</stringmatch>
+<stringmatch name="Carmel word moves: both places can step" min="1" max="1">\*r4\+\+ = \*r0\+\+</stringmatch>
+<stringmatch name="Carmel word moves: a bound names its source" min="2" max="2">rl0 = a0l</stringmatch>
+<stringmatch name="Carmel word moves: the second issue reads the old bound" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel word moves: the third issue reads the new bound" min="1" max="1">return (0x34|52);</stringmatch>
+</decompilertest>

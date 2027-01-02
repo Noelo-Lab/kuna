@@ -2406,6 +2406,10 @@ impl Rule for RuleDivOpt {
         if Self::check_form_overlap(data, op) {
             return 0;
         }
+        // (kuna `carmelc tasking`) C has no division on an accumulator of 40 bits.
+        if data.get_arch().tasking_c && size(data, in_vn0).max(size(data, out_vn(data, op))) == 5 {
+            return 0;
+        }
         if ext_opc == OpCode::CPUI_INT_SEXT {
             xsize -= 1; // one less bit for signed, because of signbit
         }

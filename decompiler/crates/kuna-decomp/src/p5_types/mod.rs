@@ -12,6 +12,7 @@ pub mod unionresolve;
 pub mod unionresolve_run;
 pub mod rangeutil;
 pub mod double;
+pub mod kuna_longaccess; // (kuna) one access for a long that a modelled pipeline moves as two words
 pub mod bitfield;
 pub mod constseq;
 pub mod prefersplit;
@@ -37,6 +38,7 @@ pub mod kuna_roundingops; // (kuna) a rounding user op p-code has no operator fo
 pub mod kuna_floatglobals; // (kuna) a global the program only moves through float registers is a float
 pub mod kuna_floatbits; // (kuna) a helper that only works on a float's bits keeps the float
 pub mod kuna_zextreturn; // (kuna) a return the convention zero-extends only when unsigned is unsigned
+pub(crate) mod kuna_wordsign; // (kuna) the sign of a target word, from what is done with it
 pub(crate) mod kuna_resultsign; // (kuna) a function that returns a negative number returns a signed one
 pub mod kuna_ptrfromuse; // (kuna) type a dereferenced-only function input as a pointer
 pub mod kuna_vftabletype; // (kuna) the word an object keeps its vftable pointer in is typed with the table

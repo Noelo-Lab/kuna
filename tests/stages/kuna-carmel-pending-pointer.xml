@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- void push(int *f, int value)
+     { int i; for (i = 8; i > 0; i = i - 1) f[i] = f[i - 1]; f[0] = value; }
+     It writes r5 before it reads it, unless a write of r5 is still in flight. -->
+<bytechunk space="CODE" offset="0x0">
+109431 70392c 00ecab 38942a b435b1 00ec2b 00ecab 2aac31 8a322c b42e21 046431 00ec2b 0050b1 00d82b
+</bytechunk>
+<!-- a0l = 3; a0l += *r5; return. Here r5 is an argument, and so are the
+     pointer registers in front of it. -->
+<bytechunk space="CODE" offset="0x60">
+0680b1 0a8410 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="push"/>
+<symbol space="CODE" offset="0x60" name="fourth"/>
+</binaryimage>
+<script>
+  <com>load function push</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function fourth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel pending pointer: a register that only a write in flight lets through is no parameter" min="1" max="1">^void push\(int2 \*a0,int2 a1\)$</stringmatch>
+<stringmatch name="Carmel pending pointer: its value is state of the entry" min="1" max="1">^  v[0-9]+ = \(int2 \*\)entryR5\(\);$</stringmatch>
+<stringmatch name="Carmel pending pointer: the warning says why" min="1" max="1">Only a pointer write in flight at the entry lets the caller's r5 through\. The environment supplies it in entryR5\(\)\.</stringmatch>
+<stringmatch name="Carmel pending pointer: a register that the body uses stays a parameter" min="1" max="1">^int2 fourth\(void \*a0,void \*a1,void \*a2,int2 \*a3\)$</stringmatch>
+</decompilertest>

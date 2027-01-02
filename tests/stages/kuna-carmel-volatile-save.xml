@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- ecfg = 0; drain; save r0 as unsigned, signed and pointer DATA words. -->
+<bytechunk space="CODE" offset="0x0">
+000080 0043c6 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+6100a0 e260c3 6200a0 e260c3 6300a0 e260c3 00ec2b 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>map address [DATA,0x61] volatile unsigned int dest</com>
+  <com>map address [DATA,0x62] volatile int signed_word</com>
+  <com>map address [DATA,0x63] unsigned int * volatile address_word</com>
+  <com>parse line extern void save(unsigned int *ptr);</com>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel volatile save: unsigned word receives address bits" min="1" max="1">^ +dest = \(uint2\)ptr;$</stringmatch>
+<stringmatch name="Carmel volatile save: signed word receives address bits" min="1" max="1">^ +signed_word = \(int2\)ptr;$</stringmatch>
+<stringmatch name="Carmel volatile save: pointer remains a pointer" min="1" max="1">^ +address_word = ptr;$</stringmatch>
+</decompilertest>

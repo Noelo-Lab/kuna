@@ -1,0 +1,172 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Pairs of routines. Each near_ opens a repeat that ends inside the routine
+     behind it and returns. The routines are a0l = 0; repeat (3) block with
+     inc(a0l); inc(a0l); return.
+     inside, second: the foreign end is inside the loop.
+     behind, unknown: it is on the last increment, with and without a stated
+     level at entry. popped: the loop takes its start from the stack.
+     straight: two foreign ends and no loop. called: a call to leaf between the
+     loop and the foreign end. -->
+<bytechunk space="CODE" offset="0x0">
+00c031 00ec2b 58042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+00c031 00ec2b 28032a 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x90">
+00c031 00ec2b 58042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xc0">
+00c031 00ec2b 28032a 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x120">
+00c031 00ec2b 70042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x150">
+00c031 00ec2b 28032a 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x1b0">
+00c031 00ec2b 70042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x1e0">
+00c031 00ec2b 28032a 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x240">
+00c031 00ec2b 58042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x270">
+00c031 00ec2b 28032a 00ec2b 20ac21 043230 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x2d0">
+00c031 00ec2b 58042a 00ec2b 60052a 00ec2b 00ec2b 00ec2b
+00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x300">
+00c031 00ec2b 00ec2b 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 20ac21 00ec2b
+00ec2b 00ec2b 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x360">
+00c031 00ec2b a0042a 00ec2b 20ac21 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x390">
+00c031 00ec2b 28032a 00ec2b 20ac21 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+200080 0382cf 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 20ac21 00ec2b 00ec2b 00ec2b 00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x420">
+00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="near_inside"/>
+<symbol space="CODE" offset="0x30" name="inside"/>
+<symbol space="CODE" offset="0x90" name="near_second"/>
+<symbol space="CODE" offset="0xc0" name="second"/>
+<symbol space="CODE" offset="0x120" name="near_behind"/>
+<symbol space="CODE" offset="0x150" name="behind"/>
+<symbol space="CODE" offset="0x1b0" name="near_unknown"/>
+<symbol space="CODE" offset="0x1e0" name="unknown"/>
+<symbol space="CODE" offset="0x240" name="near_popped"/>
+<symbol space="CODE" offset="0x270" name="popped"/>
+<symbol space="CODE" offset="0x2d0" name="near_straight"/>
+<symbol space="CODE" offset="0x300" name="straight"/>
+<symbol space="CODE" offset="0x360" name="near_called"/>
+<symbol space="CODE" offset="0x390" name="called"/>
+<symbol space="CODE" offset="0x420" name="leaf"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track onePass 0</com>
+  <com>load function near_inside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function inside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function near_second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function near_unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function unknown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function near_popped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function popped</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function near_straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>set track pstatus 0x10</com>
+  <com>load function near_behind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function behind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function near_called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel foreign end: the loop closes in either order" min="4" max="4">^  return \(uint2\)v[0-9]+ \+ 2;$</stringmatch>
+<stringmatch name="Carmel foreign end: no jump to a known start is left" min="0" max="0">code \*\)0x</stringmatch>
+<stringmatch name="Carmel foreign end: an unknown level keeps the jump" min="4" max="4">\(\*\(code \*\)lsa\)\(\);$</stringmatch>
+<stringmatch name="Carmel foreign end: a popped start keeps the jump" min="1" max="1">^  v[0-9]+ = \(\*v[0-9]+\)\(\);$</stringmatch>
+</decompilertest>

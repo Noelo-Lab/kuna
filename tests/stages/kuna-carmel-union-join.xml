@@ -1,0 +1,20 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Select -1 or the word at DATA:0x21, compare with zero and return. -->
+<bytechunk space="CODE" offset="0x0">07008f4246c220262800ec2bfe813100ec2b50002b00ec2b00ec2b00ec2b2100b84062c300ec2b00ec2b00008f4242c200d82b00ec2b</bytechunk>
+<symbol space="CODE" offset="0x0" name="sample"/>
+</binaryimage>
+<script>
+  <com>parse line typedef union Pair { int current; int other; } Pair;</com>
+  <com>parse line typedef struct Box { int count; Pair value; } Box;</com>
+  <com>map address data [DATA,0x20] Box item</com>
+
+  <com>option returndup off</com>
+  <com>load function sample</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="Carmel union join: integer result" min="1" max="1">int2 sample\(</stringmatch>
+<stringmatch name="Carmel union join: reads the field" min="1" max="1">item\.value\.current</stringmatch>
+<stringmatch name="Carmel union join: no aggregate local" min="0" max="0">Pair v[0-9]+;</stringmatch>
+</decompilertest>

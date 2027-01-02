@@ -1,0 +1,30 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- r0 = 23 || r1 = 52; r0 == r1 || r1 == r0; a0l = r1; return.
+     The first entry executes two empty issues. The second starts at
+     the assignments: a preceding load may still change the result. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b
+2e0031 680231 02382c 40382c 02a031 00ec2b 00d82b 00ec2b
+2e0031 680231 02382c 40382c 02a031 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="settled_exchange"/>
+<symbol space="CODE" offset="0x24" name="live_exchange"/>
+</binaryimage>
+<script>
+  <com>load function settled_exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function live_exchange</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel history: only the settled exchange returns a constant" min="1" max="1">return (0x17|23);</stringmatch>
+<stringmatch name="Carmel history: account for a load in the previous issue" min="1" max="100">pendingP0 &amp; 2</stringmatch>
+<stringmatch name="Carmel history: account for a load two issues back" min="1" max="100">pendingP1 &amp; 1</stringmatch>
+<stringmatch name="Carmel history: a simultaneous write leaves all bits set" min="2" max="2">v[0-9]+ = \(void \*\)0xffff;</stringmatch>
+<stringmatch name="Carmel history: live return also has a clean path" min="2" max="2">v[0-9]+ = \(void \*\)0x17;</stringmatch>
+<stringmatch name="Carmel history: return the selected register" min="1" max="1">return \(uint2\)v[0-9]+;</stringmatch>
+<stringmatch name="Carmel history: a register that only an earlier load lets through is no parameter" min="1" max="1">^uint2 live_exchange\(void\)$</stringmatch>
+</decompilertest>

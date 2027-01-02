@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Both functions test A1 with A1 |= A1 before returning. The first
+     hands back both longs. The second uses the second long in an add. -->
+<bytechunk space="CODE" offset="0x0">
+00d831 00ec2b
+0200a0 2562c3
+00ec2b 00ec2b
+920ceb 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+0200a0 2562c3
+00ec2b 00ec2b
+020c93 00ec2b
+920ceb 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="two_longs"/>
+<symbol space="CODE" offset="0x30" name="add_long"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>load function two_longs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function add_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel pair result: a test leaves both longs intact" min="1" max="1">^xunknown8 two_longs\(</stringmatch>
+<stringmatch name="Carmel pair result: the high long follows the low one in memory" min="1" max="1">return CONCAT44\(\(uint4\)a0-&gt;field_0x4,\(uint4\)a0-&gt;field_0x0\);</stringmatch>
+<stringmatch name="Carmel pair result: a consumed addend is not returned" min="1" max="1">^uint4 add_long\(</stringmatch>
+</decompilertest>

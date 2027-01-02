@@ -1,0 +1,26 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Clear a0 and a1, repeat the paired squares, then call an
+     unknown routine at CODE word 0x80. A load of sp
+     may still be pending. push(a2) saves its high word at entry sp. After
+     four passes of stores through r5, pop(a2) restores it. Store a2l again. -->
+<bytechunk space="CODE" offset="0x0">
+04c02b 008a2d 60e858 60e958 7c0080 0082cf 8437b0 00ec2b
+20042a 00ec2b b25231 a45231 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+8433b0 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 104630 00ec2b 10183e 00ec2b b25231 a45231
+00ec2b 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel entry save: the saved high word is local" min="1" max="1">^ +int2 v[0-9]+; // stack \+ 0x0$</stringmatch>
+<stringmatch name="Carmel entry save: no dangling address" min="0" max="0">Stack0000</stringmatch>
+<stringmatch name="Carmel entry save: both word addresses" min="2" max="2">^ +v[0-9]+ = &amp;v[0-9]+;$</stringmatch>
+</decompilertest>

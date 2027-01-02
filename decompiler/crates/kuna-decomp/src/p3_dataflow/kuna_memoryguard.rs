@@ -34,11 +34,13 @@ pub fn guarded(data: &Funcdata, flags: uint4, addr: &Address) -> bool {
 }
 
 /// Every user operation with a memory effect, in owner order: the enabled
-/// system calls, then the Octeon operations the mode selects.
+/// system calls, then the Octeon operations the mode selects, then the changes
+/// of Carmel's interrupt mask.
 pub fn memory_ops(data: &Funcdata) -> Vec<OpId> {
     let mut ops = crate::kuna_syscallregs::memory_calls(data);
     ops.extend(crate::kuna_x64syscall::memory_calls(data));
     ops.extend(crate::kuna_octeoneffects::memory_ops(data));
+    ops.extend(crate::p2_lift::kuna_returnbranch::kuna_carmelmask::memory_ops(data));
     ops
 }
 

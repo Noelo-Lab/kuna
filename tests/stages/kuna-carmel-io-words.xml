@@ -1,0 +1,108 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- read_pair: a0l = (io)0x64026c; a0h = (io)0x64026c; return. Two reads, not one. -->
+<bytechunk space="CODE" offset="0x0">
+6c02a4 4146c6
+6c02a4 6146c6
+00d82b 00ec2b
+</bytechunk>
+<!-- early_read: (io)0x640047 = a2l; a0l = (io)0x640047; return. The read comes first. -->
+<bytechunk space="CODE" offset="0x12">
+4700a4 4982c6
+4700a4 4146c6
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- late_read: With two nops between them the write comes first. -->
+<bytechunk space="CODE" offset="0x3c">
+4700a4 4982c6
+00ec2b 00ec2b
+00ec2b 00ec2b
+4700a4 4146c6
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- leave_io: return {5} with (io)0x640047 = a2l in its last slot. -->
+<bytechunk space="CODE" offset="0x72">
+0ad82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+4700a4 4982c6
+</bytechunk>
+<!-- *(r4+=rn4) = (io)0x8700cf; ifexe(ce1) (io)0xffffff = *(r1+rn1); a0l = 0x26c, a literal;
+     a displacement and a whole accumulator, which have no meaning here. -->
+<bytechunk space="CODE" offset="0x96">
+cf0087 3244c6
+ffff3f a780c6
+6c0280 4042c6
+030080 8080c6
+030080 2082c6
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="read_pair"/>
+<symbol space="CODE" offset="0x12" name="early_read"/>
+<symbol space="CODE" offset="0x3c" name="late_read"/>
+<symbol space="CODE" offset="0x72" name="leave_io"/>
+</binaryimage>
+<script>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x4</com>
+  <com>disassemble 0x32 0x3c</com>
+  <com>load function read_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function leave_io</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel IO: a read names 24 bits" min="2" max="2">a0[lh] += \(io\)0x64026c</stringmatch>
+<stringmatch name="Carmel IO: a stepped place in DATA" min="1" max="1">\*\(r4\+=rn4\) *= \(io\)0x8700cf</stringmatch>
+<stringmatch name="Carmel IO: a condition and the last address" min="1" max="1">ifexe\(ce1\) *\(io\)0xffffff = \*\(r1\+rn1\)</stringmatch>
+<stringmatch name="Carmel IO: a literal is not an address" min="1" max="1">a0l += 0x26c</stringmatch>
+<stringmatch name="Carmel IO: operands without a meaning" min="2" max="2">\.pair +0x800003,0xc68(080|220)</stringmatch>
+<stringmatch name="Carmel IO: two reads stay two" min="1" max="1">v1 = io_read\(0x64026c\);
+v2 = io_read\(0x64026c\);
+next_ofValid = 0;
+return CONCAT22\(v2,v1\);</stringmatch>
+<stringmatch name="Carmel IO: the next issue reads before the write" min="1" max="1">v[0-9]+ = io_read\(0x640047\);
+io_write\(0x640047,a2\);
+next_ofValid = 0;
+return v[0-9]+;</stringmatch>
+<stringmatch name="Carmel IO: the third issue reads after the write" min="1" max="1">^  io_write\(0x640047,a2\);
+v1 = io_read\(0x640047\);
+next_ofValid = 0;
+return v1;</stringmatch>
+<stringmatch name="Carmel IO: a write in the last return slot is kept" min="1" max="1">pendingExtYoungAt = 0x80640047;</stringmatch>
+</decompilertest>

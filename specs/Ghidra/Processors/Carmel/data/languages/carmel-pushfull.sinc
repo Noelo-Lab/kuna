@@ -1,0 +1,180 @@
+# Narrow pushes sample the system word before their partner acts.
+SystemInput: lc is dataCode=4 & lc & BlockLast & BlockNext & Input {
+    export Input;
+ <<SAMPLED>>
+    readCount(Input, BlockLast, BlockNext);
+}
+SystemInput: pstatus is dataCode=5 & pstatus & BlockLast & BlockNext & Input {
+    export Input;
+ <<SAMPLED>>
+    readStatus(Input, BlockLast, BlockNext);
+}
+SystemInput: intbase is dataCode=6 & intbase & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = intbase;
+}
+SystemInput: pacfg is dataCode=10 & pacfg & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = pacfg;
+}
+
+SystemInput: est is dataCode=1 & est & Input {
+    export Input;
+ <<SAMPLED>>
+    dataEst(Input);
+}
+
+# A popped status word wins over every flag of its issue. A store on the
+# right would set FFTS after a pop on the left, so refuse a stored word there.
+StatusApart: "" is rightSide=0 [ doubleStore=1; poppedEst=1; ] { }
+StatusApart: "" is rightSide=1 { }
+
+# Named but not lifted: user_io drives and reads pins.
+SystemName: user_io is dataCode=7 & user_io { }
+
+# Unnamed codes stay in the fallback, so each row repeats the limits of its table.
+with Word : pred=0 & writesStack=0 {
+    :"push("^SystemInput^")" is ((stackWordOp=0xc09f & skwData=0 & (dataCode=4 | dataCode=5 | dataCode=6 | dataCode=10))
+        | (stackWordOp=0xc09d & stepCode=1)) & SystemInput [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(SystemInput);
+    }
+    :"pop("^est^")" is stackWordOp=0xc099 & stepCode=1 & est & StatusApart & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+     <<STATUS>>
+        loadEst(Result);
+    }
+    :"pop("^intbase^")" is stackWordOp=0xc09b & skwData=0 & dataCode=6 & intbase & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        lateIntbase(Result);
+    }
+    :"pop("^pacfg^")" is stackWordOp=0xc09b & skwData=0 & dataCode=10 & pacfg & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        latePacfg(Result);
+    }
+    :"pop("^lc^")" is stackWordOp=0xc09b & skwData=0 & dataCode=4 & lc & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        loopWrite(Result, lc, lc1, lc2, lc3, lc4, heldLc1, heldLc2, heldLc3, levelLc1, levelLc2, levelLc3, lcAge);
+    }
+    :"pop("^pstatus^")" is stackWordOp=0xc09b & skwData=0 & dataCode=5 & pstatus & Input & Result [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        skwPop(Result, Input);
+     <<COMMIT>>
+        d2Early(sp, Input);
+        popStatus(Result);
+    }
+    :"push("^SystemName^")" is stackWordOp=0xc09f & skwData=0 & dataCode=7 & SystemName unimpl
+    :"pop("^SystemName^")" is stackWordOp=0xc09b & skwData=0 & dataCode=7 & SystemName unimpl
+}
+
+# Between DATA and the stack neither direction scales or limits the word.
+# Sample both addresses before either side steps a pointer.
+StoreAddress: "" is stackWordOp=0xc09a & sourceIndex & addressMode
+    [ groupNumber=sourceIndex; groupAction=addressMode; ] { }
+StackOut: WriteWord is stackWordOp=0xc09a & WriteWord { export WriteWord; }
+StackOut: IndexedPlace is retOp=0x3026e & sourceIndex & IndexedPlace
+    [ groupNumber=sourceIndex; singleStore=1; ] { export IndexedPlace; }
+
+with Word : pred=0 & writesStack=0 {
+    :"push("^ReadWord^")" is stackWordOp=0xc09e & ReadWord [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        build ReadWord;
+        skwPush(ReadWord);
+    }
+    :"push("^IndexedSecond^")" is retOp=0x3027e & IndexedSecond & Input [ writesStack=1; singleStore=1; ] {
+     <<COMMIT>>
+        skwPush(Input);
+    }
+    :"pop("^StackOut^")" is (stackWordOp=0xc09a | retOp=0x3026e) & StackOut & Result & Input
+        [ writesStack=1; stackReads=1; ] {
+     <<SAMPLED>>
+        build StackOut;
+        skwPop(Result, Input);
+     <<COMMIT>>
+        build StackOut;
+        d2Early(sp, Input);
+        wbStore(StackOut, Result);
+    }
+    :"push("^LongRead^")" is modeOp=0x181b8 & LongRead
+        [ writesStack=1; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+     <<COMMIT>>
+        build LongRead;
+        local both:4 = LongRead:4;
+        skwPushTwo(both(2), both:2);
+    }
+    :"pop("^LongAddress^")" is modeOp=0x18198 & LongAddress & Input & Wide
+        [ writesStack=1; stackReads=2; singleStore=singleStore | doubleStore; doubleStore=1; ] {
+     <<SAMPLED>>
+        build LongAddress;
+        local low:2;
+        local high:2;
+        skwPopTwo(high, low, Input);
+        Wide = (zext(high) << 16) | zext(low);
+     <<COMMIT>>
+        build LongAddress;
+        d2Early(sp, Input);
+        local both:4 = Wide:4;
+        storeLong(LongAddress, both);
+    }
+}
+
+# A full push or pop of one operand, a word or a long. Between two places in
+# DATA it is a plain copy: scaling, limits and FFTS belong to other stores.
+StackPlace: "*"^FullAddress is fdValueKind=0 & fdValueMode & fdValueNumber & FullAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; ] { export FullAddress; }
+StackPlace: "*(long*)"^FullAddress is fdValueKind=1 & fdValueMode & fdValueNumber & FullAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=1; ] { export FullAddress; }
+
+# The other memory operands have a narrow form. No full one is established.
+@define STACK_WORD "(fdValueKind=0 & (fdValueMode=4 | fdValueMode=6 | fdValueMode=7))"
+@define STACK_LONG "(fdValueKind=1 & fdValueMode>=2)"
+with : phase=2 & wide=1 & always=1 & stackOp=0x196000 {
+    :"push("^StackPlace^")" is stackPush=1 & (fdValueKind=0 | fdValueKind=1) & StackPlace unimpl
+    :"pop("^StackPlace^")" is stackPush=0 & (fdValueKind=0 | fdValueKind=1) & StackPlace unimpl
+    :"push("^FullWord^")" is stackPush=1 & $(STACK_WORD) & FullWord { skwPush(FullWord); }
+    :"push("^FullLong^")" is stackPush=1 & $(STACK_LONG) & FullLong {
+        local both:4 = FullLong;
+        skwPushTwo(both(2), both:2);
+    }
+    :"push("^literal16^")" is stackPush=1 & fdValueKind=2 & fdValueMode=1 & fdValueNumber=7 & literal16 {
+        skwPush(literal16);
+    }
+    :"push("^fftv^")" is stackPush=1 & fdValueKind=3 & fdValueMode=0 & fdValueNumber=5 & fftv { skwPush(fftv); }
+    :"pop("^StackPlace^")" is stackPush=0 & $(STACK_WORD) & StackPlace {
+        local top:2;
+        local word:2;
+        skwPop(word, top);
+        d2Early(sp, top);
+        wbStore(StackPlace, word);
+    }
+    :"pop("^StackPlace^")" is stackPush=0 & $(STACK_LONG) & StackPlace {
+        local top:2;
+        local high:2;
+        local low:2;
+        skwPopTwo(high, low, top);
+        d2Early(sp, top);
+        wbStore(StackPlace, low);
+        wbStore(StackPlace + 1, high);
+    }
+    :"pop("^fftv^")" is stackPush=0 & fdValueKind=3 & fdValueMode=0 & fdValueNumber=5 & fftv {
+        local top:2;
+        local word:2;
+        skwPop(word, top);
+        d2Early(sp, top);
+        fftv = word & 0x1f;
+    }
+}

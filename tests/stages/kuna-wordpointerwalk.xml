@@ -6,8 +6,8 @@
      store [r1],r12; add r1,#2; add r12,#1; cmp r1,r2; brne -4;
      imm r4,#3; and r0,r4; lsl r0,#1; mov r3,sp; add r3,r0; load r12,[r3];
      sub sp,#-8; ret
-     stride: the same with add r1,#4, which skips every other element: the end is
-     not shown to be reached element by element, so it is not bound to the array. -->
+     stride: the same with add r1,#4, which skips every other element. The end is
+     only compared with a pointer into the array, so it is the end of that array too. -->
 <bytechunk space="ram" offset="0x1000">c8d8df1ddf2dc824c824df0cd71cc812c8c1c612efc10403d004dd01df3dc030d6c3c9d8f400</bytechunk>
 <bytechunk space="ram" offset="0x1040">c8d8df1ddf2dc824c824df0cd71cc814c8c1c612efc10403d004dd01df3dc030d6c3c9d8f400</bytechunk>
 <symbol space="ram" offset="0x1000" name="fill"/>
@@ -19,6 +19,6 @@
 <com>load function fill</com><com>decompile</com><com>print C</com>
 <com>load function stride</com><com>decompile</com><com>print C</com>
 </script>
-<stringmatch name="WORD POINTER WALK #1: the walk by whole elements ends at its own array, the stride of two does not" min="1" max="1">!= &amp;v[0-9]+\[4\]</stringmatch>
+<stringmatch name="WORD POINTER WALK #1: both walks end at their own array" min="2" max="2">!= &amp;v[0-9]+\[4\]</stringmatch>
 <stringmatch name="WORD POINTER WALK #2: the index stays in elements" min="2" max="2">return v[0-9]+\[a &amp; 3\];</stringmatch>
 </decompilertest>

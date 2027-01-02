@@ -1,0 +1,628 @@
+# Full moves between DATA and registers. Either operand can be the memory one,
+# so its pointer and mode go through the context into one set of tables.
+FullUnit: "++" is fdMode=2 & fdLong=0 { export 1:2; }
+FullUnit: "--" is fdMode=3 & fdLong=0 { export 0xffff:2; }
+FullUnit: "++" is fdMode=2 & fdLong=1 { export 2:2; }
+FullUnit: "--" is fdMode=3 & fdLong=1 { export 0xfffe:2; }
+
+# Each bank has two address units. Keep both spellings but don't lift a
+# third address as if it had its own adder. ALU data reads use other ports.
+AddressCapacity: "" is lowUses<3 & highUses<3 { }
+AddressCapacity: "" is epsilon unimpl
+
+FirstDelta: "" is firstDecrement=0 { export 1:2; }
+FirstDelta: "" is firstDecrement=1 { export 0xffff:2; }
+WordOffset: "" is chainedUnit=0 { export 0:2; }
+WordOffset: "" is chainedUnit=1 & FirstDelta { export FirstDelta; }
+
+# All sources see the old pointer. A unit step moves the second access of
+# the same pointer, but the window corrects the sum of both steps once.
+FullOffset: fdDisplacement is upperOffset=0 & fdDisplacement { export *[const]:2 fdDisplacement; }
+FullOffset: upperDisplacement is upperOffset=1 & upperDisplacement { export *[const]:2 upperDisplacement; }
+FullLocation: Member is fdMode=0 & chainedUnit=0 & Member {
+    local at:2;
+    d2Read(at, Member);
+    export at;
+}
+FullLocation: Member is fdMode=0 & chainedUnit=1 & Member & MemberNext & FirstDelta {
+    local at:2;
+    d2Read(at, Member);
+    at = at + FirstDelta;
+    MemberNext = at;
+    export at;
+}
+FullLocation: "("^Member^"+="^MemberIndex^")" is fdMode=1 & pointerClash=0 & Member & MemberIndex & MemberNext & MemberLimit & MemberBase & WordOffset {
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local at:2;
+    d2Read(at, Member);
+    local index:2;
+    d2Read(index, MemberIndex);
+    indexAdd(MemberNext, at, index, mode, MemberLimit, MemberBase);
+    at = at + WordOffset;
+    export at;
+}
+FullLocation: Member^FullUnit is (fdMode=2 | fdMode=3) & pointerClash=0 & Member & FullUnit & MemberNext & MemberLimit & MemberBase & WordOffset {
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local at:2;
+    d2Read(at, Member);
+    windowAdd(MemberNext, at, FullUnit + WordOffset, mode, MemberLimit, MemberBase);
+    at = at + WordOffset;
+    export at;
+}
+FullLocation: "("^Member^"+"^FullOffset^")" is fdMode=4 & Member & FullOffset {
+    local at:2;
+    d2Read(at, Member);
+    at = at + FullOffset;
+    export at;
+}
+FullLocation: "("^Member^"+"^MemberIndex^")" is fdMode=5 & Member & MemberIndex {
+    local at:2;
+    d2Read(at, Member);
+    local index:2;
+    d2Read(index, MemberIndex);
+    at = at + index;
+    export at;
+}
+FullLocation: "("^Member^"+="^FullOffset^")" is fdMode=6 & pointerClash=0 & Member & FullOffset & MemberNext & MemberLimit & MemberBase & WordOffset {
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local at:2;
+    d2Read(at, Member);
+    windowAdd(MemberNext, at, FullOffset + WordOffset, mode, MemberLimit, MemberBase);
+    at = at + WordOffset;
+    export at;
+}
+# Two steps need the adders in series, which only a first unit step has.
+FullLocation: "("^Member^"+="^FullOffset^")" is fdMode=6 & pointerClash=1 & Member & FullOffset & MemberNext {
+    local at:2;
+    d2Read(at, Member);
+    MemberNext = 0xffff;
+    export at;
+}
+FullLocation: "("^Member^"+="^MemberIndex^")" is fdMode=1 & pointerClash=1 & Member & MemberIndex & MemberNext {
+    local at:2;
+    d2Read(at, Member);
+    MemberNext = 0xffff;
+    export at;
+}
+FullLocation: Member^FullUnit is (fdMode=2 | fdMode=3) & pointerClash=1 & Member & FullUnit & MemberNext {
+    local at:2;
+    d2Read(at, Member);
+    MemberNext = 0xffff;
+    export at;
+}
+SampleAddress: FullLocation is groupNumber & fdMode & FullLocation
+    [ chainedUnit=unitReads>>groupNumber; firstDecrement=decrementReads>>groupNumber; pointerClash=writtenPointers>>groupNumber;
+      unitReads=unitReads | (((fdMode>>1) & ~(fdMode>>2) & 1)<<groupNumber);
+      decrementReads=decrementReads | ((fdMode & 1)<<groupNumber);
+      writtenPointers=writtenPointers | ((((fdMode & ~(fdMode>>1) & ~(fdMode>>2)) | (~fdMode & (fdMode>>1) & (fdMode>>2))) & 1)<<groupNumber);
+      lowUses=lowUses+((1+fdLong)*(1-(groupNumber>>2))); highUses=highUses+((1+fdLong)*(groupNumber>>2)); ] { export FullLocation; }
+SampleAddress: unsigned16 is fdMode=7 & unsigned16 { export *[const]:2 unsigned16; }
+
+# A read after a write (or the reverse) gets the original pointer. Two
+# steps in opposite directions of access collide rather than combining.
+ChangeDirection: "" is epsilon
+    [ writtenPointers=writtenPointers | unitReads; unitReads=0; decrementReads=0; ] { }
+
+FullStep: "" is fdMode { }
+FullStep: "" is (fdMode=1 | fdMode=2 | fdMode=3 | fdMode=6) & Member & MemberNext { d2Early(Member, MemberNext); }
+
+# A single memory operand can apply its step immediately. With more than
+# one, build each SampleAddress first, then their FullStep tables.
+FullAddress: SampleAddress is SampleAddress & FullStep [ upperOffset=0; ] {
+    build SampleAddress;
+    build FullStep;
+    export SampleAddress;
+}
+
+FullPlace: "*"^FullAddress is fdPlaceKind=0 & fdPlaceMode & fdPlaceNumber & FullAddress
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=0; ] { export FullAddress; }
+FullPlace: "*(long*)"^FullAddress is fdPlaceKind=1 & fdPlaceMode & fdPlaceNumber & FullAddress
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=1; ] { export FullAddress; }
+FullWord: "*"^FullAddress is fdValueKind=0 & fdValueMode & fdValueNumber & FullAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; ] {
+    local word:2 = *[DATA]:2 FullAddress;
+    export word;
+}
+
+# The low word comes first. The high word of 0xffff is at 0. A fixed address
+# is one access of 32 bits, except the one that wraps.
+macro readLong(both, at) {
+    local lo:2 = *[DATA]:2 at;
+    local hi:2 = *[DATA]:2 (at + 1);
+    both = (zext(hi) << 16) | zext(lo);
+}
+macro sampleLong(both, at) {
+    readPort(at);
+    readPort(at + 1);
+    readLong(both, at);
+}
+macro storeLong(at, both) {
+    wbStore(at, both:2);
+    wbStore(at + 1, both(2));
+}
+FullLong: "*(long*)"^FullAddress is fdValueKind=1 & fdValueMode & fdValueNumber & FullAddress
+    [ groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=1; ] {
+    local both:4;
+    readLong(both, FullAddress);
+    export both;
+}
+DirectLong: "*(long*)"^unsigned16 is unsigned16 { export *[DATA]:4 unsigned16; }
+DirectLong: "*(long*)"^unsigned16 is fdFixed=0xffff & unsigned16 {
+    local lo:2 = *[DATA]:2 0xffff:2;
+    local hi:2 = *[DATA]:2 0:2;
+    local both:4 = (zext(hi) << 16) | zext(lo);
+    export both;
+}
+
+FullLong: DirectLong is fdValueKind=1 & fdValueMode=7 & DirectLong { export DirectLong; }
+
+FullPointer: faddr is (fdPlaceMode=4 | fdPlaceMode=5) & faddr { export faddr; }
+FullPointer: windowDest is fdPlaceMode=6 & windowDest { export windowDest; }
+FullPointer: rf0 is addressPlace=0xb8 & rf0 { export rf0; }
+FullPointer: rf4 is addressPlace=0xbc & rf4 { export rf4; }
+
+FullSource: fdAddress is (fdValueMode=4 | fdValueMode=5) & fdAddress { local word:2; d2Read(word, fdAddress); export word; }
+FullSource: fdWindow is fdValueMode=6 & fdWindow { local word:2; d2Read(word, fdWindow); export word; }
+FullSource: rf0 is fdValueMode=7 & fdValueNumber=0 & rf0 { local word:2; d2Read(word, rf0); export word; }
+FullSource: rf4 is fdValueMode=7 & fdValueNumber=4 & rf4 { local word:2; d2Read(word, rf4); export word; }
+
+# FFTC sees the scaled word before S, not the saturated value in DATA.
+macro watchStore(word) {
+    local top:2 = word s>> 10;
+    local sign:2 = word s>> 15;
+    local large:1 = ((ecfg & 0x10) != 0) && (((top ^ sign) - sign) > (fftv & 0x1f));
+    est = est | (zext(large) << 14);
+}
+
+macro watchHigh(value) {
+    local word:3 = value(2);
+    watchStore(word:2);
+}
+
+# The exact sum of words fits in 17 bits. Overflow reverses the wrapped
+# sign and rules out zero. ALIM precedes SR1, the detector and finally S.
+macro arMemoryWord(dst, sum, c, overflow, shift) {
+    local value:2 = sum;
+    local over:1 = overflow;
+    local minus:1 = (value s< 0) != over;
+    arFlags(c, 0:1, over, (value == 0) && !over, minus, over, 0x3b:2, shift);
+    limitHalf(value, value, over && ((ecfg & 4) != 0), minus);
+    local half:1 = (ecfg & 0x20) != 0;
+    value = (value >> half) | (zext(half && minus) << 15);
+    watchStore(value);
+    limitHalf(dst, value, over && ((ecfg & 0x28) == 8), minus);
+}
+
+# A sum into DATA has a 32-bit store path even for a word. The arithmetic
+# limiter sees the wrapped sign. S takes the sign of the exact sum, and
+# SR1 halves the result after ALIM, before picking a destination half.
+macro arMemory(dst, total, c, v, half, shift) {
+    local sum:5 = total;
+    local overflow:1 = v;
+    local ext:1 = sext(sum:4) != sum;
+    local clip:1 = ((ecfg & 4) != 0) && (((sum ^ (sum >> 1)) & 0x80000000) != 0);
+    local clippedStore:1 = ((ecfg & 0x28) == 8) && (overflow || ext);
+    local lost:1 = ((ecfg & 4) == 0) && (overflow || ext);
+    arFlags(c, overflow, clip || clippedStore || lost, (sum >> (half << 4)) == 0, sum s< 0, ext, 0x3b:2, shift);
+    local limited:5;
+    limitWide(limited, sum, clip);
+    local scaled:5 = limited s>> ((ecfg >> 5) & 1);
+    watchHigh(scaled);
+    local mask:4 = -zext(clippedStore);
+    local bound:4 = 0x7fffffff + zext((sum s< 0) != overflow);
+    dst = (scaled:4 & ~mask) | (bound & mask);
+}
+
+macro storeRegister(at, value) {
+    local word:2 = value s>> ((ecfg >> 5) & 1);
+    watchStore(word);
+    wbStore(at, word);
+}
+
+# S limits a whole accumulator on the way to memory. SR1 takes precedence
+# and shifts the guard into bit 31 before selecting the stored words.
+macro scaleAccumulator(result, acc, shift) {
+    local scaled:5 = acc s>> ((ecfg >> 5) & 1);
+    result = scaled:4;
+    local high:2 = result(2);
+    watchStore(high);
+    if ((ecfg & 0x28) != 8 || sext(result) == acc) goto <done>;
+    result = 0x7fffffff + zext(acc s< 0);
+    est = est | (4 << shift);
+  <done>
+}
+
+# Reserved operands stay in the full-word fallback, so each row repeats
+# the limits of its tables.
+@define FULL_ACC "(fdPlaceKind=2 & fdPlaceMode=1 & literalIndex<6)"
+@define FULL_HALF "(fdPlaceKind=2 & (fdPlaceMode=2 | fdPlaceMode=3) & literalIndex<6)"
+@define HALF_SOURCE "(fdValueKind=2 & (fdValueMode=2 | fdValueMode=3) & fdValueNumber<6)"
+@define FULL_POINTER "(fdPlaceKind=2 & (fdPlaceMode=4 | fdPlaceMode=5 | addressPlace=0xb8 | addressPlace=0xbc | (fdPlaceMode=6 & windowClass=0)))"
+@define FULL_LIMIT "(fdPlaceKind=2 & fdPlaceMode=6 & windowClass=1)"
+@define FULL_SOURCE "(fdValueKind=2 & (fdValueMode=4 | fdValueMode=5 | fdValueMode=6 | (fdValueMode=7 & (fdValueNumber=0 | fdValueNumber=4))))"
+@define FULL_GUARD "(fdPlaceKind=2 & fdPlaceMode=0 & literalIndex<6)"
+FullGate: "ifexe(ce1)" is fullCondition=0 { export 0x100:2; }
+FullGate: "ifexe(ce2)" is fullCondition=1 { export 0x200:2; }
+# An address is written in D2, so only D1 can stop it.
+:^FullGate AddressDestination "==" AddressSum is phase=2 & wide=1 & addressFull=0xc0 & always=0 & reservedHi=0 & reservedLo=0
+    & (farDstGroup=4 | farDstId=0x3b) & (farSrcGroup=4 | farSrcId=0x3b) & FullGate & AddressDestination & AddressSum {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build AddressSum;
+    d2Early(AddressDestination, AddressSum);
+  <done>
+}
+# D1 admits the access and step. EX separately admits the result and flags.
+# Keep both tests out of unconditional words: a branch even on a constant
+# can hide a write to the return register from prototype recovery.
+
+# The location may step with the old mode. Install the new mode only
+# after sampling the operand, independently of the later pointer write.
+ModeInput: FullWord is fdValueKind=0 & FullWord { export FullWord; }
+ModeInput: arfWordC is $(HALF_SOURCE) & arfWordC & fdPrior {
+    export leftInput;
+ <<SAMPLED>>
+    ofRead(leftInput, arfWordC, fdPrior);
+}
+:^farDst "=" "load("^ModeInput^"," loadMode^")" is phase=2 & wide=1 & always=1 & loadHead=0xc26
+    & addressBank=0x14 & (fdValueKind=0 | $(HALF_SOURCE)) & farDst & ModeInput & loadMode & loadSetting {
+    build ModeInput;
+    setPointerMode(farDst, loadSetting:2);
+    d2Late(farDst, ModeInput);
+}
+
+# Operands of a full move besides DATA, halves and pointers. A row of the
+# assembler pairs whole classes, so the roots repeat both sides. A register
+# outside the accumulators never moves straight to another one.
+@define FROM_X "(fdValueKind=2 & fdValueMode=3 & fdValueNumber>=6)"
+@define FROM_FF "(fdValueKind=2 & fdValueMode=2 & fdValueNumber>=6)"
+@define FROM_GUARD "(fdValueKind=2 & fdValueMode=0 & fdValueNumber<6)"
+@define FROM_ACC "(fdValueKind=2 & fdValueMode=1 & fdValueNumber<6)"
+@define FROM_MINMAX "(fdValueKind=2 & fdValueMode=7 & fdValueNumber=2)"
+@define FROM_BTR "(fdValueKind=3 & fdValueMode=0 & fdValueNumber>=6)"
+@define FROM_ECFG "(fdValueKind=3 & fdValueMode=0 & fdValueNumber=0)"
+@define FROM_EST "(fdValueKind=3 & fdValueMode=0 & fdValueNumber=1)"
+@define FROM_CONTROL "(fdValueKind=3 & fdValueMode=0 & fdValueNumber>=2 & fdValueNumber<6)"
+@define FROM_LC "(fdValueKind=3 & fdValueMode=2 & fdValueNumber=4)"
+@define FROM_PSTATUS "(fdValueKind=3 & fdValueMode=2 & fdValueNumber=5)"
+@define FROM_INTBASE "(fdValueKind=3 & fdValueMode=2 & fdValueNumber=6)"
+@define FROM_PACFG "(fdValueKind=3 & fdValueMode=3 & fdValueNumber=2)"
+@define FROM_CORE "($(HALF_SOURCE) | $(FULL_SOURCE) | $(FROM_X) | $(FROM_MINMAX) | $(FROM_BTR) | $(FROM_ECFG) | $(FROM_PSTATUS) | $(FROM_INTBASE) | $(FROM_PACFG))"
+@define FROM_ASTATUS "(fdValueKind=2 & fdValueMode=7 & fdValueNumber=1)"
+@define FROM_STORED "($(FROM_CORE) | $(FROM_ASTATUS) | $(FROM_FF) | $(FROM_GUARD) | $(FROM_EST) | $(FROM_CONTROL) | $(FROM_LC))"
+@define TO_ACC "($(FULL_ACC) | $(FULL_HALF))"
+@define TO_BTR "(addressPlace=0xc6 | addressPlace=0xc7)"
+@define TO_EST "(addressPlace=0xc1)"
+@define TO_OF "($(FULL_POINTER) | $(FULL_LIMIT) | addressPlace=0xba | addressPlace=0xc0 | addressPlace=0xd6 | addressPlace=0xda)"
+@define TO_LOADED "($(TO_OF) | addressPlace=0xb9 | addressPlace=0x96 | addressPlace=0x97 | addressPlace=0x9e | addressPlace=0x9f | addressPlace=0xc2 | addressPlace=0xc3 | addressPlace=0xc4 | addressPlace=0xc5)"
+@define TO_EARLY "($(TO_OF) | addressPlace=0xc2 | addressPlace=0xc3 | addressPlace=0xc4 | addressPlace=0xc5)"
+
+# Values that EX or an earlier stage reads.
+MoveIn: FullWord is fdValueKind=0 & FullWord { export FullWord; }
+MoveIn: arfWordC is ($(HALF_SOURCE) | $(FROM_FF)) & arfWordC { export arfWordC; }
+MoveIn: FullSource is $(FULL_SOURCE) & FullSource { export FullSource; }
+MoveIn: x1 is $(FROM_X) & fdValueNumber=6 & x1 { export x1; }
+MoveIn: x2 is $(FROM_X) & fdValueNumber=7 & x2 { export x2; }
+MoveIn: minmax is $(FROM_MINMAX) & minmax {
+    export rightInput;
+ <<SAMPLED>>
+    ofRead(rightInput, minmax, ofMinmax);
+}
+MoveIn: guardB is $(FROM_GUARD) & guardB { local word:2 = sext(guardB); export word; }
+MoveIn: fdState is ($(FROM_ECFG) | $(FROM_CONTROL) | $(FROM_BTR)) & fdState { export fdState; }
+MoveIn: est is $(FROM_EST) & est { local word:2; dataEst(word); export word; }
+MoveIn: intbase is $(FROM_INTBASE) & intbase { export intbase; }
+MoveIn: astatus is $(FROM_ASTATUS) & astatus { export astatus; }
+MoveIn: pacfg is $(FROM_PACFG) & pacfg { export pacfg; }
+MoveIn: lc is $(FROM_LC) & lc & BlockLast & BlockNext {
+    local word:2;
+    readCount(word, BlockLast, BlockNext);
+    export word;
+}
+MoveIn: pstatus is $(FROM_PSTATUS) & pstatus & BlockLast & BlockNext {
+    local word:2;
+    readStatus(word, BlockLast, BlockNext);
+    export word;
+}
+
+FullLoopAddress: lsa is fdValueNumber=2 & lsa & BlockLast & BlockNext {
+    nestedClosed(BlockLast, BlockNext);
+    local at:3;
+    readLoopStart(at);
+    export at;
+}
+FullLoopAddress: lea is fdValueNumber=3 & lea & BlockLast & BlockNext {
+    nestedClosed(BlockLast, BlockNext);
+    local at:3;
+    readLoopEnd(at);
+    export at;
+}
+# A loop address is unsigned and only 24 bits. S cannot clip it and the
+# six bits the FFT detector watches in a long are all zero.
+macro storeLoopAddress(place, at) {
+    local both:4 = zext(at) >> ((ecfg >> 5) & 1);
+    storeLong(place, both);
+}
+
+# Results of EX take their value from leftInput. x2 and btr2 belong to the
+# second unit, which writes its own flags even in a full word.
+MoveSide: "" is epsilon { export 0:1; }
+MoveSide: "" is ($(FROM_X) | $(FROM_BTR)) & fdValueNumber=7 { export 6:1; }
+DataResult: guardA is $(FULL_GUARD) & guardA { guardA = leftInput:1; }
+DataResult: fhalf is $(FULL_HALF) & fhalf & MoveSide { fhalf = leftInput; moveFlags(fhalf, MoveSide); }
+DataResult: facc is $(FULL_ACC) & facc & MoveSide { facc = sext(leftInput); moveFlags(facc, MoveSide); }
+DataResult: toState is $(TO_BTR) & toState { toState = leftInput; }
+DataResult: est is $(TO_EST) & est { loadEst(leftInput); }
+
+# Results of OF, which only D1 can stop. Each register keeps the bits it has.
+DataLate: FullPointer is $(FULL_POINTER) & FullPointer { d2Late(FullPointer, leftInput); }
+DataLate: FullPointer is $(FULL_LIMIT) & FullPointer { d2Late(FullPointer, leftInput & 0xfff); }
+DataLate: minmax is addressPlace=0xba & minmax { lateMinmax(leftInput); }
+DataLate: ff1 is addressPlace=0x96 & ff1 { ff1 = leftInput; }
+DataLate: ff2 is addressPlace=0x97 & ff2 { ff2 = leftInput; }
+DataLate: x1 is addressPlace=0x9e & x1 { x1 = leftInput; }
+DataLate: x2 is addressPlace=0x9f & x2 { x2 = leftInput; }
+DataLate: ecfg is addressPlace=0xc0 & ecfg { ecfg = leftInput & 0x3f; }
+DataLate: ccfg1 is addressPlace=0xc2 & ccfg1 { loadConfig(ccfg1, leftInput, ctbl, 0:1); }
+DataLate: ccfg2 is addressPlace=0xc3 & ccfg2 { loadConfig(ccfg2, leftInput, ctbl >> 8, 1:1); }
+DataLate: ctbl is addressPlace=0xc4 & ctbl { loadTable(leftInput); }
+DataLate: fftv is addressPlace=0xc5 & fftv { fftv = leftInput & 0x1f; }
+DataLate: astatus is addressPlace=0xb9 & astatus { setAstatus(leftInput); }
+DataLate: intbase is addressPlace=0xd6 & intbase { lateIntbase(leftInput); }
+DataLate: pacfg is addressPlace=0xda & pacfg { latePacfg(leftInput); }
+
+# A literal reaches the address unit and the D1 controls at once.
+DataEarly: FullPointer is $(FULL_POINTER) & FullPointer & literal16 { d2Early(FullPointer, literal16); }
+DataEarly: FullPointer is $(FULL_LIMIT) & FullPointer & literal16 { d2Early(FullPointer, literal16 & 0xfff); }
+DataEarly: minmax is addressPlace=0xba & minmax & literal16 { lateMinmax(literal16); }
+DataEarly: ecfg is addressPlace=0xc0 & ecfg & literal16 { ecfg = literal16 & 0x3f; }
+DataEarly: fftv is addressPlace=0xc5 & fftv & literal16 { fftv = literal16 & 0x1f; }
+DataEarly: intbase is addressPlace=0xd6 & intbase & literal16 { intbase = literal16 & 0x1fff; }
+DataEarly: pacfg is addressPlace=0xda & pacfg & literal16 { pacfg = literal16; }
+# The assembler has no literal form of these three, and none was measured. They
+# act like a load.
+DataEarly: ccfg1 is addressPlace=0xc2 & ccfg1 & literal16 { loadConfig(ccfg1, literal16, ctbl, 0:1); }
+DataEarly: ccfg2 is addressPlace=0xc3 & ccfg2 & literal16 { loadConfig(ccfg2, literal16, ctbl >> 8, 1:1); }
+DataEarly: ctbl is addressPlace=0xc4 & ctbl & literal16 { loadTable(literal16); }
+
+# Whole values in leftWide. A half takes the high word, and E then also
+# leaves L behind unless a mode limits.
+WideIn: FullLong is fdValueKind=1 & FullLong { local both:5 = sext(FullLong); export both; }
+WideIn: fullAccB is $(FROM_ACC) & fullAccB { export fullAccB; }
+WideResult: facc is $(FULL_ACC) & facc {
+    facc = leftWide;
+    moveFlags(facc, 0:1);
+    est = est | (zext(sext(leftWide:4) != leftWide) << 5);
+}
+WideResult: fhalf is $(FULL_HALF) & fhalf {
+    local top:3 = leftWide(2);
+    local over:1 = sext(leftWide:4) != leftWide;
+    local sticky:1 = over && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
+    fhalf = top:2;
+    moveFlags(top, 0:1);
+    est = est | (zext(over) << 5) | (zext(sticky) << 2);
+}
+WideStore: "" is fdPlaceKind=0 {
+    local value:4;
+    scaleAccumulator(value, leftWide, 0:1);
+    wbStore(leftOther, value(2));
+}
+WideStore: "" is fdPlaceKind=1 {
+    local value:4;
+    scaleAccumulator(value, leftWide, 0:1);
+    storeLong(leftOther, value);
+}
+
+# A copy inside DATA bypasses the scaler and the detector. A long goes to a
+# word with its high half, a word to a long with its sign. The read never
+# sees the step of the store, and two steps of one pointer leave 0xffff.
+CopyPlace: "*"^SampleAddress is fdPlaceKind=0 & fdPlaceMode & fdPlaceNumber & SampleAddress
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=0; upperOffset=0; ] { leftOther = SampleAddress; }
+CopyPlace: "*(long*)"^SampleAddress is fdPlaceKind=1 & fdPlaceMode & fdPlaceNumber & SampleAddress
+    [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; fdLong=1; upperOffset=0; ] { leftOther = SampleAddress; }
+# Modes 1, 2, 3 and 6 step; 4 and 6 take a displacement.
+@define COPY_CLASH "unitReads=0; decrementReads=0; writtenPointers=((0x4e>>fdPlaceMode)&1)<<fdPlaceNumber; upperOffset=(0x50>>fdPlaceMode)&1;"
+CopyValue: "*"^SampleAddress is fdValueKind=0 & fdPlaceMode & fdPlaceNumber & fdValueMode & fdValueNumber & SampleAddress
+    [ $(COPY_CLASH) groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=0; ] {
+    leftInput = *[DATA]:2 SampleAddress;
+    leftWide = sext(leftInput);
+}
+CopyValue: "*(long*)"^SampleAddress is fdValueKind=1 & fdPlaceMode & fdPlaceNumber & fdValueMode & fdValueNumber & SampleAddress
+    [ $(COPY_CLASH) groupNumber=fdValueNumber; fdMode=fdValueMode; fdLong=1; ] {
+    local both:4;
+    readLong(both, SampleAddress);
+    leftWide = sext(both);
+    leftInput = both(2);
+}
+CopyStepTo: "" is fdPlaceMode & fdPlaceNumber & FullStep [ groupNumber=fdPlaceNumber; fdMode=fdPlaceMode; ] { build FullStep; }
+CopyStepFrom: "" is fdValueMode & fdValueNumber & FullStep [ groupNumber=fdValueNumber; fdMode=fdValueMode; ] { build FullStep; }
+CopyRead: CopyPlace "=" CopyValue is CopyPlace & CopyValue & CopyStepTo & CopyStepFrom & AddressCapacity {
+    build AddressCapacity;
+    build CopyPlace;
+    build CopyValue;
+    build CopyStepTo;
+    build CopyStepFrom;
+}
+CopyStore: "" is fdPlaceKind=0 { wbStore(leftOther, leftInput); }
+CopyStore: "" is fdPlaceKind=1 { storeLong(leftOther, leftWide:4); }
+# One field holds an address of 16 bits or two displacements, not both.
+@define COPY_FIT "((fdPlaceMode!=7 & fdValueMode!=7) | (fdPlaceMode=7 & (fdValueMode<4 | fdValueMode=5)) | (fdValueMode=7 & (fdPlaceMode<4 | fdPlaceMode=5)))"
+
+with : phase=2 & wide=1 & fdOp=0x30d8 {
+    with : (($(TO_ACC) & (fdValueKind=0 | $(FROM_CORE))) | (($(FULL_GUARD) | $(TO_EST)) & fdValueKind=0) | ($(TO_BTR) & (fdValueKind=0 | $(HALF_SOURCE)))) {
+        :^DataResult "=" MoveIn is always=1 & DataResult & MoveIn {
+            build MoveIn;
+            leftInput = MoveIn;
+            build DataResult;
+        }
+        :^FullGate DataResult "=" MoveIn is always=0 & FullGate & DataResult & MoveIn {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build MoveIn;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            leftInput = MoveIn;
+            build DataResult;
+          <done>
+        }
+    }
+    with : (($(TO_LOADED) & fdValueKind=0) | ($(TO_OF) & $(HALF_SOURCE))) {
+        :^DataLate "=" ModeInput is always=1 & DataLate & ModeInput {
+            build ModeInput;
+            leftInput = ModeInput;
+            build DataLate;
+        }
+        :^FullGate DataLate "=" ModeInput is always=0 & FullGate & DataLate & ModeInput {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build ModeInput;
+            leftInput = ModeInput;
+            build DataLate;
+          <done>
+        }
+    }
+    with : (($(FULL_ACC) & (fdValueKind=1 | $(FROM_ACC))) | ($(FULL_HALF) & $(FROM_ACC))) {
+        :^WideResult "=" WideIn is always=1 & WideResult & WideIn {
+            build WideIn;
+            leftWide = WideIn;
+            build WideResult;
+        }
+        :^FullGate WideResult "=" WideIn is always=0 & FullGate & WideResult & WideIn {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build WideIn;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            leftWide = WideIn;
+            build WideResult;
+          <done>
+        }
+    }
+    with : fdPlaceKind=0 & $(FROM_STORED) {
+        :^FullPlace "=" MoveIn is always=1 & FullPlace & MoveIn {
+            build MoveIn;
+            build FullPlace;
+            storeRegister(FullPlace, MoveIn);
+        }
+        :^FullGate FullPlace "=" MoveIn is always=0 & FullGate & FullPlace & MoveIn {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build MoveIn;
+            build FullPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            storeRegister(FullPlace, MoveIn);
+          <done>
+        }
+    }
+    with : fdPlaceKind=1 & fdValueKind=3 & fdValueMode=2 & (fdValueNumber=2 | fdValueNumber=3) {
+        :^FullPlace "=" FullLoopAddress is always=1 & FullPlace & FullLoopAddress {
+            build FullLoopAddress;
+            build FullPlace;
+            storeLoopAddress(FullPlace, FullLoopAddress);
+        }
+        :^FullGate FullPlace "=" FullLoopAddress is always=0 & FullGate & FullPlace & FullLoopAddress {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build FullLoopAddress;
+            build FullPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            storeLoopAddress(FullPlace, FullLoopAddress);
+          <done>
+        }
+    }
+    with : (fdPlaceKind=0 | fdPlaceKind=1) & $(FROM_ACC) {
+        :^FullPlace "=" fullAccB is always=1 & FullPlace & fullAccB & WideStore {
+            leftOther = FullPlace;
+            leftWide = fullAccB;
+            build WideStore;
+        }
+        :^FullGate FullPlace "=" fullAccB is always=0 & FullGate & FullPlace & fullAccB & WideStore {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build FullPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            leftOther = FullPlace;
+            leftWide = fullAccB;
+            build WideStore;
+          <done>
+        }
+    }
+    with : (fdPlaceKind=0 | fdPlaceKind=1) & (fdValueKind=0 | fdValueKind=1) & $(COPY_FIT) {
+        :^CopyRead is always=1 & CopyRead & CopyStore {
+            build CopyRead;
+            build CopyStore;
+        }
+        :^FullGate CopyRead is always=0 & FullGate & CopyRead & CopyStore {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build CopyRead;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            build CopyStore;
+          <done>
+        }
+    }
+}
+
+# A literal occupies all 16 bits: no displacement or direct address.
+# It does not pass through the accumulator store scaler or FFT detector.
+with : phase=2 & wide=1 & fdOp=0x3190 & reservedHi=0 & reservedLo=0 {
+    with : fdPlaceKind=0 & (fdPlaceMode<4 | fdPlaceMode=5) {
+        :^FullPlace "=" literal16 is always=1 & FullPlace & literal16 { wbStore(FullPlace, literal16); }
+        :^FullGate FullPlace "=" literal16 is always=0 & FullGate & FullPlace & literal16 {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build FullPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            wbStore(FullPlace, literal16);
+          <done>
+        }
+    }
+    with : ($(TO_ACC) | $(FULL_GUARD)) {
+        :^DataResult "=" literal16 is always=1 & DataResult & literal16 {
+            leftInput = literal16;
+            build DataResult;
+        }
+        :^FullGate DataResult "=" literal16 is always=0 & FullGate & DataResult & literal16 {
+            if ((gateHistory & FullGate) == 0 || (est & (FullGate << 4)) == 0) goto <done>;
+            leftInput = literal16;
+            build DataResult;
+          <done>
+        }
+    }
+    with : $(TO_EARLY) {
+        :^DataEarly "=" literal16 is always=1 & DataEarly & literal16 { build DataEarly; }
+        :^FullGate DataEarly "=" literal16 is always=0 & FullGate & DataEarly & literal16 {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            build DataEarly;
+          <done>
+        }
+    }
+}
+UnsignedIn: FullWord is fdOp=0x30e0 & FullWord { export FullWord; }
+UnsignedIn: unsigned16 is fdOp=0x31b0 & unsigned16 { export *[const]:2 unsigned16; }
+with : phase=2 & wide=1 & $(FULL_ACC) & ((fdOp=0x30e0 & fdValueKind=0) | (fdOp=0x31b0 & reservedHi=0 & reservedLo=0)) {
+    :^facc "=" "(unsigned)"^UnsignedIn is always=1 & facc & UnsignedIn { setLiteral(facc, zext(UnsignedIn)); }
+    :^FullGate facc "=" "(unsigned)"^UnsignedIn is always=0 & FullGate & facc & UnsignedIn {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build UnsignedIn;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        setLiteral(facc, zext(UnsignedIn));
+      <done>
+    }
+}
+
+# These have names but no p-code. A loop register written here would have
+# to meet the fetch, and user_io has pins.
+@define TO_NAMED "(addressPlace=0xd4 | addressPlace=0xd5 | addressPlace=0xd7)"
+@define FROM_PINS "(fdValueKind=3 & fdValueMode=2 & fdValueNumber=7)"
+NamedPlace: lc is addressPlace=0xd4 & lc { }
+NamedPlace: pstatus is addressPlace=0xd5 & pstatus { }
+NamedPlace: user_io is addressPlace=0xd7 & user_io { }
+NamedIn: FullWord is fdValueKind=0 & FullWord { }
+NamedIn: arfWordC is $(HALF_SOURCE) & arfWordC { }
+NamedIn: user_io is $(FROM_PINS) & user_io { }
+OtherPlace: DataResult is $(TO_ACC) & DataResult { }
+OtherPlace: FullPlace is fdPlaceKind=0 & FullPlace { }
+with : phase=2 & wide=1 & fdOp=0x30d8 {
+    with : (($(TO_NAMED) & fdValueKind=0) | ((addressPlace=0xd5 | addressPlace=0xd7) & $(HALF_SOURCE))) {
+        :^NamedPlace "=" NamedIn is always=1 & NamedPlace & NamedIn unimpl
+        :^FullGate NamedPlace "=" NamedIn is always=0 & FullGate & NamedPlace & NamedIn unimpl
+    }
+    with : ((fdPlaceKind=0 & $(FROM_PINS)) | ($(TO_ACC) & $(FROM_PINS))) {
+        :^OtherPlace "=" NamedIn is always=1 & OtherPlace & NamedIn unimpl
+        :^FullGate OtherPlace "=" NamedIn is always=0 & FullGate & OtherPlace & NamedIn unimpl
+    }
+}
+with : phase=2 & wide=1 & fdOp=0x3190 & reservedHi=0 & reservedLo=0 & addressPlace=0xd7 {
+    :^user_io "=" literal16 is always=1 & user_io & literal16 unimpl
+    :^FullGate user_io "=" literal16 is always=0 & FullGate & user_io & literal16 unimpl
+}

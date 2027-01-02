@@ -1,0 +1,178 @@
+# bankxchg exchanges registers with a second set that nothing else can
+# reach. r takes its rn and its two bits of pacfg along, rm its rl. Only r0,
+# r1, rm0, a2, a3, est and ecfg have a shadow. The other names have no effect.
+#
+# Nothing here sets the shadows. A new load of the chip clears those of est
+# and ecfg and keeps the others; after power-up all are unknown.
+#
+# The two sides together make one exchange. It reads with both sides and
+# writes after them, so that a register exchanged beside another write gets
+# the word of the shadow, and the shadow the word from before the issue. For
+# an accumulator this was measured beside a result on the left. For the right
+# side, for est and for address registers it is inferred.
+attach names [ bankNearA bankFarA ] [
+    _ "r0" "r1" "r0,r1" "r2" "r0,r2" "r1,r2" "r0,r1,r2"
+    "r3" "r0,r3" "r1,r3" "r0,r1,r3" "r2,r3" "r0,r2,r3" "r1,r2,r3" "r0,r1,r2,r3"
+];
+attach names [ bankNearB bankFarB ] [
+    _ "r4" "r5" "r4,r5" "r6" "r4,r6" "r5,r6" "r4,r5,r6"
+    "r7" "r4,r7" "r5,r7" "r4,r5,r7" "r6,r7" "r4,r6,r7" "r5,r6,r7" "r4,r5,r6,r7"
+];
+attach names [ bankNearC bankFarC ] [
+    _ "rm0" "rm2" "rm0,rm2" "rm4" "rm0,rm4" "rm2,rm4" "rm0,rm2,rm4"
+    "rm6" "rm0,rm6" "rm2,rm6" "rm0,rm2,rm6" "rm4,rm6" "rm0,rm4,rm6" "rm2,rm4,rm6" "rm0,rm2,rm4,rm6"
+];
+attach names [ bankFarD ] [
+    _ "a2" "a3" "a2,a3" "est" "a2,est" "a3,est" "a2,a3,est"
+    "ecfg" "a2,ecfg" "a3,ecfg" "a2,a3,ecfg" "est,ecfg" "a2,est,ecfg" "a3,est,ecfg" "a2,a3,est,ecfg"
+];
+attach names [ bankFarE ] [
+    _ "a0" "a1" "a0,a1" "a4" "a0,a4" "a1,a4" "a0,a1,a4"
+    "a5" "a0,a5" "a1,a5" "a0,a1,a5" "a4,a5" "a0,a4,a5" "a1,a4,a5" "a0,a1,a4,a5"
+];
+
+# Issue-local copies, written only by an issue that exchanges.
+define register offset=0x1d02 size=2 [ bankOldR0 bankOldRn0 bankOldR1 bankOldRn1 bankOldRm0 bankOldRl0 bankOldPacfg ];
+define register offset=0x1d10 size=5 bankOldA2;
+define register offset=0x1d18 size=5 bankOldA3;
+
+# The new word lands in D2, before the next issue reads. The exchange wins
+# over an earlier load that lands with it; a later one goes on top.
+macro bankAddress(reg, shadow, old) {
+    local bit:4;
+    d2Bit(bit, reg);
+    d2Below(reg, shadow, bit);
+    shadow = old;
+}
+# The mode bits land in D1. That they too win over a load of pacfg landing
+# with them is inferred.
+macro bankMode(mask) {
+    local word:2 = pacfgs & mask;
+    pacfgs = (pacfgs & ~mask) | (bankOldPacfg & mask);
+    pacfg = (pacfg & ~mask) | word;
+    if (lateD1Kind != 1) goto <done>;
+    lateD1Word = (lateD1Word & ~mask) | word;
+  <done>
+}
+
+BankR0: "" is bankR0=0 { }
+BankR0: "" is bankR0=1 {
+ <<SAMPLED>>
+    d2Read(bankOldR0, r0);
+    d2Read(bankOldRn0, rn0);
+    bankOldPacfg = pacfg;
+ <<STATUS>>
+    bankAddress(r0, r0s, bankOldR0);
+    bankAddress(rn0, rn0s, bankOldRn0);
+    bankMode(3:2);
+}
+BankR1: "" is bankR1=0 { }
+BankR1: "" is bankR1=1 {
+ <<SAMPLED>>
+    d2Read(bankOldR1, r1);
+    d2Read(bankOldRn1, rn1);
+    bankOldPacfg = pacfg;
+ <<STATUS>>
+    bankAddress(r1, r1s, bankOldR1);
+    bankAddress(rn1, rn1s, bankOldRn1);
+    bankMode(12:2);
+}
+BankRm0: "" is bankRm0=0 { }
+BankRm0: "" is bankRm0=1 {
+ <<SAMPLED>>
+    d2Read(bankOldRm0, rm0);
+    d2Read(bankOldRl0, rl0);
+ <<STATUS>>
+    bankAddress(rm0, rm0s, bankOldRm0);
+    bankAddress(rl0, rl0s, bankOldRl0);
+}
+BankA2: "" is bankA2=0 { }
+BankA2: "" is bankA2=1 {
+ <<SAMPLED>>
+    bankOldA2 = a2;
+ <<STATUS>>
+    a2 = a2s;
+    a2s = bankOldA2;
+}
+BankA3: "" is bankA3=0 { }
+BankA3: "" is bankA3=1 {
+ <<SAMPLED>>
+    bankOldA3 = a3;
+ <<STATUS>>
+    a3 = a3s;
+    a3s = bankOldA3;
+}
+BankEst: "" is bankEst=0 { }
+BankEst: "" is bankEst=1 {
+ <<STATUS>>
+    local word:2 = ests;
+    ests = estFound;
+    loadEst(word);
+}
+# FFTS is 1 behind an exchange beside update_sr1, in whichever bank it was.
+BankEst: "" is bankEst=1 & sr1Busy=1 {
+ <<STATUS>>
+    local word:2 = ests;
+    ests = estFound;
+    loadEst(word | 0x4000);
+}
+BankEcfg: "" is bankEcfg=0 { }
+BankEcfg: "" is bankEcfg=1 {
+ <<STATUS>>
+    local word:2 = ecfgs;
+    ecfgs = ecfg;
+    ecfg = word;
+}
+
+# The last table of a root, once both sides have named their registers.
+# A pop of ccfg or ctbl corrects the conditions of the old est. Its order
+# beside an exchange of est is not established.
+BankSwap: "" is bankSwap=0 { }
+BankSwap: "" is BankR0 & BankR1 & BankRm0 & BankA2 & BankA3 & BankEst & BankEcfg { }
+with : phase=2 & wide=0 {
+    :^Left "||" Right is serial=0 & bankOp=0xae & pred=0 & bankNearAcc=1 & Left ; $(STATE_POP) & stepCode>1 & stepCode<5 & Right unimpl
+    :^Left "||" Right is serial=0 & $(STATE_POP) & stepCode>1 & stepCode<5 & Left ; bankOp=0xae & pred=0 & bankNearAcc=1 & Right unimpl
+}
+
+BankNearA: "" is bankNearA=0 { }
+BankNearA: bankNearA is bankNearA { }
+BankNearB: "" is bankNearB=0 { }
+BankNearB: "" is bankNearB=0 & bankNearA=0 { }
+BankNearB: bankNearB is bankNearA=0 & bankNearB { }
+BankNearB: ","^bankNearB is bankNearB { }
+BankNearC: "" is bankNearC=0 { }
+BankNearC: "" is bankNearC=0 & bankNearAB=0 { }
+BankNearC: bankNearC is bankNearAB=0 & bankNearC { }
+BankNearC: ","^bankNearC is bankNearC { }
+BankNearAcc: "" is bankNearAcc=0 { }
+BankNearAcc: "a2,est" is bankNearAcc=1 & rightSide=0 & bankAddresses=0 { }
+BankNearAcc: ",a2,est" is bankNearAcc=1 & rightSide=0 { }
+BankNearAcc: "a3,est" is bankNearAcc=1 & rightSide=1 & bankAddresses=0 { }
+BankNearAcc: ",a3,est" is bankNearAcc=1 & rightSide=1 { }
+
+# a2 goes with est on the left side, a3 on the right.
+Lane: "bankxchg("^BankNearA^BankNearB^BankNearC^BankNearAcc^")" is bankOp=0xae & pred=0 & bankAddresses & bankNearAcc & rightSide
+    & BankNearA & BankNearB & BankNearC & BankNearAcc
+    [ bankSwap=bankSwap | bankAddresses | (bankNearAcc * (0x5000 + (rightSide << 12))); ] { }
+
+BankFarA: "" is bankFarA=0 { }
+BankFarA: bankFarA is bankFarA { }
+BankFarB: "" is bankFarB=0 { }
+BankFarB: "" is bankFarB=0 & bankFarA=0 { }
+BankFarB: bankFarB is bankFarA=0 & bankFarB { }
+BankFarB: ","^bankFarB is bankFarB { }
+BankFarC: "" is bankFarC=0 { }
+BankFarC: "" is bankFarC=0 & bankFarAB=0 { }
+BankFarC: bankFarC is bankFarAB=0 & bankFarC { }
+BankFarC: ","^bankFarC is bankFarC { }
+BankFarD: "" is bankFarD=0 { }
+BankFarD: "" is bankFarD=0 & bankFarABC=0 { }
+BankFarD: bankFarD is bankFarABC=0 & bankFarD { }
+BankFarD: ","^bankFarD is bankFarD { }
+BankFarE: "" is bankFarE=0 { }
+BankFarE: "" is bankFarE=0 & unsigned16=0 { }
+BankFarE: bankFarE is unsigned16=0 & bankFarE { }
+BankFarE: ","^bankFarE is bankFarE { }
+:"bankxchg("^BankFarA^BankFarB^BankFarC^BankFarD^BankFarE^")" is phase=2 & wide=1 & always=1 & highWord=0xcb4000 & bankPad=0 & unsigned16
+    & BankFarA & BankFarB & BankFarC & BankFarD & BankFarE & BankSwap
+    [ bankSwap=unsigned16; ] { }

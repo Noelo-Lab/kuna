@@ -1,0 +1,303 @@
+# A full sum has a seven-bit last operand (a DATA word, not a long).
+# Logic has three eight-bit operands. Decode both into the same fields:
+# D is the destination, X and Y the sources in address-unit order. The
+# operation keeps its four-bit sum code, or 16 + the logical operation.
+
+# binOut: 0 DATA word, 1 DATA long, 2 register half, 3 accumulator.
+# A read-modify-write destination reuses the address and step of its
+# source. Two separately encoded memory operands are separate accesses.
+BinPlace: "" is binDKind<2 & binDKind [ binOut=binDKind; ] { }
+BinPlace: "" is binD=0x86 & binXKind<2 & binXKind [ binOut=binXKind; binUpdate=1; ] { }
+BinPlace: "" is binD=0x87 & binYKind<2 & binYKind [ binOut=binYKind; binUpdate=2; ] { }
+BinPlace: "" is binDKind=2 & binDMode=1 & binDIndex<6 [ binOut=3; ] { }
+BinPlace: "" is binDKind=2 & (binDMode=2 | binDMode=3) & binDIndex<6 [ binOut=2; ] { }
+BinPlace: "" is epsilon [ binOK=0; ] { }
+BinFirstUpdate: "" is epsilon { }
+BinFirstUpdate: "" is binOut>=2 & binD=binX [ binUpdate=1; ] { }
+BinLastUpdate: "" is epsilon { }
+BinLastUpdate: "" is binOut>=2 & binD=binY [ binUpdate=2; ] { }
+
+# Push one bit per input, 1 for a long or accumulator. Keep holes out of
+# the register selection tables, including the unused accumulator slots.
+BinSize: "" is binKind=0 | binArg=0x8f | (binArg>=0x90 & binArg<0x9e) | (binArg>=0xa0 & binArg<0xb0)
+    [ binWidths=binWidths<<1; ] { }
+BinSize: "" is binKind=1 | (binKind=2 & binMode=1 & binIndex<6) [ binWidths=(binWidths<<1)+1; ] { }
+BinSize: "" is epsilon [ binOK=0; ] { }
+BinSizeX: "" is binX & BinSize [ binArg=binX; ] { }
+BinSizeY: "" is binY & BinSize [ binArg=binY; ] { }
+BinLayout: "" is BinPlace & BinFirstUpdate & BinLastUpdate & BinSizeX & BinSizeY { }
+
+# The first displacement is the low byte. The second is the high byte.
+# A literal or a fixed DATA address takes both.
+BinOffset: "" is epsilon { }
+BinOffset: "" is fdMode=4 | fdMode=6 [ upperOffset=binBytes; binBytes=binBytes+1; ] { }
+BinOffset: "" is fdMode=7 [ binBytes=binBytes+2; ] { }
+BinCapacity: "" is binBytes<3 { }
+BinCapacity: "" is epsilon unimpl
+BinAddress: "*"^SampleAddress is binLongForm=0 & binMode & binIndex & BinOffset & SampleAddress
+    [ groupNumber=binIndex; fdMode=binMode; fdLong=0; ] { export SampleAddress; }
+BinAddress: "*(long*)"^SampleAddress is binLongForm=1 & binMode & binIndex & BinOffset & SampleAddress
+    [ groupNumber=binIndex; fdMode=binMode; fdLong=1; ] { export SampleAddress; }
+BinTarget: BinAddress is binDKind<2 & binD & BinAddress [ binArg=binD; ] {
+    build BinAddress;
+    leftInput = BinAddress;
+}
+BinTarget: "rmw1" is binD=0x86 { }
+BinTarget: "rmw2" is binD=0x87 { }
+BinTarget: binHalf is binDKind=2 & (binDMode=2 | binDMode=3) & binHalf { }
+BinTarget: binAcc is binDKind=2 & binDMode=1 & binAcc { }
+
+BinWord: BinAddress is binKind=0 & BinAddress [ dataReads=dataReads+1; ] {
+    build BinAddress;
+    leftOther = BinAddress;
+    local word:2;
+    sampleData(word, leftOther);
+    export word;
+}
+BinWord: literal16 is binArg=0x8f & binLogic=0 & literal16 [ binBytes=binBytes+2; ] { export *[const]:2 literal16; }
+BinWord: unsigned16 is binArg=0x8f & binLogic=1 & unsigned16 [ binBytes=binBytes+2; ] { export *[const]:2 unsigned16; }
+BinWord: binXReg is binSide=0 & binKind=2 & (binMode=2 | binMode=3) & binXReg { export binXReg; }
+BinWord: binYReg is binSide=1 & binKind=2 & (binMode=2 | binMode=3) & binYReg { export binYReg; }
+BinWord: binXReg is binSide=0 & binKind=2 & (binMode=4 | binMode=5) & binXReg {
+    local word:2;
+    d2Read(word, binXReg);
+    export word;
+}
+BinWord: binYReg is binSide=1 & binKind=2 & (binMode=4 | binMode=5) & binYReg {
+    local word:2;
+    d2Read(word, binYReg);
+    export word;
+}
+BinLong: BinAddress is binKind=1 & BinAddress [ dataReads=dataReads+2; ] {
+    build BinAddress;
+    leftOther = BinAddress;
+    local both:4;
+    sampleLong(both, leftOther);
+    export both;
+}
+# A fixed long is one access of 32 bits, except the one that wraps.
+BinLong: DirectLong is binKind=1 & binMode=7 & DirectLong & unsigned16 [ dataReads=dataReads+2; binBytes=binBytes+2; ] {
+    leftOther = unsigned16;
+    readPort(leftOther);
+    readPort(leftOther + 1);
+    export DirectLong;
+}
+BinValue: BinWord is (binKind=0 | binArg>=0x8f) & binLogic=0 & BinWord { local v:5 = sext(BinWord); export v; }
+BinValue: BinWord is (binKind=0 | binArg>=0x8f) & binLogic=1 & BinWord { local v:5 = zext(BinWord); export v; }
+BinValue: BinLong is binKind=1 & binLogic=0 & BinLong { local v:5 = sext(BinLong); export v; }
+BinValue: BinLong is binKind=1 & binLogic=1 & BinLong { local v:5 = zext(BinLong); export v; }
+BinValue: binXAcc is binSide=0 & binKind=2 & binMode=1 & binIndex<6 & binXAcc { export binXAcc; }
+BinValue: binYAcc is binSide=1 & binKind=2 & binMode=1 & binIndex<6 & binYAcc { export binYAcc; }
+
+BinSaveX: "" is epsilon { }
+BinSaveX: "" is binD=0x86 { leftInput = leftOther; }
+BinSaveY: "" is epsilon { }
+BinSaveY: "" is binD=0x87 { leftInput = leftOther; }
+BinSeparate: "" is epsilon { }
+BinSeparate: "" is (binD=0x86 | binD=0x87) & ChangeDirection { }
+BinFirst: BinValue is binX & ChangeDirection & BinValue & BinSaveX [ binArg=binX; binSide=0; ] {
+    build BinValue;
+    leftWide = BinValue;
+    build BinSaveX;
+}
+# There is one D2 read for two operands from the same register group.
+# Sample it just once, even when the pending generation is unknown.
+@define BIN_SHARED "(binXKind=2 & (binXMode=4 | binXMode=5) & binYKind=2 & (binYMode=4 | binYMode=5) & binXGroup=binYGroup)"
+BinFirst: binXReg is $(BIN_SHARED) & binXReg { }
+BinShare: "" is epsilon { }
+BinShare: "" is $(BIN_SHARED) { leftWide = leftAddend; }
+BinLast: BinValue is binY & BinSeparate & BinValue & BinSaveY [ binArg=binY; binSide=1; ] {
+    build BinValue;
+    leftAddend = BinValue;
+    build BinSaveY;
+}
+BinStepD: "" is binDKind>=2 { }
+BinStepD: "" is binDKind<2 & binDIndex & binDMode & FullStep [ groupNumber=binDIndex; fdMode=binDMode; ] { }
+BinStepX: "" is binXKind>=2 { }
+BinStepX: "" is binXKind<2 & binXIndex & binXMode & FullStep [ groupNumber=binXIndex; fdMode=binXMode; ] { }
+BinStepY: "" is binYKind>=2 { }
+BinStepY: "" is binYKind<2 & binYIndex & binYMode & FullStep [ groupNumber=binYIndex; fdMode=binYMode; ] { }
+
+# Keep operand order for address sampling even in a reversed subtraction
+# and even if the assignment can be printed with a compound operator.
+@define BIN_MINUS "(binOp=0 | binOp=2 | binOp=6)"
+@define BIN_REVERSE "(binOp=1 | binOp=3 | binOp=7)"
+@define BIN_COMMUTE "(binOp=8 | binOp=9 | binOp=13 | binLogic=1)"
+BinSign: "+" is (binOp=8 | binOp=9 | binOp=13) { }
+BinSign: arfLogic is binLogic=1 & arfLogic { }
+BinCarry: "" is epsilon { }
+BinCarry: " + carry1" is binOp=9 { }
+BinCarry: " + carry2" is binOp=13 { }
+BinBorrow: "" is epsilon { }
+BinBorrow: " - borrow1" is binOp=2 | binOp=3 { }
+BinBorrow: " - borrow2" is binOp=6 | binOp=7 { }
+BinDebt: "" is epsilon { }
+BinDebt: " + borrow1" is binOp=2 | binOp=3 { }
+BinDebt: " + borrow2" is binOp=6 | binOp=7 { }
+# Implicit builds follow the display in reverse on some rows. The
+# second address unit must be the last to compute a shared pointer.
+@define BIN_SAMPLE "build BinTarget; build BinFirst; build BinLast;"
+@define BIN_INPUTS "(BinTarget & BinFirst & BinLast)"
+BinText: BinTarget "=" BinFirst BinSign BinLast^BinCarry is $(BIN_INPUTS) & $(BIN_COMMUTE) & BinSign & BinCarry { $(BIN_SAMPLE) }
+BinText: BinFirst BinSign^"=" BinLast^BinCarry is $(BIN_INPUTS) & $(BIN_COMMUTE) & binUpdate=1 & BinSign & BinCarry { $(BIN_SAMPLE) }
+BinText: BinLast BinSign^"=" BinFirst^BinCarry is $(BIN_INPUTS) & $(BIN_COMMUTE) & binUpdate=2 & BinSign & BinCarry { $(BIN_SAMPLE) }
+BinText: BinTarget "=" BinFirst "-" BinLast^BinBorrow is $(BIN_INPUTS) & $(BIN_MINUS) & BinBorrow { $(BIN_SAMPLE) }
+BinText: BinFirst "-=" BinLast^BinDebt is $(BIN_INPUTS) & $(BIN_MINUS) & binUpdate=1 & BinDebt { $(BIN_SAMPLE) }
+BinText: BinTarget "=" BinLast "-" BinFirst^BinBorrow is $(BIN_INPUTS) & $(BIN_REVERSE) & BinBorrow { $(BIN_SAMPLE) }
+BinText: BinLast "-=" BinFirst^BinDebt is $(BIN_INPUTS) & $(BIN_REVERSE) & binUpdate=2 & BinDebt { $(BIN_SAMPLE) }
+BinText: BinTarget "=" BinFirst "+ abs("^BinLast^")" is $(BIN_INPUTS) & binOp=10 { $(BIN_SAMPLE) }
+BinText: BinFirst "+= abs("^BinLast^")" is $(BIN_INPUTS) & binOp=10 & binUpdate=1 { $(BIN_SAMPLE) }
+BinText: BinTarget "= abs("^BinFirst^") +" BinLast is $(BIN_INPUTS) & binOp=11 { $(BIN_SAMPLE) }
+BinText: BinLast "+= abs("^BinFirst^")" is $(BIN_INPUTS) & binOp=11 & binUpdate=2 { $(BIN_SAMPLE) }
+BinRead: BinText is BinText & BinShare & AddressCapacity & BinCapacity & FullReads & BinStepD & BinStepX & BinStepY {
+    build AddressCapacity;
+    build BinCapacity;
+    build BinText;
+    build BinShare;
+    build FullReads;
+    build BinStepD;
+    build BinStepX;
+    build BinStepY;
+}
+
+# Alignment belongs to the operation, not the address. Sums of words into
+# a word start at bit 16. With logic only a word beside a wider source
+# has to move up to meet that source's high half.
+BinAlign: "" is epsilon { export 0:1; }
+BinAlign: "" is binLogic=0 & binWidths=0 & binOutWide=0 {
+    leftWide = leftWide << 16;
+    leftAddend = leftAddend << 16;
+    export 16:1;
+}
+BinAlign: "" is binLogic=1 & binWidths=1 & binOutWide=0 { leftWide = leftWide << 16; export 0:1; }
+BinAlign: "" is binLogic=1 & binWidths=2 & binOutWide=0 { leftAddend = leftAddend << 16; export 0:1; }
+
+# rightWide is the wrapped result, leftResult the unsigned carry and
+# rightResult the signed overflow. The carry input is C, not !C, also
+# for subtraction (one means no borrow).
+macro binPlus(x, y) {
+    rightWide = x + y;
+    leftResult = zext(carry(x, y));
+    rightResult = zext(scarry(x, y));
+}
+macro binMinus(x, y) {
+    rightWide = x - y;
+    leftResult = zext(y <= x);
+    rightResult = zext(sborrow(x, y));
+}
+macro binCarryIn(x, y, pos, unit) {
+    local extra:8 = zext((est >> pos) & 1) << unit;
+    local exact:8 = sext(x) + sext(y) + extra;
+    local raw:8 = zext(x) + zext(y) + extra;
+    rightWide = exact:5;
+    leftResult = zext(raw > 0xffffffffff);
+    rightResult = zext(sext(rightWide) != exact);
+}
+macro binBorrowIn(x, y, pos, unit) {
+    local extra:8 = zext((~est >> pos) & 1) << unit;
+    local exact:8 = sext(x) - sext(y) - extra;
+    local raw:8 = zext(y) + extra;
+    rightWide = exact:5;
+    leftResult = zext(raw <= zext(x));
+    rightResult = zext(sext(rightWide) != exact);
+}
+macro binMagnitude(x, y) {
+    # The magnitude of the most negative accumulator needs 41 bits.
+    local scale:8;
+    arAbs(scale, sext(y), 63);
+    local exact:8 = sext(x) + scale;
+    rightWide = exact:5;
+    leftResult = zext(carry(x, scale:5));
+    rightResult = zext(sext(rightWide) != exact);
+}
+BinSum: "" is binOp=0 & BinAlign { binMinus(leftWide, leftAddend); }
+BinSum: "" is binOp=1 & BinAlign { binMinus(leftAddend, leftWide); }
+BinSum: "" is binOp=2 & BinAlign { binBorrowIn(leftWide, leftAddend, 0, BinAlign); }
+BinSum: "" is binOp=3 & BinAlign { binBorrowIn(leftAddend, leftWide, 0, BinAlign); }
+BinSum: "" is binOp=6 & BinAlign { binBorrowIn(leftWide, leftAddend, 6, BinAlign); }
+BinSum: "" is binOp=7 & BinAlign { binBorrowIn(leftAddend, leftWide, 6, BinAlign); }
+BinSum: "" is binOp=8 & BinAlign { binPlus(leftWide, leftAddend); }
+BinSum: "" is binOp=9 & BinAlign { binCarryIn(leftWide, leftAddend, 0, BinAlign); }
+BinSum: "" is binOp=10 & BinAlign { binMagnitude(leftWide, leftAddend); }
+BinSum: "" is binOp=11 & BinAlign { binMagnitude(leftAddend, leftWide); }
+BinSum: "" is binOp=13 & BinAlign { binCarryIn(leftWide, leftAddend, 6, BinAlign); }
+BinStore: "" is binOut=0 {
+    local stored:4;
+    arMemory(stored, rightWide, leftResult:1, rightResult:1, 1:1, 0:1);
+    wbStore(leftInput, stored(2));
+}
+BinStore: "" is binOut=1 {
+    local stored:4;
+    arMemory(stored, rightWide, leftResult:1, rightResult:1, 0:1, 0:1);
+    storeLong(leftInput, stored);
+}
+BinStore: "" is binOut=2 & binHalf { arHigh(binHalf, rightWide, leftResult:1, rightResult:1, 0:1); }
+BinStore: "" is binOut=3 & binAcc { arWide(binAcc, rightWide, leftResult:1, rightResult:1, 0:1); }
+
+BinBits: "" is binOp=16 { rightWide = leftWide | leftAddend; }
+BinBits: "" is binOp=17 { rightWide = leftWide & leftAddend; }
+BinBits: "" is binOp=18 { rightWide = leftWide ^ leftAddend; }
+BinWrite: "" is binOut=0 & binWidths=0 {
+    arLogicWord(leftResult, rightWide:2, 0:1, 0:1);
+    watchStore(leftResult);
+    wbStore(leftInput, leftResult);
+}
+BinWrite: "" is binOut=0 & binWidths>0 {
+    arLogicHigh(leftResult, rightWide, 0:1);
+    watchStore(leftResult);
+    wbStore(leftInput, leftResult);
+}
+BinWrite: "" is binOut=1 {
+    arLogicWide(rightAddend, rightWide, 0:1);
+    local both:4 = rightAddend:4;
+    watchStore(both(2));
+    storeLong(leftInput, both);
+}
+BinWrite: "" is binOut=2 & binWidths=0 & binHalf { arLogicWord(binHalf, rightWide:2, 0:1, 0:1); }
+BinWrite: "" is binOut=2 & binWidths>0 & binHalf { arLogicHigh(binHalf, rightWide, 0:1); }
+BinWrite: "" is binOut=3 & binAcc { arLogicWide(binAcc, rightWide, 0:1); }
+
+BinResult: "" is binLogic=1 & BinAlign & BinBits & BinWrite {
+    build BinAlign;
+    build BinBits;
+    build BinWrite;
+}
+BinResult: "" is binLogic=0 & BinSum & BinStore { build BinSum; build BinStore; }
+# Keep the common word-only operations in the natural width of the C type.
+BinResult: "" is binOut=2 & binWidths=0 & binOp=8 & binHalf {
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    arWord(binHalf, a + b, carry(a, b), scarry(a, b), 0:1);
+}
+BinResult: "" is binOut=2 & binWidths=0 & binOp=0 & binHalf {
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    arWord(binHalf, a - b, b <= a, sborrow(a, b), 0:1);
+}
+BinResult: "" is binOut=2 & binWidths=0 & binOp=1 & binHalf {
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    arWord(binHalf, b - a, a <= b, sborrow(b, a), 0:1);
+}
+
+BinIssue: BinRead is binOK=1 & always=1 & BinRead & BinResult {
+    build BinRead;
+    build BinResult;
+}
+BinIssue: FullGate BinRead is binOK=1 & always=0 & FullGate & BinRead & BinResult {
+    if ((gateHistory & FullGate) == 0) goto <done>;
+    build BinRead;
+    if ((est & (FullGate << 4)) == 0) goto <done>;
+    build BinResult;
+  <done>
+}
+BinIssue: ".pair" lowWord,highWord is lowWord & highWord unimpl
+
+with : phase=2 & wide=1 {
+    :^BinIssue is ((arfSum>=0x40 & arfSum<0x44) | (arfSum>=0x46 & arfSum<0x4c) | arfSum=0x4d)
+        & arfSum & arfDst & arfFirst & alu1Enable & reservedLo & BinLayout & BinIssue
+        [ binD=arfDst; binX=arfFirst; binY=(alu1Enable<<7)+reservedLo; binOp=arfSum & 15; binOK=1; ] { build BinIssue; }
+    :^BinIssue is (arfBits=0x38 | arfBits=0x39 | arfBits=0x3a)
+        & arfBits & arfDstL & arfFirstL & reservedHi & reservedLo & BinLayout & BinIssue
+        [ binD=arfDstL; binX=arfFirstL; binY=(reservedHi<<6)+reservedLo; binOp=16+(arfBits & 3); binOK=1; ] { build BinIssue; }
+}

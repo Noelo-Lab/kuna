@@ -30,6 +30,35 @@ pub(crate) struct Assignment {
     pub ranges: Vec<Range>,
 }
 
+/// On a word machine the scalar member is the storage unit. A COPY to
+/// that member is still a physical write even when its SSA value is implied.
+pub(crate) fn native_word(fd: &Funcdata, op: OpId) -> Option<(VarnodeId, OpId)> {
+    if !fd.get_arch().tasking_c || !fd.stack_write_views.contains_key(&op) {
+        return None;
+    }
+    let copy = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_COPY)?;
+    let out = copy.get_out()?;
+    let v = fd.vbank().get(out)?;
+    if !v.is_stack_store() || v.get_size() != 2 || v.get_space().get_word_size() != 2 {
+        return None;
+    }
+    let piece = fd.vbank().get(copy.get_in(0)?)?.get_def()?;
+    let sub = fd.obank().get(piece)?;
+    if sub.code() != OpCode::CPUI_SUBPIECE || fd.vbank().get(sub.get_in(1)?)?.get_offset() != 0 {
+        return None;
+    }
+    let source = fd.vbank().get(sub.get_in(0)?)?;
+    if source.is_implied() || !matches!(source.get_size(), 4 | 8) {
+        return None;
+    }
+    crate::kuna_stackviews::access_type(fd, out, op, -1)?;
+    Some((out, piece))
+}
+
+pub(crate) fn materializes(fd: &Funcdata, op: OpId) -> bool {
+    native_word(fd, op).is_some() || assignment(fd, op).is_some()
+}
+
 pub(crate) fn assignment(fd: &Funcdata, op: OpId) -> Option<Assignment> {
     macro_rules! reject {
         ($($arg:tt)*) => {{

@@ -1,0 +1,24 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Four single-word pushes, then a call to the next instruction. Pop the
+     saved PC and restore the pushed words. The last two pushes and both
+     link words share a joined pointer. -->
+<bytechunk space="CODE" offset="0x0">
+800080 0082cf 7a27b0 6a2730 7a27b0 6a2730
+020080 0082cf 8033b0 00ec2b 6a26b0 7a2630
+6a26b0 7a2630 00ec2b 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="capture"/>
+</binaryimage>
+<script>
+  <com>load function capture</com>
+  <com>override flow 0x6 branch</com>
+  <com>map return %a0l unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel descending run: four contiguous words" min="1" max="1">^ +(u?int2|unsigned int) v[0-9]+ \[4\]; // stack - 0xa$</stringmatch>
+<stringmatch name="Carmel descending run: pointer at the fourth word" min="1" max="1"> = &amp;v[0-9]+\[3\];</stringmatch>
+<stringmatch name="Carmel descending run: low word at the start" min="1" max="1">\[-3\] = 8;</stringmatch>
+</decompilertest>

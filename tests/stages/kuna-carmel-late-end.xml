@@ -1,0 +1,135 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Two-pass blocks. enters_late jumps behind its opener, so flow reads the last pair
+     of the block first. opener_first has the same loop and reads the opener first.
+     two_late has two such blocks. into_body jumps into the block of shares_body, which calls
+     it. It is read first, without the mark. The callee can end the block of its caller. -->
+<bytechunk space="CODE" offset="0x300">
+50002b 00ec2b
+28022a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+d01d28 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x3c0">
+281c28 00ec2b
+28022a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+d01d28 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x480">
+50002b 00ec2b
+28022a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+d01d28 00ec2b
+a0002b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+30022a 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+c81d28 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x540">
+30022a 00ec2b
+1e0080 0082cf
+00ec2b 00ec2b
+00ec2b 00ec2b
+00812c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x5a0">
+401f2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x300" name="enters_late"/>
+<symbol space="CODE" offset="0x3c0" name="opener_first"/>
+<symbol space="CODE" offset="0x480" name="two_late"/>
+<symbol space="CODE" offset="0x540" name="shares_body"/>
+<symbol space="CODE" offset="0x5a0" name="into_body"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track ofValid 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track onePass 0</com>
+  <com>set track pstatus 0x10</com>
+  <com>load function enters_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function opener_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function into_body</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shares_body</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel late end: the block entered behind its opener ends" min="1" max="1">lea == 0x10c</stringmatch>
+<stringmatch name="Carmel late end: the opener read first gives the same end" min="1" max="1">lea == 0x14c</stringmatch>
+<stringmatch name="Carmel late end: both late ends are read" min="2" max="2">lea == 0x18c|lea == 0x1a6</stringmatch>
+<stringmatch name="Carmel late end: a block that a callee can end stays open" min="1" max="1">lea == 0x1cc</stringmatch></decompilertest>

@@ -1,0 +1,72 @@
+# Factors, flags and rounding of the products. The multiplier sees MS in
+# EX, including a mode written beside it.
+attach variables [ productLow ] [ a0l a1l a2l a3l a0h a1h a2h a3h ];
+attach variables [ auxHalf ] [ a0l a1l a2l a3l a4l a5l _ _ a0h a1h a2h a3h a4h a5h _ _ ];
+attach variables [ productReg ] [
+    r0 r1 r2 r3 r4 r5 r6 r7 rn0 rn1 rn2 rn3 rn4 rn5 rn6 rn7
+    a0l a1l a2l a3l _ _ ff1 ff2 a0h a1h a2h a3h _ _ _ _
+];
+
+ProductSource: productReg is (word8to6=4 | productCode=22 | productCode=23 | word8to6=6) & productReg & Input {
+ <<SAMPLED>>
+    Input = productReg;
+}
+ProductSource: "x" is productCode=20 & ProductX & Input {
+ <<SAMPLED>>
+    Input = ProductX;
+}
+ProductSource: productReg is productCode<16 & productReg & Input {
+ <<SAMPLED>>
+    d2Read(Input, productReg);
+}
+ProductSource: productReg is productCode<16 & productReg & rightSide=0 & productGroup [ leftBus=productGroup+1; ] {
+ <<SAMPLED>>
+    d2Read(leftInput, productReg);
+}
+ProductSource: productReg is productCode<16 & productReg & rightSide=1 & leftBus=productGroup+1 {
+ <<SAMPLED>>
+    leftInput = 0;
+    rightInput = 0;
+}
+ProductSource: productReg is productCode<16 & productReg & rightSide=1 & leftBus=productGroup+1 & skwPortOpen=1 unimpl
+ProductSource: productReg is productCode<16 & productReg & rightSide=1 & leftBus=3 unimpl
+ProductSource: productReg is productCode<16 & productReg & rightSide=1 & frameBus=productGroup+1 unimpl
+
+# The latch for a discarded result depends on the enabled limiting modes.
+macro productFlags(dst, total, c, v, half, shift) {
+    local sum:5 = total;
+    local overflow:1 = v;
+    local ext:1 = sext(sum:4) != sum;
+    local clip:1 = ((ecfg & 4) != 0) && (((sum ^ (sum >> 1)) & 0x80000000) != 0);
+    local lost:1 = (overflow || (half && ext)) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
+    arFlags(c, overflow, clip || lost, (sum >> (half << 4)) == 0, sum s< 0, ext, 0x3b:2, shift);
+    limitWide(dst, sum, clip);
+}
+
+# A product with an unsigned factor never saturates, but it has the latch.
+macro productFree(dst, total, c, v, half, shift) {
+    local sum:5 = total;
+    local overflow:1 = v;
+    local ext:1 = sext(sum:4) != sum;
+    local lost:1 = (overflow || (half && ext)) && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8);
+    arFlags(c, overflow, lost, (sum >> (half << 4)) == 0, sum s< 0, ext, 0x3b:2, shift);
+    dst = sum;
+}
+
+# Round a 40-bit sum. Its carry and its overflow are those of the exact sum,
+# so a second one of either kind cancels the first.
+macro roundSum(sum, c, v, half) {
+    c = c ^^ carry(sum, half);
+    v = v ^^ scarry(sum, half);
+    sum = (sum + half) & -(half << 1);
+}
+
+# R selects ties-to-even only for unary round, never for a product.
+macro roundProduct(dst, total, c, v, half, shift) {
+    local rounded:5 = total;
+    local carries:1 = c;
+    local overflows:1 = v;
+    roundSum(rounded, carries, overflows, 0x8000:5);
+    productFlags(dst, rounded, carries, overflows, half, shift);
+    dst = dst & 0xffffff0000;
+}

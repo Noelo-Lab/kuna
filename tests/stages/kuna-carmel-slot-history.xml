@@ -1,0 +1,124 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- filled_load: return {5}, with pop(lsa) in the last slot. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+00ec2b 00ec2b
+0ad82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+</bytechunk>
+<!-- gap_load: return {4}, with pop(lsa) in the last slot, then an empty clock. -->
+<bytechunk space="CODE" offset="0x30">
+00ec2b 00ec2b
+00ec2b 00ec2b
+08d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<!-- two_levels: pop(a1); push(a0); push(a2); push(0x1a); push(a1); return {5}.
+     The slots are nop; pop(pstatus); nop; pop(lsa); pop(lsa). -->
+<bytechunk space="CODE" offset="0x60">
+823330 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803730 00ec2b
+843730 00ec2b
+1a008f 0600cb
+823730 00ec2b
+0ad82b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+043230 00ec2b
+</bytechunk>
+<!-- straight: the slots of two_levels and the push behind them, without a transfer. -->
+<bytechunk space="CODE" offset="0xae">
+803730 00ec2b
+843730 00ec2b
+1a008f 0600cb
+00ec2b 00ec2b
+00ec2b 00ec2b
+ca2630 00ec2b
+00ec2b 00ec2b
+043230 00ec2b
+043230 00ec2b
+043630 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+803330 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="filled_load"/>
+<symbol space="CODE" offset="0x30" name="gap_load"/>
+<symbol space="CODE" offset="0x60" name="two_levels"/>
+<symbol space="CODE" offset="0xae" name="straight"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track est 0</com>
+  <com>set track gateHistory 0</com>
+  <com>set track ceNext 0</com>
+  <com>set track estNow 0x8000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track pstatus 0x19</com>
+  <com>load function filled_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function gap_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two_levels</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function straight</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel slot history: a pop keeps the old start" min="2" max="2">^  next_heldLsa1 = lsa;$</stringmatch>
+<stringmatch name="Carmel slot history: the level of one pop" min="2" max="2">^  next_levelLsa1 = 1;$</stringmatch>
+<stringmatch name="Carmel slot history: a pop in the last slot" min="1" max="1">^  next_lsaAge = 1;$</stringmatch>
+<stringmatch name="Carmel slot history: an empty clock makes it older" min="1" max="1">^  next_lsaAge = 2;$</stringmatch>
+<stringmatch name="Carmel slot history: two pops in flight" min="1" max="1">^  next_lsaAge = 3;$</stringmatch>
+<stringmatch name="Carmel slot history: the later pop is on the new level" min="1" max="1">^  next_levelLsa1 = 2;$</stringmatch>
+<stringmatch name="Carmel slot history: the earlier pop is on the old level" min="1" max="1">^  next_levelLsa2 = 1;$</stringmatch>
+<stringmatch name="Carmel slot history: the old start of the new level is first" min="1" max="1">^  next_heldLsa1 = lsa2;$</stringmatch>
+<stringmatch name="Carmel slot history: save the old start before changing levels" min="1" max="1">^  v1 = lsa;$
+^  pstatus = 0x1a;$</stringmatch>
+<stringmatch name="Carmel slot history: the old start of the old level is second" min="1" max="1">^  next_heldLsa2 = v1;$</stringmatch>
+<stringmatch name="Carmel slot history: the level itself has landed" min="1" max="1">^  next_statusAge = 8;$</stringmatch>
+<stringmatch name="Carmel slot history: the push without a transfer reads the same word" min="1" max="1">^  return lsa2;$</stringmatch>
+<stringmatch name="Carmel slot history: the status before a fourth-clock pop still reaches the end check" min="1" max="1">^  next_heldStatus1 = (0x19|25);$</stringmatch>
+</decompilertest>

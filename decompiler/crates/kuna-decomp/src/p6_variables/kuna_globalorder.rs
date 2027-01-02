@@ -67,13 +67,66 @@ pub fn copy_moves_write(data: &Funcdata, global: HighVariableId, value: HighVari
         let Some(source) = store.get_in(0) else {
             continue;
         };
-        if write_moves(data, copy, source)
+        if (write_moves(data, copy, source) || passes_access(data, copy, source, g, |input| data.vbank().get(input).and_then(|v| v.get_high()) == Some(value)))
             && !crate::kuna_globalstorekeep::old_value_read_after(data, global_vn)
         {
             return true;
         }
     }
     false
+}
+
+/// Joined with `global`, the value prints as the write of the global where it is defined: at the
+/// first COPY into its variable, for which `joined` holds no more, or where it is computed. Does
+/// an operation that may access the global lie between that place and `copy`, the store of
+/// `source`? [`write_moves`] leaves out the values that a load, a copy or a call defines, because
+/// a global that another one follows early is easier to read.
+fn passes_access(
+    data: &Funcdata, copy: OpId, source: VarnodeId, global: &crate::varnode::Varnode, joined: impl Fn(VarnodeId) -> bool,
+) -> bool {
+    let (mut read, mut held) = (copy, source);
+    // The input of a COPY is defined ahead of it, so the walk ends.
+    loop {
+        if accessed_between(data, held, read, global) {
+            return true;
+        }
+        let Some((def, o)) = data.vbank().get(held).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d).map(|o| (d, o)))
+        else {
+            return false;
+        };
+        match o.get_in(0).filter(|&input| o.code() == OpCode::CPUI_COPY && joined(input)) {
+            Some(input) => (read, held) = (def, input),
+            None => return false,
+        }
+    }
+}
+
+/// May an operation between the definition of `held` and its reader `read` access `global`? The
+/// walk visits only the operations in between, on every path.
+fn accessed_between(data: &Funcdata, held: VarnodeId, read: OpId, global: &crate::varnode::Varnode) -> bool {
+    let def = data.vbank().get(held).and_then(|v| v.get_def());
+    let blocks = data.bblocks_get_size();
+    data.build_single_read_cover(held, read).iter().filter(|(block, _)| (0..blocks).contains(block)).any(|(block, part)| {
+        let block = data.bblocks_get_block(block);
+        let inside = |op: OpId| part.contain(Some(data.op_cover_point_pub(op)));
+        let here = def.filter(|&d| data.obank().get(d).is_some_and(|o| o.get_parent() == Some(block)));
+        let mut next = here.or_else(|| data.bb_op_head(block));
+        let mut entered = false;
+        while let Some(op) = next {
+            if inside(op) {
+                entered = true;
+                if part.boundary(Some(data.op_cover_point_pub(op))) == 0
+                    && data.obank().get(op).is_some_and(|o| !o.is_dead() && !o.is_marker() && may_access(data, o, global))
+                {
+                    return true;
+                }
+            } else if entered {
+                break;
+            }
+            next = data.bb_op_next(op);
+        }
+        false
+    })
 }
 
 pub fn write_moves(data: &Funcdata, copy: OpId, source: VarnodeId) -> bool {
@@ -154,14 +207,19 @@ fn observes(data: &Funcdata, op: OpId, global: &crate::varnode::Varnode) -> bool
     if o.is_dead() || o.is_marker() {
         return false;
     }
-    if o.is_call() || o.code() == OpCode::CPUI_CALLOTHER {
-        return true;
-    }
     if o.get_out()
         .and_then(|v| data.vbank().get(v))
         .is_some_and(|v| v.is_persist())
         && !o.is_return_copy()
     {
+        return true;
+    }
+    may_access(data, o, global)
+}
+
+/// Can `o`, a call or an access through a pointer, read or write `global`?
+fn may_access(data: &Funcdata, o: &crate::op::PcodeOp, global: &crate::varnode::Varnode) -> bool {
+    if o.is_call() || o.code() == OpCode::CPUI_CALLOTHER {
         return true;
     }
     if !matches!(o.code(), OpCode::CPUI_LOAD | OpCode::CPUI_STORE) {
@@ -267,5 +325,79 @@ mod tests {
         // would move its store onto an earlier path if merged with the global.
         data.op_set_opcode(phi, TypeOp::new(OpCode::CPUI_INT_ADD, 0, "INT_ADD"));
         assert!(write_moves(&data, copy, state));
+    }
+
+    /// Three blocks in a row and one beside them. In the first a value is computed and copied
+    /// `links` times, in the third it is stored to a global. A load through a pointer stands at
+    /// `load`: in one of the blocks, behind that many of its operations.
+    fn stored(links: usize, load: Option<(usize, usize)>) -> (Funcdata, OpId, VarnodeId, VarnodeId) {
+        let mut spaces = AddrSpaceManager::new();
+        spaces.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        spaces.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1));
+        spaces.insert_space(Rc::clone(&ram)).unwrap();
+        let at = |n: u64| Address::new(Rc::clone(&ram), n);
+        let mut data = Funcdata::new("stored", "stored", Rc::new(ArchContext::new(spaces)), at(0x1000), 0x1000_0000, 0x40).unwrap();
+        let root = data.bblocks_ref().root.unwrap();
+        let blocks: Vec<_> = (0..4).map(|_| data.bblocks_mut().new_block_basic(root)).collect();
+        for (index, &block) in blocks.iter().enumerate() { data.bblocks_mut().block_mut(block).set_index(index as i32); }
+        for (from, to) in [(0, 1), (1, 2), (0, 3)] {
+            data.bblocks_mut().add_edge(blocks[from], blocks[to]);
+        }
+        let op = |data: &mut Funcdata, code, inputs: &[VarnodeId]| {
+            let op = data.new_op(inputs.len() as i32, at(0x1000));
+            data.op_set_opcode(op, TypeOp::new(code, 0, "op"));
+            for (slot, &vn) in inputs.iter().enumerate() { data.op_set_input(op, vn, slot as i32).unwrap(); }
+            op
+        };
+        let mut ops: [Vec<OpId>; 4] = Default::default();
+        let one = data.new_constant(4, 1);
+        let add = op(&mut data, OpCode::CPUI_INT_ADD, &[one, one]);
+        let mut value = data.new_unique_out(4, add).unwrap();
+        ops[0].push(add);
+        for _ in 0..links {
+            let copy = op(&mut data, OpCode::CPUI_COPY, &[value]);
+            value = data.new_unique_out(4, copy).unwrap();
+            ops[0].push(copy);
+        }
+        let store = op(&mut data, OpCode::CPUI_COPY, &[value]);
+        let global = data.new_varnode_out(4, &at(0x8000), store).unwrap();
+        ops[2].push(store);
+        if let Some((block, behind)) = load {
+            let space = data.new_constant(8, 2);
+            let pointer = data.new_varnode(8, &at(0x9000), None);
+            let load = op(&mut data, OpCode::CPUI_LOAD, &[space, pointer]);
+            data.new_unique_out(4, load).unwrap();
+            ops[block].insert(behind, load);
+        }
+        for (block, ops) in blocks.iter().zip(&ops) {
+            for &op in ops { data.op_insert_end(op, *block); }
+        }
+        (data, store, value, global)
+    }
+
+    fn passes(links: usize, load: Option<(usize, usize)>, joined: bool) -> bool {
+        let (data, store, value, global) = stored(links, load);
+        passes_access(&data, store, value, data.vbank().get(global).unwrap(), |_| joined)
+    }
+
+    #[test]
+    fn a_long_chain_of_copies_is_followed_to_its_start() {
+        for links in [1, 63, 64, 65, 300] {
+            assert!(passes(links, Some((0, 1)), true), "{links}: the load stands behind the computation");
+            assert!(!passes(links, None, true), "{links}: nothing in between");
+            // The copies are in other variables: the value prints at the last one.
+            assert!(!passes(links, Some((0, 1)), false), "{links}");
+        }
+    }
+
+    #[test]
+    fn only_an_access_on_the_way_to_the_store_counts() {
+        assert!(!passes(2, Some((0, 0)), true), "ahead of the computation");
+        assert!(passes(2, Some((0, 3)), true), "at the end of the first block");
+        assert!(passes(2, Some((1, 0)), true), "in the block between");
+        assert!(passes(2, Some((2, 0)), true), "ahead of the store in its block");
+        assert!(!passes(2, Some((2, 1)), true), "behind the store");
+        assert!(!passes(2, Some((3, 0)), true), "on the path without the store");
     }
 }

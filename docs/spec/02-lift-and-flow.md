@@ -54,6 +54,934 @@ walks and mapping checks use byte offsets; input and reported CODE addresses
 use the language's address units. Byte counts and lifted varnode offsets are
 not rescaled.
 
+`Carmel:LE:24:default` maps each little-endian triple to one CODE word.
+At an even PC, bit 23 of the following word selects a full instruction
+when set. Otherwise bit 23 of the first word selects two sequential issues
+when set, or one parallel issue when clear. Direct entry at an odd PC
+decodes a single left operation. Neither a previous visit nor a context
+commit is needed. Relative jumps count CODE words from the issue address.
+An unconditional call saves the word address of the next pair plus twice
+the encoded slot count, high half first, in the separate 16-bit DATA space.
+A return reads both halves above `sp` and uses the low 24 bits. Both adjust
+`sp` before running their delay issues. A call resumes at the saved address,
+not necessarily the end of the lifted group: a three-byte slot can leave
+its sequential partner behind. The jump to the continuation is explicit.
+An absolute jump or call takes the low 24 bits of a DATA long or an
+accumulator. In the latter case it sees the accumulator from before the
+preceding issue. A full encoding reads `a0` even if it names another
+accumulator. Up to five delay issues run, three for the first of two
+sequential words. In full conditional mode a false `ifexe` on `goabs`
+suppresses both the jump and the pointer step, not the following issues.
+Register moves into accumulators, `inc` and `dec` take their inputs before
+either parallel word writes. A following issue reads the result, including at an odd entry or
+in a delay slot. Parallel reads of the same address-register data port
+both see zero. Parallel writes to one accumulator combine their write
+masks using the right-hand result. The two sides update separate flag
+banks. The arithmetic limit applies to the destination, not the zero
+and sign tests. The preserved `ecfg` register supplies that mode if the
+function does not set it. A register move bypasses limiting. A whole
+accumulator copy carries all 40 bits and sets extension when the guard
+differs from the sign of bit 31. An unsigned word moved into a whole
+accumulator is zero-extended before the sign test.
+Narrow sums and logic use registers or DATA. A compound assignment samples
+one word and stores through the same address two issues later, stepping
+as a store. `subb` subtracts one more if the carry on its side is clear.
+Two sums in a pair read before either writes. A guard stops the accesses
+and steps in D1, and tests the result and flags again in EX.
+See `tests/stages/kuna-carmel-memory-sums.xml`. Sums of
+words limit at 16 bits, sums with an accumulator among the sources at 32.
+In wide arithmetic, a destination half takes bits 31-16. Zero, sign and
+extension describe the result before limiting. The sticky limit flag also
+records a lost result if no limiting mode is active. Logic preserves carry,
+overflow and limit. Two operands of one full instruction from the same
+address-register port both read the second register, unlike two sides, which
+both see zero. A right-hand wide result into a half has no p-code if the
+left side writes other bits of that accumulator, since the bits that the
+shared write would store are not known.
+Signed comparisons set overflow, zero and minus; unsigned comparisons set
+carry and zero. A full comparison can read two DATA words. Each uses
+its own displacement, low byte first. If both use a single pointer, a
+first unit step carries into the second address before window correction.
+See `tests/stages/kuna-carmel-compare-full.xml`. One operand can be a
+long beside a whole accumulator. A signed comparison extends
+the long by its sign, an unsigned one by zeros. The register operand
+is sampled before the memory operand steps a pointer, even if both
+name the same register. A literal store can step the pointer, but cannot
+also encode a direct address or displacement. It bypasses the accumulator
+scaler and the FFT threshold test. Register shifts take a signed seven-bit count. Both condition
+tables sample the preceding flags once per issue, including a delay issue.
+Each dynamic channel sees the other channel's old bit. Static and full
+channels keep their stored bits.
+Narrow loads, stores and repeat counts through `*(rN+rnN)` sample both
+registers before either side writes. The sum wraps at 16 bits, ignores
+the window and reverse mode, and leaves the pointer unchanged.
+A store of `r` or `rn` reads its data through the pointer group's data
+port before applying the step, even if the same register supplies the address.
+Narrow loads and moves into `r` and `rn` write in OF. A source accumulator
+therefore needs two issues of separation, and the destination becomes
+visible to an address calculation at distance three. Two OF writes to
+the same pointer group in a pair give zero to both destinations.
+`minmax` shares the lower group's data port. A move into it or a load
+into `ff1`, `ff2` or the side's `x` is visible at the next OF without
+changing the accumulator flags. Only D1 can stop such a write. The side's
+`btr` takes a half or a word of DATA in EX, also without flags, so a
+condition that fails in EX keeps it. The two sides share one path for
+writes of `x` and `minmax`; a pair that needs it twice has no p-code. See
+`tests/stages/kuna-carmel-history-moves.xml`.
+The minimum and maximum instructions compare signed or unsigned values.
+They keep the first on a tie. A `minm` or `maxm` that takes the second
+operand records its address before the step. This write is in EX, so an
+OF read in the next issue still gets the previous `minmax`. An unfilled
+transfer clock between them makes the address available. See
+`tests/stages/kuna-carmel-choice-narrow.xml` and
+`tests/stages/kuna-carmel-choice-full.xml`.
+A separate DATA destination reverses the comparison: a tie keeps the
+second input, and the flags describe the first minus the second. The
+narrow and full forms halve a long before the FFT test and apply the
+signed store limit only without halving. See
+`tests/stages/kuna-carmel-choice-stores.xml`.
+
+A narrow choice whose first operand is a word of DATA replaces that word
+in place. Unlike a separate destination it keeps the order of the
+operands: a tie keeps the first one, and the flags are those of second -
+first. The changed word takes its address as a store and the other operand
+as a read, so two steps of one pointer collide. See
+`tests/stages/kuna-carmel-choice-change.xml`.
+Full unary operations into accumulators accept register, immediate and
+DATA inputs. All-word sums align at bit 16. A word rotated into a whole
+accumulator exchanges its sign with carry. `rol` inserts the incoming
+carry at bit 16 and `ror` at bit 31.
+A false EX condition cancels the accumulator and flag writes, not a
+pointer update already admitted by D1.
+Literal and DATA moves into `ecfg` and `fftv` keep six and five bits,
+respectively. Only D1 gates these writes; the next issue sees them.
+`pop(ecfg)` and bit writes to `ecfg` update the six mode bits before
+the other side evaluates its arithmetic, in either order of the pair.
+A `push(ecfg)` beside a bit write takes the word from before it: the push
+reads `ecfg` as data in OF, at whose end the bit is written. In either order of the
+pair, changing bit 2 leaves the old bit on the stack. A push in the next
+issue takes the new bit. The order for the other bits is inferred. With
+`ifexe` only full mode stops the bit write, by the condition from five
+issues before.
+
+In a half-word sum or difference of a register and a DATA word, a
+conflict on the register port zeros the register operand, not the load.
+
+For two narrow reads or two narrow writes through the same pointer,
+a first `++` or `--` advances the second address without wrapping it
+in the window. Two unit steps get one window correction on their sum.
+For a conditional pair we infer the step from the D1 gate. If D1 stops
+the access, the step is absent. If only EX stops the result, the second
+access still sees the step. Two reads on the right still chain when the
+left side stops or uses another pointer. An in-place change steps as a
+write, so a paired read sees the old address.
+See `tests/stages/kuna-carmel-movepred.xml`.
+
+A conditional move initializes its own result at operand sampling, before
+either gate can suppress the write. A loop through a delay slot therefore
+needs no incoming value for the lane temporary. See
+`tests/stages/kuna-carmel-loop-guard.xml`.
+A sum of two DATA operands tracks each pointer separately, including
+when its partner reads both pointers again. More than two word reads
+from one DATA zone (address bit 15) in one issue signal `dataPortError(2)`.
+This stops ordinary emulation rather than computing with unreliable
+operands. It does not simulate the vector handler.
+Two word stores to the same address leave the right side's
+value. A word store beside a two-word stack save is not lifted.
+
+`load` changes only the destination pointer's two mode bits. The
+literal form supplies the pointer in the next issue. For a DATA or
+half-word source the new mode is available next issue but the pointer
+takes three issues. A source half still has its old value at distance
+one from a write, and the new value at distance two.
+
+A signed load into a whole accumulator sign-extends the DATA word. A
+guard load replaces only bits 39:32 with the low byte and keeps the
+flags. A store of the guard sign-extends it to a word. Narrow long
+accesses use both address units of the pointer bank and step by two for
+`++` or `--`. The high word follows the low word even across a window
+boundary and wraps at `0xffff`. Both words have the usual store latency.
+The issuing side supplies the limit flag. A third stored word in the
+same issue, counting the call link or a push, has no p-code.
+A pointer copy uses a unit of its source's bank, so `r2 == r5` can join
+a long through `r0` (`carmel-data-long.sinc (LongUnits)`). See
+`tests/stages/kuna-carmel-long-copy.xml`.
+
+`clr` clears the side's `btr` or selected whole accumulators. `clrr`
+sets a whole accumulator to `0x8000`. Neither changes the flags.
+A partner reads the previous value. Pairs that also write the same
+accumulator, or request two accumulator clears, have no p-code.
+A predicated literal also excludes a second write to the same
+accumulator. Whole-accumulator increments and decrements use the
+same carry and limiting rules as addition and subtraction.
+A narrow register product pairs a general factor with a low or high half
+of `a0` through `a3` on the right, or `x` or `ff` on the left. The latter
+form also takes a stepped or indexed DATA word on the right. Even when the same word supplies
+both signed and unsigned factors, the pointer steps only once.
+A narrow square of `x` leaves the right port empty: it contributes zero,
+except for signed unrounded multiply-add, where it contributes one.
+A pointer, memory word or `ff` as the first factor also updates
+the issuing side's `x`. On a conflict the product sees zero; the same
+value reaching `x` is inferred. Fraction mode doubles the product before the
+addition or subtraction. An unsigned factor disables saturation, not
+the extension flag. A half destination takes bits 31 through 16.
+Rounded products add half a word unit to the sum and its carry word,
+then clear the low half again after limiting. A shifted addend drops
+its low half with sign extension before the addition.
+A division step compares the signed operands before subtracting, but
+takes its quotient bit from the sign of the wrapped 40-bit difference.
+A word divisor is shifted left by 15 and the bit enters the dividend.
+An accumulator or long divisor shifts the bit into the issuing side's
+`btr` instead. Neither step writes the arithmetic flags. On a narrow
+`ifexe` divide the D1 condition admits the read and any pointer step, as on
+a move. EX tests the condition again for both the dividend and the quotient
+bit. A false EX condition leaves the issuing side's `btr` unchanged.
+Arithmetic limits select a value without branching on the accumulator.
+In a repeated instruction the accumulator can feed its next iteration
+and still be the return value. The selection itself is not a loop exit.
+`exp` counts redundant sign bits, less the eight guard bits for
+an accumulator. Zero gives zero. Only Z and M change. `testbit`
+on an accumulator changes only Z and reads the pre-issue value.
+
+A condition load names three flags and an eight-bit truth table.
+The first flag selects the high bit of the index. Static and full
+loads update the selected CE bits immediately, dynamic loads on the
+next issue. A dual load can invert the table for CE2. Both channels
+read the same old flags, including CE1 and CE2 themselves. The selector
+order is V1 V2 C1 C2 L1 L2 M1 M2 Z1 Z2 E1 E2 CE1 CE2, then two zeros.
+Selectors 14 and 15 do not read FFTS or the marker on a saved snapshot.
+For a predicated DATA word load the early gate uses the mode and CE
+from five clocks before the issue. Full mode can suppress the access
+and pointer step. Static and dynamic modes still perform both. An
+accumulator result also needs the current CE, while an address register
+receives its load on the early decision alone. Empty transfer clocks
+age the early gate without writing CE. For mode zero the gate looks up
+the flags of the last slot once their delay has elapsed.
+
+A load or pop of `ccfg1` or `ccfg2` keeps 14 bits. As for `ctbl`, the next
+issue uses the new word. D1 sees it at distance five, as after a condition
+instruction: a guarded pointer step one to four issues behind the write
+still follows the old mode and table. This was measured on silicon for loads
+and pops of both conditions, for a new mode and for a table in mode zero. A
+bank stall behind the write does not count. The assembler has no literal
+form such as `ccfg1 = 0x1888`. Kuna still decodes that word and lifts it like
+the load. What the chip does with it was not measured. See
+`tests/stages/kuna-carmel-condition-literals.xml`.
+
+D1 takes the CE bits that `est` had one clock before, whoever wrote them, so
+a write of `est` counts for a pointer step at distance six. Only a condition
+instruction goes past this, at five (`carmel-pipeline.sinc (ceNext)`). This
+was measured in full mode for a load, a pop, an exchange, `setbit`,
+`clearbit`, `changebit` and a `cliw`. When two issues in a row write a CE bit,
+a step obeys the first value for exactly one issue. A condition instruction
+right behind a pop hides the popped bit. Results see each bit in the next
+issue. See `tests/stages/kuna-carmel-est-gate.xml`.
+A callee can leave other CE bits behind. `ceNext` and `gateHistory` are
+therefore killed by a call like `est`: a guarded step in the first five issues
+behind the call obeys a condition that the caller does not know, not the one
+it had before. Nor do the flags of a word loaded in a slot of the call reach a
+branch behind it, which would count as another use of an argument. See
+`tests/stages/kuna-carmel-gate-call.xml` and
+`tests/stages/kuna-carmel-gate-behind-call.xml`.
+
+A callee that changes no mode, table or CE bit leaves the CE bits of its
+caller. The lift writes `ceWritten` beside each such change, and
+`kuna_loopkeep.rs (keeps_conditions)` accepts a direct callee whose tree, read
+like one for the loop registers below, never names it. `kuna_carmeleffects.rs (keep_conditions)`
+then gives `ceNext` and `gateHistory` their values behind the call, from `est`
+and the modes in front of it. `est` itself stays killed, so a guard from the
+sixth issue on is unknown until a CE bit is written. So is one behind
+a second call, if no CE bit was written since the first. A callee with a repeat
+block is not read, because its jump through `lsa` has no fixed target. The modes themselves are not marked
+as unaffected: the callee reads them, and a write of the caller in front of
+the call would look dead. A channel with bit 13 of its
+configuration set keeps its CE bit. Any other channel looks it up in every
+clock, so a flag of the callee counts and the bit stays unknown.
+The history is not the one before the call. It is that of the bits and modes
+as they are now, also for a CE bit written in the last slot of the call.
+`return {n}` is one issue, has n more in its slots and loses 5 - n clocks, so
+six clocks pass from it to the first issue behind the call, for each n, while
+a guarded step looks back at most five. See
+`tests/stages/kuna-carmel-gate-kept.xml`.
+
+Mode zero, which a condition instruction cannot write, looks the condition
+up in every issue like the dynamic mode but stops the access like the full
+one. A new table counts at distance five there too, a new flag at six. When
+a load or pop begins mode zero, the table decides from distance five on, not
+the CE bit held until then.
+`carmel-pipeline.sinc (loadedGate)` looks the condition of the writing
+issue up again and corrects the gate entry of the next clock. Whether a word
+beside the pop already obeys the new condition is not established: the
+issue is listed but not lifted if the other side asks for the same
+condition. See `tests/stages/kuna-carmel-stack-state.xml`.
+
+`repeat (n) single` with a nonzero immediate loops over one complete
+following issue. Each pass samples operands again and ages the pipeline.
+The successor is the next pair, even if the repeated issue occupies
+only its first word. The block counter is unchanged.
+A register or DATA count is sampled before three filled slots.
+Those slots run once even for count zero. Zero skips the body but runs
+its odd partner if it is a separate instruction. A nonzero count skips
+that partner.
+A register block count sees an accumulator result at distance two,
+a pointer load at distance three. A full word can also count from DATA,
+as in `repeat (*r1++) block`: the address follows the pointer rule, the
+word is read before the slots, and a store reaches it at distance two.
+Without the star, `repeat (r1++) block` counts with the old pointer. The
+bits of a displacement, a direct address or a constant hold the end, so
+those operands have no lift.
+A block repeat starts at the first pair after its filled
+slots. The final pair can contain two sequential instructions. Only
+after the second does the counter advance, without an extra clock.
+The opener marks that pair, and only a marked pair has p-code for the end. When a
+path enters the block behind the opener and flow reads the pair first, flow notes the
+late mark and follows the function again with all marks in place
+(`kuna_latemarks.rs`). Each further pass needs a mark that was never late before. A
+function that shares the pair but does not reach the opener sees the mark only if the
+function with the opener was read before it. The lift refuses a transfer at the
+end. The fetch stage (PA) tests the counter two clocks before D1.
+A count from a register or DATA reaches D1 at distance four and PA at
+six, including the filled slots. At distance five the body runs once and
+the new count stays in `lc`; the fetch was too early to count the pass.
+This was observed with the old count zero. Applying that timing to even
+shorter bodies or a different old count is an inference. A sequential pair
+counts only at the second word: the first must not add a second indirect
+branch to the flow graph. See `tests/stages/kuna-carmel-loop-fetch.xml`.
+See `tests/stages/kuna-carmel-late-end.xml` for blocks entered behind the opener.
+For a nested
+one-pass block of one issue, the inner start overwrites the outer
+start. The next pass skips the earlier part of the outer body.
+`continue` counts and changes the level before its slots, then goes to the
+start of the block or, behind the last pass, to its own target. Both ways
+share the slots. On exit the restored level keeps their writes. On the
+back edge `carmel-continue.sinc (rewindBlock)` counts from the original
+registers and adds what the slots changed. Otherwise the jump back would
+appear to depend on the start of the outer block.
+See `tests/stages/kuna-carmel-continue.xml`.
+`break` is decided in EX, when its slots have already read the loop registers
+in D1, so `carmel-continue.sinc (leaveBlock)` runs behind them and only on the
+path that jumps. See `tests/stages/kuna-carmel-break.xml`.
+
+`disi` sets and `eni` clears `vecm`, bit 4 of `pstatus`, and keeps the loop
+level and the bit of a waiting request. The next issue reads the new bit, the
+other side of the same issue the old one. An issue holds one of the two, on
+either side, also beside a transfer or in a delay slot. The lift has no
+interrupt of its own. It also writes the bit to `interruptMask`, which the
+processor spec marks volatile: C keeps every change, in order, even when only
+another change follows. A status word that a function saves without having
+changed the mask does not come from that variable.
+A variable masks nothing, so `kuna_carmelmask.rs (apply)` puts the user
+operation `_disable()` or `_enable()` beside each such write. They are the
+compiler's names for the two instructions. The p-code of the instruction itself
+has none, since an execution would stop there. `_disable()` follows the issue
+of `disi`, or stands at its start if that issue loads. `_enable()` follows the
+stores that were under way at `eni`: they land up to two issues later, but
+before a handler can look. No load moves across either.
+That place can lie behind a join with a path that ran no `eni`. A flag then
+records the change, false at the entry of the function, and decides there:
+`if (v1) _enable();`. A mask that is not a constant uses such flags for both
+operations. One case has no exact order in C: a store beside `eni` when the
+next issue is `disi` beside a load. The load follows the interrupts that enter
+between the two, but reads the word from before the store. It is printed inside
+the new section, and the store after it.
+`tests/stages/kuna-carmel-interrupt-mask.xml` shows a critical section.
+
+An empty vector can use TASKING's interrupt epilogue instead. State a
+`void handler(void)` prototype and `entry-register handler intbase 0` for a
+table at CODE zero. Vector `n` starts at `(intbase << 11) + 8*n` in words.
+`kuna_carmelmask.rs (empty_vector)` requires an `iret` beside a `nop`,
+with only parallel NOPs in any filled slots inside the vector, and no
+known caller. The declaration and definition then use `_interrupt(n)`.
+Portable C keeps the explicit effects. A table-wide default alone does
+not identify a handler.
+
+An exported project declares the volatile mask in the header and defines
+it once in the C file, also when only that function is selected.
+`tests/stages/kuna-carmel-repeat-ports.xml` shows a pending port write
+reaching the first pass of a repeat but not the second.
+
+`bankxchg` collects the names of both sides in context and makes one exchange,
+placed last in the issue but before a transfer and its slots. It samples the
+visible words with both sides, so a pointer load still on its way does not
+reach the shadow. The other bank lands below such a load, except one that
+lands in the same clock. The shadow of `est` takes the word from before the
+dynamic conditions of the issue are looked up, for which the lift keeps one
+copy of `est` per issue. The second set lives in shared registers such as
+`r1s`.
+See `tests/stages/kuna-carmel-bank-exchange.xml`.
+
+`update_sr1` reads FFTS from the status snapshot of the preceding issue,
+which a move of `est` to DATA keeps already, and writes SR1 and `est`
+behind both sides. Empty transfer clocks age that snapshot. An exchange of
+`est` in the same issue comes last. `carmel-sr1.sinc` lists the partners
+that are refused. See `tests/stages/kuna-carmel-update-sr1.xml`.
+
+A conditional `goto` samples those bits or the previous flags before its
+partner writes. Taken or not, it executes up to two filled slots and spends
+the rest of its four clocks after issue without sampling operands. Pin
+conditions and reserved slot counts have no executable lift.
+A conditional call writes the link even when not taken. Only the
+taken path adjusts `sp`, after the slots, for both calls and returns.
+The slots see the old `sp`. A conditional return reads the saved PC
+before its slots and allows up to six filled issues.
+
+An address calculation samples the source pointer and its window before
+either side writes. The next issue sees the new pointer. A regular window
+starts at the aligned power-of-two boundary that encloses its length;
+a special window starts at the limit register `rl`. A step outside the
+window corrects by one length, not by a general modulo. Stack offsets
+are linear. The address units do not consume an ALU data port.
+An ordinary literal move leaves the mode alone. A write to `rm`
+keeps the low twelve bits, while `rl` and `rf` keep all sixteen.
+A group step selects two registers from each bank of four pointers.
+Only enabled positions step. They sample the same pre-issue state as
+the other side, even when the other side writes an index.
+An `ifexe` before a group or an address such as `r5 == r5+rn5` asks in D1
+only, like a move into a pointer: full mode can stop the write, the other
+modes cannot. A guarded group on the left records which pointers it moved,
+so that a second step on the right ends as `0xffff` only if both took place.
+See `tests/stages/kuna-carmel-guarded-address.xml`.
+A guarded half-word move uses a temporary private to its side of the issue.
+When the condition fails the destination keeps its value; the temporary
+is not an input to the function, even inside a loop.
+`link` saves the old frame pointer at the free stack word. It sets the
+pointer one word below the save and includes the save in the negative
+stack adjustment. As with a call, the new stack pointer is available
+to the next issue. The stored words reach DATA two clocks after issue.
+Unfilled transfer clocks advance pending stores after the last slot.
+A word copy uses separate read and store steps. It bypasses the scaler
+and FFT detector. A move from a half or DATA into `rl`, `rm` or `rf`
+reaches the address unit three issues later. `minmax` instead changes
+in the next issue. See `tests/stages/kuna-carmel-wordmoves.xml`.
+A paired `leave` needs a `nop` on the right. A frame save beside a
+data read of the same pointer bank is listed but not lifted: the read
+port used by the save is not established. A pointer calculation on
+the other side still sees the pre-issue value.
+
+A push puts the first of two operands at `sp` and the second at `sp-1`,
+wrapping each DATA address separately. A long accumulator push takes the
+low 32 bits without store limiting. A pop reverses the order and sign
+extends an accumulator from bit 31. Restored address registers, including
+window registers, are visible to a reader three issues later. An accumulator
+or ordinary data register is visible to the next issue. Neither delay
+changes the stack pointer's own one-issue latency.
+
+A narrow push from DATA or pop to DATA uses the same pointer and index
+sample as a load or store (`carmel-pushfull.sinc`). A long steps once.
+The copy does not apply accumulator scaling. For a pop to DATA this is
+inferred; the effect of SR1 has not been measured. The lift refuses such a
+pop beside `update_sr1`. As for a register push, a pop in the next issue
+still reads the old stack word. See
+`tests/stages/kuna-carmel-pushfull.xml`.
+
+`lc`, `lsa` and `lea` exist once for each of four block levels, and
+`pstatus` selects one. The lift keeps the newest values of that level in the
+plain names and the others in `lc1` to `lea4`, so a pop of `pstatus` moves them
+at once (`carmel-loop-state.sinc (popStatus)`). What a stage sees of it depends
+on the distance. A push reads in D1: for three issues it finds the word from
+before a pop, and `lc`, `lsa` and `lea` of the old level. A pop selects its
+level in D2, one clock later, so the third issue behind a pop of `pstatus`
+already restores the new level. The words before the last three pops of each
+register are kept with their levels, and one age per register counts every
+clock. A pop of `pstatus` keeps the level and the mask: without bit 3 the level
+is 0, and 5 to 7 act as 1 to 3. It also writes `interruptMask`.
+
+A narrow move of an accumulator half into `pstatus` or `intbase` lands like a
+pop (`carmel-state-moves.sinc`). It reads the half in OF, so it misses a result
+of the preceding issue. See `tests/stages/kuna-carmel-state-moves.xml`.
+A narrow load of `pstatus` or `lc` through a plain pointer lands like the pop of
+the same register. For `lc` this was also measured near the end of a block.
+Loads with a pointer step or a condition are not measured and not lifted. See
+`tests/stages/kuna-carmel-loop-level.xml`, which has a read and a write on each
+side of the change of level.
+
+`push(lsa)` and `push(lea)` store 24 bits as a long with zeros above.
+A full store of either to long DATA uses the same D1 sample. The low word
+comes first and the high word wraps at the end of DATA. Both become visible
+together two issues later. Applying the ordinary long store scaling to these
+sources is inferred. See `tests/stages/kuna-carmel-loop-long-store.xml`.
+A pop drops bit 0 and the top eight bits. In the filled slots of a block opener
+`lea` and a constant count are new, while `lsa` still holds the start that the
+last block of that level left. A count from a register or DATA reaches a push
+in the fourth issue.
+
+A `goto` or `call` in the last issue of a repeat block, or with a slot
+there, is not lifted: the listing shows the words, and a lift that reaches
+them stops with an error.
+
+`loopStateError` stops the emulator where no result is established. The stop
+is a choice of the lift and models no trap. Reason 1 is the
+end of a block less than six issues behind a pop of its state, including a
+pop of `pstatus` that leaves the block. If `lc` gets the word 1 that late, by a
+pop or a load, the processor runs one more pass than with six issues between them.
+So the end still tests the old count. Whether the word then replaces the count, or
+the end still takes one from it, is not known. Reason 2 is a read of `lsa` in the first two
+issues of a body (the third reads the new start), and reason 3 a read of `lsa` or `lea` in the last two issues of a
+nested block's last pass, when `pstatus` already shows the outer level. In the
+outermost block both levels name the same registers. Reason 4 stops a
+`continue` within three issues of a pop of `lc`, `lsa` or `pstatus`.
+A count loaded from a register or DATA has the same restriction. This is
+an early D1 decision and its exact response to a pending write is unknown.
+An immediate count is ready at once. The branch is assumed to know the
+new start even when a push cannot yet read it; a block opener assumes a
+preceding level write has landed. Neither exit has p-code beside a pop
+of one of the four loop registers. Only a pair marked by a block opener has
+an end check. A popped `lea` that names an unmarked pair does not install one.
+See `tests/stages/kuna-carmel-slot-history.xml` and
+`tests/stages/kuna-carmel-slot-pushes.xml` for the ages across returns.
+If only one path saves a word, the other path through a common return keeps
+the previous contents of that slot, even if its age was zero at entry
+(`tests/stages/kuna-carmel-slot-history-join.xml`). The same holds on return
+from a call (`tests/stages/kuna-carmel-slot-history-call.xml`).
+
+The other side cannot use a bus that the word needs: a push of an address has
+no p-code beside a move from `minmax` or `intbase`, its pop none beside a write
+of `minmax` or `x`, and no pop of loop state has any beside `goabs`, `eni`,
+`disi` or a block opener. See
+`tests/stages/kuna-carmel-loop-addresses.xml` and
+`tests/stages/kuna-carmel-loop-restore.xml`.
+
+`astatus` keeps two bits of a popped or loaded word and pushes them with zeros
+above. Its new value reaches a push or a store in the next issue; no reader of
+DATA looks at it. In `push(astatus, r5)` it takes the higher address, and a pop
+of the pair delays `r5` but not `astatus`. With bit 0 set the hardware stops at two reads of one
+bank, which normally only cost a clock, and what bit 1 watches is not known.
+The lift has no such check, so an access that sets a clear bit calls
+`portTrapArmed` with the new bits (`carmel-pipeline.sinc (setAstatus)`), which
+stops the emulator. Restoring or clearing the bits does not. The word shares a
+bus with `minmax`, `x`, `lsa` and `lea`, so a pair that needs it twice has no
+p-code, and neither has one that also reads or writes `r0` to `r3` or their
+companions, as nobody has seen whether `astatus` uses their data port. See
+`tests/stages/kuna-carmel-astatus.xml`.
+
+Full DATA moves use the old pointer for both a post-stepped address and
+a stored register. A long load reads the low word first, wrapping the
+second address at the end of DATA. Its unit step is two words. A loaded
+pointer has the same delay as a popped pointer. A store becomes visible
+two issues later.
+
+A store of a whole accumulator selects the high word or saves both
+words, low first. S limits to signed 32 bits and sets L on overflow.
+SR1 instead halves the 40-bit accumulator before taking the low 32
+bits. A word store takes the high half of that result; an explicit
+`a1h` source shifts the signed 16-bit half alone. Thus a long move of
+`0x0080000000` stores `0x40000000`, not `0xc0000000`. This includes
+moves in both the multiplier and arithmetic slots of a CLIW. The accumulator itself does
+not change. On a move, sum, signed product, arithmetic shift or signed
+minimum or maximum, FFTC tests the high word **before** store saturation
+but after any arithmetic limiting and scaling. For example, an overflowing
+sum with high word `0x0001` can store `0x7fff` without setting FFTS.
+
+An OF read in the first issue after a filled transfer can still need an
+accumulator half or `minmax` from before the last issue. Each of those
+thirteen words has its own bit in `ofValid`, low half before high half,
+`a0` through `a5`, then `minmax`. In C, `next_ofValid` selects the saved
+words. If no path has written a word since capture, its live value already
+is the saved word. Passing it as a separate local could read an uninitialized
+variable in a callee that preserved the register. See
+`tests/stages/kuna-carmel-slot-state.xml` and
+`tests/stages/kuna-carmel-slot-preserved.xml`.
+
+A late pointer write in either of the last two issues can hide the
+architectural register from a reader. The register's latest saved value
+crosses a function boundary when either mask names it. The older value
+crosses only when both masks name it. An unknown mask may name any
+pointer. A transfer with empty clocks advances the masks in the lift,
+not in the analysis of calls.
+For `sp` the newest value crosses too, as `landedSp`. A function takes its
+entry `sp` for its own frame, but with a load in flight the register holds
+the address that the caller loaded. An early write of `sp` that such a load
+overtakes leaves this word, so `d2Early` names it. In
+`tests/stages/kuna-carmel-live-frame.xml` a later pop then reads
+`landedSp + 1`, not the return address above the frame. The word is `sp`
+itself on that path. `d2Late` sets `landedNow` with `sp`. A live entry
+with that write in flight has to supply both, as well as the old pointer.
+The encodings of a late load of `sp` are not lifted yet.
+A literal assignment at entry does not by itself establish a constant:
+a load issued two clocks earlier can land on the same pointer and leave
+`0xffff`. `tests/stages/kuna-carmel-history.xml` contrasts a live entry
+with one that executes two NOP pairs first. Where the caller establishes
+no incoming pointer writes, `set track d2P0 0` and `set track d2P1 0`
+express just that fact, independently of pending DATA stores.
+
+A caller can leave a store pending on entry, and so can a returning
+callee. `kuna_carmeleffects.rs (apply)` carries the occupied words and
+counts between functions. It follows the count assignments and branches
+in the lift, retaining only facts common to all incoming paths. For a
+direct call it can prove the counts on return from a bounded callee lift.
+A call within that lift clears every known count. The proof does not follow
+it, but the remaining issues can establish new counts before the return.
+Otherwise the receiver reads the shared counts, not assumed zeros.
+`--option carmelc tasking` has a contract for this instead (§9, `kuna_carmelqueues.rs`).
+Callee summaries do not assume a particular caller's tracked entry values.
+The third issue after a write to EXT is the first to read the new word,
+so three such writes can be in flight, each a marked port and a word. They
+follow the same rules across a call or return. A write to IO takes the same
+queue (`carmel-pipeline.sinc (extBegin)`): bit 31 marks its 24-bit address,
+bit 15 a port of EXT. An issue writes one of the two spaces at most. See
+`tests/stages/kuna-carmel-port-writes.xml`.
+The proof evaluates comparisons and Boolean operations on known values.
+A register access through a proven address names just the words it touches
+(`kuna_returnbranch.rs (Prefix::indexed)`). A store still ends any constant
+facts in that space. A saved word never written in the function still equals
+its shared copy, so it need not be stored back. A word neither written nor
+read need not be loaded (`kuna_carmeleffects.rs (Uses)`). The others are
+initialized at entry and again after calls: at a join, one path can copy a
+word only the other path wrote. An operand word is needed only if its bit
+can be set on arrival. The next capture replaces the whole set.
+When the proof exceeds its work bound the lift keeps every path. A count
+can still be known empty through clears, copies and shifts. Only a test
+that is constant within its own block can rule out a path when deciding
+which words to carry (`kuna_carmeleffects.rs (fallback)`). In this case
+all fields count as used. Flag snapshots and early condition
+history do not cross calls and returns in C. Behind a call the early
+conditions are unknown, and no snapshot is valid (`kuna_carmeleffects.rs
+(SNAPSHOTS)`): a move of `est` to DATA in the first two issues reads what the
+callee left in `est`, not a word of the caller. See
+`tests/stages/kuna-carmel-est-behind-call.xml`. At entry both are read as the
+caller left them, and C has no value for them.
+The ages of loop writes advance with the issues. A set bit in the low
+three bits means a write can still affect a push after the transfer. The
+corresponding old words travel with their levels, newest first. A write
+on another level cannot change which word the push reads. For `pstatus`
+the low five bits also carry the words that an end check can still need
+on the next clock.
+A mode or interrupt-base load can also survive a transfer. The tagged
+word moves through four stages; a consumer sees the old value until the
+fourth clock. The same proof carries the occupied stages across a call
+or return. `tests/stages/kuna-carmel-full-moves.xml` puts such a load
+in the final return slot. `tests/stages/kuna-carmel-mode-entry.xml` checks
+that an incoming update takes effect on the correct path and is consumed
+once. `tests/stages/kuna-carmel-pushfull.xml` checks
+that a pop does not forward the preceding push.
+The modulo windows, `rf0`, `rf4`, `ecfg`, `ccfg1`, `ccfg2`, `ctbl`,
+`minmax`, `pstatus`, `astatus`, the shadow bank and the loop
+registers are shared in place. A function
+reads what its caller left there, and a write stays visible after the return
+(`kuna_carmeleffects.rs (install)`). Neither a clobber nor an unchanged
+value is assumed: a caller can set a window, call and restore it, and the
+callee still reads the window the caller set.
+`x1`, `x2`, `btr1`, `btr2` and `user_io` keep their value across a call,
+because the compiler's calling convention preserves them.
+
+A nested block repeat saves the outer start and end at a level selected by
+`pstatus`. Even when the incoming level is unknown, the restore can select
+the same pair. Before treating an unresolved jump as a call,
+`kuna_carmelloops.rs (targets)` follows the lifted branches from entry with
+every initial level and activity bit. It keeps the current start and end
+and the four saved pairs separate. Both arms of an unknown test are possible,
+including a zero count or a count that has not landed. Each jump through
+`lsa` must go to instructions already in the function, including after
+following every backedge. `repeat (n) single` with a count from a register or
+DATA ends in a computed jump of its own, to the pair behind its body. The
+walk resolves it too, following the passes until another one adds no new
+state. A literal count is at least one, so its block closes on every path. For a
+count of one the walk also follows a second pass, which proves the start of that
+block like any other. A
+`continue` behind a nested block with any other count can have several targets: a
+count of zero leaves the inner level open, and then it goes to the inner start.
+A guarded one tests its condition before and behind the slots, and the walk takes
+both tests the same way. A single destination becomes a direct branch. When several starts reach
+the jump, it selects among them by the address in `lsa`, with at most eight entries. None of the counts is assumed.
+
+At a direct call inside a block with a known start the proof walks the callee in the same way, from
+the level of the call (`Callees`). Its delay slots, end checks and direct calls
+are part of the walk. For an indirect call in a selected function, a qualified
+`--assert 'callee sub_50::0x50 0x54'` can supply the destination before the
+caller is analyzed, in either selection order. The walk still requires a direct
+call to that exact entry in the lifted flow and checks the destination's body.
+A prototype alone does not establish a destination. A nested walk cannot replay
+a `flow` or `callproto` statement on the owner, so it declines that proof.
+All callees together have 512 instructions, 16 bodies and
+one limit on steps. Past a limit the callee is not followed.
+The walk assumes a return goes back to the caller. It does not prove the saved
+return address was left intact. The caller goes
+on with every state that a return can leave. Most are the state of the call. A count of
+zero leaves a block of the callee open one level up, and a block of one issue can
+overwrite the outer start. From the fourth level a block in the callee makes the chip
+lose the one of the caller, and no block is active then. An end check of the caller
+that such a state reaches does not go round, or the proof fails on its start.
+
+The states of the walk are kept apart by the level and by the start and end of
+every open block. Those that differ only in the counts of outer blocks and in
+the ages are joined once there are more than four. A joined age keeps every bit
+that one of them could have, so a count on its way still lands within the same
+number of issues and is not taken for one that never does. What a saved register holds
+for the current level or one above it is never read again and is forgotten.
+A passed block keeps its level but not its start, end or count (`Ahead`). A block is
+passed when no instruction ahead can tell its start or end from another address: none
+compares a loop register with either constant, and none uses one in another way than such
+a comparison, a move between loop registers or the jump of an end check. `continue` and the
+copies that measure the distance to the end are such other uses, so nothing is forgotten
+ahead of them. Otherwise a row of blocks that a count of zero can leave open gives a state
+for each combination.
+What is ahead depends on the jumps that the walk finds. It is repeated until it takes
+none that it did not know, and only that last walk counts. If that walk fails, or 16 are
+not enough, one more walk forgets nothing. This is for the function itself,
+not for its callees, since the caller can share code with them.
+
+A callee that shares the last pair of a block can have been read before the opener
+marked it. The p-code of that pair has no end check. The proof fails if an
+open block of the function ends there, and a callee with such a pair is not followed.
+
+At any other call, direct or computed, the proof discards all loop and
+scratch values and starts again at the continuation with every possible
+level. A repeat opened after the call can therefore close without relying
+on what the callee preserves. A computed call inside a block still leaves that
+block open. An unknown start, too many destinations, an explicit override or an incomplete walk leaves recovery
+unchanged.
+The end check belongs to an address, so the opener of another function can put
+one inside this one, whichever is decompiled first. When the walk closes the
+function's own loops and never takes the jump of such a check, that jump is
+dropped with the tests that rule it out. An entry value stated for `pstatus`
+limits the initial levels. Without one a caller's block can still end behind
+the function's own loops, and the jump stays computed, as it does when no loop
+closes. `tests/stages/kuna-carmel-foreign-end.xml` checks both.
+`tests/stages/kuna-carmel-nested-block.xml` contrasts a restored start with
+one replaced by a pop on the other side of a pair.
+`tests/stages/kuna-carmel-nested-single.xml` does the same with a counted
+single repeat in the outer body.
+
+The loop registers are the exception, because the end of a block jumps
+through `lsa` and a call in the body would leave that jump without a target.
+In a function with such a jump, `kuna_loopkeep.rs (seed)` reads each direct
+callee to its returns, at most 512 instructions. One that neither reads nor
+writes `pstatus`, `lc`, `lsa`, `lea` or their copies for the four levels leaves
+these values as they were. A callee that restores what it changed does not
+qualify here, only in the walk above. A computed
+call or jump or a register address that is not fixed declines too. A nested
+direct call is read the same way, up to 16 bodies (`leaves_alone`).
+The count can still be any number: from a register, zero runs the block once
+and leaves the level open.
+The body can also call through a register, as in a routine that calls a
+function for each element. When the finished function still has an open jump
+and such a call has a constant target that leaves the registers alone, or runs
+blocks of its own and leaves only known states (`kuna_carmelloops.rs (has_known_exits)`),
+`kuna_loopkeep.rs (settle)` assumes that target and has the function followed
+again. The open graph held just the first pass, so the target is compared
+again once the loop is closed. Every assumed call must still be in the function
+and go to that target only (`holds`). If one is gone, goes elsewhere or can have
+another target on some pass, all
+assumptions of the function are withdrawn and the jump stays open. The call
+itself stays computed. A target that is not constant is never assumed.
+`ActionDeindirect` does not turn a constant target into a direct call while a
+block's jump is open (`holds_back`). It would close the loop around the target
+of the first pass and leave no pointer to compare. When nothing more can be
+assumed and a jump is still open, constant targets that are known functions
+become direct calls. Nothing is assumed after that, so no other loop can close
+and give such a call a second target.
+The ages take their own proof (`kuna_carmeleffects.rs (quiet)`). If an age is
+empty at the call and such a callee only shifts it, also in its own calls
+(`quiet_through_calls`), it is empty behind the
+call, so the end check has no pop to stop for. In a function with such a call
+the known ages also outlast a store to another proven register address. A pop
+in the slots of the call or in the callee keeps the check and its
+`loopStateError`. See `tests/stages/kuna-carmel-block-call.xml`.
+
+A move to `(ext)n` lands later than a store. The next two issues still
+read the old port and the third reads the new word, also when a transfer
+with empty clocks comes between. EXT is volatile, so every access that
+runs stays in the C, in order. Its 512 ports are apart from DATA.
+See `tests/stages/kuna-carmel-ext-ports.xml`.
+
+A move to or from `(io)n` has a 24-bit address in a volatile space of its own,
+which shares no word with CODE, DATA or EXT. The other operand is half of an
+accumulator, `r`, `rn` or a word of DATA without a displacement; anything else
+has no p-code. The timing is modeled from the documented stages, OF for a read
+and WB for a write, and has not been verified on hardware. The model lets the
+whole pipeline wait for a device, so that the word that it reads is as old as
+one from EXT. The flags of a load and the gate of a write are inferred, as for
+EXT. See `tests/stages/kuna-carmel-io-words.xml`.
+
+`round` and `lim` read a whole accumulator. A full `round` can also read
+a long in DATA. `round` sets the flags before ALIM, uses the next higher
+bit for SR1 on a store and clears the low word after limiting or scaling.
+FFTS checks the high word after ALIM and SR1, before S clips a rounded
+store. A write of `fftv` immediately before the issue applies; one
+immediately after does not, even though WB is still pending.
+`lim8` clips two signed words separately into the range 0 through 255.
+`lim` compares all nine sign bits, sets E and sticky L if it clips, and
+takes Z from the destination width. The new word or long still goes
+through WB. See `tests/stages/kuna-carmel-limits.xml`.
+
+Full `extractz`, `extracts` and `insert` can address a source, a destination
+and a long control in DATA. The control supplies five bits of length and
+five of position. An insertion shifts the source by seven signed bits of
+the position but places its mask with the low five. It also uses a read
+port for the previous destination. A signed extraction extends from the
+bit just below the end, even for a zero length. If the field extends past
+bit 39 its sign is one. See `tests/stages/kuna-carmel-fields-full.xml`.
+
+A narrow extraction or insertion uses the left side and takes its control
+from an accumulator, `ff12` or a long word in DATA. An extraction can
+write back to the word it reads. The two sides sample their operands before
+either writes. The second read of a pointer takes the first read’s unit
+step only if D1 admitted it. See `tests/stages/kuna-carmel-field-lanes.xml`.
+
+A shift can read its source or count from DATA and can store the
+result, including in place. A negative seven-bit count shifts right.
+Every count, and the position of an insertion, is sign-extended to a whole
+word before use. The C compiler has no type below 16 bits, so a cast to
+`char` could not cut a count to eight. See
+`tests/stages/kuna-carmel-shift-counts.xml`.
+A word from a wide source takes bits 16 to 31. Carry depends on the
+source and destination widths. A signed store applies the arithmetic
+limit before halving or clipping. D1 admits the addresses and steps,
+EX admits the result and flags. `tests/stages/kuna-carmel-shiftdata.xml`
+shows both an immediately following load and one after an intervening issue.
+
+A bit change samples the entire operand, including the accumulator guard
+bits for the zero test. `testbit` tests only the selected bit. An update
+of DATA uses a write address but also takes a read port. Its unscaled result
+is visible at distance two, even to another bit change at the same address.
+D1 controls the pointer step; EX controls the operation, Z and the store.
+A right side that would chain to the step of a guarded change on the left has
+no p-code.
+See `tests/stages/kuna-carmel-bitops.xml`.
+
+A bit change of `est` writes only that bit. It samples the D1 gate of
+its side but does not test the condition again in EX. Both sides read the
+old flags; the bit lands after ordinary arithmetic flags, before a pop of
+the whole word or a bank exchange. Priority over an arithmetic write of
+the same flag is inferred. `update_sr1` clears FFTS before a bit operation
+on it. Bit 15 always reads zero. See `tests/stages/kuna-carmel-est-bits.xml`.
+
+Narrow comparisons and products can each read two DATA words. Through
+one pointer, a unit step changes the second address, but an indexed
+address still uses the original pointer and index. A long comparison
+extends the two words together, with zeros for `cmpu`. With `ifexe`, D1
+admits the reads and the steps of a comparison and EX its flags, so a false
+result condition leaves only the steps
+(`tests/stages/kuna-carmel-cmpif.xml`). A pair of products
+can walk two vectors, taking two words of each in one issue. Both sides
+keep their first factor in `x` when it came from DATA. When the addresses
+are variable, C retains the `dataPortError(2)` check for a third read of
+one zone, and a warning ([emission](09-emission.md)). The emulator stops
+there; the chip enters vector 2. The check does not change which stores
+a normal return must pass to the caller. See
+`tests/stages/kuna-carmel-cmpmem.xml` and `tests/stages/kuna-carmel-macmem.xml`.
+
+A narrow product stores a long or rounds to a word. An in-place product
+replaces the first or second factor and steps like a store. A second
+store through the same pointer sees the first store's unit step, not a
+read's. A full condition can stop the left product in D1; the right side
+then starts at the old pointer. The result condition in EX suppresses the
+flags and write, not a step or an `x` update already admitted in D1.
+See `tests/stages/kuna-carmel-mac-lanes.xml`.
+
+Narrow `add2` and `sub2` compute both halves of a long word without a
+carry across bit 16. Bits 39 to 32 belong to the high half. They have no
+flags and no limits; SR1 and the FFTC detector act on a stored result.
+D1 admits the read and the step, EX the result, as for a narrow sum.
+Two conditional writes to one accumulator have no p-code. See
+`tests/stages/kuna-carmel-halfpair.xml`.
+
+The full forms do the same with a long word or an accumulator in each
+place. They sample addresses and count reads as a full sum does. The next
+issue sees the pointer steps but not a stored result, which arrives one
+issue later. See `tests/stages/kuna-carmel-fullpair.xml`.
+
+Full add, subtract and logic instructions sample their operands in
+address order, including for reversed subtraction. An update uses its
+source address and step once. A separate write through the same pointer
+uses the old address; two updates in opposite access directions collide.
+A sum into DATA applies the arithmetic limit before the store scaling.
+A logical result bypasses both. See `tests/stages/kuna-carmel-binary.xml`.
+
+A full product takes two word factors from DATA, registers or a literal
+and writes an accumulator, a half, or one or two words of DATA. It can accumulate into
+its destination or take a separate addend. A word addend counts from bit 16
+in fraction mode and from bit 0 otherwise. A whole accumulator or long
+addend keeps its scale. Every DATA factor is read before a pointer steps.
+If both factors use one pointer, `++` or `--` in the first moves the second
+access by one and the steps add up under one window correction. An indexed
+step before another step leaves `0xffff`; these rules were observed for two
+accesses in one issue, not in this word alone. Two registers of one
+port both read the second register, and `x1` taking that value is inferred.
+D1 admits the reads, the steps and `x1`. EX alone admits the result and flags.
+A product into DATA uses the same store path as a full sum. An unsigned
+factor disables arithmetic and store limiting, but not scaling. A rounded
+long clears the low word after scaling. Rounding adds half a unit to the
+40-bit sum. `C` and `V` belong to the exact rounded sum, so a second carry or
+overflow from that half cancels the first. No step needs a wider value, and
+the C has none (`tests/stages/kuna-carmel-rounded-products.xml`). The
+destination takes its address
+before the factors, and a separate addend takes its address last. A third
+address in one bank, two different registers on the same port for an
+addend and a factor, or a shifted addend of one word of DATA has no lift.
+See `tests/stages/kuna-carmel-full-products.xml` and
+`tests/stages/kuna-carmel-product-data.xml`.
+
+A `cliw` reference fetches four CODE words from the definition table, not
+from the next instructions. The fetch must succeed for every word, even a
+zero. The reference supplies the address modes and condition channels;
+the definition supplies four arithmetic units and two moves. All six share
+one issue. They sample the operands before any unit writes. After `++` or
+`--` a later plain or stepping port in the same direction uses the new
+address. Other ports start at the old pointer; two updates that cannot
+chain leave `0xffff`. For `ff` and DATA, the MAC addend and the ALU's
+first operand share a path on each side. Two different word sources
+give both units `ff1` if both name `ff`, otherwise `0xffff`. The factors
+and the ALU's second operand are independent. Kuna assumes a false
+condition leaves the selector alone. Conflicts involving a long, a
+`nop` or a MAC `clear` have no lift. The ALU supplies its side's flags and the MAC can
+add L and FFTS. If the ALU is idle the MAC supplies its flags. This
+assumes a false ALU condition counts as idle. For `minm` and `maxm`,
+Kuna assumes a false condition also prevents an update of `minmax`,
+as for those instructions outside a `cliw`. An unsupported unit
+or a conflict between destinations stops the lift of the whole reference.
+See `tests/stages/kuna-carmel-cliw.xml`.
+
+`movp2d` and `movd2p` sample the CODE address, the pointer and its window at
+once, then run two counted slots, then copy (`carmel-program.sinc`). The third
+issue waits for the copy, which takes more clocks than the pipeline holds, so
+the lift lets five empty clocks pass and then writes memory directly. All
+checks for `programCopyError` stand between the slots and the first write.
+They remain in the IR. Like `loopStateError`, the operation itself changes no
+pending write, so the proof may continue on the path past it. The stores of the slots are the only ones still pending there. Intersect their
+addresses with the DATA words of either copy, including window steps. Compare
+only the stepping pointer's two mode bits, both in `pacfg` and in a load still
+in flight. A block opener marks the pairs from which a `movp2d` can approach
+the last issue. Only a marked copy checks `pstatus` and `lea`. This counts
+pairs in address order rather than following jumps or counting two serial
+issues separately. One pair in program RAM stopped at distances two and
+three, ran at four and five. Zero and one are refused too.
+
+A `repeat (n) single` in the first slot joins the copy in one instruction of
+two pairs, as a counted slot cannot repeat another. Treating its first pass
+as the second slot and later passes as extra distance after the copy is
+inferred from startup code. CODE stores change what copies read back but
+not the decoded instructions or `cliw` definitions. Emulation and lifted C
+can silently use stale code or definitions after those writes. See
+`tests/stages/kuna-carmel-program-copy.xml`.
+
+`trace` reads the same condition as a transfer, before either side writes
+its flags. The next issue can read the updated `btr1` or `btr2`. A trace
+in a slot leaves the pending transfer decision intact. Two unguarded
+traces share the bitwise AND of their condition codes. See
+`tests/stages/kuna-carmel-trace-condition.xml`.
+
+For a unary operation D1 admits the operand and the steps; EX gates the
+result, flags and store. A change in place needs just one address. A sum
+into a DATA word keeps the seventeenth bit through arithmetic limiting and
+halving. FFTC samples before store limiting. `not`, `rol`, `ror` and `exp`
+skip the limiters and scaling. See `tests/stages/kuna-carmel-memunary.xml`.
+
+A narrow move or half sum takes its addresses in D1. EX gates the value,
+flags and store, not the pointer step. A parallel `pop(est)` replaces the
+flags after both results. Its condition reaches EX in the next issue but
+D1 only at distance six. `addl` and `subl` use all sixteen bits without a
+sign; `addh` and `subh` use a signed word starting at bit 16. A field test
+compares the masked bits with zero or with the full mask. See
+`tests/stages/kuna-carmel-movepred.xml` and `tests/stages/kuna-carmel-halfops.xml`.
+A full divide step by a word puts the quotient bit into bit 0 of the dividend
+(`tests/stages/kuna-carmel-divide-full.xml`). One by a long or an accumulator
+shifts it into the named history register, independent of the condition bank.
+Following the general rule for full instructions, the early condition gates
+address updates; both conditions gate the remainder and quotient. Neither changes
+the arithmetic flags.
+See `specs/Ghidra/Processors/Carmel/README.md` for the covered operations.
+
 PPC32 `blr` and its conditional forms are not necessarily ABI returns: LR can
 hold a locally computed code address. Before return processing discards that
 target, `decompiler/crates/kuna-decomp/src/p2_lift/kuna_ppc32lrflow.rs (classify)`
@@ -1185,6 +2113,17 @@ when that transfer has no slots. Local p-code branches are allowed.
 Both modes check each encoding before emitting any p-code. A truncated
 slot cannot supply a padded immediate, and rejecting the group undoes its
 context writes. The transfer's p-code sees `inst_next` after the group.
+A template can jump to that address, but not to one computed from it, such as
+the group's end rounded up to a pair of words, except through a temporary:
+`goto [to]`. Where a counted group ends in such a jump and the temporary comes
+from constants alone, the jump is emitted as a direct `BRANCH`
+(`decompiler/crates/kuna-sleigh/src/kuna_issuetarget.rs (finish)`), so that a
+reader which follows only direct branches finds the target. The operations in
+front of it stay, and relative branches keep their distances. The jump stays
+indirect if it reads a register, memory or a user operation's result, if a relative
+branch enters behind the first operation of the computation or at the jump itself,
+or if the target, scaled from addressable units to bytes, lies past the end of the
+space.
 The listing still measures the transfer's own encoding.
 
 A `fetch` context action selects a noncontiguous part of an encoding by

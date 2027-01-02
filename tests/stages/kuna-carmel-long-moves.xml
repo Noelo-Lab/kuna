@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- a0 = *(long*)r0++; *(long*)r4 = a0 || a0 = *(long*)r0; return.
+     The store takes the first long, the result is the second. -->
+<bytechunk space="CODE" offset="0x0">
+20d831 00ec2b
+40e831 00d831
+00d82b 00ec2b
+</bytechunk>
+<!-- a0 = 23; *(long*)r0 = a0; a0 = *(long*)r0; return. The next issue
+     still reads the old long. The second copy waits one more issue. -->
+<bytechunk space="CODE" offset="0x12">
+2ec031 00ec2b
+00e831 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+2ec031 00ec2b
+00e831 00ec2b
+00ec2b 00ec2b
+00d831 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0" name="replace_long"/>
+<symbol space="CODE" offset="0x12" name="read_back_early"/>
+<symbol space="CODE" offset="0x2a" name="read_back_late"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0xf</com>
+  <com>load function replace_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function read_back_early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function read_back_late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel longs: store and load in one issue" min="1" max="1">\*\(long\*\)r4 = a0 *\|\| +a0 = \*\(long\*\)r0</stringmatch>
+<stringmatch name="Carmel longs: the parallel load uses the stepped pointer" min="1" max="1">^  v[0-9]+ = a0-&gt;field_0x4;$</stringmatch>
+<stringmatch name="Carmel longs: both words are stored" min="2" max="2">\*a0 = 0x17;</stringmatch>
+<stringmatch name="Carmel longs: only the later load reads the store" min="1" max="1">return \*a0;</stringmatch>
+<stringmatch name="Carmel longs: the next issue reads the old long" min="1" max="1">^  v[0-9]+ = \*a0;</stringmatch>
+</decompilertest>

@@ -1,0 +1,96 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- link(r1,-5); nop; r1-=1; *r1++ = a0l; nop; leave(r1); return. The first
+     issue saves r1 in the word at the entry sp, unless a load of sp lands. -->
+<bytechunk space="CODE" offset="0x0">
+fbffbf 8702c6
+00ec2b 00ec2b
+60802c 00ec2b
+205231 00ec2b
+00ec2b 00ec2b
+02582c 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- r3 = sp; nop; nop; if (eq1) goto keep; r3 = r0; keep: nop; nop;
+     *r3 = a0l; nop; r4 = sp; nop; nop; a0l = *(r4+0); return. With no load of
+     sp in flight, the store and the read can use one word. -->
+<bytechunk space="CODE" offset="0x30">
+000080 8c76c0
+00ec2b 00ec2b
+00ec2b 00ec2b
+101c28 00ec2b
+c0382c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+605031 00ec2b
+00ec2b 00ec2b
+000080 9076c0
+00ec2b 00ec2b
+00ec2b 00ec2b
+0000a4 4062c3
+00d82b 00ec2b
+</bytechunk>
+<!-- r4 = sp; nop; nop; if (eq1) goto keep; r4 = r0; keep: nop; nop;
+     *(r4+rn4) = a0h; nop; return. The index can leave the word at sp. -->
+<bytechunk space="CODE" offset="0x90">
+000080 9076c0
+00ec2b 00ec2b
+00ec2b 00ec2b
+101c28 00ec2b
+00392c 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+906431 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Six empty issues; push(r7); 1 empty; repeat (2) { *r1++ = a0l; a0l += 1;
+     *r1++ = a0l }; nop; pop(r7); nop; return. The first store of the loop joins
+     the address of the push, so the word that saves r7 needs a name. -->
+<bytechunk space="CODE" offset="0xd8">
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+0e2730 00ec2b
+00ec2b 00ec2b
+18022a 00ec2b
+205231 00ec2b
+20ac21 00ec2b
+205231 00ec2b
+00ec2b 00ec2b
+0e2630 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xd8" name="saved_word"/>
+<symbol space="CODE" offset="0x90" name="indexed_frame"/>
+<symbol space="CODE" offset="0x0" name="save_first"/>
+<symbol space="CODE" offset="0x30" name="chosen_word"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x30 0x43</com>
+  <com>load function save_first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function chosen_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function indexed_frame</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function saved_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel joined frame: the join is indexed" min="1" max="1">\*\(r4\+rn4\) = a0h</stringmatch>
+<stringmatch name="Carmel joined frame: the settled paths name their locals" min="5" max="5">v[0-9]+ = &amp;v[0-9]+;</stringmatch>
+<stringmatch name="Carmel joined frame: the word is a local of each function" min="3" max="3">// stack \+ 0x0</stringmatch>
+<stringmatch name="Carmel joined frame: a loaded sp goes to the same pointer" min="3" max="3">v[0-9]+ = \([a-z0-9 ]+\*\)olderSp;</stringmatch>
+<stringmatch name="Carmel joined frame: no write to the stack pointer's storage" min="0" max="0">Register[0-9a-f]{4} = </stringmatch>
+<stringmatch name="Carmel joined frame: an index can leave the local, so sp stays" min="1" max="1">Register0074</stringmatch>
+<stringmatch name="Carmel joined frame: a saved register does not hide the word" min="0" max="0">Stack0000</stringmatch>
+</decompilertest>

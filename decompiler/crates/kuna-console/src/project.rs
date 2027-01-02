@@ -366,6 +366,14 @@ fn record_for_others(
         kuna_decomp::kuna_narrowret::record(prog.arch_mut(), entry, fd);
         // (kuna `voidret`) And whether it returns nothing a caller reads.
         kuna_decomp::kuna_voidret::record(prog.arch_mut(), entry, fd);
+        // (kuna) And where the results it reads and its parameters go.
+        kuna_decomp::kuna_liveresults::record(prog.arch_mut(), entry, fd);
+        // (kuna) And the guard bytes its callers set.
+        kuna_decomp::kuna_callguards::record(prog.arch_mut(), entry, fd);
+        // (kuna `cycleargs`) And the slots it passes its callees.
+        kuna_decomp::kuna_cycleargs::record(prog.arch_mut(), entry, fd);
+        // (kuna) And whether it never returns, with the slots it passes.
+        kuna_decomp::kuna_terminalargs::record(prog.arch_mut(), entry, fd);
         // (kuna `elemptr`) And which of its pointers are indexed buffers.
         kuna_decomp::kuna_elemptr::state(prog.arch_mut(), entry, fd);
         // (kuna `gottailcall`) And whether a tail call to it loses nothing.
@@ -494,6 +502,7 @@ pub fn decompile_unreconciled(
     opts: &DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    crate::assertions::seed_loop_callees(prog, &targets);
     let mut out = Vec::with_capacity(targets.len());
     // Only the surfaces that can decide a function again pay for the replay list.
     let replay = if prog.arch().struct_synth.fires() || prog.arch().elem_ptr {
@@ -1119,6 +1128,7 @@ pub fn decompile_pulled(
                         crate::kuna_prototype_inputs::Source::Command(_) => None,
                     })
                     .collect();
+                crate::kuna_entryregister::note_refuted(prog);
                 for (slot, warning) in call_warnings {
                     prog.add_assertion_warning(slot, warning);
                 }
@@ -1202,7 +1212,14 @@ pub fn decompile_pulled(
                     } else { Default::default() };
                     let call_declarations = calls.declarations;
                     let registers = if want_proto && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C {
-                        prog.arch().print().unit_registers().declarations()
+                        let arch = prog.arch();
+                        let mut declarations = arch.print().unit_registers().declarations();
+                        for r in &mut declarations {
+                            if let Some(ty) = arch.pipeline_register_type(&r.name) {
+                                r.declaration = kuna_decomp::kuna_wordc::declaration(arch, ty, &r.name);
+                            }
+                        }
+                        declarations
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let viewed_records = kuna_decomp::kuna_structheadless::viewed_records(&fd);
@@ -1508,7 +1525,10 @@ pub fn render_c(funcs: &[FuncResult]) -> String {
         match (&f.code, &f.error) {
             (Some(code), _) => {
                 out.push_str(&format!("// Function: {} @ 0x{:x}\n", f.name, f.address));
+                let (before, behind) = kuna_decomp::kuna_wordc::ordered(&f.call_declarations).unwrap_or_default();
+                out.push_str(before);
                 out.push_str(code);
+                out.push_str(behind);
                 out.push_str("\n\n");
             }
             (None, Some(err)) => {
@@ -2124,7 +2144,8 @@ pub fn build_header_with_names(
         .map(|(width, _)| width)
         .collect();
     let missing = crate::kuna_undefinedwidths::missing(&used, &declared, &crate::kuna_undefinedwidths::enumerators(types));
-    let widths = crate::kuna_undefinedwidths::typedefs(&missing);
+    let ccarm = kuna_decomp::kuna_wordc::is_ccarm_prelude(prelude);
+    let widths = crate::kuna_undefinedwidths::typedefs(&missing, ccarm);
     let mut shadowed = type_names;
     shadowed.extend(missing.iter().map(|&width| crate::kuna_undefinedwidths::name(width)));
     let mut out = String::new();
@@ -2168,14 +2189,21 @@ pub fn build_header_with_names(
         out.push_str(&globals);
     }
     let data: BTreeSet<_> = results.iter().flat_map(|r| &r.globals).map(|g| g.name.as_str()).collect();
+    let taken = |name: &str| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name);
     let helpers = kuna_decomp::kuna_unitcalls::header_block(
         results.iter().flat_map(|r| &r.call_declarations).map(String::as_str),
-        |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
+        taken,
+        ccarm,
     );
-    let registers = kuna_decomp::kuna_unitregisters::header_block(
-        results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers),
-        |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
-    );
+    let registers = results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers);
+    if ccarm {
+        let conflicts: BTreeSet<_> = registers.clone().map(|r| r.name.as_str())
+            .filter(|name| kuna_decomp::kuna_wordc::entry_input(name) && taken(name)).collect();
+        for name in conflicts {
+            let _ = writeln!(out, "#error \"{name} is needed for the caller's accumulator guard byte\"");
+        }
+    }
+    let registers = kuna_decomp::kuna_unitregisters::header_block(registers, taken);
     if !calls.is_empty() { out.push_str("\n/* declared call targets */\n"); }
     for (name, declarations) in calls {
         let text = declarations.iter().copied().collect::<Vec<_>>().join(" ");
@@ -2605,6 +2633,47 @@ pub fn build_c(file_name: &str, results: &[FuncResult]) -> String {
     format!("#include \"{file_name}.h\"\n\n{}", render_c(results))
 }
 
+/// Define the processor state that functions share once, separately from
+/// located DATA. A selection gets only the state and objects its functions name.
+fn word_data(prog: &mut ConsoleProgram, results: &[FuncResult], selection: bool) -> Result<String, String> {
+    if !kuna_decomp::kuna_wordc::applies(prog.arch()) {
+        return Ok(String::new());
+    }
+    let mut out = String::new();
+    let mut storage = BTreeMap::new();
+    for r in results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers) {
+        if !kuna_decomp::kuna_wordc::entry_input(&r.name) && prog.arch().pipeline_register_type(&r.name).is_some() {
+            storage.insert(&r.name, &r.declaration);
+        }
+    }
+    if !storage.is_empty() {
+        out.push_str("\n/* Processor state shared across functions. Set it before a live entry. */\n");
+        if storage.keys().any(|name| matches!(name.as_str(), "ccfg1" | "ccfg2")) {
+            out.push_str("/* At reset ccfg1 and ccfg2 are 0x1000 (dynamic mode), not zero. */\n");
+        }
+        for declaration in storage.values() {
+            let _ = writeln!(out, "{declaration};");
+        }
+    }
+    let calls = || results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.call_declarations).map(String::as_str);
+    out.push_str(&kuna_decomp::kuna_codespace::definitions(calls()));
+    let data = prog.arch().manage().get_default_data_space().map(|s| s.get_name());
+    let globals = || results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.globals)
+        .filter(|g| g.space.as_ref().is_some_and(|space| Some(space.name.as_str()) == data));
+    let words = globals().filter(|g| g.direct && g.integer && g.size == 2).map(|g| (g.address, g.name.clone())).collect();
+    let functions = results.iter().filter(|r| r.error.is_none())
+        .filter_map(|r| {
+            let name = declarator_name(r.proto.as_deref()?.trim().trim_end_matches(';'));
+            (!name.is_empty()).then_some((r.byte_address, name))
+        })
+        .collect();
+    let named = selection.then(|| globals().map(|g| g.address).collect());
+    let data = prog.data_definitions(&functions, named.as_ref(), &words).map_err(|e| e.explain().to_string())?;
+    if out.is_empty() { return Ok(data); }
+    out.push_str(&data);
+    Ok(out)
+}
+
 /// The definitions, with their initial values, of the data the program keeps in
 /// memories apart from its code ([`crate::kuna_datadefs`]), to follow the
 /// functions in `<name>.c`. `prelude`, `types` and `names` are what the header
@@ -2612,16 +2681,19 @@ pub fn build_c(file_name: &str, results: &[FuncResult]) -> String {
 /// a program whose image maps no such memory. A `selection` defines only what its functions
 /// name.
 pub fn build_data(
-    prog: &ConsoleProgram,
+    prog: &mut ConsoleProgram,
     prelude: &str,
     types: &str,
     results: &[FuncResult],
     names: Option<&GlobalAliasNames>,
     selection: bool,
-) -> String {
+) -> Result<String, String> {
+    if kuna_decomp::kuna_wordc::applies(prog.arch()) {
+        return word_data(prog, results, selection);
+    }
     let apart = |r: &FuncResult| r.globals.iter().any(|g| g.space.is_some());
     if !prog.maps_separate_memory() || (selection && !results.iter().any(apart)) {
-        return String::new();
+        return Ok(String::new());
     }
     let observed = names.is_none().then(|| GlobalAliasNames::from_results(results));
     let names = names.or(observed.as_ref()).expect("one of the two");
@@ -2632,7 +2704,7 @@ pub fn build_data(
         .filter(|r| r.error.is_none())
         .map(|r| (r.byte_address, r.emitted_c_name.clone().unwrap_or_else(|| r.name.clone())))
         .collect();
-    crate::kuna_datadefs::definitions(prog, &rows, &functions, selection)
+    Ok(crate::kuna_datadefs::definitions(prog, &rows, &functions, selection))
 }
 
 // --- dat_ collection ------------------------------------------------------
@@ -4905,7 +4977,7 @@ pub(crate) fn emit_data_tail(
             }
             _ => 2,
         };
-        // First named symbol at a byte address wins (global_data_symbols
+        // First named symbol at an address wins (global_data_symbols
         // is address/name-sorted; duplicates at one address are aliases), unless
         // a narrowed tail keeps a later alias more firmly.
         let label = DataLabel { name, type_size: Some(type_size), dat_alias: false, kept };
@@ -5015,7 +5087,9 @@ pub(crate) fn emit_data_tail(
 #[derive(Debug, Clone)]
 pub struct ReadmeSectionRow {
     pub name: String,
+    /// In the address units the rest of the export prints.
     pub vma: u64,
+    /// In bytes, whatever the target's address unit.
     pub size: u64,
     pub kind: String,
 }
@@ -5039,7 +5113,7 @@ pub struct ReadmeFacts {
     pub description: Option<String>,
     /// The entry in code units, resolved through the inventory so an ARM entry
     /// carrying the Thumb mode bit prints at the even address the rest of the
-    /// export uses.
+    /// export uses, and in the same address units.
     pub entry: Option<u64>,
     pub sections: Vec<ReadmeSectionRow>,
     /// (kuna #1978) A narrowed export (`--functions`/`--addr`), whose `.asm`
@@ -5082,7 +5156,7 @@ impl ReadmeFacts {
             entry: metadata
                 .and_then(|value| value.entry)
                 .map(|vma| prog.find_entry_at(vma).map_or(vma, |entry| entry.addr.get_offset()))
-                .map(|entry| prog.output_code_offset(entry)),
+                .map(|vma| prog.output_code_offset(vma)),
             sections: metadata
                 .map(|value| {
                     value
@@ -5090,7 +5164,7 @@ impl ReadmeFacts {
                         .iter()
                         .map(|section| ReadmeSectionRow {
                             name: section.name.clone(),
-                            vma: section.vma,
+                            vma: prog.output_code_offset(section.vma),
                             size: section.size,
                             kind: section.kind.to_string(),
                         })
@@ -5336,7 +5410,7 @@ fn render_readme_inner(
 
     if !facts.sections.is_empty() {
         out.push_str("\n## Sections\n\n");
-        out.push_str("| Name | Address | Size | Kind |\n|---|---|---|---|\n");
+        out.push_str("| Name | Address | Size (bytes) | Kind |\n|---|---|---|---|\n");
         for section in &facts.sections {
             out.push_str(&format!(
                 "| `{}` | `0x{:x}` | `0x{:x}` | {} |\n",
@@ -5370,7 +5444,15 @@ fn render_readme_inner(
              \x20 run; `index.jsonl` is the address-to-offset index.\n"
         )),
     }
-    if facts.data {
+    if facts.description.as_deref().is_some_and(|arch| arch.starts_with("Carmel:")) {
+        if facts.per_function {
+            out.push_str(&format!(
+                "- `{file_name}.c` — written separately for shared processor state, DATA definitions or initial values.\n"
+            ));
+        } else {
+            out.push_str("  Shared processor state, DATA definitions and notes on initial values, when present, follow the functions.\n");
+        }
+    } else if facts.data {
         out.push_str(&match facts.per_function {
             true => format!("- `{file_name}.c` — the data outside the code space with its initial values.\n"),
             false => "\x20 The data outside the code space follows the functions, with its initial values.\n".to_string(),

@@ -464,6 +464,8 @@ pub(crate) fn argument(
         (true, true) => return None,
         (true, false) => Site::ByteAddressOf,
         (false, true) => Site::AddressNoCasts,
+        // The final parameter can name an integer view rather than its backing union.
+        (false, false) if arch.tasking_c && actual.starts_with("stack_views_") => Site::UnionAddress,
         (false, false) => Site::AddressOf,
     };
     Some(Candidate {

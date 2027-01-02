@@ -144,6 +144,9 @@ pub fn call_output_foldable(data: &Funcdata, vn: VarnodeId) -> bool {
     if !def_op.is_call() || (def_op.code() == OpCode::CPUI_NEW && def_op.num_input() == 1) {
         return false;
     }
+    if crate::p4_calls::kuna_callguards::is_behind_call(data, def) {
+        return false;
+    }
 
     // (2) same basic block, use ordered after the call.
     let def_blk = match op_parent(data, def) {

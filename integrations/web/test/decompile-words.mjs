@@ -16,7 +16,7 @@ import { dataModel, layoutOfDecl, placeOf, rowOf, renderData, usesOf } from '../
 import { typeSize } from '../decompile/ctype.js';
 import { normalizeInspect, lineSegments, buildIndex, renderC } from '../decompile/render-c.js';
 import { branchArrows, inferLines, linkOperands, spellInsn } from '../decompile/asm-view.js';
-import { localCallees } from '../decompile/xrefs-view.js';
+import { dataUsers, localCallees } from '../decompile/xrefs-view.js';
 import { Session } from '../decompile/session.js';
 import { applyRegisters, recordKeyOf, registersOf, Replica, validOp } from '../decompile/collab/replica.js';
 import { validAnchor } from '../decompile/collab/wire.js';
@@ -142,9 +142,19 @@ const overlapped = [
   { ...loop[2], address_hex: '0x12', lines: [3, 4] },
 ];
 assert.deepEqual(inferLines(overlapped, 'avr', { unit: 2 })[1].lines, [3], 'a four-byte instruction falls through to the second next word');
+const ranges = [];
+const large = await dataUsers(wide, '0x100+1', 16385, async (start, len) => {
+  ranges.push([start, len]);
+  return { uses: [{ to_hex: start, at_hex: '0x108' }, { to_hex: start, to_byte_offset: 1, at_hex: '0x109' }] };
+});
+assert.deepEqual(ranges, [['0x100', 16383], ['0x1655', 3]]);
+assert.deepEqual(large.callers.map((u) => u.from_hex), ['0x109', '0x108', '0x109']);
 checks.push('globals and assembly links');
 
 // ── directives ─────────────────────────────────────────────────────────────
+const aliases = new Session();
+aliases.importText('data 0x200 char a\ndata [code,0x200] char b', { words: true, codeSpace: 'code' });
+assert.deepEqual(aliases.globalAssertions(), ['data 0x200 char b']);
 const session = new Session();
 session.setData('mem:0x200', 'char', 'flag');
 session.setData('0x200', 'char[6]', 'hello');

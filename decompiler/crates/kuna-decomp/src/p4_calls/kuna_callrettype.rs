@@ -146,7 +146,10 @@ pub(crate) fn recovered_return(data: &Funcdata, allow_untyped_word: bool) -> Opt
     if addr.is_invalid() || out.get_size() <= 0 {
         return None;
     }
-    if !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
+    // `ccarm` holds every use of a call against the pointer that its callee declares, also of one
+    // that returns its argument or NULL on some path.
+    let declared = data.get_arch().tasking_c && ct.get_metatype() == type_metatype::TYPE_PTR;
+    if !declared && !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
         return None;
     }
     let made = data
@@ -519,7 +522,9 @@ pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     let float = ct.get_metatype() == type_metatype::TYPE_FLOAT
         && held.get_size() == ct.get_size()
         && matches!(held.get_metatype(), type_metatype::TYPE_FLOAT | type_metatype::TYPE_UNKNOWN);
-    (other_class(&held, &ct) || float).then_some(ct)
+    // `ccarm` assigns no `int *` to an `unsigned int *` without a cast.
+    let pointers = data.get_arch().tasking_c && [&held, &ct].iter().all(|t| t.get_metatype() == type_metatype::TYPE_PTR);
+    (other_class(&held, &ct) || float || pointers).then_some(ct)
 }
 
 /// Does the output language hand the declared return `ct` of the call `op` to
@@ -550,7 +555,7 @@ fn void_beside_object(v: &Datatype, o: &Datatype) -> bool {
 /// with no statement, a float its last decompile returned, in exactly the
 /// storage and width the call's output sits in, which must be a floating
 /// register of the call's model (a float recovered in `x0` moves no bits
-/// between register classes).  The listing declares the callee `double
+/// between register classes) or the pair of accumulators that returns a `double`.  The listing declares the callee `double
 /// getd(int)`, so `unsigned long v2 = getd(a0)` would convert the value where
 /// the binary moves its bits (`fmov x0,d0`); the cast pass writes the call into
 /// a float and reinterprets it instead.  Raw bytes kept in memory are left as
@@ -568,10 +573,13 @@ pub fn float_held_as_bits(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>>
         let k = key(fc.get_entry_address())?;
         let outvn = o.get_out()?;
         let out = data.vbank().get(outvn)?;
-        let model = if fc.proto().has_model() { Some(fc.proto().model()) } else { data.get_arch().defaultfp.as_ref() };
-        let list = model.and_then(|m| m.output_list())?;
-        let entry = list.find_entry(out.get_addr(), out.get_size(), true)?;
-        if list.get_entry()[entry].get_type() != crate::dtype::type_class::TYPECLASS_FLOAT {
+        let in_float_register = || {
+            let model = if fc.proto().has_model() { Some(fc.proto().model()) } else { data.get_arch().defaultfp.as_ref() };
+            let list = model.and_then(|m| m.output_list())?;
+            let entry = list.find_entry(out.get_addr(), out.get_size(), true)?;
+            Some(list.get_entry()[entry].get_type() == crate::dtype::type_class::TYPECLASS_FLOAT)
+        };
+        if !crate::p4_calls::kuna_pairslots::is_result_pair(fc.proto(), out.get_addr()) && in_float_register() != Some(true) {
             return None;
         }
         let at = |addr: &Address, size: int4| out.get_addr() == addr && out.get_size() == size;

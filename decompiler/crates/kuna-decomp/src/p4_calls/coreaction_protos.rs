@@ -904,6 +904,7 @@ impl ActionFuncLink {
             // (`ActionActiveParam`/`checkInputTrialUse` + `ParamActive` return
             // scoring) — the W4 killedbycall cluster (cf. `rport/w10-killedbycall`).
             data.get_call_specs_mut(idx).init_active_input();
+            crate::p6_variables::kuna_joinedparams::link_call(data, idx);
         }
         // Locked-prototype branch (coreaction.cc:1500-1554): register a trial and
         // insert a stub input Varnode per declared parameter.  The stack-relative
@@ -1387,6 +1388,7 @@ impl ActionActiveParam {
             data.get_call_specs_mut(idx).get_active_input().get_num_passes() > 0 || !is_callind;
 
         if !data.get_call_specs_mut(idx).get_active_input().is_fully_checked() {
+            crate::p4_calls::kuna_sharedslots::note_whole_values(data, idx);
             if let Some(ac) = aliascheck.as_mut() {
                 check_input_trial_use(idx, data, ac, held, removals);
             }
@@ -1577,6 +1579,8 @@ impl Action for ActionActiveParam {
                 // resolveModel(activeinput) + deriveInputMap(activeinput): resolve
                 // the model and fill in the trial → parameter map.
                 let _ = fc.resolve_and_derive_input_map(&manager_rc);
+                crate::p4_calls::kuna_pointerslots::fill_call(&mut fc, data);
+                crate::p4_calls::kuna_sharedslots::arrange_call(&mut fc, data);
                 crate::kuna_armfloatargs::cap_stated_inputs(&mut fc, data, &written);
                 // (kuna `formatstring`) A resolved format call's declared
                 // arguments are arguments whatever the positional rules made
@@ -1841,10 +1845,7 @@ impl ActionReturnRecovery {
         // walk the contiguous used trials, building a PIECE chain at the earliest
         // address.  Not reached by the default x86-64 register models (which
         // recover at most two pieces); kept faithful for completeness.
-        let mut chained: Vec<crate::context::VarnodeId> = Vec::new();
-        if let Some(in0) = data.obank().get(retop).and_then(|o| o.get_in(0)) {
-            chained.push(in0);
-        }
+        let count = newparam.len() as int4 - 1;
         let mut offmatch: int4 = 0;
         let mut preexist: Option<crate::context::VarnodeId> = None;
         let nin = data.obank().get(retop).map(|o| o.num_input()).unwrap_or(0);
@@ -1873,11 +1874,12 @@ impl ActionReturnRecovery {
                     };
                     let vn_addr =
                         data.vbank().get(vn).expect("buildReturnOutput: vn").get_addr().clone();
-                    let addr = if vn_addr.cmp(&pre_addr) == std::cmp::Ordering::Less {
-                        vn_addr
+                    let joined = if i + 1 == count {
+                        crate::p4_calls::kuna_pairslots::word_result(data, active, count, pre_size + tsize)
                     } else {
-                        pre_addr
+                        None
                     };
+                    let addr = joined.unwrap_or_else(|| vn_addr.min(pre_addr));
                     let retaddr = data.obank().get(retop).map(|o| o.get_addr().clone());
                     if let Some(retaddr) = retaddr {
                         let newop = data.new_op(2, retaddr);
@@ -1944,6 +1946,7 @@ impl Action for ActionReturnRecovery {
             data.restore_active_output(active);
             return 0;
         }
+        crate::p4_calls::kuna_pairslots::trim_forwarded_result(data, &mut active, &return_ops);
         for &op in &return_ops {
             let o = match data.obank().get(op) {
                 Some(o) => o,
@@ -1977,9 +1980,14 @@ impl Action for ActionReturnRecovery {
                     let t = active.get_trial(i);
                     (t.get_address().clone(), t.get_size())
                 };
+                let Some(source) = crate::p4_calls::kuna_pairslots::trial_source(data, vn, &taddr) else {
+                    self.base.count += 1;
+                    continue;
+                };
                 if crate::p4_calls::kuna_passthrough::returns_tail_result(data, vn, &taddr, tsize)
                     || crate::p4_calls::kuna_cachereturn::returns_cached(data, &return_ops, slot, &taddr, tsize)
                     || crate::p4_calls::kuna_statedcall::returns_result(data, &return_ops, slot, &taddr, tsize)
+                    || crate::p4_calls::kuna_pairslots::returns_result(data, vn, &taddr, tsize)
                 {
                     active.get_trial_mut(i).mark_active();
                     self.base.count += 1;
@@ -2011,7 +2019,7 @@ impl Action for ActionReturnRecovery {
                     // the Varnode is only used at this op (ancestorOpUse).
                     let only = {
                         let trial = active.get_trial_mut(i);
-                        data.ancestor_op_use(maxancestor, vn, op, trial, 0, 0)
+                        data.ancestor_op_use(maxancestor, source, op, trial, 0, 0)
                     };
                     if only {
                         active.get_trial_mut(i).mark_active();
@@ -2032,6 +2040,7 @@ impl Action for ActionReturnRecovery {
 
         if active.is_fully_checked() {
             crate::p4_calls::kuna_returnscratch::score(data, &mut active, &return_ops, maxancestor);
+            crate::p4_calls::kuna_writtenreturn::score(data, &mut active, &return_ops);
             crate::p4_calls::kuna_zerocallregs::drop_epilogue_zeros(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
             crate::kuna_retcallhalf::drop_stray_second(data, &mut active, &return_ops);
@@ -2062,8 +2071,11 @@ impl Action for ActionReturnRecovery {
                 whole_pair.is_none() && crate::p4_calls::kuna_bejoinpass::settle_return(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::recover_declared_result(data, &mut active, &return_ops);
             let manager_rc = data.get_arch().manage.clone();
+            crate::p4_calls::kuna_pairslots::trust_forwarded_pair(data, &mut active, &return_ops);
+            crate::p4_calls::kuna_pairslots::join_result_words(data, &mut active, &return_ops);
             let _ = data.get_func_proto().derive_output_map(&mut active, &manager_rc);
             crate::p4_calls::kuna_voidret::whole_or_none(data, &mut active);
+            crate::kuna_liveresults::keep_void(data, &mut active);
             crate::kuna_retinputhalf::note_moved_back_returns(data, &active, &return_ops, own_input);
             let order = if (whole_pair.is_some() || handed_back) && crate::kuna_bejoin::live(data) {
                 active.join_pair_order()
@@ -2085,6 +2097,7 @@ impl Action for ActionReturnRecovery {
             crate::p4_calls::kuna_voidret::void_unless_returned(data);
             crate::kuna_armfloatreturn::type_returns(data, &active);
             crate::kuna_x87return::type_returns(data, &active);
+            data.kuna_result_entry = crate::p4_calls::kuna_pointerslots::result_entry(data.get_func_proto(), &active);
             data.clear_active_output();
             self.base.count += 1;
         } else {
@@ -2207,6 +2220,7 @@ impl Action for ActionInputPrototype {
             let mut triallist: Vec<crate::context::VarnodeId> = Vec::new();
             let input_vns: Vec<crate::context::VarnodeId> =
                 data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).collect();
+            let cold = crate::p4_calls::kuna_coldinputs::Cold::new(data);
             for vn in input_vns {
                 let (addr, size, no_descend) = {
                     let v = match data.vbank().get(vn) {
@@ -2215,14 +2229,18 @@ impl Action for ActionInputPrototype {
                     };
                     (v.get_addr().clone(), v.get_size(), v.has_no_descend())
                 };
-                if data.get_func_proto().possible_input_param(&addr, size)
+                if (data.get_func_proto().possible_input_param(&addr, size)
+                    || crate::p4_calls::kuna_pairslots::is_pair_input(data, vn))
                     && !crate::kuna_armfloatreturn::split_double_input(data, vn)
                     && !crate::kuna_armfloatreturn::bank_saved_input(data, vn)
                     && !crate::kuna_armfloatargs::stray_vector_input(data, vn)
+                    && !crate::p4_calls::kuna_sharedslots::passed_guard(data, vn)
                 {
                     let slot = active.get_num_trials();
                     active.register_trial(&addr, size);
-                    if !no_descend {
+                    // (kuna) A register that only a pending write lets through is as good as
+                    // unread, but keeps its place in front of a later argument.
+                    if !no_descend && !cold.as_ref().is_some_and(|cold| cold.unused(vn)) {
                         active.get_trial_mut(slot).mark_active(); // has descendants
                     }
                     triallist.push(vn);
@@ -2236,6 +2254,9 @@ impl Action for ActionInputPrototype {
             let _ = data.get_func_proto_mut().resolve_model(&active);
             crate::kuna_foldedreads::mark(data, &mut active);
             let _ = data.get_func_proto().derive_input_map(&mut active, &manager);
+            crate::p4_calls::kuna_pointerslots::fill_own(data, &mut active);
+            crate::p4_calls::kuna_sharedslots::fill_own(data, &mut active);
+            let unnamed = crate::p6_variables::kuna_joinedparams::fill_own(data, &mut active);
 
             // Create any unreferenced-but-used input Varnodes (or markNoUse if
             // something already occupies the slot).
@@ -2272,6 +2293,9 @@ impl Action for ActionInputPrototype {
                 update_input_no_types(data, &triallist, &mut active);
             }
             crate::kuna_varargsave::mark_variadic(data);
+            if unnamed {
+                data.get_func_proto_mut().set_dotdotdot(true);
+            }
         } else if recoverable && data.is_high_on() {
             refine_size_locked_inputs(data);
         }
@@ -2361,6 +2385,7 @@ fn update_input_types(
         } else {
             ty
         };
+        let ty = crate::p4_calls::kuna_pointerslots::slot_type(data, &addr, &ty).unwrap_or(ty);
         let _ = is_persist;
         // (kuna `elfmain`) A runtime argument of an executable's own `main` takes
         // its runtime name. See `kuna_elfmaindecl`.
@@ -2452,6 +2477,7 @@ impl Action for ActionOutputPrototype {
         Some(Box::new(ActionOutputPrototype { base: self.base.clone() }))
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
+        crate::kuna_wordsign::settle(data); // (kuna) before either half of the prototype takes a type
         // C++ coreaction.cc:4999 — ActionOutputPrototype::apply.
         // The real `fspec::FuncProto` is now on `Funcdata` (proto-recovery wave).
         // Where the W4 ScopeLocal would attach a `ProtoStoreSymbol`, the merged
@@ -2511,13 +2537,16 @@ impl Action for ActionOutputPrototype {
             Some(vn) => vn,
             None => return 0, // empty trial list: leave output void
         };
-        let out_addr = data.vbank().get(trial0).expect("outputprototype: stale trial").get_addr().clone();
         // pieces.type = triallist[0]->getHigh()->getType()  (high-on path).
         let out_type = data
             .high_get_type(trial0)
             .unwrap_or_else(|| Rc::new(crate::dtype::Datatype::new(1, crate::dtype::type_metatype::TYPE_UNKNOWN)));
         // (kuna `signedness`) A function that returns a negative number returns a signed one.
         let out_type = crate::kuna_resultsign::result_type(data, out_type);
+        let (out_addr, out_type) = crate::p4_calls::kuna_pointerslots::result(data, &out_type).unwrap_or_else(|| {
+            let addr = data.vbank().get(trial0).expect("outputprototype: stale trial").get_addr();
+            (addr.clone(), out_type)
+        });
         let pieces = crate::fspec::ParameterPieces { addr: out_addr, type_: Some(out_type), flags: 0 };
         data.get_func_proto_mut().set_output(&pieces);
         0

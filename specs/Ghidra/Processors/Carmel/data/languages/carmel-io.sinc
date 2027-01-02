@@ -1,0 +1,66 @@
+# Full moves to and from the 24-bit addresses of IO. The assembler pairs a
+# word of IO with a half of an accumulator, r, rn or a word of DATA. The
+# address takes the bits of a displacement or a direct address.
+# OF reads IO and WB writes it. That order is documented, but no measurement
+# shows it, nor when a device answers. The model stops the whole pipeline
+# until then, so that a word is as old as one from EXT.
+@define IO_POINTER "(fdPlaceKind=2 & (fdPlaceMode=4 | fdPlaceMode=5))"
+@define IO_DATA "(fdPlaceKind=0 & (fdPlaceMode<4 | fdPlaceMode=5))"
+
+IoTarget: "(io)"^at is offsetHi & offsetLo [ at=(offsetHi << 22) | offsetLo; ] { export *[const]:3 at; }
+IoSource: "(io)"^at is offsetHi & offsetLo [ at=(offsetHi << 22) | offsetLo; ] { export *[IO]:2 at; }
+
+IoValue: fhalf is $(FULL_HALF) & fhalf { export fhalf; }
+IoValue: faddr is $(IO_POINTER) & faddr { local word:2; d2Read(word, faddr); export word; }
+IoValue: FullPlace is $(IO_DATA) & FullPlace { local word:2 = *[DATA]:2 FullPlace; export word; }
+
+# A write waits for EX, as a store does. No measurement shows a word behind
+# a false condition.
+with : phase=2 & wide=1 & fdOp=0x31a0 & ($(FULL_HALF) | $(IO_POINTER) | $(IO_DATA)) {
+    :^IoTarget "=" IoValue is always=1 & IoTarget & IoValue { ioWrite(IoTarget, IoValue); }
+    :^FullGate IoTarget "=" IoValue is always=0 & FullGate & IoTarget & IoValue {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build IoValue;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        ioWrite(IoTarget, IoValue);
+      <done>
+    }
+}
+
+# D1 stops the request, EX only the result. A word on its way to DATA skips
+# the scaler, as one from EXT does.
+with : phase=2 & wide=1 & fdOp=0x3191 {
+    with : $(FULL_HALF) {
+        :^fhalf "=" IoSource is always=1 & fhalf & IoSource {
+            fhalf = IoSource;
+            moveFlags(fhalf, 0:1);
+        }
+        :^FullGate fhalf "=" IoSource is always=0 & FullGate & fhalf & IoSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            leftInput = IoSource;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            fhalf = leftInput;
+            moveFlags(fhalf, 0:1);
+          <done>
+        }
+    }
+    with : $(IO_POINTER) {
+        :^faddr "=" IoSource is always=1 & faddr & IoSource { d2Late(faddr, IoSource); }
+        :^FullGate faddr "=" IoSource is always=0 & FullGate & faddr & IoSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            d2Late(faddr, IoSource);
+          <done>
+        }
+    }
+    with : $(IO_DATA) {
+        :^FullPlace "=" IoSource is always=1 & FullPlace & IoSource { wbStore(FullPlace, IoSource); }
+        :^FullGate FullPlace "=" IoSource is always=0 & FullGate & FullPlace & IoSource {
+            if ((gateHistory & FullGate) == 0) goto <done>;
+            leftInput = IoSource;
+            build FullPlace;
+            if ((est & (FullGate << 4)) == 0) goto <done>;
+            wbStore(FullPlace, leftInput);
+          <done>
+        }
+    }
+}

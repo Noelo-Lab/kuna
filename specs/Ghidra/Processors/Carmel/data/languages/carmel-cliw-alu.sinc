@@ -1,0 +1,864 @@
+# The ALU slots of a CLIW. The first operand waits in leftWide and the
+# second in leftAddend, on either side: one unit finishes before the next
+# one starts. ClOut takes the result as its destination keeps it. What a
+# unit does to btr and minmax waits for COMMIT, as other units read them.
+define register offset=0x1a00 size=1 [ caFirstTaken caSecondTaken caLowTaken ];
+define register offset=0x1a08 size=8 caUnit;
+CaTaken: "" is rightSide=0 { export caFirstTaken; }
+CaTaken: "" is rightSide=1 { export caSecondTaken; }
+
+@define CA_HALF "(clD<6 | (clD>=8 & clD<14))"
+@define CA_ACC "(clD>=16 & clD<22)"
+@define CA_WORD "((clD=24 | clD=25) & clDWide=0)"
+@define CA_LONG "(clD=24 & clDWide=1)"
+@define CA_PLACE "($(CA_HALF) | $(CA_ACC) | $(CA_WORD) | $(CA_LONG))"
+@define CA_NARROW "($(CA_HALF) | $(CA_WORD))"
+@define CA_BROAD "($(CA_ACC) | $(CA_LONG))"
+# A place in DATA with an accumulator beside it. A word goes with the high
+# half and a long with the whole of it.
+@define CA_PAIR_WORD "((clD=28 | clD=29) & clDWide=0)"
+@define CA_PAIR_LONG "(clD=28 & clDWide=1)"
+@define CA_PAIR "($(CA_PAIR_WORD) | $(CA_PAIR_LONG))"
+@define CA_THIN "($(CA_NARROW) | $(CA_PAIR_WORD))"
+@define CA_THICK "($(CA_BROAD) | $(CA_PAIR_LONG))"
+@define CA_FIRST "(clF<14 | (clF>=16 & clF<22) | (clF>=23 & clF<28))"
+@define CA_SECOND "(clS<14 | (clS>=16 & clS<22) | (clS>=23 & clS<28))"
+@define CA_FIRST_ACC "(clF>=16 & clF<22)"
+@define CA_SECOND_ACC "(clS>=16 & clS<22)"
+# A sum of words into a word starts at bit 16. All others take 40 bits.
+@define CA_WORDS "($(CA_THIN) & clFWide=0 & clSWide=0)"
+@define CA_MIXED "(clDWide=1 | clFWide=1 | clSWide=1)"
+@define CA_SHORT "($(CA_THIN) & clFWide=0)"
+@define CA_LARGE "(clDWide=1 | clFWide=1)"
+
+@define CA_PLAIN_SUM "(clOp=0 | clOp=1 | clOp=32)"
+@define CA_CARRY_SUM "(clOp=2 | clOp=3 | clOp=33 | clOp=34 | clOp=35)"
+@define CA_HALVED "(clOp=12 | clOp=44)"
+@define CA_ROUNDED "(clOp=18 | clOp=19 | clOp=46)"
+@define CA_TESTS "(clOp=4 | clOp=5 | clOp=50 | clOp=51)"
+@define CA_PART "(clOp=8 | clOp=11 | clOp=41 | clOp=42)"
+@define CA_COUNT "(clOp=9 | clOp=14 | clOp=45 | clOp=47)"
+@define CA_ROTATE "(clOp=62 | clOp=63)"
+@define CA_DUAL "(clOp=13 | clOp=40)"
+@define CA_BEST2 "(clOp=15 | clOp=30)"
+@define CA_LOGIC "(clOp=49 | clOp=52 | clOp=54)"
+@define CA_SHIFT "(clOp=56 | clOp=57)"
+@define CA_EXTRACT "(clOp=58 | clOp=59)"
+@define CA_HISTORY "(clOp=16 | clOp=17 | clOp=24 | clOp=25)"
+@define CA_VALUE "(clOp=20 | clOp=21 | clOp=28 | clOp=29)"
+@define CA_KEEP "(clOp=22 | clOp=23 | clOp=26 | clOp=27)"
+@define CA_CHOICE "($(CA_HISTORY) | $(CA_VALUE) | $(CA_KEEP))"
+@define CA_LEAST "(clOp=16 | clOp=17 | clOp=20 | clOp=21 | clOp=22 | clOp=23)"
+@define CA_MOST "(clOp=24 | clOp=25 | clOp=26 | clOp=27 | clOp=28 | clOp=29)"
+@define CA_UNSIGNED "(clOp=17 | clOp=21 | clOp=23 | clOp=25 | clOp=27 | clOp=29)"
+@define CA_SIGNED "(clOp=16 | clOp=20 | clOp=22 | clOp=24 | clOp=26 | clOp=28)"
+@define CA_BITS "(clOp=5 | clOp=50 | clOp=51 | $(CA_LOGIC) | $(CA_UNSIGNED))"
+
+# Each table rejects what its operand cannot be. The rest stays unknown.
+CaCheckD: "" is epsilon [ caBad=1; ] { }
+CaCheckD: "" is $(CA_PLACE) & ($(CA_PLAIN_SUM) | $(CA_CARRY_SUM) | $(CA_ROUNDED) | $(CA_COUNT) | $(CA_LOGIC) | $(CA_HISTORY) | $(CA_VALUE)
+    | clOp=36 | clOp=37 | clOp=38 | clOp=39) { }
+CaCheckD: "" is $(CA_PAIR) & ($(CA_PLAIN_SUM) | $(CA_CARRY_SUM) | $(CA_ROUNDED) | $(CA_COUNT) | $(CA_LOGIC) | $(CA_HISTORY) | $(CA_VALUE)
+    | clOp=36 | clOp=37 | clOp=38) { }
+CaCheckD: "" is rightSide=0 & $(CA_PLACE) & ($(CA_ROTATE) | $(CA_SHIFT) | $(CA_EXTRACT)) { }
+CaCheckD: "" is $(CA_NARROW) & $(CA_HALVED) { }
+CaCheckD: "" is $(CA_BROAD) & $(CA_DUAL) { }
+CaCheckD: "" is rightSide=0 & $(CA_BROAD) & $(CA_BEST2) { }
+CaCheckD: "" is rightSide=0 & ($(CA_NARROW) | $(CA_ACC)) & clOp=61 { }
+CaCheckD: "" is rightSide=0 & ($(CA_HALF) | $(CA_ACC)) & clOp=60 { }
+# An insert reads its place in DATA, too.
+CaCheckD: "" is rightSide=0 & $(CA_WORD) & clD & clOp=60 [ clReads=clReads | (1 << (clD - 24)); ] { }
+CaCheckD: "" is rightSide=0 & $(CA_LONG) & clOp=60 [ clReads=clReads | 1; ] { }
+CaCheckD: "" is ($(CA_HALF) | $(CA_ACC)) & $(CA_KEEP) { }
+CaCheckD: "" is ($(CA_HALF) | $(CA_ACC) | clD=31) & clOp=31 { }
+CaCheckD: "" is clD=30 & clOp=36 { }
+CaCheckD: "" is clD=31 & $(CA_TESTS) { }
+CaCheckD: "" is $(CA_ACC) & clD=clF & $(CA_PART) { }
+CaCheckD: "" is $(CA_ACC) & clD=clS & clOp=7 { }
+CaCheckD: "" is (clD=31 | ($(CA_ACC) & clD=clS)) & clOp=6 { }
+
+CaCheckF: "" is epsilon [ caBad=1; ] { }
+CaCheckF: "" is $(CA_FIRST) & ($(CA_PLAIN_SUM) | $(CA_CARRY_SUM) | $(CA_ROUNDED) | $(CA_COUNT) | $(CA_LOGIC) | $(CA_TESTS) | $(CA_ROTATE)
+    | $(CA_SHIFT) | $(CA_EXTRACT) | clOp=36 | clOp=37 | clOp=60) { }
+CaCheckF: "" is $(CA_FIRST) & clF!=23 & clOp=61 { }
+CaCheckF: "" is $(CA_FIRST) & clFWide=0 & ($(CA_HALVED) | clOp=7) { }
+CaCheckF: "" is $(CA_FIRST) & clFWide=1 & ($(CA_DUAL) | $(CA_BEST2) | clOp=6 | clOp=38) { }
+# A choice into 40 or 32 bits extends its words. How a wide operand enters
+# a choice of 16 bits is not known.
+CaCheckF: "" is $(CA_FIRST) & (clDWide=1 | clFWide=0) & ($(CA_HISTORY) | $(CA_VALUE) | $(CA_KEEP)) { }
+CaCheckF: "" is $(CA_FIRST_ACC) & (clOp=39 | $(CA_PART)) { }
+CaCheckF: "" is clF=30 & clOp=36 { }
+CaCheckF: "" is clOp=31 { }
+
+CaCheckS: "" is epsilon [ caBad=1; ] { }
+CaCheckS: "" is $(CA_SECOND) & ($(CA_PLAIN_SUM) | $(CA_CARRY_SUM) | $(CA_ROUNDED) | $(CA_LOGIC) | $(CA_TESTS)) { }
+CaCheckS: "" is $(CA_SECOND) & clSWide=0 & ($(CA_HALVED) | $(CA_SHIFT) | $(CA_PART)) { }
+CaCheckS: "" is $(CA_SECOND) & clSWide=1 & ($(CA_DUAL) | $(CA_BEST2)) { }
+CaCheckS: "" is $(CA_SECOND_ACC) & (clOp=6 | clOp=7) { }
+CaCheckS: "" is ((clSWide=1 & clS!=23 & $(CA_SECOND)) | clS=6) & ($(CA_EXTRACT) | clOp=60) { }
+CaCheckS: "" is $(CA_SECOND) & (clDWide=1 | clSWide=0) & ($(CA_HISTORY) | $(CA_VALUE)) { }
+# minmax keeps an address, so just one of the operands is in DATA.
+CaCheckS: "" is $(CA_SECOND) & (clDWide=1 | clSWide=0) & $(CA_KEEP)
+    & ((clF>=24 & (clS<6 | (clS>=8 & clS<22))) | (clS>=24 & (clF<6 | (clF>=8 & clF<22)))) { }
+CaCheckS: "" is $(CA_COUNT) | $(CA_ROTATE) | clOp=31 | (clOp>=36 & clOp<40) | clOp=61 { }
+
+# The operands arrive with their sign. Logic, tests and unsigned choices
+# take the bits of a word or a long instead.
+CaCutF: "" is epsilon { }
+CaCutF: "" is ($(CA_BITS) | clOp=56) & clFWide=0 { <<EVALUATE>> leftWide = leftWide & 0xffff; }
+CaCutF: "" is ($(CA_BITS) | clOp=56) & clFWide=1 & clF>=23 { <<EVALUATE>> leftWide = leftWide & 0xffffffff; }
+CaCutS: "" is epsilon { }
+CaCutS: "" is ($(CA_BITS) | clOp=8 | clOp=41) & clSWide=0 { <<EVALUATE>> leftAddend = leftAddend & 0xffff; }
+CaCutS: "" is $(CA_BITS) & clSWide=1 & clS>=23 { <<EVALUATE>> leftAddend = leftAddend & 0xffffffff; }
+CaFirst: ClF is ClF & CaCutF {
+ <<EVALUATE>>
+    build ClF;
+    leftWide = ClF;
+    build CaCutF;
+}
+# Only a move takes the quotient bits.
+CaFirst: DivideHistory is clF=30 & DivideHistory { <<EVALUATE>> leftWide = sext(DivideHistory); }
+CaSecond: ClS is ClS & CaCutS {
+ <<EVALUATE>>
+    build ClS;
+    leftAddend = ClS;
+    build CaCutS;
+}
+# A field control has the length in its low half, the position in its high
+# one. The code of ff1 stands for the pair of both ff.
+CaField: ClS is ClS {
+ <<EVALUATE>>
+    build ClS;
+    leftResult = ClS:2;
+    rightResult = ClS(2);
+}
+CaField: "ff2,ff1" is clS=6 {
+ <<EVALUATE>>
+    leftResult = ff2;
+    rightResult = ff1;
+}
+
+CaSide: "1" is rightSide=0 { }
+CaSide: "2" is rightSide=1 { }
+CaNumber: "" is epsilon { }
+CaNumber: "(unsigned)" is $(CA_UNSIGNED) | clOp=56 { }
+CaSame: "" is epsilon { }
+CaSame: "(unsigned)" is $(CA_UNSIGNED) { }
+CaOne: "dec" is clOp=9 { }
+CaOne: "neg" is clOp=14 { }
+CaOne: "not" is clOp=37 { }
+CaOne: "round" is clOp=38 { }
+CaOne: "lim" is clOp=39 { }
+CaOne: "inc" is clOp=45 { }
+CaOne: "abs" is clOp=47 { }
+CaOne: "exp" is clOp=61 { }
+CaOne: "rol" is clOp=62 { }
+CaOne: "ror" is clOp=63 { }
+CaTwo: "sub2" is clOp=13 { }
+CaTwo: "min2" is clOp=15 { }
+CaTwo: "max2" is clOp=30 { }
+CaTwo: "add2" is clOp=40 { }
+CaTwo: "min" is clOp=20 | clOp=21 { }
+CaTwo: "max" is clOp=28 | clOp=29 { }
+CaTwo: "min"^DivideHistory is (clOp=16 | clOp=17) & DivideHistory { }
+CaTwo: "max"^DivideHistory is (clOp=24 | clOp=25) & DivideHistory { }
+CaTwo: "minm" is clOp=22 | clOp=23 { }
+CaTwo: "maxm" is clOp=26 | clOp=27 { }
+CaTest: "cmp" is clOp=4 { }
+CaTest: "cmpu" is clOp=5 { }
+CaTest: "subl" is clOp=8 { }
+CaTest: "subh" is clOp=11 { }
+CaTest: "addl" is clOp=41 { }
+CaTest: "addh" is clOp=42 { }
+CaTest: "testbf0" is clOp=50 { }
+CaTest: "testbf1" is clOp=51 { }
+CaSign: "-" is clOp=0 | clOp=12 | clOp=18 { }
+CaSign: "+" is clOp=32 | clOp=44 | clOp=46 { }
+CaSign: "&" is clOp=49 { }
+CaSign: "|" is clOp=52 { }
+CaSign: "^" is clOp=54 { }
+CaExtract: "extracts" is clOp=58 { }
+CaExtract: "extractz" is clOp=59 { }
+
+CaText: ClTarget "=" CaFirst CaSign CaSecond is ($(CA_LOGIC) | clOp=0 | clOp=32) & ClTarget & CaFirst & CaSign & CaSecond { }
+CaText: ClTarget "=" CaSecond "-" CaFirst is clOp=1 & ClTarget & CaFirst & CaSecond { }
+CaText: ClTarget "=" CaFirst "-" CaSecond "- borrow"^CaSide is clOp=2 & ClTarget & CaFirst & CaSecond & CaSide { }
+CaText: ClTarget "=" CaSecond "-" CaFirst "- borrow"^CaSide is clOp=3 & ClTarget & CaFirst & CaSecond & CaSide { }
+CaText: ClTarget "=" CaFirst "+" CaSecond "+ carry"^CaSide is clOp=33 & ClTarget & CaFirst & CaSecond & CaSide { }
+CaText: ClTarget "=" CaFirst "+ abs("^CaSecond^")" is clOp=34 & ClTarget & CaFirst & CaSecond { }
+CaText: ClTarget "= abs("^CaFirst^") +" CaSecond is clOp=35 & ClTarget & CaFirst & CaSecond { }
+CaText: ClTarget "= ("^CaFirst CaSign CaSecond^") >> 1" is $(CA_HALVED) & ClTarget & CaFirst & CaSign & CaSecond { }
+CaText: ClTarget "= round("^CaFirst CaSign CaSecond^")" is (clOp=18 | clOp=46) & ClTarget & CaFirst & CaSign & CaSecond { }
+CaText: ClTarget "= round("^CaSecond "-" CaFirst^")" is clOp=19 & ClTarget & CaFirst & CaSecond { }
+CaText: ClTarget "=" CaOne^"("^CaFirst^")" is ($(CA_COUNT) | $(CA_ROTATE) | clOp=37 | clOp=38 | clOp=39 | clOp=61) & ClTarget & CaOne & CaFirst { }
+CaText: ClTarget "=" CaTwo^"("^CaNumber^CaFirst^","CaSame^CaSecond^")" is ($(CA_DUAL) | $(CA_BEST2) | $(CA_CHOICE))
+    & ClTarget & CaTwo & CaNumber & CaSame & CaFirst & CaSecond { }
+CaText: CaTest^"("^CaFirst^","CaSecond^")" is ($(CA_TESTS) | $(CA_PART)) & CaTest & CaFirst & CaSecond { }
+CaText: DivideHistory "=" CaSecond "/" CaFirst is clOp=6 & DivideHistory & CaFirst & CaSecond { }
+CaText: ClTarget "/=" CaFirst is clOp=7 & ClTarget & CaFirst & CaSecond { }
+CaText: ClTarget "=" CaFirst is clOp=36 & ClTarget & CaFirst { }
+CaText: ClTarget "=" CaNumber^CaFirst "<<" CaSecond is $(CA_SHIFT) & ClTarget & CaNumber & CaFirst & CaSecond { }
+CaText: ClTarget "=" CaExtract^"("^CaFirst^","CaField^")" is $(CA_EXTRACT) & ClTarget & CaExtract & CaFirst & CaField { }
+CaText: "insert("^ClTarget^","CaFirst^","CaField^")" is clOp=60 & ClTarget & CaFirst & CaField { }
+CaText: "nop" is clOp=31 & clD=31 { }
+CaText: ClTarget "= 0" is clOp=31 & ClTarget { }
+
+# Sums leave the wrapped result in rightWide, C in leftResult and V in
+# rightResult.
+CaAlign: "" is $(CA_MIXED) { export 0:1; }
+CaAlign: "" is $(CA_WORDS) {
+    export 16:1;
+ <<EVALUATE>>
+    leftWide = leftWide << 16;
+    leftAddend = leftAddend << 16;
+}
+CaUnit: "" is $(CA_LARGE) { <<EVALUATE>> leftAddend = 1; }
+CaUnit: "" is $(CA_SHORT) {
+ <<EVALUATE>>
+    leftWide = leftWide << 16;
+    leftAddend = 0x10000;
+}
+CaTotal: "" is (clOp=0 | clOp=12) & CaAlign { <<EVALUATE>> build CaAlign; binMinus(leftWide, leftAddend); }
+CaTotal: "" is clOp=1 & CaAlign { <<EVALUATE>> build CaAlign; binMinus(leftAddend, leftWide); }
+CaTotal: "" is clOp=2 & CaAlign & FlagBank { <<EVALUATE>> build CaAlign; binBorrowIn(leftWide, leftAddend, FlagBank, CaAlign); }
+CaTotal: "" is clOp=3 & CaAlign & FlagBank { <<EVALUATE>> build CaAlign; binBorrowIn(leftAddend, leftWide, FlagBank, CaAlign); }
+CaTotal: "" is (clOp=32 | clOp=44) & CaAlign { <<EVALUATE>> build CaAlign; binPlus(leftWide, leftAddend); }
+CaTotal: "" is clOp=33 & CaAlign & FlagBank { <<EVALUATE>> build CaAlign; binCarryIn(leftWide, leftAddend, FlagBank, CaAlign); }
+CaTotal: "" is clOp=34 & CaAlign { <<EVALUATE>> build CaAlign; binMagnitude(leftWide, leftAddend); }
+CaTotal: "" is clOp=35 & CaAlign { <<EVALUATE>> build CaAlign; binMagnitude(leftAddend, leftWide); }
+CaTotal: "" is clOp=9 & CaUnit { <<EVALUATE>> build CaUnit; binMinus(leftWide, leftAddend); }
+CaTotal: "" is clOp=45 & CaUnit { <<EVALUATE>> build CaUnit; binPlus(leftWide, leftAddend); }
+CaTotal: "" is clOp=14 & CaUnit {
+ <<EVALUATE>>
+    build CaUnit;
+    rightWide = leftWide;
+    unaryNeg(rightWide, 0x8000000000:5, leftResult, rightResult);
+}
+CaTotal: "" is clOp=47 & CaUnit {
+ <<EVALUATE>>
+    build CaUnit;
+    rightWide = leftWide;
+    unaryAbs(rightWide, 0x8000000000:5, 39, leftResult, rightResult);
+}
+
+CaSumEnd: "" is $(CA_HALF) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local out:2;
+    arHigh(out, rightWide, leftResult:1, rightResult:1, FlagBank);
+    ClOut = zext(out);
+}
+CaSumEnd: "" is $(CA_ACC) & ClOut & FlagBank { <<EVALUATE>> arWide(ClOut, rightWide, leftResult:1, rightResult:1, FlagBank); }
+CaSumEnd: "" is $(CA_WORD) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    arMemory(out, rightWide, leftResult:1, rightResult:1, 1:1, FlagBank);
+    ClOut = zext(out) >> 16;
+}
+CaSumEnd: "" is $(CA_LONG) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local out:4;
+    arMemory(out, rightWide, leftResult:1, rightResult:1, 0:1, FlagBank);
+    ClOut = zext(out);
+}
+
+# The register beside a place in DATA keeps the number before SR1 and S.
+# S goes by the exact sum.
+macro caStoreBeside(stored, limited, total, over, shift) {
+    local scaled:5 = limited s>> ((ecfg >> 5) & 1);
+    watchHigh(scaled);
+    local clipped:1 = ((ecfg & 0x28) == 8) && (over || (sext(total:4) != total));
+    est = est | (zext(clipped) << (shift + 2));
+    local mask:4 = -zext(clipped);
+    local bound:4 = 0x7fffffff + zext((total s< 0) != over);
+    stored = (scaled:4 & ~mask) | (bound & mask);
+}
+CaSumEnd: "" is $(CA_PAIR_WORD) & ClOut & ClStore & FlagBank {
+ <<EVALUATE>>
+    local out:2;
+    arHigh(out, rightWide, leftResult:1, rightResult:1, FlagBank);
+    ClOut = zext(out);
+    local limited:5;
+    limitWide(limited, rightWide, ((ecfg & 4) != 0) && (((rightWide ^ (rightWide >> 1)) & 0x80000000) != 0));
+    local stored:4;
+    caStoreBeside(stored, limited, rightWide, rightResult:1, FlagBank);
+    ClStore = stored >> 16;
+}
+CaSumEnd: "" is $(CA_PAIR_LONG) & ClOut & ClStore & FlagBank {
+ <<EVALUATE>>
+    arWide(ClOut, rightWide, leftResult:1, rightResult:1, FlagBank);
+    caStoreBeside(ClStore, ClOut, rightWide, rightResult:1, FlagBank);
+}
+
+# The rounded sum decides about the flags and the limits. With SR1 a store
+# rounds one bit higher, for the part of it that is left. A tie always goes
+# up here. ecfg.R belongs to round of a single operand.
+macro caRoundSum(exact, carries, unit) {
+    local sum:8 = (exact + (unit >> 1)) & -unit;
+    local raw:8 = carries + (unit >> 1);
+    rightWide = sum:5;
+    leftResult = zext((raw & 0x10000000000) != 0);
+    rightResult = zext(sext(rightWide) != sum);
+}
+macro caRoundLess(x, y, unit) { caRoundSum(sext(x) - sext(y), zext(x) + zext(~y) + 1, unit); }
+CaRoundUnit: "" is ($(CA_HALF) | $(CA_ACC) | $(CA_PAIR)) { export 0x10000:8; }
+CaRoundUnit: "" is ($(CA_WORD) | $(CA_LONG)) {
+    export caUnit;
+ <<EVALUATE>>
+    caUnit = 0x10000 << ((ecfg >> 5) & 1);
+}
+CaRound: "" is clOp=18 & CaAlign & CaRoundUnit { <<EVALUATE>> build CaAlign; build CaRoundUnit; caRoundLess(leftWide, leftAddend, CaRoundUnit); }
+CaRound: "" is clOp=19 & CaAlign & CaRoundUnit { <<EVALUATE>> build CaAlign; build CaRoundUnit; caRoundLess(leftAddend, leftWide, CaRoundUnit); }
+CaRound: "" is clOp=46 & CaAlign & CaRoundUnit {
+ <<EVALUATE>>
+    build CaAlign;
+    build CaRoundUnit;
+    caRoundSum(sext(leftWide) + sext(leftAddend), zext(leftWide) + zext(leftAddend), CaRoundUnit);
+}
+# round of one operand comes here only for two places at once.
+CaRound: "" is clOp=38 {
+ <<EVALUATE>>
+    local tie:1 = ((ecfg & 2) != 0) && ((leftWide & 0x1ffff) == 0x8000);
+    local less:8 = zext(tie) << 15;
+    caRoundSum(sext(leftWide) - less, zext(leftWide) - less, 0x10000:8);
+}
+CaRoundCut: "" is $(CA_THIN) { }
+CaRoundCut: "" is $(CA_PAIR_LONG) & ClOut & ClStore {
+ <<EVALUATE>>
+    ClOut = ClOut & 0xffffff0000;
+    ClStore = ClStore & 0xffff0000;
+}
+CaRoundCut: "" is $(CA_BROAD) & ClOut { <<EVALUATE>> ClOut = ClOut & 0xffffff0000; }
+
+CaHigh: "" is $(CA_NARROW) { export 1:1; }
+CaHigh: "" is $(CA_BROAD) { export 0:1; }
+CaPlaceWide: "" is $(CA_NARROW) & ClOut { <<EVALUATE>> ClOut = (leftWide >> 16) & 0xffff; }
+CaPlaceWide: "" is $(CA_BROAD) & ClOut { <<EVALUATE>> ClOut = leftWide; }
+CaLimit: "" is clOp=38 & ($(CA_HALF) | $(CA_ACC)) & CaHigh & FlagBank { <<EVALUATE>> roundNumber(leftWide, 0:2, CaHigh, FlagBank); }
+CaLimit: "" is clOp=38 & ($(CA_WORD) | $(CA_LONG)) & FlagBank { <<EVALUATE>> roundStore(leftWide, FlagBank); }
+CaLimit: "" is clOp=39 & ($(CA_HALF) | $(CA_ACC)) & CaHigh & FlagBank { <<EVALUATE>> limitNumber(leftWide, CaHigh, FlagBank); }
+CaLimit: "" is clOp=39 & ($(CA_WORD) | $(CA_LONG)) & CaHigh & FlagBank { <<EVALUATE>> limitStore(leftWide, CaHigh, FlagBank); }
+
+# Logic, not and the rotations end alike. The store has no limiter and no
+# scaling, but FFTC looks at it.
+CaWatch: "" is ($(CA_HALF) | $(CA_ACC)) { }
+CaWatch: "" is $(CA_WORD) & ClOut { <<EVALUATE>> watchStore(ClOut:2); }
+CaWatch: "" is $(CA_LONG) & ClOut { <<EVALUATE>> watchHigh(ClOut); }
+CaWatch: "" is $(CA_PAIR_WORD) & ClOut & ClStore { <<EVALUATE>> watchStore(ClOut:2); ClStore = ClOut:4; }
+CaWatch: "" is $(CA_PAIR_LONG) & ClOut & ClStore { <<EVALUATE>> watchHigh(ClOut); ClStore = ClOut:4; }
+CaLogic: "" is clOp=49 { <<EVALUATE>> leftWide = leftWide & leftAddend; }
+CaLogic: "" is clOp=52 { <<EVALUATE>> leftWide = leftWide | leftAddend; }
+CaLogic: "" is clOp=54 { <<EVALUATE>> leftWide = leftWide ^ leftAddend; }
+CaRaise: "" is epsilon { }
+CaRaise: "" is $(CA_THIN) & clFWide=0 & clSWide=1 { <<EVALUATE>> leftWide = leftWide << 16; }
+CaRaise: "" is $(CA_THIN) & clFWide=1 & clSWide=0 { <<EVALUATE>> leftAddend = leftAddend << 16; }
+CaLogicEnd: "" is $(CA_WORDS) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local out:2;
+    arLogicWord(out, leftWide:2, 0:1, FlagBank);
+    ClOut = zext(out);
+}
+CaLogicEnd: "" is $(CA_THIN) & (clFWide=1 | clSWide=1) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local out:2;
+    arLogicHigh(out, leftWide, FlagBank);
+    ClOut = zext(out);
+}
+CaLogicEnd: "" is $(CA_THICK) & ClOut & FlagBank { <<EVALUATE>> arLogicWide(ClOut, leftWide, FlagBank); }
+
+# A word widened by a rotation takes C at bit 16 on the left and at bit 31
+# on the right. Its sign leaves through C both times.
+CaTurn: "" is clOp=37 & $(CA_SHORT) { <<EVALUATE>> leftResult = ~leftWide:2; }
+CaTurn: "" is clOp=37 & $(CA_LARGE) { <<EVALUATE>> leftWide = ~leftWide; }
+CaTurn: "" is clOp=62 & $(CA_SHORT) { <<EVALUATE>> leftResult = leftWide:2; rotateLeft(leftResult); }
+CaTurn: "" is clOp=63 & $(CA_SHORT) { <<EVALUATE>> leftResult = leftWide:2; rotateRight(leftResult, 15); }
+CaTurn: "" is clOp=62 & $(CA_FIRST_ACC) { <<EVALUATE>> rotateLeft(leftWide); }
+CaTurn: "" is clOp=63 & $(CA_FIRST_ACC) { <<EVALUATE>> rotateRight(leftWide, 39); }
+CaTurn: "" is clOp=62 & clFWide=1 & clF>=23 { <<EVALUATE>> rotateLongLeft(leftWide); }
+CaTurn: "" is clOp=63 & clFWide=1 & clF>=23 { <<EVALUATE>> rotateLongRight(leftWide); }
+CaTurn: "" is clOp=62 & clFWide=0 & $(CA_BROAD) {
+ <<EVALUATE>>
+    local word:4 = leftWide:4;
+    local sign:2 = zext(word s< 0);
+    word = ((word << 1) & 0xfffeffff) | (zext(est & 1) << 16);
+    est = (est & 0xfffe) | sign;
+    leftWide = sext(word);
+}
+CaTurn: "" is clOp=63 & clFWide=0 & $(CA_BROAD) {
+ <<EVALUATE>>
+    local word:4 = leftWide:4;
+    local sign:2 = zext(word s< 0);
+    word = (word >> 1) | (zext(est & 1) << 31);
+    est = (est & 0xfffe) | sign;
+    leftWide = sext(word);
+}
+CaPartZero: "" is clOp=37 { export 1:1; }
+CaPartZero: "" is $(CA_ROTATE) { export 0:1; }
+CaTurnEnd: "" is $(CA_SHORT) & ClOut & FlagBank {
+ <<EVALUATE>>
+    arLogicWord(leftResult, leftResult, leftResult s< 0, FlagBank);
+    ClOut = zext(leftResult);
+}
+CaTurnEnd: "" is $(CA_THIN) & clFWide=1 & ClOut & CaPartZero & FlagBank {
+ <<EVALUATE>>
+    local high:3 = leftWide(2);
+    local zero:1 = (leftWide == 0) || (CaPartZero && (high == 0));
+    arFlags(0:1, 0:1, 0:1, zero, leftWide s< 0, sext(leftWide:4) != leftWide, 0x38:2, FlagBank);
+    ClOut = zext(high:2);
+}
+CaTurnEnd: "" is $(CA_THICK) & ClOut & FlagBank { <<EVALUATE>> arLogicWide(ClOut, leftWide, FlagBank); }
+
+# A move into DATA or btr writes no ordinary flag. S can set L, though, and
+# a word from DATA passes as it is.
+CaMove: "" is ($(CA_HALF) | $(CA_PAIR_WORD)) & clFWide=0 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local word:2 = leftWide:2;
+    moveFlags(word, FlagBank);
+    ClOut = zext(word);
+}
+CaMove: "" is ($(CA_HALF) | $(CA_PAIR_WORD)) & clFWide=1 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local high:3 = leftWide(2);
+    local extension:1 = sext(leftWide:4) != leftWide;
+    arFlags(0:1, 0:1, extension && ((ecfg & 4) == 0) && ((ecfg & 0x28) != 8),
+        high == 0, leftWide s< 0, extension, 0x3b:2, FlagBank);
+    ClOut = zext(high:2);
+}
+CaMove: "" is ($(CA_ACC) | $(CA_PAIR_LONG)) & ClOut & FlagBank {
+ <<EVALUATE>>
+    arFlags(0:1, 0:1, 0:1, leftWide == 0, leftWide s< 0, sext(leftWide:4) != leftWide, 0x3b:2, FlagBank);
+    ClOut = leftWide;
+}
+CaMove: "" is clD=30 & clFWide=0 & ClOut { <<EVALUATE>> ClOut = leftWide & 0xffff; }
+CaMove: "" is clD=30 & clFWide=1 & ClOut { <<EVALUATE>> ClOut = (leftWide >> 16) & 0xffff; }
+macro caMoveWord(word) {
+    word = leftWide:2 s>> ((ecfg >> 5) & 1);
+    watchStore(word);
+}
+macro caMoveHigh(word, shift) {
+    local both:4;
+    scaleAccumulator(both, leftWide, shift);
+    word = both(2);
+}
+CaMove: "" is $(CA_WORD) & clFWide=0 & (clF<14 | clF=30) & ClOut {
+ <<EVALUATE>>
+    local word:2;
+    caMoveWord(word);
+    ClOut = zext(word);
+}
+CaMove: "" is $(CA_WORD) & clFWide=1 & clF<24 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local word:2;
+    caMoveHigh(word, FlagBank);
+    ClOut = zext(word);
+}
+CaMove: "" is $(CA_WORD) & clFWide=0 & clF>=24 & clF<28 & ClOut { <<EVALUATE>> ClOut = leftWide & 0xffff; }
+CaMove: "" is $(CA_WORD) & clFWide=1 & clF>=24 & ClOut { <<EVALUATE>> ClOut = (leftWide >> 16) & 0xffff; }
+CaMove: "" is $(CA_LONG) & (clF<24 | clF=30) & ClOut & FlagBank {
+ <<EVALUATE>>
+    local both:4;
+    scaleAccumulator(both, leftWide, FlagBank);
+    ClOut = zext(both);
+}
+CaMove: "" is $(CA_LONG) & clF>=24 & clF<28 & ClOut { <<EVALUATE>> ClOut = leftWide & 0xffffffff; }
+CaMoveBeside: "" is $(CA_PLACE) | clD=30 { }
+CaMoveBeside: "" is $(CA_PAIR_WORD) & clFWide=0 & (clF<14 | clF=30) & ClStore {
+ <<EVALUATE>>
+    local word:2;
+    caMoveWord(word);
+    ClStore = zext(word);
+}
+CaMoveBeside: "" is $(CA_PAIR_WORD) & clFWide=1 & clF<24 & ClStore & FlagBank {
+ <<EVALUATE>>
+    local word:2;
+    caMoveHigh(word, FlagBank);
+    ClStore = zext(word);
+}
+CaMoveBeside: "" is $(CA_PAIR_WORD) & clFWide=0 & clF>=24 & clF<28 & ClStore { <<EVALUATE>> ClStore = leftWide:4 & 0xffff; }
+CaMoveBeside: "" is $(CA_PAIR_WORD) & clFWide=1 & clF>=24 & ClStore { <<EVALUATE>> ClStore = leftWide:4 >> 16; }
+CaMoveBeside: "" is $(CA_PAIR_LONG) & (clF<24 | clF=30) & ClStore & FlagBank { <<EVALUATE>> scaleAccumulator(ClStore, leftWide, FlagBank); }
+CaMoveBeside: "" is $(CA_PAIR_LONG) & clF>=24 & clF<28 & ClStore { <<EVALUATE>> ClStore = leftWide:4; }
+
+# Two halves have no carry between them, no limit and no flag. SR1 halves
+# the 40 bits of a long on its way to DATA.
+CaHalves: "" is clOp=40 {
+ <<EVALUATE>>
+    local high:3 = leftWide(2) + leftAddend(2);
+    local low:2 = leftWide:2 + leftAddend:2;
+    leftWide = (zext(high) << 16) | zext(low);
+}
+CaHalves: "" is clOp=13 {
+ <<EVALUATE>>
+    local high:3 = leftWide(2) - leftAddend(2);
+    local low:2 = leftWide:2 - leftAddend:2;
+    leftWide = (zext(high) << 16) | zext(low);
+}
+# The second operand stays on a tie. The first one gives a one to btr.
+macro caHalfPair(out) {
+    local high:2;
+    local low:2;
+    local a:2 = leftWide(2);
+    local b:2 = leftAddend(2);
+    chooseWord(high, b, a, caFirstTaken);
+    a = leftWide:2;
+    b = leftAddend:2;
+    chooseWord(low, b, a, caLowTaken);
+    local both:4 = (zext(high) << 16) | zext(low);
+    out = sext(both);
+}
+macro caHalfInputs(high1, high2, low1, low2) {
+    high1 = leftWide(2);
+    high2 = leftAddend(2);
+    low1 = leftWide:2;
+    low2 = leftAddend:2;
+}
+CaHalves: "" is clOp=15 {
+ <<EVALUATE>>
+    local a:2; local b:2; local c:2; local d:2;
+    caHalfInputs(a, b, c, d);
+    caFirstTaken = a s< b;
+    caLowTaken = c s< d;
+    caHalfPair(leftWide);
+}
+CaHalves: "" is clOp=30 {
+ <<EVALUATE>>
+    local a:2; local b:2; local c:2; local d:2;
+    caHalfInputs(a, b, c, d);
+    caFirstTaken = b s< a;
+    caLowTaken = d s< c;
+    caHalfPair(leftWide);
+}
+CaHalvesEnd: "" is $(CA_ACC) & ClOut { <<EVALUATE>> ClOut = leftWide; }
+CaHalvesEnd: "" is $(CA_LONG) & ClOut {
+ <<EVALUATE>>
+    leftWide = leftWide s>> ((ecfg >> 5) & 1);
+    watchHigh(leftWide);
+    ClOut = leftWide & 0xffffffff;
+}
+
+# The second operand stays on a tie, and the flags are those of first -
+# second. btr and minmax change only if the first one wins.
+CaPickWord: "" is $(CA_LEAST) & $(CA_SIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftWide:2 s< leftAddend:2; }
+CaPickWord: "" is $(CA_LEAST) & $(CA_UNSIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftWide:2 < leftAddend:2; }
+CaPickWord: "" is $(CA_MOST) & $(CA_SIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftAddend:2 s< leftWide:2; }
+CaPickWord: "" is $(CA_MOST) & $(CA_UNSIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftAddend:2 < leftWide:2; }
+CaPickWide: "" is $(CA_LEAST) & $(CA_SIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftWide s< leftAddend; }
+CaPickWide: "" is $(CA_LEAST) & $(CA_UNSIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftWide < leftAddend; }
+CaPickWide: "" is $(CA_MOST) & $(CA_SIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftAddend s< leftWide; }
+CaPickWide: "" is $(CA_MOST) & $(CA_UNSIGNED) & CaTaken { <<EVALUATE>> CaTaken = leftAddend < leftWide; }
+CaPickFlags: "" is ($(CA_SIGNED) | clOp=4) & $(CA_MIXED) & FlagBank { <<EVALUATE>> compareWide(leftWide, leftAddend, FlagBank); }
+CaPickFlags: "" is ($(CA_UNSIGNED) | clOp=5) & $(CA_MIXED) & FlagBank { <<EVALUATE>> compareUnsigned(leftWide, leftAddend, FlagBank); }
+CaPickFlags: "" is ($(CA_SIGNED) | clOp=4) & clDWide=0 & clFWide=0 & clSWide=0 & FlagBank {
+ <<EVALUATE>>
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    compareWords(a, b, FlagBank);
+}
+CaPickFlags: "" is ($(CA_UNSIGNED) | clOp=5) & clDWide=0 & clFWide=0 & clSWide=0 & FlagBank {
+ <<EVALUATE>>
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    compareUnsigned(a, b, FlagBank);
+}
+CaPick: "" is $(CA_THIN) & CaPickWord & CaPickFlags & CaTaken {
+ <<EVALUATE>>
+    build CaPickWord;
+    build CaPickFlags;
+    local a:2 = leftWide:2;
+    local b:2 = leftAddend:2;
+    chooseWord(leftResult, b, a, CaTaken);
+}
+CaPick: "" is $(CA_THICK) & CaPickWide & CaPickFlags & CaTaken {
+ <<EVALUATE>>
+    build CaPickWide;
+    build CaPickFlags;
+    chooseWide(leftWide, leftAddend, leftWide, CaTaken);
+}
+CaPickEnd: "" is $(CA_HALF) & ClOut { <<EVALUATE>> ClOut = zext(leftResult); }
+CaPickEnd: "" is $(CA_ACC) & ClOut { <<EVALUATE>> ClOut = leftWide; }
+CaScale: "" is ($(CA_WORD) | $(CA_PAIR_WORD)) & $(CA_SIGNED) {
+ <<EVALUATE>>
+    leftResult = leftResult s>> ((ecfg >> 5) & 1);
+    watchStore(leftResult);
+}
+CaScale: "" is ($(CA_WORD) | $(CA_PAIR_WORD)) & $(CA_UNSIGNED) {
+ <<EVALUATE>>
+    leftResult = leftResult >> ((ecfg >> 5) & 1);
+    watchStore(leftResult);
+}
+CaScale: "" is ($(CA_LONG) | $(CA_PAIR_LONG)) & $(CA_SIGNED) & FlagBank {
+ <<EVALUATE>>
+    leftWide = leftWide s>> ((ecfg >> 5) & 1);
+    watchHigh(leftWide);
+    local clipped:1 = ((ecfg & 0x28) == 8) && (sext(leftWide:4) != leftWide);
+    est = est | (zext(clipped) << (FlagBank + 2));
+    limitWide(leftWide, leftWide, clipped);
+}
+CaScale: "" is ($(CA_LONG) | $(CA_PAIR_LONG)) & $(CA_UNSIGNED) {
+ <<EVALUATE>>
+    leftWide = leftWide >> ((ecfg >> 5) & 1);
+    watchHigh(leftWide);
+}
+CaPickEnd: "" is $(CA_WORD) & CaScale & ClOut { <<EVALUATE>> build CaScale; ClOut = zext(leftResult); }
+CaPickEnd: "" is $(CA_LONG) & CaScale & ClOut { <<EVALUATE>> build CaScale; ClOut = leftWide & 0xffffffff; }
+CaPickEnd: "" is $(CA_PAIR_WORD) & CaScale & ClOut & ClStore {
+ <<EVALUATE>>
+    ClOut = zext(leftResult);
+    build CaScale;
+    ClStore = zext(leftResult);
+}
+CaPickEnd: "" is $(CA_PAIR_LONG) & CaScale & ClOut & ClStore {
+ <<EVALUATE>>
+    ClOut = leftWide;
+    build CaScale;
+    ClStore = leftWide:4;
+}
+
+# Only ALU1 has a shifter, so its flags stand at bit 0.
+CaArith: "" is clOp=56 { export 0:1; }
+CaArith: "" is clOp=57 { export 1:1; }
+CaShift: "" is $(CA_ACC) & $(CA_FIRST_ACC) & CaArith & ClOut { <<EVALUATE>> shiftLong(ClOut, leftWide, shiftCount, CaArith, 0xfff8:2); }
+CaShift: "" is $(CA_ACC) & clFWide=1 & clF>=23 & CaArith & ClOut { <<EVALUATE>> shiftLong(ClOut, leftWide, shiftCount, CaArith, 0:2); }
+CaShift: "" is $(CA_ACC) & clFWide=0 & CaArith & ClOut { <<EVALUATE>> shiftWiden(ClOut, leftWide:2, shiftCount, CaArith); }
+CaShift: "" is $(CA_HALF) & clFWide=1 & CaArith & ClOut {
+ <<EVALUATE>>
+    local word:2;
+    shiftHigh(word, leftWide, shiftCount, CaArith);
+    ClOut = zext(word);
+}
+CaShift: "" is $(CA_HALF) & clFWide=0 & CaArith & ClOut {
+ <<EVALUATE>>
+    local word:2;
+    shiftWord(word, leftWide:2, shiftCount, CaArith);
+    ClOut = zext(word);
+}
+CaShift: "" is $(CA_WORD) & clFWide=1 & CaArith & ClOut {
+ <<EVALUATE>>
+    local value:5;
+    shiftBy(value, leftWide, shiftCount, CaArith);
+    local word:2 = value(2);
+    shiftHalf(word, word, value, shiftCount, CaArith, 0xfff8:2);
+    scaleShifted(value, CaArith);
+    ClOut = (value >> 16) & 0xffff;
+}
+CaShift: "" is $(CA_WORD) & clFWide=0 & CaArith & ClOut {
+ <<EVALUATE>>
+    local word:2;
+    shiftWord(word, leftWide:2, shiftCount, CaArith);
+    scaleShiftedWord(word, CaArith);
+    ClOut = zext(word);
+}
+CaStretch: "" is $(CA_FIRST_ACC) & CaArith { <<EVALUATE>> shiftLong(leftWide, leftWide, shiftCount, CaArith, 0xfff8:2); }
+CaStretch: "" is clFWide=1 & clF>=23 & CaArith { <<EVALUATE>> shiftStretch(leftWide, leftWide, shiftCount, CaArith, 0:2); }
+CaStretch: "" is clFWide=0 & CaArith { <<EVALUATE>> shiftStretchWord(leftWide, leftWide:2, shiftCount, CaArith); }
+CaShift: "" is $(CA_LONG) & CaStretch & CaArith & ClOut {
+ <<EVALUATE>>
+    build CaStretch;
+    scaleShifted(leftWide, CaArith);
+    ClOut = leftWide & 0xffffffff;
+}
+
+# Fields pass no limiter, no scaling and no detector.
+CaOld: "" is $(CA_HALF) & ClHalf { <<EVALUATE>> leftAddend = sext(ClHalf); }
+CaOld: "" is $(CA_ACC) & ClAcc { <<EVALUATE>> leftAddend = ClAcc; }
+CaOld: "" is clD=24 & clDWide=0 { <<EVALUATE>> leftAddend = sext(clWord1); }
+CaOld: "" is clD=25 & clDWide=0 { <<EVALUATE>> leftAddend = sext(clWord2); }
+CaOld: "" is $(CA_LONG) { <<EVALUATE>> leftAddend = sext(clPair12); }
+CaFieldValue: "" is clOp=58 { <<EVALUATE>> extractSign(leftWide, leftResult, rightResult); }
+CaFieldValue: "" is clOp=59 { <<EVALUATE>> extractZeros(leftWide, leftResult, rightResult); }
+CaFieldValue: "" is clOp=60 & clD & CaOld [ clSource=clD; ] {
+ <<EVALUATE>>
+    build CaOld;
+    insertField(leftWide, leftAddend, leftResult, rightResult);
+}
+CaFieldEnd: "" is $(CA_NARROW) & ClOut {
+ <<EVALUATE>>
+    leftResult = leftWide:2;
+    rightResult = zext(leftResult == 0);
+    ClOut = zext(leftResult);
+}
+CaFieldEnd: "" is $(CA_ACC) & ClOut {
+ <<EVALUATE>>
+    rightResult = zext(leftWide == 0);
+    ClOut = leftWide;
+}
+CaFieldEnd: "" is $(CA_LONG) & ClOut {
+ <<EVALUATE>>
+    rightResult = zext(leftWide == 0);
+    ClOut = leftWide & 0xffffffff;
+}
+CaFieldFlags: "" is $(CA_EXTRACT) { <<EVALUATE>> extractFlags(rightResult, leftWide); }
+CaFieldFlags: "" is clOp=60 { <<EVALUATE>> insertFlags(rightResult); }
+
+CaExponent: "" is clFWide=0 { <<EVALUATE>> local word:2 = leftWide:2; exponent(leftResult, word, 15, 1, 0:1); }
+CaExponent: "" is clFWide=1 { <<EVALUATE>> exponent(leftResult, leftWide, 39, 9, 0:1); }
+
+CaTestBits: "" is clOp=50 & FlagBank { <<EVALUATE>> fieldFlag((leftWide & leftAddend) == 0, FlagBank); }
+CaTestBits: "" is clOp=51 & FlagBank { <<EVALUATE>> fieldFlag((~leftWide & leftAddend) == 0, FlagBank); }
+
+CaPart: "" is clOp=8 & ClOut & FlagBank {
+ <<EVALUATE>>
+    arWide(ClOut, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), FlagBank);
+}
+CaPart: "" is clOp=41 & ClOut & FlagBank {
+ <<EVALUATE>>
+    arWide(ClOut, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), FlagBank);
+}
+CaPart: "" is clOp=11 & ClOut & FlagBank {
+ <<EVALUATE>>
+    leftAddend = leftAddend << 16;
+    arWide(ClOut, leftWide - leftAddend, leftAddend <= leftWide, sborrow(leftWide, leftAddend), FlagBank);
+}
+CaPart: "" is clOp=42 & ClOut & FlagBank {
+ <<EVALUATE>>
+    leftAddend = leftAddend << 16;
+    arWide(ClOut, leftWide + leftAddend, carry(leftWide, leftAddend), scarry(leftWide, leftAddend), FlagBank);
+}
+
+# Sums of words into a half keep the natural width of the C type.
+macro caWords(a, b) {
+    a = leftWide:2;
+    b = leftAddend:2;
+}
+CaWordSum: "" is clOp=0 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local a:2; local b:2; caWords(a, b);
+    arWord(leftResult, a - b, b <= a, sborrow(a, b), FlagBank);
+    ClOut = zext(leftResult);
+}
+CaWordSum: "" is clOp=1 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local a:2; local b:2; caWords(a, b);
+    arWord(leftResult, b - a, a <= b, sborrow(b, a), FlagBank);
+    ClOut = zext(leftResult);
+}
+CaWordSum: "" is clOp=32 & ClOut & FlagBank {
+ <<EVALUATE>>
+    local a:2; local b:2; caWords(a, b);
+    arWord(leftResult, a + b, carry(a, b), scarry(a, b), FlagBank);
+    ClOut = zext(leftResult);
+}
+
+CaResult: "" is $(CA_PLAIN_SUM) & $(CA_HALF) & clFWide=0 & clSWide=0 & CaWordSum { <<EVALUATE>> build CaWordSum; }
+CaResult: "" is (($(CA_PLAIN_SUM) & ($(CA_WORD) | $(CA_PAIR_WORD) | $(CA_MIXED))) | $(CA_CARRY_SUM) | $(CA_COUNT)) & CaTotal & CaSumEnd {
+ <<EVALUATE>>
+    build CaTotal;
+    build CaSumEnd;
+}
+# The sum of 17 bits loses its lowest one. C is that of the whole sum.
+CaResult: "" is $(CA_HALVED) & CaTotal & CaSumEnd {
+ <<EVALUATE>>
+    build CaTotal;
+    rightWide = rightWide s>> 1;
+    build CaSumEnd;
+}
+CaResult: "" is ($(CA_ROUNDED) | (clOp=38 & $(CA_PAIR))) & CaRound & CaSumEnd & CaRoundCut {
+ <<EVALUATE>>
+    build CaRound;
+    build CaSumEnd;
+    build CaRoundCut;
+}
+CaResult: "" is ((clOp=38 & $(CA_PLACE)) | clOp=39) & CaLimit & CaPlaceWide {
+ <<EVALUATE>>
+    build CaLimit;
+    build CaPlaceWide;
+}
+CaResult: "" is $(CA_LOGIC) & CaRaise & CaLogic & CaLogicEnd & CaWatch {
+ <<EVALUATE>>
+    build CaRaise;
+    build CaLogic;
+    build CaLogicEnd;
+    build CaWatch;
+}
+CaResult: "" is ($(CA_ROTATE) | clOp=37) & CaTurn & CaTurnEnd & CaWatch {
+ <<EVALUATE>>
+    build CaTurn;
+    build CaTurnEnd;
+    build CaWatch;
+}
+CaResult: "" is clOp=36 & CaMove & CaMoveBeside { <<EVALUATE>> build CaMove; build CaMoveBeside; }
+CaResult: "" is ($(CA_DUAL) | $(CA_BEST2)) & CaHalves & CaHalvesEnd {
+ <<EVALUATE>>
+    build CaHalves;
+    build CaHalvesEnd;
+}
+CaResult: "" is $(CA_CHOICE) & CaPick & CaPickEnd {
+ <<EVALUATE>>
+    build CaPick;
+    build CaPickEnd;
+}
+CaResult: "" is (clOp=4 | clOp=5) & CaPickFlags { <<EVALUATE>> build CaPickFlags; }
+CaResult: "" is (clOp=50 | clOp=51) & CaTestBits { <<EVALUATE>> build CaTestBits; }
+CaResult: "" is $(CA_PART) & CaPart { <<EVALUATE>> build CaPart; }
+CaResult: "" is $(CA_SHIFT) & CaShift {
+ <<EVALUATE>>
+    sampleCount(leftAddend);
+    build CaShift;
+}
+CaResult: "" is ($(CA_EXTRACT) | clOp=60) & CaFieldValue & CaFieldEnd & CaFieldFlags {
+ <<EVALUATE>>
+    build CaFieldValue;
+    build CaFieldEnd;
+    build CaFieldFlags;
+}
+CaResult: "" is clOp=61 & CaExponent & ClOut {
+ <<EVALUATE>>
+    build CaExponent;
+    ClOut = sext(leftResult);
+}
+CaResult: "" is clOp=7 & ClOut {
+ <<EVALUATE>>
+    local word:2 = leftWide:2;
+    divideLow(leftAddend, word);
+    ClOut = leftAddend;
+}
+# The dividend stays, unlike in a narrow word.
+CaResult: "" is clOp=6 & CaTaken & ClOut {
+ <<EVALUATE>>
+    ClOut = leftAddend;
+    divideStep(leftAddend, leftWide, CaTaken);
+}
+# Without work for the ALU the flags are those of the MAC.
+CaResult: "" is clOp=31 & ClOut {
+ <<EVALUATE>>
+    ClOut = 0;
+    clNoFlags = 1;
+}
+
+# min2 and max2 write both histories. How they meet a write of ALU2, or how
+# two writes of minmax meet, is not known.
+CaAfter: "" is epsilon { }
+CaAfter: "" is ($(CA_HISTORY) | clOp=6) & DivideHistory & CaTaken { <<COMMIT>> DivideHistory = (DivideHistory << 1) | zext(CaTaken); }
+CaAfter: "" is ($(CA_HISTORY) | clOp=6) & rightSide=1 & caDual=1 unimpl
+CaAfter: "" is clOp=36 & clD=30 & DivideHistory & ClOut { <<COMMIT>> DivideHistory = ClOut:2; }
+CaAfter: "" is clOp=36 & clD=30 & rightSide=1 & caDual=1 unimpl
+CaAfter: "" is $(CA_BEST2) [ caDual=1; ] {
+ <<COMMIT>>
+    btr1 = (btr1 << 1) | zext(caFirstTaken);
+    btr2 = (btr2 << 1) | zext(caLowTaken);
+}
+CaAddress: "" is clF=24 | (clF<24 & clS=24) { export clAt1; }
+CaAddress: "" is clF=25 | (clF<24 & clS=25) { export clAt2; }
+CaAddress: "" is clF=26 | (clF<24 & clS=26) { export clAt3; }
+CaAddress: "" is clF=27 | (clF<24 & clS=27) { export clAt4; }
+CaAfter: "" is $(CA_KEEP) & CaTaken & CaAddress [ caMinmax=1; ] { <<COMMIT>> chooseWord(minmax, minmax, CaAddress, CaTaken); }
+CaAfter: "" is $(CA_KEEP) & caMinmax=1 unimpl
+
+CaIssue: CaText is caBad=0 & CaText & CaResult & CaAfter {
+    build CaAfter;
+ <<EVALUATE>>
+    build CaText;
+    build CaResult;
+ <<COMMIT>>
+    build CaAfter;
+}
+# The codes come from the definition, as the unit fields end up with those
+# of the last unit.
+CaIssue: ".alu1" clA1Hi^":"^clA1Lo,clA1First,clA1Second,clA1Dest is caBad=1 & rightSide=0 & clA1Hi & clA1Lo & clA1First & clA1Second & clA1Dest unimpl
+CaIssue: ".alu2" clA2Op,clA2First,clA2Second,clA2Dest is caBad=1 & rightSide=1 & clA2Op & clA2First & clA2Second & clA2Dest unimpl
+ClAlu: CaIssue is CaCheckD & CaCheckF & CaCheckS & CaIssue [ caBad=0; ] {
+    build CaIssue;
+ <<EVALUATE>>
+    build CaIssue;
+ <<COMMIT>>
+    build CaIssue;
+}

@@ -1,0 +1,95 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- After two issues that settle incoming results:
+     push(*(long*)0x40); nop; pop(*(long*)0x44); return. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b
+4000b8 0500cb
+00ec2b 00ec2b
+4400b8 0100cb
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<!-- push(0x1234); pop(*0x50); return. The pop reads the word that the
+     push has not yet replaced. -->
+<bytechunk space="CODE" offset="0x30">
+00ec2b 00ec2b 00ec2b 00ec2b
+34128f 0600cb
+5000b8 0000cb
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<!-- Words that are only listed: push(pacfg); push(lc) || r0++;
+     pop(lc); push(est); pop(*(long*)(r1+=2)); push(fftv). -->
+<bytechunk space="CODE" offset="0x60">
+d42730 00ec2b
+c82730 00812c
+c82630 00ec2b
+422730 00ec2b
+0200b1 0100cb
+000085 0700cb
+</bytechunk>
+<!-- pacfg = 0x24; push(pacfg); nop; pop(*0x52); return. -->
+<bytechunk space="CODE" offset="0x90">
+00ec2b 00ec2b 00ec2b 00ec2b
+240080 6843c6
+d42730 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00d82b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<!-- Narrow word, non-updating index, and long with an index step. -->
+<bytechunk space="CODE" offset="0xd8">
+ba2730 00ec2b
+00ec2b e22630
+103730 00ec2b
+00ec2b 183330
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x90" name="save_modes"/>
+<symbol space="CODE" offset="0x0" name="copy_long"/>
+<symbol space="CODE" offset="0x30" name="old_word"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>map address data [DATA,0x40] long source</com>
+  <com>map address data [DATA,0x44] long copied</com>
+  <com>map address data [DATA,0x50] int popped</com>
+  <com>map address data [DATA,0x52] int modes</com>
+  <com>disassemble 0x20 0x2c</com>
+  <com>disassemble 0x48 0x50</com>
+  <com>load function copy_long</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function old_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function save_modes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full stack: mode register" min="1" max="1">push\(pacfg\)</stringmatch>
+<stringmatch name="Carmel full stack: loop count beside a step" min="1" max="1">push\(lc\) *\|\| +r0\+\+</stringmatch>
+<stringmatch name="Carmel full stack: a popped loop count is named" min="1" max="1">pop\(lc\)</stringmatch>
+<stringmatch name="Carmel full stack: status word" min="1" max="1">push\(est\)</stringmatch>
+<stringmatch name="Carmel full stack: long place with a step" min="1" max="1">pop\(\*\(long\*\)\(r1\+=0x2\)\)</stringmatch>
+<stringmatch name="Carmel full stack: threshold" min="1" max="1">push\(fftv\)</stringmatch>
+<stringmatch name="Carmel full stack: low word" min="1" max="1">&amp;copied = \(int2\)source;</stringmatch>
+<stringmatch name="Carmel full stack: high word" min="1" max="1">&amp;copied\)\[1\] = \(int2\)\(\(uint4\)source &gt;&gt; (0x10|16)\);</stringmatch>
+<stringmatch name="Carmel full stack: old word of the caller" min="1" max="1">int2 v[0-9]+; // stack \+ 0x0</stringmatch>
+<stringmatch name="Carmel full stack: the old word is popped" min="1" max="1">popped = v[0-9]+;</stringmatch>
+<stringmatch name="Carmel full stack: not the word just pushed" min="0" max="0">popped = (0x1234|4660);</stringmatch>
+<stringmatch name="Carmel full stack: saved mode" min="1" max="1">modes = (0x24|36);</stringmatch>
+<stringmatch name="Carmel narrow stack: save before decrement" min="1" max="1">push\(\*r5--\)</stringmatch>
+<stringmatch name="Carmel narrow stack: restore without stepping" min="1" max="1">pop\(\*\(r1\+rn1\)\)</stringmatch>
+<stringmatch name="Carmel narrow stack: save a long" min="1" max="1">push\(\*\(long\*\)\(r0\+=rn0\)\)</stringmatch>
+<stringmatch name="Carmel narrow stack: restore a long" min="1" max="1">pop\(\*\(long\*\)\(r4\+=rn4\)\)</stringmatch>
+</decompilertest>

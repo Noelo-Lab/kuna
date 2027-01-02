@@ -1,0 +1,104 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Return 1 when r0[2] is less than r4[1], and when r0[1] is at least
+     *r0 without a sign. -->
+<bytechunk space="CODE" offset="0x0">
+0201a4 8040c2
+182428 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x30">
+010080 8044c2
+180028 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Compare *r0 with *r4 beside a pending store to *r0. The next issue
+     still reads the old word, the one after it a0l. -->
+<bytechunk space="CODE" offset="0x60">
+005031 00ec2b
+000084 0040c2
+182428 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0x90">
+005031 00ec2b
+00ec2b 00ec2b
+000084 0040c2
+182428 00ec2b
+008031 00ec2b
+00d82b 00ec2b
+028031 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<!-- Skip equal words behind both pointers. -->
+<bytechunk space="CODE" offset="0xc0">
+000094 4040c2
+f81d28 00ec2b
+00d82b 00ec2b
+</bytechunk>
+<bytechunk space="CODE" offset="0xf0">
+0000b3 0243c2
+fe00ad c444c2
+0000ba 6a43c2
+00008a 7645c2
+000094 4342c2
+0000a2 ea42c2
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="word_less"/>
+<symbol space="CODE" offset="0x30" name="next_covers"/>
+<symbol space="CODE" offset="0x60" name="early_less"/>
+<symbol space="CODE" offset="0x90" name="late_less"/>
+<symbol space="CODE" offset="0xc0" name="first_difference"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pendingReadyN 0</com>
+  <com>set track pendingYoungN 0</com>
+  <com>set track pendingP0 0</com>
+  <com>set track pendingP1 0</com>
+  <com>disassemble 0x0 0x1</com>
+  <com>disassemble 0x10 0x11</com>
+  <com>disassemble 0x50 0x5b</com>
+  <com>load function word_less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function next_covers</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early_less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late_less</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function first_difference</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full comparison: two displacements" min="1" max="1">cmp\(\*\(r0\+0x2\),\*\(r4\+0x1\)\)</stringmatch>
+<stringmatch name="Carmel full comparison: a step by a displacement beside an index" min="1" max="1">cmpu\(\*\(r1\+=-0x2\),\*\(r5\+rn5\)\)</stringmatch>
+<stringmatch name="Carmel full comparison: a mode beside a bound" min="1" max="1">cmp\(ecfg,rm2\)</stringmatch>
+<stringmatch name="Carmel full comparison: a long keeps its step" min="1" max="1">cmpu\(\*\(long\*\)r5--,a2\)</stringmatch>
+<stringmatch name="Carmel full comparison: a name without p-code" min="1" max="1">cmp\(a0l,lc\)</stringmatch>
+<stringmatch name="Carmel full comparison: first word minus second" min="1" max="1">if \(\(\(int2 \*\)a0\)\[2\] &lt; \(\(int2 \*\)a1\)\[1\]\)</stringmatch>
+<stringmatch name="Carmel full comparison: one pointer, two unsigned words" min="1" max="1">if \(\*a0 &lt;= a0\[1\]\)</stringmatch>
+<stringmatch name="Carmel full comparison: the next issue reads before the store" min="2" max="2">v[0-9]+ = \*a0;$</stringmatch>
+<stringmatch name="Carmel full comparison: the issue behind it reads the stored word" min="1" max="1">if \(\*a0 &lt; \*a1\)</stringmatch>
+<stringmatch name="Carmel full comparison: both pointers step in a loop" min="1" max="1">a1 = &amp;a1\[1\];</stringmatch>
+<stringmatch name="Carmel full comparison: the loop tests the words before the steps" min="1" max="1">while \(v[0-9]+ == v[0-9]+\)</stringmatch>
+</decompilertest>

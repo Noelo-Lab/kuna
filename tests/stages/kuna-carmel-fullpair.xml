@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Three NOPs let results from before the entry arrive.
+     accumulate: *(long*)r0 = add2(*(long*)r4,a0).
+     reduce: a0 = sub2(a0,*(long*)0x300).
+     early and settled: *(long*)r0 = add2(a0,a1), then a0 = add2(*(long*)r0,a1)
+     in the next issue or behind one NOP.
+     At the end, words of several forms, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 000088 0900c4 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 0003b8 90c8c4 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 000089 9100c4 000089 0148c4 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 000089 9100c4 00ec2b 00ec2b 000089 0148c4 00d82b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+000089 9114c4 ef0088 2735c4 03fba4 42cac4 00002a 98aec4 ffff48 7148c4 00ec2b 00ec2b 00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="accumulate"/>
+<symbol space="CODE" offset="0x2a" name="reduce"/>
+<symbol space="CODE" offset="0x54" name="early"/>
+<symbol space="CODE" offset="0x84" name="settled"/>
+</binaryimage>
+<script>
+  <com>parse line extern long reduce(long x);</com>
+  <com>parse line extern long early(int *p,long x,long y);</com>
+  <com>parse line extern long settled(int *p,long x,long y);</com>
+  <com>set track ecfg 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>disassemble 0x3e 0x47</com>
+  <com>load function accumulate</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function reduce</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function early</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function settled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full half pairs: a stored sum" min="1" max="1">\*\(long\*\)r4\+\+ *= add2\(a0,a1\)</stringmatch>
+<stringmatch name="Carmel full half pairs: a load beside a store" min="1" max="1">\*\(long\*\)\(r5\+=-0x11\) *= add2\(\*\(long\*\)r3\+\+,a0\)</stringmatch>
+<stringmatch name="Carmel full half pairs: two displacements" min="1" max="1">a2 *= sub2\(\*\(long\*\)\(r1\+0x3\),\*\(long\*\)\(r4\+-0x5\)\)</stringmatch>
+<stringmatch name="Carmel full half pairs: a condition" min="1" max="1">ifexe\(ce1\) *\*\(long\*\)\(r6\+rn6\) *= sub2\(a4,\*\(long\*\)\(r2\+rn2\)\)</stringmatch>
+<stringmatch name="Carmel full half pairs: a fixed address" min="1" max="1">ifexe\(ce2\) *a0 *= add2\(\*\(long\*\)0xffff,a0\)</stringmatch>
+<stringmatch name="Carmel full half pairs: the low sum is stored" min="1" max="1">\*a0 = \(uint2\)\*a1 \+ a2;</stringmatch>
+<stringmatch name="Carmel full half pairs: the high sum is stored" min="1" max="1">a0\[1\] = \(uint2\)v1 \+ a3;</stringmatch>
+<stringmatch name="Carmel full half pairs: no borrow between the halves" min="1" max="1">\(uint4\)x &gt;&gt; 0x10\) - \(undefined3\)\(int2\)\(v1 &gt;&gt; 0x10\) &amp; 0xffffff\),0x10\),ZEXT45\(\(uint2\)\(int2\)\(\(uint2\)\(int2\)x - \(int2\)v1\)\)\),0\);</stringmatch>
+<stringmatch name="Carmel full half pairs: the next issue reads the old words" min="1" max="1">\(undefined3\)v2 \+ \(undefined3\)v3 &amp; 0xffffff\),0x10\),ZEXT45\(\(uint2\)\(int2\)\(\(uint2\)v1 \+ \(int2\)y\)\)\),0\);</stringmatch>
+<stringmatch name="Carmel full half pairs: the issue after that reads the new words" min="1" max="1">\(undefined3\)p\[1\] \+ \(undefined3\)v1 &amp; 0xffffff\),0x10\),ZEXT45\(\(uint2\)\(int2\)\(\(uint2\)\*p \+ \(int2\)y\)\)\),0\);</stringmatch>
+<stringmatch name="Carmel full half pairs: old words are fetched before either write" min="1" max="1">^  v1 = \*p;$
+^  v2 = p\[1\];$
+^  \*p = \(uint2\)\(int2\)x \+ \(int2\)y;$
+^  p\[1\] = \(int2\)\(\(uint4\)x &gt;&gt; 0x10\) \+ v3;$</stringmatch>
+</decompilertest>

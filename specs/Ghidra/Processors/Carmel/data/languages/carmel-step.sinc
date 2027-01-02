@@ -1,0 +1,30 @@
+# Only one input can cross the signed word boundary in each direction.
+# ALIM holds the endpoint. Z and M describe the sum before limiting.
+macro stepWord(dst, src, delta, endpoint, shift) {
+    local extension:1 = src == endpoint;
+    local sticky:1 = extension && ((ecfg & 0x2c) != 8);
+    local c:1 = (delta == 1 && src == 0xffff) || (delta != 1 && src != 0);
+    local flags:2 = zext(c) | (zext(sticky) << 2) | (zext(src == -delta) << 3)
+        | (zext(src s< -delta) << 4) | (zext(extension) << 5);
+    est = (est & 0x7fff & ~(0x3b << shift)) | (flags << shift);
+    local advance:2 = zext(!extension || ((ecfg & 4) == 0));
+    dst = src + delta * advance;
+}
+
+# carmel-memunary.sinc admits RegisterUnary with and without ifexe.
+with RegisterUnary : stepIndex<6 & stepCode<30 {
+    :HalfTarget "=" "inc("^WordInput^")" is stepOp=0x86b & stepHigh & HalfTarget & WordInput & Result & FlagBank
+        [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<EVALUATE>>
+        stepWord(Result, WordInput, 1:2, 0x7fff:2, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+    :HalfTarget "=" "dec("^WordInput^")" is stepOp=0x84b & stepHigh & HalfTarget & WordInput & Result & FlagBank
+        [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+     <<EVALUATE>>
+        stepWord(Result, WordInput, -1:2, 0x8000:2, FlagBank);
+     <<COMMIT>>
+        build HalfTarget;
+    }
+}

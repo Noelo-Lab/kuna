@@ -1,0 +1,174 @@
+# add2 and sub2 work on the two halves of a long word by themselves. No
+# carry or borrow crosses bit 16. The high result keeps its bits above 31
+# in the guard byte. There are no flags and no limits. A long word in DATA
+# has a sign. In a narrow word only one of the three operands can be there.
+macro addHalves(dst, x, y) {
+    local high:3 = x(2) + y(2);
+    local low:2 = x:2 + y:2;
+    dst = (zext(high) << 16) | zext(low);
+}
+macro subHalves(dst, x, y) {
+    local high:3 = x(2) - y(2);
+    local low:2 = x:2 - y:2;
+    dst = (zext(high) << 16) | zext(low);
+}
+# SR1 halves the 40 bits as one number, so bit 16 enters the low word.
+macro scaleHalves(value) {
+    value = value s>> ((ecfg >> 5) & 1);
+    watchHigh(value);
+}
+
+@define PAIR "(arOp=8 & arForm15=0 & word14to14=0)"
+@define PAIR_STORE "($(PAIR) & word12to11=3)"
+@define PAIR_FIRST "($(PAIR) & word12to11=1)"
+@define PAIR_LAST "($(PAIR) & word12to11=0)"
+@define PAIR_ACCS "($(PAIR) & word12to10=4)"
+# Accumulators six and seven stay in the fallback.
+@define PAIR_WORD "(($(PAIR_STORE) & arLow4<6 & sourceIndex<6) | ($(PAIR_FIRST) & wideIndex<6 & sourceIndex<6) | ($(PAIR_LAST) & wideIndex<6 & shiftIndex5<6) | ($(PAIR_ACCS) & arLow7<6 & arLow4<6 & sourceIndex<6))"
+
+LongPlace: "*(long*)"^LongUnits is $(PAIR_STORE) & arLow7 & word10to10 & LongUnits
+    [ groupNumber=arLow7; groupAction=word10to10; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(PAIR_FIRST) & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(PAIR_LAST) & sourceIndex & word4to4 & LongUnits
+    [ groupNumber=sourceIndex; groupAction=word4to4; groupComma=0; ] { build LongUnits; }
+LongAddress: LongPlace^LongStep is ($(PAIR_STORE) | $(PAIR_FIRST) | $(PAIR_LAST)) & LongPlace & LongStep & Member & Other {
+    export Other;
+ <<SAMPLED>>
+    d2Read(Other, Member);
+}
+Whole: wideDst is ($(PAIR_FIRST) | $(PAIR_LAST)) & wideDst { export wideDst; }
+Whole: arAcc7 is $(PAIR_ACCS) & arAcc7 { export arAcc7; }
+
+PairName: "add2" is word13to13=0 { }
+PairName: "sub2" is word13to13=1 { }
+# The address of a store waits in Result.
+PairTo: Whole is ($(PAIR_FIRST) | $(PAIR_LAST) | $(PAIR_ACCS)) & Whole { }
+PairTo: LongAddress is $(PAIR_STORE) & LongAddress & Result [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongAddress;
+    Result = LongAddress;
+}
+PairOne: arAcc4 is ($(PAIR_STORE) | $(PAIR_ACCS)) & arAcc4 & Wide { <<SAMPLED>> Wide = arAcc4; }
+PairOne: shiftAcc5 is $(PAIR_LAST) & shiftAcc5 & Wide { <<SAMPLED>> Wide = shiftAcc5; }
+PairOne: LongRead is $(PAIR_FIRST) & LongRead & Wide {
+ <<SAMPLED>>
+    build LongRead;
+    Wide = LongRead;
+}
+# LongRead leaves its word in Addend, so the first operand goes first.
+PairTwo: sourceAcc is ($(PAIR_STORE) | $(PAIR_FIRST) | $(PAIR_ACCS)) & sourceAcc & Addend { <<SAMPLED>> Addend = sourceAcc; }
+PairTwo: LongRead is $(PAIR_LAST) & LongRead { }
+
+PairHalves: "" is word13to13=0 & Wide & Addend { <<EVALUATE>> addHalves(Wide, Wide, Addend); }
+PairHalves: "" is word13to13=1 & Wide & Addend { <<EVALUATE>> subHalves(Wide, Wide, Addend); }
+PairWork: "" is ($(PAIR_FIRST) | $(PAIR_LAST) | $(PAIR_ACCS)) & PairHalves { }
+PairWork: "" is $(PAIR_STORE) & PairHalves & Wide {
+ <<EVALUATE>>
+    build PairHalves;
+    scaleHalves(Wide);
+}
+PairAt: "" is ($(PAIR_FIRST) | $(PAIR_LAST)) & wideIndex [ halfIndex=wideIndex; ] { }
+PairAt: "" is $(PAIR_ACCS) & arLow7 [ halfIndex=arLow7; ] { }
+PairPut: "" is ($(PAIR_FIRST) | $(PAIR_LAST) | $(PAIR_ACCS)) & PairAt & WideTarget & ChoiceClaim {
+ <<COMMIT>>
+    build WideTarget;
+}
+PairPut: "" is $(PAIR_STORE) & Wide & Result {
+ <<COMMIT>>
+    local both:4 = Wide:4;
+    storeLong(Result, both);
+}
+
+PairIssue: PairTo "=" PairName^"("^PairOne^","^PairTwo^")" is PairTo & PairName & PairOne & PairTwo {
+ <<SAMPLED>>
+    build PairTo;
+    build PairOne;
+    build PairTwo;
+ <<COMMIT>>
+    build PairTo;
+    build PairOne;
+    build PairTwo;
+}
+with Word : $(PAIR_WORD) {
+    :PairIssue is pred=0 & PairIssue & PairWork & PairPut {
+        build PairIssue;
+        build PairWork;
+        build PairPut;
+    }
+    # D1 admits the read and the step, EX the result.
+    :StepGate PairIssue is pred=1 & StepGate & PairIssue & PairWork & PairPut {
+        build StepGate;
+        build PairIssue;
+        build PairWork;
+        build PairPut;
+     <<SAMPLED>>
+        build StepGate;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build PairIssue;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        if ((est & (StepGate << 4)) == 0) goto <done>;
+        build PairWork;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build PairIssue;
+        if ((est & (StepGate << 4)) == 0) goto <done>;
+        build PairPut;
+      <done>
+    }
+}
+
+# A full word has a long word of DATA or an accumulator in each of its three
+# places. The decoder of a full sum takes them, in the order destination,
+# first, second. The names of repeated operands have no known effect here,
+# and neither have words, constants and other registers: they stay raw.
+@define HALVES_TO "(pair38to38=0 | (halvesTo>=0x48 & halvesTo<0x4e))"
+@define HALVES_ONE "(pair31to31=0 | (halvesOne>=0x48 & halvesOne<0x4e))"
+@define HALVES_TWO "(alu1Enable=0 | (reservedLo>=8 & reservedLo<14))"
+# Two longs occupy all four address units. It is not known what a fixed
+# address would then use.
+HalvesUnits: "" is epsilon { }
+HalvesUnits: "" is lowUses=2 & highUses=2 & ((binDKind=1 & binDMode=7) | (binXKind=1 & binXMode=7) | (binYKind=1 & binYMode=7)) unimpl
+HalvesName: "add2" is halvesOp=0 { }
+HalvesName: "sub2" is halvesOp=1 { }
+HalvesText: BinTarget "=" HalvesName^"("^BinFirst^","^BinLast^")" is HalvesName & $(BIN_INPUTS) { $(BIN_SAMPLE) }
+HalvesRead: HalvesText is HalvesText & AddressCapacity & HalvesUnits & BinCapacity & FullReads & BinStepD & BinStepX & BinStepY {
+    build AddressCapacity;
+    build HalvesUnits;
+    build BinCapacity;
+    build HalvesText;
+    build FullReads;
+    build BinStepD;
+    build BinStepX;
+    build BinStepY;
+}
+HalvesWork: "" is halvesOp=0 { addHalves(rightWide, leftWide, leftAddend); }
+HalvesWork: "" is halvesOp=1 { subHalves(rightWide, leftWide, leftAddend); }
+# BinLayout sets binOut below the root, which must match without it.
+HalvesPut: "" is epsilon unimpl
+HalvesPut: "" is binOut=3 & binAcc { binAcc = rightWide; }
+HalvesPut: "" is binOut=1 {
+    scaleHalves(rightWide);
+    local both:4 = rightWide:4;
+    storeLong(leftInput, both);
+}
+with : phase=2 & wide=1 & arfSum=0x62 & halvesOp<2 & $(HALVES_TO) & $(HALVES_ONE) & $(HALVES_TWO) {
+    :^HalvesRead is always=1 & halvesTo & halvesOne & alu1Enable & reservedLo & BinLayout & HalvesRead & HalvesWork & HalvesPut
+        [ binD=halvesTo+0x40; binX=halvesOne+0x40; binY=(alu1Enable<<6)+reservedLo+0x40; binOp=0; binOK=1; ] {
+        build HalvesRead;
+        build HalvesWork;
+        build HalvesPut;
+    }
+    :^FullGate HalvesRead is always=0 & FullGate & halvesTo & halvesOne & alu1Enable & reservedLo & BinLayout & HalvesRead & HalvesWork & HalvesPut
+        [ binD=halvesTo+0x40; binX=halvesOne+0x40; binY=(alu1Enable<<6)+reservedLo+0x40; binOp=0; binOK=1; ] {
+        if ((gateHistory & FullGate) == 0) goto <done>;
+        build HalvesRead;
+        if ((est & (FullGate << 4)) == 0) goto <done>;
+        build HalvesWork;
+        build HalvesPut;
+      <done>
+    }
+}

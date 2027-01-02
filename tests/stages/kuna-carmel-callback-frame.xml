@@ -1,0 +1,21 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Wait for incoming writes, then push r1 and r5 around each indirect
+     call. Repeat while the saved r5 is not zero. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b 00ec2b
+2234b0 40ca2b 223030 00ec2b 00ec2b 00ec2b 00008f 9642c2
+e01f28 00ec2b 00d82b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="save"/>
+</binaryimage>
+<script>
+  <com>load function save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel callback: four frame words" min="4" max="4">; // stack [+-] 0x[0246]$</stringmatch>
+<stringmatch name="Carmel callback: no external stack pointer" min="0" max="0">Register0074|Stack0000</stringmatch>
+<stringmatch name="Carmel callback: loop still tests saved value" min="1" max="1">while \(v[0-9]+\);</stringmatch>
+</decompilertest>

@@ -317,7 +317,8 @@ pub(crate) fn view_cast(
         && crate::kuna_structsynth::points_at_synthesized_record(&stated)
         && (crate::kuna_structsynth::points_at_headless_record(&stated)
             || crate::kuna_structsynth::points_at_headless_record(cur));
-    (headless || !is(&[TYPE_ARRAY]) && views_agree(&want, &have)).then_some(stated)
+    let agree = views_agree(&want, &have, data.get_arch().private_registers);
+    (headless || !is(&[TYPE_ARRAY]) && agree).then_some(stated)
 }
 
 fn same_pointee(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>) -> bool {
@@ -359,8 +360,10 @@ fn scalar_at(
 
 /// Do two views of one object hold the same kind of value at every byte both hold
 /// one at? A scalar stands for an array of itself. C lets a byte be read as any
-/// type, and an integer as its signed or unsigned variant.
-fn views_agree(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>) -> bool {
+/// type, and an integer as its signed or unsigned variant. With `halves`, integers of
+/// different widths agree too: a Carmel function can store a long as two words that another
+/// one reads as a long.
+fn views_agree(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>, halves: bool) -> bool {
     use crate::dtype::type_metatype::{TYPE_INT, TYPE_PTR, TYPE_STRUCT, TYPE_UINT, TYPE_UNION, TYPE_UNKNOWN, TYPE_VOID};
     let record = |t: &Datatype| matches!(t.get_metatype(), TYPE_STRUCT | TYPE_UNION);
     let end = match (record(a), record(b)) {
@@ -389,7 +392,7 @@ fn views_agree(a: &std::rc::Rc<Datatype>, b: &std::rc::Rc<Datatype>) -> bool {
                 || integer(&x) && integer(&y)
                 || x.get_metatype() == TYPE_PTR && y.get_metatype() == TYPE_PTR && (void(&x) || void(&y)));
         let byte = |t: &Datatype| t.get_size() == 1 && integer(t);
-        if !same && !byte(&x) && !byte(&y) {
+        if !same && !byte(&x) && !byte(&y) && !(halves && integer(&x) && integer(&y)) {
             return false;
         }
         off = (i + x.get_size().max(1)).min(j + y.get_size().max(1)).max(off + 1);
@@ -568,35 +571,37 @@ mod tests {
         let filler = array(&base(1, type_metatype::TYPE_UNKNOWN), 4);
         let whole = record(&[(0, &int), (4, &uint), (8, &long)], 16);
         // Another view with filler for what it does not read, and signs of its own.
-        assert!(views_agree(&whole, &record(&[(0, &uint), (4, &filler), (8, &long)], 16)));
+        assert!(views_agree(&whole, &record(&[(0, &uint), (4, &filler), (8, &long)], 16), false));
         // A shorter one, and a hole.
-        assert!(views_agree(&whole, &record(&[(4, &int)], 8)));
+        assert!(views_agree(&whole, &record(&[(4, &int)], 8), false));
         // Values of another width, class or place.
-        assert!(!views_agree(&whole, &record(&[(0, &long)], 8)));
-        assert!(!views_agree(&whole, &record(&[(0, &short)], 2)));
-        assert!(!views_agree(&whole, &record(&[(4, &float)], 8)));
-        assert!(!views_agree(&record(&[(0, &long)], 8), &record(&[(4, &long)], 12)));
+        assert!(!views_agree(&whole, &record(&[(0, &long)], 8), false));
+        assert!(views_agree(&whole, &record(&[(0, &long)], 8), true), "a long over two words");
+        assert!(!views_agree(&whole, &record(&[(4, &float)], 8), true), "a float is no integer");
+        assert!(!views_agree(&whole, &record(&[(0, &short)], 2), false));
+        assert!(!views_agree(&whole, &record(&[(4, &float)], 8), false));
+        assert!(!views_agree(&record(&[(0, &long)], 8), &record(&[(4, &long)], 12), false));
         // A scalar is an array of itself, over the whole record.
         let ints = record(&[(0, &int), (4, &uint), (8, &filler)], 12);
-        assert!(views_agree(&int, &ints) && views_agree(&ints, &int));
-        assert!(!views_agree(&int, &whole) && !views_agree(&whole, &int));
-        assert!(!views_agree(&long, &ints) && !views_agree(&float, &ints));
-        assert!(views_agree(&base(1, type_metatype::TYPE_INT), &whole));
+        assert!(views_agree(&int, &ints, false) && views_agree(&ints, &int, false));
+        assert!(!views_agree(&int, &whole, false) && !views_agree(&whole, &int, false));
+        assert!(!views_agree(&long, &ints, false) && !views_agree(&float, &ints, false));
+        assert!(views_agree(&base(1, type_metatype::TYPE_INT), &whole, false));
         // Members of a member array and of a nested record.
         let inner = record(&[(0, &int), (4, &int)], 8);
         let nested = record(&[(0, &long), (8, &array(&inner, 2))], 24);
-        assert!(views_agree(&nested, &record(&[(8, &array(&int, 4))], 24)));
-        assert!(!views_agree(&nested, &record(&[(0, &long), (8, &int), (12, &short)], 14)));
+        assert!(views_agree(&nested, &record(&[(8, &array(&int, 4))], 24), false));
+        assert!(!views_agree(&nested, &record(&[(0, &long), (8, &int), (12, &short)], 14), false));
         // Two pointers, by what they point at.
         let (ints, longs) = (ptr_to(Rc::clone(&int)), ptr_to(Rc::clone(&long)));
         let (a, b) = (record(&[(0, &Rc::new(ints))], 8), record(&[(0, &Rc::new(longs))], 8));
         let void = record(&[(0, &Rc::new(ptr_to(base(0, type_metatype::TYPE_VOID))))], 8);
-        assert!(!views_agree(&a, &b));
-        assert!(views_agree(&a, &void) && !views_agree(&a, &record(&[(0, &long)], 8)));
+        assert!(!views_agree(&a, &b, false));
+        assert!(views_agree(&a, &void, false) && !views_agree(&a, &record(&[(0, &long)], 8), false));
         // A union may hold either.
         let mut either = Datatype::new(8, type_metatype::TYPE_UNION);
         either.name = "either".into();
-        assert!(!views_agree(&whole, &Rc::new(either)));
+        assert!(!views_agree(&whole, &Rc::new(either), false));
 
         let mut names = std::collections::BTreeSet::new();
         collect_records(&nested, &mut names);

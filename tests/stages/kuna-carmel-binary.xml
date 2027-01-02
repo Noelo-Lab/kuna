@@ -1,0 +1,32 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- Store 9 to *r0. The sum in the very next issue reads the old
+     word; after a NOP the same sum returns 12. -->
+<bytechunk space="CODE" offset="0">
+090080 0040c6 03008f 012091 00d82b 00ec2b
+090080 0040c6 00ec2b 00ec2b 03008f 012091 00d82b 00ec2b
+01008f 250c91 ff008f 4642ea 000094 2b2787 03fba4 421091
+</bytechunk>
+<symbol space="CODE" offset="0" name="early_sum"/>
+<symbol space="CODE" offset="0x12" name="late_sum"/>
+</binaryimage>
+<script>
+  <com>set track ecfg 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>disassemble 0 0x15</com>
+  <com>load function early_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function late_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel full ALU: one step in an update" min="1" max="1">\*r2\+\+ +\+= 0x1</stringmatch>
+<stringmatch name="Carmel full ALU: unsigned mask" min="1" max="1">a0l += a1l \^ 0xff</stringmatch>
+<stringmatch name="Carmel full ALU: borrow from side one" min="1" max="1">a3l += a4l - a5l - borrow1</stringmatch>
+<stringmatch name="Carmel full ALU: two displacements" min="1" max="1">a0 += \*\(r1\+0x3\) \+ \*\(r4\+-0x5\)</stringmatch>
+<stringmatch name="Carmel full ALU: previous word" min="1" max="1">= \*a0;</stringmatch>
+<stringmatch name="Carmel full ALU: updated word" min="1" max="1">return \(uint2\)\*a0 \+ 3;</stringmatch>
+</decompilertest>

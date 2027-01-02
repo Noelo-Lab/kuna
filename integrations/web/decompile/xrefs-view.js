@@ -7,6 +7,25 @@
 import { escapeHtml } from '../assets/js/highlight-c.js';
 import { isCall } from './asm-view.js';
 
+/** Query a global in whole-word chunks within the engine's 16 KiB request limit. */
+export async function dataUsers(units, place, size, query) {
+  const { space, offset } = units.parse(place);
+  const unit = BigInt(units.bytesOf(space));
+  const chunk = 16384n / unit * unit;
+  const end = offset + BigInt(size);
+  const callers = [];
+  let assertions;
+  for (let start = offset - offset % unit; start < end; start += chunk) {
+    const doc = await query(units.format(space, start), Number(end - start < chunk ? end - start : chunk));
+    assertions ??= doc.assertions;
+    for (const u of doc.uses || []) {
+      if (start < offset && units.parse(units.place(u, 'to', space)).offset < offset) continue;
+      callers.push({ ...u, from_hex: u.at_hex });
+    }
+  }
+  return { callers, assertions };
+}
+
 const HOW = { jump: 'jumps to it', data: 'uses its address', read: 'reads it', write: 'writes it' };
 
 function link(hex, label, title) {

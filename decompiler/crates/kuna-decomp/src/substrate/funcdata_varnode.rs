@@ -2338,6 +2338,12 @@ impl Funcdata {
                         continue;
                     }
                 }
+                // (kuna) A call in front of this use reads the register and leaves it alone.
+                if crate::p2_lift::kuna_returnbranch::kuna_carmeleffects::kuna_keptregisters::used_behind(
+                    self, opmatch, trial.get_address(), trial.get_size(), op, vn,
+                ) {
+                    continue;
+                }
                 let mut cur_flags = base_flags;
                 // (kuna) `exclusivecallret` — see [`crate::p4_calls::kuna_exclusivecallret`].
                 if call_return && crate::p4_calls::kuna_exclusivecallret::skips_use(self, opmatch, op, invn, vn) {
@@ -2494,7 +2500,8 @@ impl Funcdata {
                 let subvn = self.obank().get(op).and_then(|o| o.get_out());
                 if let Some(subvn) = subvn {
                     if self.vbank().get(subvn).map(|v| v.is_persist()).unwrap_or(false) {
-                        if forced_return {
+                        // (kuna) A guard byte goes along with the argument or result below it.
+                        if forced_return || crate::p4_calls::kuna_callguards::is_guard(self, subvn) {
                             continue;
                         }
                         res = false;
@@ -2648,6 +2655,13 @@ impl Funcdata {
             None => return Ancestry::of(self.only_op_use(invn, op, trial, main_flags)),
         };
         let code = self.obank().get(def).map(|o| o.code()).unwrap_or(OpCode::CPUI_COPY);
+        if matches!(code, OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL) {
+            // (kuna) See [`crate::p4_calls::kuna_registerstores`].
+            if let Some(source) = crate::p4_calls::kuna_registerstores::passed_by(self, op, trial, invn) {
+                let flags = main_flags | traverse_flags::indirect;
+                return self.ancestor_op_use_in(memo, maxlevel, source, op, trial, offset, flags);
+            }
+        }
         match code {
             OpCode::CPUI_INDIRECT => {
                 if self.obank().get(def).map(|o| o.is_indirect_creation()).unwrap_or(false) {
@@ -2759,7 +2773,7 @@ impl Funcdata {
                 let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
                 let in0_size = in0.and_then(|v| self.vbank().get(v)).map(|v| v.get_size()).unwrap_or(0);
                 let size = trial.get_size();
-                let held = crate::p4_calls::kuna_laneglue::piece_holding(offset, size, in0_size, in1_size)
+                let held = crate::p4_calls::kuna_laneglue::piece_holding(self.get_arch().lane_join_width, offset, size, in0_size, in1_size)
                     .and_then(|(slot, at)| if slot == 1 { in1 } else { in0 }.map(|next| (next, at)))
                     .filter(|&(next, _)| crate::p4_calls::kuna_laneglue::free_step(self, invn, def, next, offset, size))
                     .filter(|_| memo.take_free());
@@ -3477,7 +3491,7 @@ impl AncestorRealistic {
                         self.state_stack.push(AncestorState::new(op, 0));
                         return AncestorCmd::EnterNode;
                     } else if let Some((slot, offset)) =
-                        crate::p4_calls::kuna_laneglue::piece_holding(state.offset, trial_size, in0_size, in1_size)
+                        crate::p4_calls::kuna_laneglue::piece_holding(fd.get_arch().lane_join_width, state.offset, trial_size, in0_size, in1_size)
                     {
                         self.state_stack.push(AncestorState { op, slot, flags: 0, offset });
                         return AncestorCmd::EnterNode;

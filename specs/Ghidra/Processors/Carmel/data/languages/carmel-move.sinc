@@ -1,0 +1,81 @@
+# Narrow words use the btr and x of their own side.
+DivideHistory: btr1 is rightSide=0 & btr1 { export btr1; }
+DivideHistory: btr2 is rightSide=1 & btr2 { export btr2; }
+ProductX: x1 is rightSide=0 & x1 { export x1; }
+ProductX: x2 is rightSide=1 & x2 { export x2; }
+DataWord: dataSrc is dataCode<14 & dataSrc { export dataSrc; }
+DataWord: DivideHistory is dataCode=14 & DivideHistory { export DivideHistory; }
+DataWord: ProductX is dataCode=15 & ProductX { export ProductX; }
+DataInput: DataWord is DataWord & Input {
+    export Input;
+ <<SAMPLED>>
+    Input = DataWord;
+}
+
+# The half-word forms share their result port with inc and dec. Move and
+# EarlyMove get their operand limits and ifexe in carmel-movepred.sinc.
+Move: HalfResult "=" DataInput is copyOp=0x18d5 & copyIndex<6 & copyIndex & copyHigh & HalfResult & DataInput & Result & FlagBank
+    [ halfIndex=copyIndex; halfHigh=copyHigh; ] {
+ <<EVALUATE>>
+    Result = DataInput;
+    moveFlags(Result, FlagBank);
+ <<COMMIT>>
+    build HalfResult;
+}
+Move: HalfResult "=" WordInput is stepOp=0xc68 & word5to5=0 & stepIndex & stepHigh & HalfResult & WordInput & Result & FlagBank
+    [ halfIndex=stepIndex; halfHigh=stepHigh; ] {
+ <<EVALUATE>>
+    Result = WordInput;
+    moveFlags(Result, FlagBank);
+ <<COMMIT>>
+    build HalfResult;
+}
+
+# btr is a result of EX without flags. It takes its word from a half or from
+# DATA. A condition that fails in EX keeps it, like an accumulator.
+HistoryResult: DivideHistory is pred=0 & DivideHistory & Result {
+ <<COMMIT>>
+    DivideHistory = Result;
+}
+HistoryResult: DivideHistory is pred=1 & DivideHistory & Result & MoveEnable {
+ <<COMMIT>>
+    if ((est & MoveEnable) == 0) goto <done>;
+    DivideHistory = Result;
+  <done>
+}
+Move: HistoryResult "=" DataInput is copyOp=0x18d5 & copyIndex=6 & copyHigh=1 & HistoryResult & DataInput & Result {
+ <<EVALUATE>>
+    Result = DataInput;
+ <<COMMIT>>
+    build HistoryResult;
+}
+
+WideSource: WordInput is sourceBank=0 & WordInput { export WordInput; }
+WideSource: DataInput is sourceBank=3 & DataInput { export DataInput; }
+
+Move: MoveWideResult "=" WideSource is wideCopyOp=0x63a & (sourceBank=0 | sourceBank=1 | sourceBank=3) & wideIndex & MoveWideResult & WideSource & Wide & FlagBank
+    [ halfIndex=wideIndex; ] {
+ <<EVALUATE>>
+    Wide = sext(WideSource);
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+Move: MoveWideResult "=" "(unsigned)"^WideSource is wideCopyOp=0x614 & (sourceBank=0 | sourceBank=1 | sourceBank=3) & wideIndex & MoveWideResult & WideSource & Wide & FlagBank
+    [ halfIndex=wideIndex; ] {
+ <<EVALUATE>>
+    Wide = zext(WideSource);
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build MoveWideResult;
+}
+Move: MoveWideResult "=" sourceAcc is wideCopyOp=0x63a & sourceKind=4 & wideIndex & MoveWideResult & sourceAcc & Wide & FlagBank
+    [ halfIndex=wideIndex; ] {
+ <<SAMPLED>>
+    Wide = sourceAcc;
+ <<EVALUATE>>
+    moveFlags(Wide, FlagBank);
+    est = est | (zext(sext(Wide:4) != Wide) << (FlagBank + 5));
+ <<COMMIT>>
+    build MoveWideResult;
+}

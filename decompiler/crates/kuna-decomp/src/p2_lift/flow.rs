@@ -84,6 +84,8 @@ use kuna_sleigh::translate::{PcodeEmit, Translate};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod open_dispatch;
+pub(crate) mod kuna_carmelloops;
+pub(crate) mod kuna_latemarks;
 
 use crate::funcdata::Funcdata;
 use crate::jumptable::RecoveryMode;
@@ -209,6 +211,20 @@ pub trait FlowEnvironment {
     /// `one_instruction(emit, baseaddr)` lifts one machine instruction's raw
     /// p-code, returning the instruction length in bytes.
     fn translate(&self) -> &dyn Translate;
+
+    /// The raw p-code of the function at `entry`, at most `instructions` long and
+    /// apart from the function being followed. Its computed jumps are left open.
+    fn callee_flow(&self, _entry: &Address, _instructions: u32) -> Option<FlowInfo<'_, Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// TASKING C for Carmel: does the function at `_entry` leave the hardware loops alone?
+    fn keeps_loops(&self, _entry: &Address) -> bool {
+        false
+    }
 
     fn arm_decode_mode(&self, _addr: &Address) -> Option<super::kuna_armflowcontext::ArmDecodeMode> {
         None
@@ -931,6 +947,8 @@ pub struct FlowInfo<'a, E: FlowEnvironment> {
     /// even though its entry stays in the function inventory.
     shared_loops: std::collections::BTreeSet<Address>,
     lr_branches: Option<&'a crate::kuna_ppc32lrflow::BranchPlans>,
+    /// Only present on Carmel. The raw loop proof may pass these trap checks.
+    pub(crate) carmel_stops: Option<super::kuna_returnbranch::kuna_carmeleffects::Stops>,
     /// [`FlowEnvironment::pushed_jumps`] of this function, asked at its first
     /// computed jump or return, and again after more jump tables are recovered.
     pushed_jumps: Option<crate::kuna_pushedjump::PushedJumps>,
@@ -1058,6 +1076,7 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
             applied_branch_overrides: std::collections::BTreeSet::new(),
             shared_loops: std::collections::BTreeSet::new(),
             lr_branches: None,
+            carmel_stops: None,
             pushed_jumps: None,
             pushed_budget: crate::kuna_pushedjump::FLOW_BUDGET,
             open_pushed_jumps: Vec::new(),
@@ -2475,6 +2494,7 @@ truncating the fall-through here"
             step = 1;
         }
 
+        self.note_late_marks();
         let end_time = self.data.obank().get_uniq_id();
         // (Insert with an INVALID seqnum; the first-op seqnum is filled in below.)
         self.visited.insert(
@@ -4660,6 +4680,26 @@ truncating the fall-through here"
         // guards the clone behind `if (!partial.isJumptableRecoveryOn())`).  Left
         // `None` and rebuilt per table when `option jtsharepartial` is off.
         let mut shared_partial: Option<Funcdata> = None;
+        let loops = self.carmel_stops
+            // The jump of the only block needs no walk, unless its registers become variables.
+            .filter(|_| !for_inline && (table_ops.len() >= 2 || !table_ops.is_empty()
+                && (self.data.num_calls() != 0 || self.data.get_arch().tasking_c)))
+            .and_then(|stops| kuna_carmelloops::targets(self, stops));
+        if let Some(loops) = &loops {
+            for &(op, taken) in &loops.decided {
+                let cond = self.data.new_constant(1, u64::from(taken));
+                self.data.op_set_input(op, cond, 1)?;
+            }
+            // No path takes these. An ordinary branch keeps them out of the
+            // jump tables until the block goes away.
+            for (op, behind) in &loops.dead {
+                self.data.op_set_opcode_code(*op, OpCode::CPUI_BRANCH);
+                let dest = self.data.new_code_ref(behind);
+                self.data.op_set_input(*op, dest, 0)?;
+                self.new_address(*op, behind)?;
+            }
+            table_ops.retain(|&op| !loops.dead.iter().any(|&(dead, _)| dead == op));
+        }
         for op in table_ops {
             let Some(site) = self.data.obank().get(op).map(|o| o.get_addr().clone()) else {
                 continue;
@@ -4678,7 +4718,20 @@ truncating the fall-through here"
                 let selector = crate::jumptable::StatedSelector::Address;
                 crate::jumptable::StatedJump { targets, selector }
             });
-            if let Some(targets) = self.env.stated_jump_targets(&site).or(pushed.as_ref()) {
+            let stated = self.env.stated_jump_targets(&site).or(pushed.as_ref());
+            let proven = loops.as_ref().and_then(|loops| loops.targets.get(&op));
+            if let (None, Some(proof), Some([start])) = (stated, &loops, proven.map(|jump| jump.targets.as_slice())) {
+                // Preserve the input's provenance for the callee scan. A single
+                // repeat jumps through a temporary rather than through lsa.
+                self.data.kuna_loopkeep.direct |= self.data.obank().get(op).and_then(|o| o.get_in(0))
+                    .and_then(|vn| self.data.vbank().get(vn))
+                    .is_some_and(|v| (v.get_space().get_index(), v.get_offset(), v.get_size()) == proof.lsa);
+                self.data.op_set_opcode_code(op, OpCode::CPUI_BRANCH);
+                self.set_direct_target(op, start)?;
+                self.new_address(op, start)?;
+                continue;
+            }
+            if let Some(targets) = stated.or(proven) {
                 let table = crate::jumptable::JumpTable::from_stated_targets(op, site.clone(), targets);
                 let idx = if let Some(idx) = self.data.link_jump_table(op) {
                     self.data.jumpvec_mut()[idx] = table;

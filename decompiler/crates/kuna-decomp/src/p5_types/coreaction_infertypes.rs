@@ -442,6 +442,7 @@ fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<R
         return crate::p4_calls::kuna_passthrough::tail_return_type(data, op, size)
             .or_else(|| crate::p4_calls::kuna_slotargs::declared_result_type(data, op, fc, size))
             .or_else(|| crate::p4_calls::kuna_callrettype::stated_return_type(data, op, fc))
+            .or_else(|| crate::p4_calls::kuna_pointerslots::call_result(data, op, fc))
             .or_else(|| crate::p4_calls::kuna_narrowret::stated_type(data, op, fc, size))
             .or_else(|| crate::kuna_floatreg::jump_result_type(data, op, size));
     }
@@ -560,6 +561,10 @@ fn build_localtypes(data: &mut Funcdata, order: &[VarnodeId]) {
         let ct = if from_seed { ct } else { crate::kuna_regnarrow::unsigned_vote(data, vn, &ct).unwrap_or(ct) };
         // (kuna `narrowargs callers`) A parameter its callers narrow takes their extension's type.
         let ct = if from_seed { ct } else { crate::kuna_callerargs::input_vote(data, vn, &ct).unwrap_or(ct) };
+        // (kuna) A parameter in a register that only DATA pointers take is one.
+        let ct = if from_seed { ct } else { crate::p4_calls::kuna_pointerslots::input_vote(data, vn, &ct).unwrap_or(ct) };
+        // (kuna) A long that the body orders as signed with its guard bits is signed.
+        let ct = if from_seed { ct } else { crate::p4_calls::kuna_sharedslots::sign_vote(data, vn, &ct).unwrap_or(ct) };
         // (kuna `valuewitness`) The word before Swift type metadata, read at
         // a table offset, is the value witness table. See `kuna_valuewitness`.
         let ct = if from_seed { ct } else { crate::kuna_valuewitness::output_vote(data, vn).unwrap_or(ct) };
@@ -681,6 +686,11 @@ fn write_back(data: &mut Funcdata, order: &[VarnodeId]) -> bool {
                 None => continue,
             }
         };
+        // (kuna) A parameter in a register that takes no DATA pointer is a number.
+        if let Some(word) = crate::p4_calls::kuna_pointerslots::word_type(data, vn, &ct) {
+            change |= data.vn_update_type_locked(vn, word, true, false);
+            continue;
+        }
         let high = data.vbank().get(vn).and_then(|v| v.get_high());
         let changed = data
             .vbank_mut()
@@ -1222,7 +1232,7 @@ fn propagate_load_store(
     if inslot == 0 || outslot == 0 {
         return None; // Don't propagate along this edge
     }
-    if invn_is_spacebase {
+    if invn_is_spacebase || crate::kuna_codespace::accesses(data, op) {
         return None;
     }
     let out_size = data.vbank().get(outvn).map(|v| v.get_size())?;

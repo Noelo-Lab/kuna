@@ -419,6 +419,18 @@ impl<'a> ScoreUnionFields<'a> {
     // -- scoreTrialDown / scoreTrialUp (unionresolve.cc:355-921) ---------------
 
     /// C++ `ScoreUnionFields::scoreTrialDown` (unionresolve.cc:355-717).
+    /// (kuna `carmelc tasking`) Is the other side of the unsigned comparison `op` a constant that is
+    /// no address? `if (size > 0xff)` says nothing of a pointer, and a global at a low address
+    /// would give the number a name.
+    fn compared_with_a_number(&self, op: OpId, inslot: int4) -> bool {
+        let Some(test) = self.data.obank().get(op).filter(|_| self.data.get_arch().tasking_c) else { return false };
+        matches!(test.code(), OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_LESSEQUAL)
+            && test.get_in(1 - inslot).and_then(|v| self.data.vbank().get(v)).is_some_and(|v| {
+                v.is_constant() && v.get_offset() != 0
+                    && !self.constant_facts(v.get_size(), v.get_offset(), type_metatype::TYPE_PTR).looks_like_pointer
+            })
+    }
+
     fn score_trial_down(&mut self, trial: &Trial, last_level: bool) -> KunaResult<()> {
         if trial.direction == DirType::Up {
             return Ok(()); // Trial doesn't push in this direction
@@ -432,7 +444,7 @@ impl<'a> ScoreUnionFields<'a> {
 
         // Pure metatype→score arms: the leaf table answers these directly.
         if let Some(s) = score_tables::score_trial_down_pure(opc, meta, trial.inslot) {
-            score = s;
+            score = if s > 0 && meta == type_metatype::TYPE_PTR && self.compared_with_a_number(op, trial.inslot) { -s } else { s };
         } else {
             // Driver-handled arms (recursion / live varnode read).
             match opc {

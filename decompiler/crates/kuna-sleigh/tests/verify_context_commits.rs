@@ -111,7 +111,7 @@ fn has_commits(sla: &Path) -> bool {
 /// commit gate. Delay-slot admission is a separate predicate.
 const ALL_FALSE: &[&str] = &["AARCH64", "RISCV", "Sparc", "SuperH", "Z80"];
 /// Every `.sla` under these must answer `true`.
-const ALL_TRUE: &[&str] = &["ARM", "MIPS", "PowerPC", "PA-RISC"];
+const ALL_TRUE: &[&str] = &["ARM", "Carmel", "MIPS", "PowerPC", "PA-RISC"];
 /// These carry `globalset` in some of their languages but not all, so the
 /// processor-level claim is only that at least one answers `true`.
 /// (x86: `x86-16.sla` commits the real-mode code segment; `x86.sla` and

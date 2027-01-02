@@ -40,8 +40,9 @@ pub const MAX_FREE_STEPS: u32 = 64;
 
 /// The widest join that is not a lane join: a PIECE no wider than this is a
 /// general register's partial write (`al` or `eax` inside `rax`), and keeps
-/// the cost and the verdict upstream gives it.
-const GENERAL_WIDTH: int4 = 8;
+/// the cost and the verdict upstream gives it. A target that passes arguments in
+/// the halves of a register has a narrower one (`ArchContext::lane_join_width`).
+pub const GENERAL_WIDTH: int4 = 8;
 
 /// How many COPYs of zero into registers one instruction must make to clear
 /// the register bank: `vzeroall` makes 128 (64 outside 64-bit mode), and no
@@ -50,9 +51,9 @@ const BANK_CLEAR: usize = 32;
 
 /// The input slot of a PIECE (`in0` most significant, `in1` least) that holds
 /// all `size` bytes at `offset` of its output, and their offset within it,
-/// when the PIECE joins lanes of a register wider than [`GENERAL_WIDTH`].
-pub fn piece_holding(offset: int4, size: int4, in0_size: int4, in1_size: int4) -> Option<(int4, int4)> {
-    if in0_size + in1_size <= GENERAL_WIDTH {
+/// when the PIECE joins lanes of a register wider than `general`.
+pub fn piece_holding(general: int4, offset: int4, size: int4, in0_size: int4, in1_size: int4) -> Option<(int4, int4)> {
+    if in0_size + in1_size <= general {
         None
     } else if offset + size <= in1_size {
         Some((1, offset))
@@ -74,14 +75,14 @@ pub fn free_step(data: &Funcdata, vn: VarnodeId, def: OpId, next: VarnodeId, off
     match o.code() {
         OpCode::CPUI_SUBPIECE => {
             let Some(c) = o.get_in(1).and_then(|c| data.vbank().get(c)) else { return false };
-            n.get_size() > GENERAL_WIDTH
+            n.get_size() > data.get_arch().lane_join_width
                 && v.overlap(n) == c.get_offset() as int4
                 && n.get_def().and_then(|d| data.obank().get(d)).is_some_and(|d| d.code() == OpCode::CPUI_PIECE)
         }
         OpCode::CPUI_PIECE => {
             let (Some(hi), Some(lo)) = (o.get_in(0), o.get_in(1)) else { return false };
             let (Some(hiv), Some(lov)) = (data.vbank().get(hi), data.vbank().get(lo)) else { return false };
-            match piece_holding(offset, size, hiv.get_size(), lov.get_size()) {
+            match piece_holding(data.get_arch().lane_join_width, offset, size, hiv.get_size(), lov.get_size()) {
                 Some((1, _)) => next == lo && lov.overlap(v) == 0,
                 Some(_) => next == hi && hiv.overlap(v) == lov.get_size(),
                 None => false,

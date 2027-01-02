@@ -1,0 +1,96 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- push(est); pop(*0x52) in the first and in the second issue behind a call.
+     closing ends with ce1 false, the callee of second has no body. The word is
+     what the callee left in est, not that of the caller, who had ce1 true. -->
+<bytechunk space="CODE" offset="0x0">
+800080 0082cf
+422730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="first"/>
+<bytechunk space="CODE" offset="0xc0">
+800080 0082cf
+00ec2b 00ec2b
+422730 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+5200b8 0000cb
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0xc0" name="second"/>
+<bytechunk space="CODE" offset="0x180">
+000080 80e0cd
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x180" name="closing"/>
+</binaryimage>
+<script>
+  <com>set track extYoungAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track gateHistory 0xffff</com>
+  <com>set track estNow 0x9000</com>
+  <com>set track estPrior 0x9000</com>
+  <com>set track lsaAge 0</com>
+  <com>set track leaAge 0</com>
+  <com>set track lcAge 0</com>
+  <com>set track statusAge 0</com>
+  <com>set track countAge 0</com>
+  <com>set track startAge 0</com>
+  <com>set track ceNext 0x1000</com>
+  <com>set track est 0x1000</com>
+  <com>set track ccfg1 0x2000</com>
+  <com>set track ccfg2 0x2000</com>
+  <com>load function first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel est behind a call: no snapshot of the caller" min="0" max="0">0x[89]000|= 0x1000</stringmatch>
+<stringmatch name="Carmel est behind a call: the word is stored" min="2" max="2">^  \S+ = .*&amp; 0x7fff</stringmatch>
+</decompilertest>

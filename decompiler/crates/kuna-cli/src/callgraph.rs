@@ -222,10 +222,16 @@ impl CallGraph {
         spec: &str,
     ) -> Result<BTreeSet<u64>, String> {
         let start = resolve_function_spec(prog, spec)?;
-        let seed = self.node_at(start).ok_or_else(|| {
-            format!("--reachable-from {spec:?}: 0x{:x} is in no discovered function", prog.output_code_offset(start))
-        })?;
+        self.reachable_from_address(start).ok_or_else(|| {
+            let start = prog.output_code_offset(start);
+            format!("--reachable-from {spec:?}: 0x{start:x} is in no discovered function")
+        })
+    }
 
+    /// [`Self::reachable_from`] for the function at a byte offset, or `None`
+    /// when no discovered function holds it.
+    pub(crate) fn reachable_from_address(&self, start: u64) -> Option<BTreeSet<u64>> {
+        let seed = self.node_at(start)?;
         let mut reached: BTreeSet<u64> = BTreeSet::new();
         let mut queue: VecDeque<u64> = VecDeque::new();
         reached.insert(seed);
@@ -252,7 +258,7 @@ impl CallGraph {
                 owners.insert(owner);
             }
         }
-        Ok(owners)
+        Some(owners)
     }
 
     /// Callees in reference order, including address-taken functions and folding
@@ -610,16 +616,20 @@ fn edge_rank(kind: XrefKind) -> u8 {
 /// function genuinely called `abc` is not silently read as `0xabc` — the same
 /// order `kuna xrefs` resolves its `--to`/`--from` operand in. An address is
 /// resolved THROUGH the inventory when it names a known entry, which is what
-/// folds the ARM Thumb mode bit out of an odd `--reachable-from 0x3dd`.
+/// folds the ARM Thumb mode bit out of an odd `--reachable-from 0x3dd`. It is
+/// read in the units the inventory prints: CODE words on a word-addressed image.
 fn resolve_function_spec(prog: &ConsoleProgram, spec: &str) -> Result<u64, String> {
     let spec = spec.trim();
     let through_inventory = |addr: u64| {
         prog.find_entry_at(addr)
             .map_or(addr, |e| e.addr.get_offset())
     };
+    let offset = |value: u64| {
+        prog.input_address_offset(value).map(through_inventory).map_err(|e| e.explain().to_string())
+    };
     if let Some(body) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
-        let addr = u64::from_str_radix(body, 16).map_err(|_| format!("invalid address {spec:?}"))?;
-        return prog.input_code_offset(addr).map(through_inventory).map_err(|e| e.explain().to_string());
+        let value = u64::from_str_radix(body, 16).map_err(|_| format!("invalid address {spec:?}"))?;
+        return offset(value);
     }
     if let Some(entry) = prog.find_entry_by_name(spec) {
         return Ok(entry.addr.get_offset());
@@ -627,9 +637,12 @@ fn resolve_function_spec(prog: &ConsoleProgram, spec: &str) -> Result<u64, Strin
     if let Some(addr) = prog.lookup_symbol(spec) {
         return Ok(through_inventory(addr.get_offset()));
     }
-    let addr = u64::from_str_radix(spec, 16)
+    if !prog.mapped_data_addresses(spec).is_empty() {
+        return Err(format!("--reachable-from {spec:?}: a DATA name, not a function"));
+    }
+    let value = u64::from_str_radix(spec, 16)
         .map_err(|_| format!("no function named {spec:?} (and it is not an address)"))?;
-    prog.input_code_offset(addr).map(through_inventory).map_err(|e| e.explain().to_string())
+    offset(value)
 }
 
 #[cfg(test)]

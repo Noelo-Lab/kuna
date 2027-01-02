@@ -1,0 +1,50 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<bytechunk space="CODE" offset="0">
+<!-- btr1 = *r0; a0l = btr1. The same through x1. Then the halves of a1
+     pass through both: btr1 = a1l || btr2 = a1h; a0l = btr1; a0h = btr2. -->
+80a731 00ec2b 1caa31 00ec2b 00d82b 00ec2b
+c0a731 00ec2b 1eaa31 00ec2b 00d82b 00ec2b
+c2ab31 d2ab31 1caa31 00ec2b 00ec2b 1cab31 00d82b 00ec2b
+</bytechunk>
+<!-- Listing only: conditional and indexed forms, and whole accumulators. -->
+<bytechunk space="CODE" offset="0x3c">
+c9ab31 e3a731 62ac31 faac31 24d131 75a131
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="history"/>
+<symbol space="CODE" offset="0x12" name="latch"/>
+<symbol space="CODE" offset="0x24" name="sides"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track ecfg 0</com>
+  <com>set track pacfg 0</com>
+  <com>parse line extern int history(int *p);</com>
+  <com>parse line extern int latch(int *p);</com>
+  <com>parse line extern long sides(int a, int b, int c, int d);</com>
+  <com>disassemble 0 0x19</com>
+  <com>load function history</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function latch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function sides</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel history moves: a word passes through btr1 and x1" min="2" max="2">return \*p;</stringmatch>
+<stringmatch name="Carmel history moves: each side has its own btr" min="1" max="1">btr1 = a1l *\|\| +btr2 = a1h</stringmatch>
+<stringmatch name="Carmel history moves: conditions and x" min="1" max="1">ifexe\(ce1\) btr1 = a4l *\|\| +ifexe\(ce2\) x2 = \*r1\+\+</stringmatch>
+<stringmatch name="Carmel history moves: indexed words" min="1" max="1">ff1 = \*\(r1\+rn1\) *\|\| +x2 = \*\(r5\+rn5\)</stringmatch>
+<stringmatch name="Carmel history moves: address registers" min="1" max="1">a1 = rm0 *\|\| +ifexe\(ce2\) a5l = minmax</stringmatch>
+<stringmatch name="Carmel history moves: both halves arrive" min="1" max="1">return CONCAT22\(d,c\);</stringmatch>
+</decompilertest>

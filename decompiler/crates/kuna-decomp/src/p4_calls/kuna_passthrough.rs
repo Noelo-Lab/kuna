@@ -3507,8 +3507,15 @@ fn fixed_plan(
         let vn = data.obank().get(op).and_then(|o| o.get_in(h as int4 + 1)).and_then(|v| data.vbank().get(v));
         vn.is_some_and(|v| !v.is_written() && !v.is_input() && !v.is_constant())
     };
+    // Position alone makes a register an argument on some conventions.
+    let positional = |a: &Address, n: int4| {
+        crate::p4_calls::kuna_pointerslots::is_slot(proto, a, n) || crate::p4_calls::kuna_sharedslots::is_slot(proto, a, n)
+    };
     let never = |h: usize| {
         let (at, size) = &current[h];
+        if positional(at, *size) {
+            return false;
+        }
         filler(h)
             || callee_never_reads(data, fc, at, *size)
             // `x8` holds no argument, and the finished callee writes no result
@@ -3526,6 +3533,9 @@ fn fixed_plan(
     let read = |k: usize| {
         use crate::kuna_entryreads::{body_reads, body_uses};
         let (at, size) = &stated[k];
+        if positional(at, *size) {
+            return true;
+        }
         let entry = fc.get_entry_address();
         // AArch64 `x8` is no argument register, so a call that shows none in it
         // still places every argument it passes.

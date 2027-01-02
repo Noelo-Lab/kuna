@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- saved: push(ecfg) || setbit(ecfg,2); a0l = inc(a0l); nop; pop(ecfg); return.
+     The push takes the word from before the change, so the caller gets its own
+     mode back. mirrored: the same with the sides exchanged.
+     At the end, three pairs, listing only. -->
+<bytechunk space="CODE" offset="0x0">
+402730 04d630
+20ac21 00ec2b
+00ec2b 00ec2b
+402630 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+04d630 402730
+20ac21 00ec2b
+00ec2b 00ec2b
+402630 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+00ec2b 00ec2b
+402730 02c630
+0af630 402730
+402730 05d630
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="saved"/>
+<symbol space="CODE" offset="0x36" name="mirrored"/>
+</binaryimage>
+<script>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track d2P2 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track extReadyAt 0</com>
+  <com>set track extMiddleAt 0</com>
+  <com>set track extYoungAt 0</com>
+  <com>set track estNow 0</com>
+  <com>set track estPrior 0</com>
+  <com>set track ccfg1 0x3000</com>
+  <com>set track ccfg2 0x3000</com>
+  <com>disassemble 0x0 0x1</com>
+  <com>disassemble 0x24 0x29</com>
+  <com>load function saved</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mirrored</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel saved mode: a push beside a bit" min="1" max="1">push\(ecfg\) *\|\| *setbit\(ecfg, 0x2\)</stringmatch>
+<stringmatch name="Carmel saved mode: another bit" min="1" max="1">push\(ecfg\) *\|\| *clearbit\(ecfg, 0x1\)</stringmatch>
+<stringmatch name="Carmel saved mode: a test on the left" min="1" max="1">testbit\(ecfg, 0x5\) *\|\| *push\(ecfg\)</stringmatch>
+<stringmatch name="Carmel saved mode: the sum between them is limited" min="2" max="2">return a0 \+ \(uint2\)\(a0 != 0x7fff\);</stringmatch>
+<stringmatch name="Carmel saved mode: the caller keeps its mode" min="2" max="2">^  ecfg &amp;= 0x3f;</stringmatch>
+<stringmatch name="Carmel saved mode: a condition before the bit" min="1" max="1">push\(ecfg\) *\|\| *ifexe\(ce2\) *setbit\(ecfg, 0x2\)</stringmatch>
+</decompilertest>

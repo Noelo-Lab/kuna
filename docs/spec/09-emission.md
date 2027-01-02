@@ -1192,7 +1192,10 @@ what type the operator requires at that slot: LOAD/STORE coerce the pointer to
 match the moved value, EQUAL-class compares coerce both sides to the more
 ordered of the two operand types (an integer `==`/`!=` with a float operand
 excepted, below), LESS-class compares and div/rem/shift gate on promotion, PIECE/SUBPIECE/INSERT never cast, and everything else falls to
-the default `cast_standard(input-type-local, read-facing-high-type)`. A `None`
+the default `cast_standard(input-type-local, read-facing-high-type)`. Carmel's compiler
+reads only the first of the two words of a function pointer if the address is a cast, as in
+`*(callback *)e` or the first member of a record that `e` is cast to. There the LOAD reads a
+long and its value is cast, `(callback)*(unsigned long *)e` (`get_input_cast_load`). A `None`
 answer means no cast — only the constant-suffix marking runs; the STORE's value
 slot returns `None` for a `code` pointee (`kuna_codescalar.rs`, chapter 05), which
 is the printing half of that rule. Otherwise the
@@ -2069,7 +2072,7 @@ every such `INT_ADD` to `decompiler/crates/kuna-decomp/src/p9_emit/kuna_castarit
 demoted is seen too, and before any input or output of the op is cast.
 
 `kuna_castarith.rs (plan)` accepts it when one input is a non-constant whose
-read-facing type is a pointer into a byte-addressed space, the other is a
+read-facing type is a pointer, the other is a
 constant, and the sum is used as a `T *`. When a lone LOAD reads through the
 sum, or a lone STORE writes through it, `T` is the value it moves, which is the
 type the LOAD/STORE input cast would otherwise have recast the pointer to
@@ -2158,8 +2161,8 @@ gives the literal. A one-byte element's offset in the unsigned range is misread
 by the integer form as well; that is how the printer spells a negative constant,
 and this rule leaves it as it was. The integer form stays wherever the printed C could
 otherwise convert a value or cost a cast. An offset that is not a whole number of
-elements (`*(unsigned int *)((long)a0 + 0x6a)`), a variable index, an aggregate,
-enum or padded element, and a word-addressed space keep it. So does a sum read as an
+elements (`*(unsigned int *)((long)a0 + 0x6a)`), a variable index, and an aggregate,
+enum or padded element keep it. So does a sum read as an
 integer (integer arithmetic on it, a store of it into an integer slot, or an
 assignment to a variable declared as an integer, where the pointer form costs
 more casts than the integer form), and an address several LOADs or
@@ -2219,6 +2222,20 @@ The JSON surface loses a little provenance: a subscript is a surround token and
 carries no op, as for every native subscript, so an instruction whose only
 printed ops were the add and the access through it maps to no line in
 `line_mappings` and drops out of its variable's `addresses`.
+
+Where an address counts words, so do the offset and the element: `v + 0xf` is
+element 0xf of a two-byte `T`, and a four-byte one needs an even offset. A `T`
+narrower than a word has no address of its own and keeps the integer form. The rule
+covers only the address of a lone LOAD or STORE in the default data space
+(`kuna_castarith.rs (data_unit)`), so other spaces of a processor, such as the EXT
+and IO of Carmel, print as before, and so does a sum used as a value. The base may
+also be a signed integer here, `((unsigned int *)v)[0xf]`
+(`kuna_castarith.rs (integer_base)`). An address can pass the largest `int`, so the
+integer form costs a second cast, `*(unsigned int *)((unsigned int)v + 0xf)`, while
+pointer arithmetic has no such limit. An unsigned base costs one cast either way
+and is left alone. Two languages have word-addressed data: Carmel (DATA) and the
+CP1600. AVR8 and the PICs count words only in program memory, and NDS32 only in its
+control registers. `tests/stages/kuna-castarith-words.xml` pins the CP1600.
 
 **A variable index and a byte-pointer difference (kuna, `castindex`).** The
 same `INT_ADD` reaches this pass when the addend is a variable, and an `INT_SUB`
@@ -2762,6 +2779,7 @@ where it printed the functional `ZEXT14(b[0])`
 (kuna) The sign extension of a value of 3, 5, 6 or 7 bytes prints as shifts, `(int)(x << 8) >> 8`
 (`printc.rs (odd_sign_extension)`). C has no such integer: `undefined3` is an `unsigned int`, and
 `(int)CONCAT12(a,b)` lost the sign. `kuna-cli/tests/odd_sign_extension_cli.rs` pins it.
+Carmel's word C keeps `SEXT34`, which extends the sign itself.
 
 **Which symbols enter the partial walk.** Upstream routes *every* partial cover
 of a mapped Symbol through that walk — the walk itself decides, per type, what
@@ -3762,6 +3780,20 @@ extension refuses, as does any other constant with the top bit set: UEFI's
 often the largest unsigned value (`uid_t`, "no such index"). Only a four-byte
 integer that inference left unsigned or unknown changes, and only its sign.
 
+**(kuna) signedness — the words of a target whose own compiler reads the C.** On
+Carmel the C is written for `ccarm`, whose `int` is a word, so a sign is safe to
+change from two bytes on (`architecture.rs (signedness_floor)`). There the measure
+above decides every variable of a word, a parameter and the result too, and not only
+the declarations of locals
+(`decompiler/crates/kuna-decomp/src/p5_types/kuna_wordsign.rs (settle)`). It runs
+before the prototype takes its types and before the casts are set, so both follow it.
+Type inference alone got nearly every `int` wrong: `&`, `|` and `^` vote for unsigned,
+and a sum that saturates in software has all three
+(`x & ~full | limit & full`). A value whose sign nothing demands is an `int` if the
+compiler specification has `<undecided_int signed="true"/>`. A global keeps its type,
+since one declaration serves all functions; a signed read of an undeclared DATA word
+prints as `(int)dat_2900`, or without the cast where it is assigned.
+
 Which arm ships. `auto` is the default: it moves a declaration only when every
 signedness-sensitive reader of the value agrees and nothing vetoes it, so the
 only text it can change is that declaration and the casts the new declaration
@@ -3820,8 +3852,8 @@ cspec's `<data_organization><integer_size>` is; that value is 2 on `avr8gcc`,
 the guard off it would let a 2-byte local be re-signed on those targets and turn
 an emitted `if (v1 != -1)` into a constant-true test. The floor is therefore
 `max(4, TypeFactory::get_size_of_int())`
-(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_typeround.rs
-(MIN_PROMOTION_SIZE)`), pinned on x86-64 by `tests/stages/kuna-signedness.xml`
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (signedness_floor)`; the
+target's own `int` only where the C is written for its compiler), pinned on x86-64 by `tests/stages/kuna-signedness.xml`
 and on a 2-byte-`int` target by `tests/stages/kuna-signedness-int16.xml`. A width change
 *between* two integers is an explicit `INT_SEXT`/`INT_ZEXT` in p-code, so a
 mixed-width expression is constrained by the extension op rather than slipping
@@ -5196,7 +5228,9 @@ off` and an image the tables refuse print exactly as before, and a DWARF
 `struct stat` the tables adopt prints with its keyword too.
 
 **(kuna) The header declares, on request, the helpers and user-defined
-operations the code calls.** The printer spells an op C has no
+operations the code calls.** A leading comment listing `entry-register` or
+`keeps` assertions does not change the target's helper definitions or the
+storage widths in the header. The printer spells an op C has no
 operator for as a call to a helper named after the op and its operand sizes
 (`SCARRY4(a,b)`, `SUB168(x,8)`, `CONCAT44(hi,lo)`), a SLEIGH user-defined
 operation as a call to its name (`invalidInstructionException()`), and a RETURN
@@ -5377,6 +5411,13 @@ These names are left out:
   target, a type, a global);
 - a C keyword or a name that is not a C identifier.
 
+Carmel functions also share state in registers: pending pointers and stores,
+modulo windows, modes and loop state. The header declares each one that the
+export names with its own type, and the program defines it once, as zero.
+A caller sets any nonzero entry state first. In particular, at reset both
+`ccfg1` and `ccfg2` are `0x1000` (dynamic mode), not zero. A 24-bit
+loop address fits an `unsigned long` and still counts CODE words.
+
 **A jump stub takes any arguments.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
@@ -5508,6 +5549,489 @@ Both use the regions of the map, so an address CODE covers never lends its bytes
 to a data label of the same number. An operand of the swept code keeps a label in a
 selection's tail only in the code space and the default data space: its number does
 not say which other memory it means.
+
+
+**Carmel C.** `--option carmelc portable` (default) expresses the original
+hardware effects in C. `--option carmelc tasking` selects C for TASKING
+`ccarm`; the project header rejects other compilers. For either dialect,
+run `ccarm` builds with hardware ECFG at zero or a store can shift twice.
+The C variable `ecfg` holds the original
+program's state; assigning it does not configure the hardware of the rebuild.
+Portable C asserts no entry value, and an effect stays explicit unless the target
+operation already supplies it.
+
+With `stackviews on`, TASKING C keeps ordinary typed loads and stores through
+cast pointers outside recovered frame storage. `ccarm` addresses words and
+does not accept the compound literals used by portable C for byte copies.
+When the address of a stack union goes to an integer pointer, the export casts
+it to the final parameter type, just as it does for a union field.
+A native word copied into an exact scalar view of shared stack storage
+is assigned to that member even if the SSA value is inlined elsewhere.
+The low word can come from a long or a four-word result. `CONCAT26`
+joins the top word to the other three without a scalar 64-bit type.
+For a by-value record consisting solely of one array, an inlined load of
+that array can read the full record instead. C has no array-to-record cast.
+
+**The contract of TASKING C.** Portable C passes on everything that one function can leave for
+another inside the processor: writes on their way through the pipeline, old words of pointers and operands,
+the state of hardware loops and the mode registers. Compiled code uses none of that at a call. With
+`carmelc tasking` the project header states what holds at every call, entry and return, and the
+functions rely on it:
+
+- Each earlier write has landed. The side that leaves lands what it still has, in the order of the
+  clocks, so no write is lost and the ports of EXT and IO see the same sequence.
+- A hardware loop is the business of the function that opens it. Its registers are variables of
+  that function, its level counts from zero, and an unknown callee brings back the level and
+  registers it was given.
+- A `long` argument or result is extended by its sign to the 40 bits of its register, `unsigned
+  long` too. `ccarm` relies on that on the other side of a call and at a return, but from `-O1` on
+  it does not extend every sum there: not `(unsigned long)x + 1` for a `long x`, as an argument, and no
+  sum as a result. The C extends a sum that can overflow itself with `SEXT44` or `ZEXT44`
+  (`kuna_wordhelpers.rs (reads_above)`); both put the `long` together from its words, and loading it
+  extends the sign.
+- `ecfg` and `pacfg` are zero at entry, as C from `ccarm` needs them, unless the known callers set
+  another value. A call of an unknown function with another `ecfg` is marked.
+
+Callers and targets outside the file, or known only by a pointer, have to keep to this.
+An asserted name or prototype at an unmapped address still describes an external target.
+A mapped function whose lift fails instead has unknown pending writes. For the others
+`kuna_carmelqueues.rs (survey)` checks it before the first function is printed. It lifts each function
+of the image once, follows its calls and repeats this until nothing changes.
+A queue that is not empty at a call or return is compared with the code behind it, as many
+issues as an old word lasts (`sees`). If the other side can read the word before it lands, that queue stays explicit on both
+sides, for every caller of the function, and both carry a warning that begins with `Pipeline:`. The shared words hold real zeros on all
+other edges. A read of memory counts for any address. An unknown count counts as set.
+For firmware with additional callers in different arithmetic modes, use
+`--option carmeldynamicecfg on` with `carmelc tasking`. Supply the mode in
+`ecfg` at entry. Even a single known caller that sets ECFG does not establish
+its value for other calls. Explicit `entry-register` values and instructions
+that set ECFG still apply. PACFG and the pipeline contract do not change.
+
+The mode registers follow the calls in the same way. Where all known callers agree on a value the
+function starts with it, and a value other than zero is stated once: `every known caller sets ecfg = 0xd at
+entry`. Where they differ, the registers stay in the C. A function without a known caller starts with zero.
+A value is proven only if every chain of callers starts at code that sets it. Otherwise it is assumed
+(`Edges::assumed`), and so are the values that the function hands on without setting them. If a live
+statement depends on an assumed value the function says `assumes ecfg = 0 at entry` (`settle_modes`); a
+proven zero is not mentioned. A caller that the lift refuses counts as one that passes on zeros which
+nobody has proven. A stated `entry-register` wins over all of this. An interrupt handler inherits the
+modes of the code it interrupts, so nothing is assumed for it. Its entry loses two clocks:
+only a word for a mode or loop register can still land behind its first issue, and then a warning says so.
+A function that reads or replaces the loop state by name, as a context switch does, keeps the
+real registers, and so do its callers (`kuna_carmelblocks.rs (names)`). The same holds where the known calls open more than
+the four levels of the chip (`kuna_carmelloops.rs (too_deep)`).
+
+Inside a function a store needs no queue if nothing can read memory before it lands: it stands
+at its own place (`land_in_place`). Where paths meet with different stores on their way, each path
+lands its own first (`land_at_joins`). A condition with a known table is
+printed as a Boolean function of its flags (`kuna_carmelcondition.rs`), and a test of a bit that is the same on
+every path is gone (`kuna_carmelbits.rs`). So is a branch on a condition that a branch above it
+decided, also on its negation (`kuna_carmelagain.rs`). A conditional issue tests one enable out of a word
+that holds the last few; the test follows that one alone, so that it does not keep the older ones alive
+(`kuna_carmelgates.rs`).
+
+The definition of a known callee decides how many arguments a call in TASKING C has
+(`kuna_protoorder.rs (lacks_parameter)`): `ccarm` refuses a call with more arguments than the prototype,
+and the callee does not read them. None of this changes portable C.
+
+The compiler gives `char` and `int` one word each, `long`
+two and has no wider integer. Only text is spelled `char`. A function
+pointer needs two words, not the one that `void *` would occupy.
+For an address such as `&frame[-5]`, an unknown byte element gives `frame`
+the C type `void *`, which cannot be indexed. For a one-word DATA pointer
+and a step of one word, print `&((unsigned int *)frame)[-5]`. An outer
+cast still determines the type of the access. CODE addresses are not DATA
+pointers.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_wordc.rs (prelude)` puts the prelude
+below behind `#ifdef _CCARM`: Carmel's own compiler gets typedefs of the right
+widths, with `code` a function type, and other compilers get the general ones and
+an empty macro for `_at`. `kuna_wordc.rs (members)` accounts for
+every bit of a structure, so unnamed bits before a bit field print as an unnamed
+field and unnamed words as `undefined2 _padN[]`.
+For a pointer into a named DATA object, `printc.rs (push_ptr_machine_int_cast)`
+adds the offset to the object's word address. The difference of two `char *`
+values counts characters: divide it by `(int)sizeof(int2)`, one on ccarm and
+two on a byte-addressed host. The signed divisor keeps negative offsets signed.
+
+On Carmel a volatile DATA store can copy a pointer into a declared integer
+word. C needs a cast to the signed or unsigned word even when the variable
+carrying the write already has an integer type at that use: its declaration
+can still be a pointer. A pointer destination keeps the pointer unchanged
+(`kuna_worddata.rs (scalar_store_cast)`, `tests/stages/kuna-carmel-volatile-save.xml`).
+
+A whole located Carmel export keeps the initialized DATA that only numeric
+pointers reach. `definitions.rs (undeclared)` places each remaining run of
+loaded or copied words in `unsigned int data_words_<word>[]` at its word
+address. These are storage ranges, not inferred array types. A declared object
+(even a partial or overlapping one), a gap, a clear operation or a change of
+DATA port zone ends a run. A function selection still defines only what it names.
+
+`kuna_worddata.rs (access)` prints a DATA word that has no declared type.
+Functions can read it at different types and widths, and streamed ones are written
+before the others are known, so the declaration depends on none of them: the word is
+`volatile unsigned int dat_<addr>`, or its label, and an `int` read is
+`*(volatile int *)&dat_<addr>`. A wider access can overlap words that other functions
+name, so it is no object but `*(volatile long *)0x<word>`, and so is an access that begins in a declared object and is
+not part of it. The project places each named word once with `_at`, for a raw image
+too, and gives it a value only if the image loads one. `dat_<addr>` counts bytes, while
+`_at` and numeric pointers count words. It names DATA alone: the same offset in another
+space is printed with the name of that space. Without `volatile` the compiler would
+keep a named word in a register across a store to its numeric address. It does so for a
+declared object too when one function accesses the same bytes at two widths, by name
+or by address. Each such access is then volatile (`kuna_worddata.rs (overlapped)`), at
+the type of the member it names: `*(volatile int *)&count`,
+`*(volatile int *)&table[3]`, `*(volatile int *)&u.i`, or
+`((volatile int *)&total)[1]` for the upper word of a `long`. The declaration is
+unchanged, and so are the other uses. An access inside one object keeps its name. A
+`char` is a word there, so a `long` at `table[1]` is
+`*(unsigned long *)((char *)&table + 1)`.
+
+DATA word 0 is a word like any other. `ActionConstantPtr` never takes the constant 0
+for an address, and a store that reaches memory some issues after its instruction can
+get its constant address only when the word already has SSA form, so it stays a `STORE`
+(`kuna_storecopyeffects.rs (can_materialize)`). The constant printer would write it as
+`*NULL`. `printc.rs (push_constant_data)` therefore resolves the constant address of a
+`LOAD` or `STORE` of DATA in the space that the operation names, at any address, and
+prints the word as above: `*(volatile int *)&dat_0`, the label, or the declared object.
+The access is always volatile: the compiler must neither drop it nor move it past an
+access of the same bytes by name. `overlapped` counts it too, so a use of a declared
+object that it overlaps at another width is volatile as well.
+A null pointer that is only a value stays `NULL`, and CODE word 0 is `code_read(0)`.
+
+From `-O2` on that compiler moves ordinary loads and stores across `_disable()`
+and `_enable()`. An export therefore writes `#pragma optimize RH`
+before a function that calls one, and `#pragma endoptimize` behind it, which
+restores what was in force (`kuna_wordc.rs (ordered)`, from the calls that the
+printer recorded). R keeps the statements in order. H keeps a loop from becoming
+a hardware loop, in which the assembler refuses the change when it is short.
+
+`kuna_codespace.rs` keeps a Carmel CODE address an integer. A C pointer with
+that number would address DATA. A load of a 24-bit word prints as `code_read(n)`.
+Two consecutive stores at an even word and the next one print as
+`code_write_pair(n, even, odd)` when no intervening access or statement
+separates them. Otherwise `code_write(n, v)` preserves the other word. For the target compiler the project packs each pair into three DATA words
+in C. Supply `kuna_code_get_pair(to, n)` for reads and
+`kuna_code_put_pair(n, from)` for writes. Each copies a pair at even CODE
+word address `n` and must complete before it returns. A single-word write
+needs both operations. The program must supply
+`programCopyError(reason)` to stop where a copy has no established result.
+See `tests/stages/kuna-carmel-program-copy.xml`.
+
+`kuna_extports.rs` prints the words outside Carmel's core: 512 ports of EXT and the
+24-bit addresses of IO. Port `0x46` is not DATA word `0x46`, so an access is a call:
+`ext_write(0x046,v)`, `ext_read(0x046)`, `io_write(0x404702,v)`, `io_read(0x404702)`. The
+number counts words, and a label is a comment behind it. An `_ext` or `_io` object would
+not do: `ccarm` moves the DATA word of that number, and has no pointer to either space.
+The project declares four device operations for the environment to supply on
+all compilers. A pending write can arrive with a computed number, including one
+not named by this project. `ext_write_port(n,v)` and `io_write_port(n,v)` pass
+the low 9 and 24 bits respectively to the same writers as fixed addresses.
+This removes the pending IO marker without losing high address bits. Writes must finish
+before returning. Neither the device behavior nor instruction timing is implemented by the C interface.
+
+`ccarm` rejects a call without a prototype, so its header defines each
+p-code helper the code calls instead of offering a declaration:
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_wordhelpers.rs (definition)`
+gives the `_inline` C of `CONCAT`, `SUB`, `ZEXT`, `SEXT`, the carry and borrow tests
+and `LZCOUNT` on operands and results of up to four bytes. `LZCOUNT` prints there
+with the size of its operand (`LZCOUNT2(x)`), which decides its result. A name that
+the program uses for something else stops the build with `#error`, since the calls
+would bind to it. `CONCAT` and `SUB` return unsigned values, so one that is read as
+signed inside an expression has a cast.
+
+`kuna_porterror.rs (definition)` gives `dataPortError`, the check for more than two reads
+of one zone of DATA in an issue, as a `_trap` of its argument, 2: the vector the chip
+enters. The C is no model of the fault. The chip has then run the issue with damaged
+operands and the issue behind it, and a handler that returns continues with them. The C
+enters where the check is, and continues with the right words. So each function that
+keeps a check has the warning `Incomplete where dataPortError is reached`, also among the
+warnings of a JSON record, with the kind `data-port-fault`. The program can have its own
+`_trap` (a C function `trap`). `ccarm` accepts a declaration like that of its function, and
+makes a trap of a call that finds no definition in the file. So the header stops the build
+if the code calls the program's `_trap`, or declares it beside a check. This name
+check is in the project header, not in individual JSON records. `loopStateError`
+and `portTrapArmed` have no definition: they mark a result that is not known, not an entry
+of this vector. The header declares both for `ccarm` with the `unsigned int` that the lift passes,
+a reason and the new bits (`kuna_porterror.rs (declaration)`). The code compiles, and
+does not link until the user supplies a function that stops.
+
+An address of the return address that the caller saved prints as
+`((void *)((int *)entryStack + 1))`, or `+ 2` for its high word
+(`kuna_callerstack.rs (saved_return)`). In TASKING C the entry stack pointer itself prints as
+`entryStack`, where no local is there. A loop that copies the incoming SP or casts it
+to an element pointer takes its initial address from the same local. A function that pops its return address reads it
+there, and the check of a `return` that shares its issue with another read uses the
+zones of both words. Such a function declares
+`void *entryStack = entryStackPointer();` ahead of its statements
+(`printc.rs (emit_entry_stack)`). `printc.rs (uses_saved_return)` finds the use in the
+p-code operations, so no other function has the local. Its name gets a suffix if the
+function or the program has another use for it. The environment must provide
+`void *entryStackPointer(void)`. It returns the stack pointer that the original program
+enters the calling function with, and the two words above that address hold the return
+address of the original call. The call comes once per entry and before any other, since a
+nested or recursive entry has a value of its own. The rebuilt C frame is no substitute.
+In TASKING C a pop split into incoming stack words initializes its locals from
+`((unsigned int *)entryStack)[1]` and `[2]` (`kuna_entryguard.rs (link_inputs)`).
+Only words of the saved link qualify, not the free word at SP or stack arguments.
+The header only declares the function, so the program does not link without it, and each
+function that calls it has the warning `Incomplete without entryStackPointer`, of the
+kind `entry-stack`. As with the other helpers, a name of
+the program that is also `entryStackPointer` stops the build with `#error`, but only
+where the code uses the helper. The words above the return address are arguments. An address
+there that no parameter covers keeps its storage name (`Stack0006`), since the C of a
+caller passes nothing there.
+
+A value of one or three bytes is held in a word or a `long`, and `(char)x` drops
+nothing. The printed C keeps the bits above such a value a copy of its sign, or
+zero when it is unsigned. `kuna_wordhelpers.rs (excess)` finds each
+op whose C result can break that, such as a sum, a truncation or a change of sign, and
+the printer adds `SEXT12(...)`, `SEXT34(...)`, `& 0xff` or `& 0xffffff`. The caller of
+a function with a parameter of those sizes fills the whole register, so a body that reads
+one starts with `n &= 0xff;` or `n = SEXT12(n);`
+(`kuna_wordhelpers.rs (emit_word_parameters)`). A read of memory, or of part of a wider
+variable, is extended in place (`word_read_excess`).
+
+Four-byte arithmetic wraps on the machine, and the overflow of a `long` is undefined in C.
+A sum, difference, negation or product that can overflow therefore computes in
+`unsigned long`, also where only its low bits are stored: `gl = (unsigned long)gm + gn;`
+(`kuna_wordhelpers.rs (wrapping_type)`). An `unsigned int` operand is no reason to leave the
+cast out, since a `long` holds its values. Operands too small to overflow, such as two
+words, need no cast, and address arithmetic is not changed. A signed result that prints
+inside a larger expression is converted back, `(long)((unsigned long)gm * gn) >> 1`, or
+`>>`, `<`, `/` and `%` would be unsigned (`restored_type`). The cast goes on the first two terms
+as C groups them: `a + (b + c)` prints without the parentheses, so `a + b` comes first,
+whatever type `c` has (`needs_unsigned`).
+
+An `int` that can overflow computes in `unsigned int` by the same rule. It has 16 bits
+there, so `gi + gj` prints `(unsigned int)gi + gj`, and `(int)((unsigned int)gi + gj) >> 1`
+where the sign is read. A step by one stays `i + 1` where a comparison bounds it: a signed
+`i < n` on the only way in, or on every way into the loop (`steps_inside`). So does a loop
+variable that counts down from a constant and stops at zero (`counts_down`). A sum of an
+address and a number that prints through an `int` is one of these too.
+
+A left shift is undefined for a negative number and where a bit reaches the sign, so those
+are unsigned too: `(unsigned long)gm << (n & 7U)`. The largest count comes from the known
+bits: `(gi & 0xffU) << (n & 7U)` and `1L << (n & 0xfU)` stay as they are.
+
+C defines no shift by the width of its operand or more, unsigned or not. The machine takes
+counts up to 63 and shifts everything out. Where the known bits of a count allow the width,
+the shift prints as a call: `SHL4(gm,n)`, `SHR4` and `SAR4` for a `long`, `SHL2`, `SHR2` and
+`SAR2` for an `int` (`overlong_shift`). They return zero for such a count, and `SAR` copies
+of the sign.
+
+The start of a circular buffer is its address without the bits up to the highest one of the
+size mask, `p & ~SHR2(0xffffU,LZCOUNT2(m))`. The TASKING dialect prints `ALIGN2(p,m)` for that
+(`buffer_start`). A mask of zero clears nothing in both.
+
+That is not enough where a register is read. It has 40 bits, and from `-O1` the compiler
+leaves the upper eight as the sum made them. Neither a cast to `long` nor `& 0xffffffff`
+drops them, so `>> 1`, `< 0` or a call reads another value than the original.
+`kuna_wordhelpers.rs (wrapping)` finds the sums, differences and negations whose sign or
+upper bits are read, also through copies, variables and bit operations. They print as
+`SEXT44((unsigned long)gm + gn)`, a helper that puts the `long` together from its two words,
+or as `ZEXT44(...)` for an unsigned value. An argument and a returned value always count as
+read: the other side may look at the sign, and the compiler clears nothing on the way.
+
+`0x8000` is an unsigned word there, and `-0x8000` stays positive. `negative_literal`
+spells the word `(int)0x8000`, the `long` minimum `(long)0x80000000`, and the other `long`
+values of that magnitude with a suffix, `-0x8000L`.
+The two values of `?:` have one type, and beside an unsigned word a negative `int`
+becomes one: `long v = c ? -1 : 0x8000;` stores 0xffff. `long_arm` finds that pair, a
+negative `int` and a hexadecimal literal from 0x8000 to 0xffff in a result wider than
+`int`, and the second one prints as `0x8000L`, in an assignment diamond and in a select
+computed without a branch.
+
+A five-byte value is a structure for that compiler, `undefined5`, with the lower
+32 bits in `lo` and the upper byte, always 0 to 0xff, in `hi`. The compiler's own
+40-bit `_accum` is a fixed-point type and saturates, so it cannot hold one.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_wideword.rs (PrintC::op_wide_ir)`
+prints each op that reads or writes such a value as a call: `ADD5(a,b)`,
+`SAR5(a,n)` for an arithmetic shift, `SLT5(a,b)` for a signed comparison and
+`LT5(a,b)` for an unsigned one, `SEXT45(x)`, and `SUB54(a,n)` for the 32 bits
+from byte `n` up. No in-place operator is used on it. A constant is `ZEXT45(c)`,
+`SEXT45(c)` or, beyond 32 bits, `CONCAT14(high,low)`, also as either value of a select
+computed without a branch: `v = (C) ? ZEXT45(0x800000L) : ZEXT45(0x1000000L);`. The product of two extended
+words is one `long` multiplication, then extended. For a six-byte result,
+`CONCAT24(high,low)` places the two words of `low` first, least significant
+word first, then the full 16 bits of `high`. A zero low part uses the same
+helper: the compiler cannot shift a structure. `SUB64(a,n)` reads up to four
+bytes of that six-byte value at byte offset `n`, zero-filling above the end.
+For a declared record, a slice that names a whole integer field reads that
+field instead: `sample.tag`, not `SUB64(sample,4)`. The helper takes a
+different structure type even when the two records have the same size.
+A `float` that such a value is
+made from or cut to keeps its bits, through `FLOAT_BITS(f)` and `BITS_FLOAT(x)`;
+`kuna_bitcast.rs (storage_type)` gives the type its storage prints with. Those two
+calls also replace the union compound literal that prints a 32-bit reinterpretation
+for other compilers (`printc.rs (PrintC::op_bit_transfer_ir)`): this compiler has no
+such literal, and an `int` member would hold half of the `float`. A signed target reads
+`(long)FLOAT_BITS(f)`, and a `float` operand of a word helper `SUB42(FLOAT_BITS(f),2)`.
+
+The processor has no floating point, so integer code that changes a sign bit is
+the only source of a `FLOAT_NEG` or `FLOAT_ABS` there: a floating operator of the
+source is a call of the compiler's library. The library's negation gives +0 for +0 and
+leaves a denormalized number unchanged, so `-x` would not be that sign change.
+`kuna_wordfloat.rs (PrintC::push_float_sign)` prints the operation on the bits,
+`BITS_FLOAT(FLOAT_BITS(x) ^ 0x80000000)` or `& 0x7fffffff`, and for a `double`
+`NEGATE_DOUBLE(x)` or `ABS_DOUBLE(x)`. The compiler also drops the sign of `-0.0f`,
+rejects or misplaces a denormalized literal, and has no infinity or NaN.
+`kuna_wordfloat.rs (PrintC::push_float_literal_bits)` prints those constants as
+`BITS_FLOAT(0x80000000)` or `BITS_DOUBLE(CONCAT44(high,low))`, and every other as a decimal.
+
+A `double` travels as two 32-bit words, and the compiler has no integer of eight
+bytes to hold them, so the header's `undefined8` is a structure of four words.
+`kuna_widedouble.rs (PrintC::op_double_ir)` joins two words with `CONCAT44`, and
+`SUB84(DOUBLE_BITS(x),4)` is the upper word of `x`: a function that returns two loaded
+words as a `double` ends in `return BITS_DOUBLE(CONCAT44(high,low))`. `AND8`, `OR8`
+and `XOR8` combine the bits of two such values. `EQ8` tests integer equality across all
+four words. It compares bit patterns, not floating-point values, so it distinguishes
+positive and negative zero. A zero half stays explicit:
+`CONCAT44(0,x)` for a zero-extended long and `CONCAT44(x,0)` when the long is
+shifted into the upper half. A logical shift of a pair by 32 uses `SUB84` to
+pick out the surviving long. No helper computes a floating-point number, so they
+keep the sign of a zero, a NaN's payload and a denormalized number. For integer operations on
+these four words, `ADD8` and `NEG8` propagate carries from the low word.
+`SHL8` and `SHR8` shift across word boundaries and return zero for counts
+of 64 or more. `SEXT58` extends the guard byte's sign and `LOW40` keeps the
+low 40 bits. `SAR8` fills from the sign bit, and `SUB8` carries the borrow across words.
+`CONCAT42` places a long above one word. `ZEXT58` and `ZEXT68` widen a
+five- or six-byte integer without extending its sign.
+
+`kuna_wideword.rs (definition)` has the C of each of these helpers, exact modulo 2^40
+on five-byte values. The project header writes those the
+code calls under `#ifdef _CCARM` (`kuna_unitcalls.rs (header_block)`); for another
+compiler they are helpers to define, like the rest. The upper byte of a register that carries a 32-bit argument is not
+part of the argument, and callers leave different values in it. A function that
+reads it has a local for it, and starts with `v1 = entryGuard0 & 0xff;`
+(`kuna_entryguard.rs (PrintC::emit_entry_guards)`), also when the prototype is
+declared. If a declared one-byte parameter names the guard itself, the function reads
+that parameter instead of requiring a second copy in shared state.
+`entryGuard0`, `entryGuard1` and `entryGuard2` are the bytes of `a0`, `a1`
+and `a2` at the entry. A function can read one even when the register
+passes no argument. For instance, a saturating store reads the guard after the
+function has written only the two halves. The header declares the guards its
+functions read. The
+environment must define them. Zero, or the sign of the argument,
+would be wrong for some callers.
+
+**Precondition:** whoever enters such a function sets the variable first, to bits 39 to 32
+of the accumulator, for every entry. Only its low byte counts. A comment ahead of each read
+says so. A caller that is decompiled in the same run does it: `kuna_callguards.rs (insert)`
+copies the byte to the variable ahead of the call in the raw p-code, so it is the value that
+reaches the call, whatever the sign of the argument. A caller that only passes on what it was
+entered with reads the variable itself. `kuna_callguards.rs (due)` decompiles a caller again if
+its callee turns out to read a byte that it did not set. Which bytes a function reads is
+first estimated from its raw p-code (`kuna_guarddemand.rs`). The low word of a sum depends on
+the guard bytes of its operands only if the sum can saturate. That of a product with an
+unsigned factor never does, so its p-code has no limiter. No other sum does either where the
+function itself turns saturation off in `ecfg` (`kuna_keptregisters.rs (idle_operands)`). In
+an unknown mode the estimate asks for the byte, also if a value is stated for the entry: that
+holds for the function's own C, and its callers do not rely on it.
+
+Another call leaves no known byte in these registers; the C then has an `entry-guard` warning at the call and no assignment. An
+indirect call, and a caller or callee outside the run, are not covered: a linked program has
+to add the assignment there.
+Missing definitions fail at link time; supplying a stale byte is not detected. A match of the function on its own says nothing about its callers.
+
+With `carmelc tasking`, a sum or product that is exact in 40 bits and then limited to 32
+prints as the function that `ccarm` builds from the same instructions:
+`gl = _L_add_sat(gm,gn);` for the three statements with `ADD5`, `EQ5` and `SAR5` that portable
+C needs. `kuna_taskingidioms.rs (plan)` finds the whole limiter in the final p-code:
+`_L_add_sat`, `_L_sub_sat` and `_L_mac_sat` for a long, and `_add_sat`, `_sub_sat`, `_mult_r`
+and `_round` for the upper word. It is a view of the printer and does not change the p-code,
+so analysis, prototypes and other output languages do not depend on the dialect. A statement
+that only computes a part of the limited value is left out. One whose value is also read
+elsewhere stays, and so does its declaration. If a later operation reads all 40 bits of the
+limited accumulator, it reads `SEXT45(_L_add_sat(gm,gn))`.
+
+A limiter stays explicit when:
+- its operands are not words or longs extended by their sign, such as a whole accumulator,
+  or when the sum has a third term;
+- an effect of `ecfg` is part of the sum, as with an unknown mode or one that limits or doubles it;
+- a call, a store or an assignment that can change an operand stands between the operation
+  and the statement that would print the call. An operand read through a pointer can be
+  changed by any assignment to memory;
+- an operand reads a volatile place, since the call could change how often it is read.
+
+The header does not declare these functions, because the compiler does.
+
+A caller can also read the byte that a call left above its result. A function whose callers
+do so sets `resultGuard0`, or `resultGuard1` for `a1`, to it ahead of each return, and the
+caller reads the variable behind the call (`kuna_callguards.rs (insert_results)`). The value
+is what the code leaves there; the sign of the result plays no part. A function that returns
+the result of another call reads that one's byte in turn. Where the byte is not known, as
+behind an indirect call, the next statement asks for it, `v4 = callGuard0();`, with a warning
+(`ActionCallGuards`). The call is a statement of its own there. The header declares
+`callGuard0` and `callGuard1` and nothing defines them, so the program does not link until
+someone supplies the byte. If nothing reads the byte, nothing is asked.
+
+The TASKING dialect also declares the locals of one base type on one line, `int v1,*v2;`,
+without the comment that names the register (`DeclarationLines`). Portable C keeps a line
+with the register for each local.
+
+What a function needs from its entry stands in one comment there, ahead of the first value:
+`The environment supplies the caller's r2, r6.` (`Needs`). Portable C has a comment for each
+value. The recorded warnings are the same in both.
+
+A function that needs the entry stack pointer captures it first. Its provider must preserve
+all three guard bytes. The function then copies each guard it reads before calling any
+other function. Each such read carries an `entry-guard` warning. A whole accumulator that no
+prototype passes, and whose low 32 bits are used, takes them from the provider `entryA1()`, as a
+preserved register does (below): `v4 = CONCAT14(entryGuard1,a1AtEntry);`. A parameter that says what
+the callers pass is better. A read that no local holds
+calls `entryStateUnknown()` (below). The guard byte of `a3`, `a4` or `a5` is
+part of a preserved register, below. See `tests/stages/kuna-carmel-entry-guard.xml`. Where the argument is half of a
+`double`, `kuna_widedouble.rs (is_guard_input)` finds the accumulator that is read for
+that byte alone, whose name would otherwise be the parameter's.
+
+A register that the convention preserves has its caller's value on entry and is no argument.
+A body that reads one before it writes it starts with `v3 = entryR7();`
+(`kuna_entrysaved.rs (PrintC::entry_saved)`). The environment supplies the function, as it
+does `entryStackPointer`: the header declares it, nothing defines it, and a comment and an
+`entry-guard` warning name the register. The functions are `entryR2`, `entryR3`, `entryR6`,
+`entryR7`, `entryRn2`, `entryRn3` and `entryRn6`, and for `a3`, `a4` and `a5` the long
+`entryA3()` with the guard byte `entryGb3()`, and so on. A function calls each at most once,
+ahead of every other statement. The parts of an accumulator come from the locals
+`a3AtEntry` and `gb3AtEntry` that keep the two results, so they belong to one entry and no
+helper has a call as its argument.
+
+A provider is stable: it returns the same value however often one entry asks, and changes
+nothing. For a program of one entry this is enough, with the value that the caller of the
+original left in the register:
+
+```c
+unsigned int entryR7(void) { return 0x1234; }
+```
+
+The value has to be the caller's, also where the body seems only to save it. The slot it
+goes to can be read again, by a load from a computed address or by a callee that got a
+pointer into the frame, and the C is not checked for that. A nested entry needs the value
+of its own caller.
+
+They are functions since each entry has its own value. The C of a caller drops what it
+leaves in a register that no prototype names, so a variable would give a nested callee the
+value of the outer entry. A function that uses the value has a convention of its own, and a
+`param <function>::<i> r7 <type>` directive makes its callers pass the register.
+
+A register that the caller owns has a provider too, `entryR0`, `entryA0()` for the low 32 bits
+of `a0`, and so on, for a body that reads part of one that no parameter covers. That is so where a declared
+prototype omits a register, or gives a parameter less than the body reads, and where recovery finds
+no argument. The prototype is not changed, and recovery does not see the provider. The warning says whether the
+prototype was declared or recovered. `entryEst()` is the word with the conditions, whose other
+bits a body keeps when it changes one. `entryBtr1()` and `entryBtr2()` supply the two history words
+when an operation shifts a new bit into the previous history. A status read such as `push(est)` at entry can still see either of the last
+two samples. `entryEstNow()` returns the newest pre-entry sample, `entryEstPrior()` the one
+before it. Bit 15 marks a valid sample; an empty slot allows the read to fall through to a
+newer sample. An unknown slot is not empty: the provider must stop rather than guess.
+A value that none gives, such as hidden pipeline state, a `float` or a
+part at another place than the halves, the low long and the guard byte, makes the function
+call `entryStateUnknown()` ahead of its body. Nothing defines it, so the program does not
+link; one that is supplied must not return.
+
+**Precondition:** the result is the newest value of the register. A result that early
+readers do not see yet is already in it, and `pendingR7` and `olderR7` have the values before
+it (§2). Nothing is read where the value reaches no local, as when a save and its
+reload cancel because no write is hidden at the entry. See `tests/stages/kuna-carmel-entry-saved.xml`.
 
 **The recompile prelude.** `decompile_drive.rs (print_c_recompile_prelude)`
 generates the typedef block that makes the other two renders compile: one
@@ -5895,6 +6419,9 @@ same two readings as the function-entry escape
 (lacks_word_address_use)`). A C function pointer on these targets is the
 entry's word address, so an AVR callback passed to an undeclared registration
 function keeps its name, and so does a function entry selected into `R6`.
+A Carmel loop-status read compares `lea` with a fetch address in the
+original image. That number stays literal even at a function entry: the
+address of the recompiled function can be different.
 
 **What one function knows.** `kuna_globalref.rs (plan)` walks the function
 once when its document starts, and records three facts:

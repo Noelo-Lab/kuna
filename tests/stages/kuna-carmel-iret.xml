@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- An interrupt return, a conditional one, and an ordinary return. -->
+<bytechunk space="CODE" offset="0x0">
+10d82b 00ec2b
+00e22b 00ec2b
+00d82b 00ec2b
+00ec2b 00ec2b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="handler"/>
+<symbol space="CODE" offset="0x6" name="conditional"/>
+<symbol space="CODE" offset="0xc" name="plain"/>
+</binaryimage>
+<script>
+  <com>set track statusAge 0</com>
+  <com>set track lateD1 0</com>
+  <com>set track lateD2 0</com>
+  <com>set track lateDA 0</com>
+  <com>set track lateOF 0</com>
+  <com>set track d2P0 0</com>
+  <com>set track d2P1 0</com>
+  <com>set track wbReadyN 0</com>
+  <com>set track wbYoungN 0</com>
+  <com>set track pacfg 0</com>
+  <com>set track pstatus 0x20</com>
+  <com>set track ecfg 0</com>
+  <com>disassemble 0 0x5</com>
+  <com>load function handler</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function conditional</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel interrupt return: both forms" min="2" max="2">iret *\|\| *nop</stringmatch>
+<stringmatch name="Carmel interrupt return: conditional" min="1" max="1">if \(c1\) iret</stringmatch>
+<stringmatch name="Carmel interrupt return: only interrupt returns warn" min="2" max="2">Interrupt return: .*can open interrupts before returning</stringmatch>
+<stringmatch name="Carmel interrupt return: clears the exception latch" min="2" max="2">insideException = 0;</stringmatch>
+</decompilertest>

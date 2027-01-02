@@ -1,0 +1,29 @@
+<decompilertest>
+<binaryimage arch="Carmel:LE:24:default:default">
+<!-- A parallel pair, a full branch from CODE word 2 to word 6, then two
+     sequential narrow words at each of words 4 and 6. The skipped return
+     distinguishes a branch measured from the issue from fallthrough. -->
+<bytechunk space="CODE" offset="0x0">
+00ec2b 00ec2b
+040080 0080cf
+0e80b1 00d82b
+5480b1 00d82b
+</bytechunk>
+<symbol space="CODE" offset="0x0" name="branch_over_return"/>
+<symbol space="CODE" offset="0xc" name="short_return"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x0 0x7</com>
+  <com>load function branch_over_return</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function short_return</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Carmel: one parallel issue" min="1" max="1">nop +\|\| *nop</stringmatch>
+<stringmatch name="Carmel: direct target in CODE words" min="1" max="1">goto +0x6</stringmatch>
+<stringmatch name="Carmel: full branch reaches word six" min="1" max="1">return 0x2a;</stringmatch>
+<stringmatch name="Carmel: direct entry to sequential issues" min="1" max="1">return 7;</stringmatch>
+</decompilertest>

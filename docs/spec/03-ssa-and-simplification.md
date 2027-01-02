@@ -1400,7 +1400,14 @@ do nothing, and removing that block drops it with the mark (an irreducible loop
 of two such blocks lost every store that way), and an `addrforce` join merged a
 register and two globals into one variable. `ActionDeadCode` then keeps the
 marked writes and everything they read. No operation is added, so nothing new
-prints and no block changes. `off` deletes those stores, as upstream does.
+prints and no block changes. When a later constant branch removes the last
+exit, the loop loses the RETURN that kept those stores live. After pruning,
+`kuna_haltloopguard.rs (after_pruning)` checks the affected cycles and marks
+the global values reaching their heads through joins and dominating writes.
+When the only reader is a call's INDIRECT beyond a loop header, it must
+keep reading the global rather than the register it was copied from.
+Otherwise early removal can discard the store before pruning removes
+the call. A loop that still has an exit keeps the usual RETURN guards.
 
 **LOAD/STORE guards.** Ranges in the stack space can be aliased by indexed
 LOADs/STOREs (`stack[i]`). Once per space per function
@@ -1564,7 +1571,10 @@ live STORE into the range's own space (`kuna_indexaliasguard.rs (stores_into)`)
 gets an `indirect_store` `CPUI_INDIRECT` of the range in front of it, unless the
 range is read-only or the STORE's address is the stack pointer plus a constant
 (a push, a call's return address, a spill: frame memory, not a global). The
-STOREs are gathered once per heritage pass and space. The `INDIRECT`'s output is `addrforce`, as `guard_calls`
+STOREs are gathered once per heritage pass and space. On Carmel, whose lift
+writes some registers through a computed register address, a register that no
+other function can see is not forced, so its write is dead without a reader.
+Every other `INDIRECT`'s output is `addrforce`, as `guard_calls`
 makes an address-tied range's, so it is not dead code when the global is stored
 again right after the pointer store: `x = gi + 1; *p = k; gi = x;` keeps the
 version it defines, and the read of `gi` from before the store conflicts with
@@ -1711,6 +1721,8 @@ On a word-addressed stack, pointer displacements, index steps and value-set
 bounds count words. The guard and the local array layout compare them in bytes
 with each stack slot. An indexed write to the second of two words can therefore
 change the value returned by a later pop (`kuna-word-frame-guard.xml`).
+On Carmel the same calculation keeps a local counter live across an indexed
+write, so the loop can reach its final DATA copy (`kuna-carmel-indexed-frame.xml`).
 
 Before heritage, `kuna_stackbytecopy.rs` expands a short frame byte-copy loop
 whose control flow and scalar setup prove that it exits after two to four
@@ -2194,15 +2206,43 @@ analyzes the function once more with the walks of its stores
 (`kuna_storereach.rs (pointer_walk)`) is every stack address the pointer may
 start from, found through copies, merges and additions, and the greatest common
 divisor of its steps; there is none when the pointer may also start anywhere
-else, or is the stack pointer itself. Each start then opens a window, which
-also reaches the walk's next step however wide the structures it steps over
-are (`PointerWalk::steps_into`), and a slot that no multiple of the stride
-reaches keeps no `INDIRECT` (`PointerWalk::touches`). If the layout of that
+else, or is the stack pointer itself. A constant on the way is part of the
+address. It is a step only as the difference between two ways to one value, as
+around a loop. Each start then opens a window that counts steps of the walk
+(`PointerWalk::may_write`), and a slot that no multiple of the stride
+reaches keeps no `INDIRECT` (`PointerWalk::touches`). It replaces the range of the
+value sets, which may end after two steps of a loop and still be called final. A
+pointer that is a choice of fixed addresses, with no step or index, may write
+only those: its guards need no second analysis
+(`kuna_stackstoreguard.rs (StoreReach)`). If the layout of that
 analysis does not hold the array the walk stays in, one more analysis lays it
 out (chapter 06, `recover_backing`). If that spoils the guard too, its result is
-dropped and the function goes on as if neither had been made. A pointer `pointer_pieces` can follow, which a plain index and a
-walk by one constant are, does not ask for the second analysis by itself
-(`tests/stages/kuna-walkstoreguard.xml`).
+dropped and the function goes on as if neither had been made. A pointer with one window (`kuna_storereach.rs
+(has_one_window)`), which a plain index and a walk by one constant have and a walk that
+starts from several addresses (`q = &t[3]; ... *q = x; q = p++;`) has not, does not ask
+for the second analysis by itself
+(`tests/stages/kuna-walkstoreguard.xml`), with two exceptions: one that steps
+over more than the store writes (a field of each structure of an array), and one
+that steps down, unless it stores bytes. It is made only for a slot whose value
+is read after the store (`kuna_storereach.rs (is_read)`). The first window has only the four elements, or the sixteen,
+above the start. Its constant steps say whether a walk goes down: it only steps
+back, or steps back no farther than forward. A longer step back, or a step by a
+run-time amount, is that of a circular buffer, which returns to a start.
+Its window has as many steps below each start. Where the loop has one step and its end is known, the
+window is exactly what it writes (`kuna_storereach.rs (walk_extent)`): by the
+address the loop stops at (`endptrbound`, chapter 06), or by how often an exit
+test on a counter lets it go round (`kuna_counterbound.rs (loop_visits)`). The
+counter may be another pointer of the loop, tested for inequality with an address a
+constant away from where it starts. An
+address handed out reaches only the bytes above it, so `RuleIndirectCollapse`
+would drop the `INDIRECT`s below the start again;
+`kuna_stackstoreguard.rs (keeps_walk_guard)` keeps those such a walk may write
+(`tests/stages/kuna-downwalk.xml`).
+
+A slot may have no direct write at all: its one initializer is a STORE through a pointer
+that still merges other addresses. The merged-frame guard then stands for that write, and
+the slot gets the guards of the indexed STOREs as well, since the initializer becomes its
+direct write in a later pass (`tests/stages/kuna-carmel-circular-frame.xml`).
 
 Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
@@ -2616,6 +2656,21 @@ entries its guards prove reachable, so a single kept entry is not proof that
 the dispatch has one destination. This is a strict fix with no option: a
 `switch` with one `default:` arm states a selection the code does not make.
 
+**Carmel accumulator tests and delayed stores.**
+On Carmel, `kuna_carmelzero.rs` tests the low 32 bits directly when a
+40-bit accumulator shifts left eight places, passes through the signed
+limiter and shifts arithmetically right eight places before a zero test.
+Zero cannot overflow, and both limits remain nonzero after the right
+shift. This changes only the comparison, not a saved result or flags.
+
+Carmel can retire a DATA write at the start of the next iteration and
+retire the final write after the loop. When the first iteration skips
+retirement and every path out of the producing iteration reaches the
+same word or ordered pair of writes before any other memory access or
+call, `kuna_carmelstores.rs` prints the writes once, inside the loop.
+The test uses the actual entry and back-edge values. An incoming write
+or intervening load is not a license to assume an empty pipeline.
+
 **Ordered floating-point condition negation.** The shared
 `decompiler/crates/kuna-num/src/opcodes.rs (get_booleanflip)` table returns no
 single-opcode complement for `FLOAT_LESS` or `FLOAT_LESSEQUAL`: when either
@@ -2718,7 +2773,6 @@ decides the unordered case by itself, so a `c.un` comes from the source:
 `isnan(x)`, `isfinite(x)` or `fpclassify`. Dropping it before
 `c.ule x,max` sent a NaN down the finite path. The guarded folds above still
 run, and `nanignore all` still removes every test.
-
 The upstream rule set is ported across eight files in C++ definition order —
 `ruleaction.cc` split at class boundaries. The map, by dominant theme (named
 rules are representative, not exhaustive; a rule's registration row in
@@ -3538,6 +3592,30 @@ If global alias guarding exhausted its budget, no such chain may exist.
 an unread COPY that dead-code removal can discard. Newly discovered locations
 and nonpersistent frame storage retain the existing conversion path. This does
 not raise the global guard budget or make an artificial SSA definition live.
+
+On Carmel the C export reads untyped DATA through volatile views. Before
+heritage, `kuna_storecopyeffects.rs (untyped_data)` gives each such read a
+volatile operation at its original use. A branch that skips the read still
+skips it, and both halves of a long use the same sample. Explicitly typed
+objects keep their declared policy and read-only image data can still fold.
+
+A store to either word of a long read stays a STORE
+(`kuna_storecopyeffects.rs (overlaps_long_read)`). A COPY could widen the
+write to both words. The extent of a volatile read comes from its result,
+not its address annotation. When a STORE does become a COPY to untyped DATA,
+the write stays live even if a later store replaces it: an intervening
+volatile read names an address, not an SSA value.
+For the same reason no value takes the name of such a word
+(`funcdata_merge.rs (storage_reads_unseen)`): the cover of the word does not show those
+reads, so `v = 9; if (c) v = word; word = v;` would lose the old word.
+A variable of copies of the word and joins of these holds no other value, and
+still joins it (`kuna_storecopyeffects.rs (copies_of_word)`). Where paths meet, a
+join of the values that were stored does not replace the join of the word
+(`kuna_storecopyeffects.rs (joins_word)`): it would print as one more write.
+Two stores of one value are two writes, since an interrupt handler can change the
+word between them (`kuna_storecopyeffects.rs (writes_word)`).
+A read whose value nothing uses is left out. That assumes a word that a read does
+not change, which holds for memory and not for every device register.
 
 **Retyping an op mid-rule.** A rule that rewrites an op in place usually changes
 its op-code, and the op-code is not just a tag: `set_opcode` caches the

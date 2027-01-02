@@ -1,0 +1,252 @@
+# Narrow operations on one operand with a source or the destination in DATA,
+# rotations, and the ifexe forms of them all. Bits 13 to 22 name the
+# operation. The forms of exp, neg and abs have codes of their own.
+@define ONE_ROTATES "(nopcode=0x10e | nopcode=0x10f)"
+@define ONE_LOGIC "(nopcode=0x10b | $(ONE_ROTATES))"
+@define ONE_STEPS "(nopcode=0x109 | nopcode=0x10d)"
+@define ONE_SIGNS "(nopcode=0x106 | nopcode=0x107)"
+@define ONE_SUMS "($(ONE_STEPS) | $(ONE_SIGNS))"
+@define ONE_FIRST "($(ONE_STEPS) | $(ONE_LOGIC))"
+@define ONE_SECOND "(nopcode=0x182 | $(ONE_SIGNS))"
+
+# The destination comes first: W is an accumulator, H a half, M a word and L a
+# long in DATA. R is any word register, U a word at a pointer with an optional
+# step, I one at r+rn. P is a word changed in place.
+@define ONE_WW "(($(ONE_FIRST) & oneTail7=0x38) | ($(ONE_SIGNS) & oneTail7=4) | (nopcode=0x182 & oneTail7=8))"
+@define ONE_WR "(($(ONE_SIGNS) & word12to9=2) | (nopcode=0x182 & word12to9=0))"
+@define ONE_WU "(($(ONE_SIGNS) & word12to9=0) | (nopcode=0x182 & word12to9=1))"
+@define ONE_WI "(($(ONE_SIGNS) & oneTail7=5) | (nopcode=0x182 & oneTail7=10))"
+@define ONE_WL "(($(ONE_FIRST) & oneTail8=0x18) | ($(ONE_SIGNS) & oneTail8=3))"
+@define ONE_HW "($(ONE_SECOND) & oneTail8=6)"
+@define ONE_HR "(($(ONE_FIRST) & word12to10=3) | ($(ONE_SECOND) & word12to10=2))"
+@define ONE_XU "(($(ONE_FIRST) & word12to10=1) | ($(ONE_SECOND) & word12to10=3))"
+@define ONE_XI "(($(ONE_FIRST) & oneTail8=0x14) | ($(ONE_SECOND) & oneTail8=7))"
+@define ONE_HU "($(ONE_XU) & stepIndex<6)"
+@define ONE_HI "($(ONE_XI) & arLow4<6)"
+@define ONE_PU "($(ONE_XU) & stepIndex=6 & stepHigh=0)"
+@define ONE_PI "($(ONE_XI) & arLow4=6 & arHigh4=0)"
+@define ONE_MW "($(ONE_SECOND) & oneTail8=0x18)"
+@define ONE_MR "(($(ONE_FIRST) & word12to10=2) | ($(ONE_SECOND) & word12to10=4))"
+@define ONE_MU "(($(ONE_FIRST) & word12to10=0) | ($(ONE_SECOND) & word12to10=5))"
+@define ONE_MI "(($(ONE_FIRST) & oneTail8=0x10) | ($(ONE_SECOND) & oneTail8=0x19))"
+@define ONE_LW "(($(ONE_FIRST) & oneTail8=0x1d) | ($(ONE_SIGNS) & oneTail8=0x1c))"
+@define ONE_IN_PLACE "($(ONE_PU) | $(ONE_PI))"
+@define ONE_TO_ACC "($(ONE_WW) | $(ONE_WU) | $(ONE_WI) | $(ONE_WL))"
+@define ONE_TO_HALF "($(ONE_HR) | $(ONE_HU) | $(ONE_HI))"
+@define ONE_TO_WORD "($(ONE_MW) | $(ONE_MR) | $(ONE_MU) | $(ONE_MI))"
+@define ONE_SHORT "($(ONE_HR) | $(ONE_XU) | $(ONE_XI) | $(ONE_MR) | $(ONE_MU) | $(ONE_MI))"
+@define ONE_WIDE "($(ONE_WW) | $(ONE_WU) | $(ONE_WI) | $(ONE_WL) | $(ONE_MW) | $(ONE_LW))"
+
+Whole: arAcc4 is (($(ONE_WW) & $(ONE_ROTATES)) | $(ONE_WI)) & arAcc4 { export arAcc4; }
+Whole: shiftAcc5 is $(ONE_WL) & shiftAcc5 { export shiftAcc5; }
+Whole: arAcc6 is $(ONE_WU) & arAcc6 { export arAcc6; }
+Half: arHalf4 is $(ONE_HI) & arHalf4 { export arHalf4; }
+Half: stepDst is (($(ONE_HR) & $(ONE_ROTATES)) | $(ONE_HU)) & stepDst { export stepDst; }
+StoreAddress: "" is ($(ONE_MR) | $(ONE_MU)) & stepIndex & stepHigh [ groupNumber=stepIndex; groupAction=stepHigh; ] { }
+StoreAddress: "" is ($(ONE_MW) | $(ONE_MI)) & arLow4 & arHigh4 [ groupNumber=arLow4; groupAction=arHigh4; ] { }
+StoreAddress: "" is $(ONE_PU) & sourceIndex & addressMode [ dataReads=dataReads+1; groupNumber=sourceIndex; groupAction=addressMode; ] { }
+LongPlace: "*(long*)"^LongUnits is $(ONE_LW) & arLow4 & arHigh4 & LongUnits
+    [ groupNumber=arLow4; groupAction=arHigh4; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(ONE_WL) & sourceIndex & word4to4 & LongUnits
+    [ groupNumber=sourceIndex; groupAction=word4to4; groupComma=0; ] { build LongUnits; }
+LongAddress: LongPlace^LongStep is ($(ONE_LW) | $(ONE_WL)) & LongPlace & LongStep & Member & Other {
+    export Other;
+ <<SAMPLED>>
+    d2Read(Other, Member);
+}
+
+# A word is read into Input, where the other side can still cancel that of a
+# register. Every other operand goes to Wide.
+OneFrom: sourceAcc is ($(ONE_WW) | $(ONE_MW) | $(ONE_LW)) & sourceAcc & Wide { <<SAMPLED>> Wide = sourceAcc; }
+OneFrom: WordInput is ($(ONE_HR) | $(ONE_MR)) & WordInput { }
+OneFrom: ReadWord is ($(ONE_WU) | $(ONE_HU) | $(ONE_MU)) & ReadWord { }
+OneFrom: IndexedWord is ($(ONE_WI) | $(ONE_HI) | $(ONE_MI)) & sourceIndex & IndexedWord & Input [ groupNumber=sourceIndex; ] {
+ <<SAMPLED>>
+    build IndexedWord;
+    sampleData(Input, IndexedWord);
+}
+OneFrom: LongRead is $(ONE_WL) & LongRead & Wide { <<EVALUATE>> Wide = LongRead; }
+OneNumber: "" is ($(ONE_WW) | $(ONE_WL) | $(ONE_MW) | $(ONE_LW)) { }
+OneNumber: "" is ($(ONE_WU) | $(ONE_WI)) & Input & Wide { <<EVALUATE>> Wide = sext(Input); }
+OneNumber: "" is $(ONE_SHORT) & Input & Result { <<EVALUATE>> Result = Input; }
+
+# Input and Addend carry C and V to the flags. exp leaves its count in Result.
+OneWork: "dec" is nopcode=0x109 & $(ONE_SHORT) & Result & Input & Addend { <<EVALUATE>> unaryDec(Result, Input, Addend); }
+OneWork: "inc" is nopcode=0x10d & $(ONE_SHORT) & Result & Input & Addend { <<EVALUATE>> unaryInc(Result, Input, Addend); }
+OneWork: "neg" is nopcode=0x106 & $(ONE_SHORT) & Result & Input & Addend { <<EVALUATE>> unaryNeg(Result, 0x8000:2, Input, Addend); }
+OneWork: "abs" is nopcode=0x107 & $(ONE_SHORT) & Result & Input & Addend { <<EVALUATE>> unaryAbs(Result, 0x8000:2, 15, Input, Addend); }
+OneWork: "dec" is nopcode=0x109 & $(ONE_WIDE) & Wide & Input & Addend { <<EVALUATE>> unaryDec(Wide, Input, Addend); }
+OneWork: "inc" is nopcode=0x10d & $(ONE_WIDE) & Wide & Input & Addend { <<EVALUATE>> unaryInc(Wide, Input, Addend); }
+OneWork: "neg" is nopcode=0x106 & $(ONE_WIDE) & Wide & Input & Addend { <<EVALUATE>> unaryNeg(Wide, 0x8000000000:5, Input, Addend); }
+OneWork: "abs" is nopcode=0x107 & $(ONE_WIDE) & Wide & Input & Addend { <<EVALUATE>> unaryAbs(Wide, 0x8000000000:5, 39, Input, Addend); }
+OneWork: "not" is nopcode=0x10b & $(ONE_SHORT) & Result { <<EVALUATE>> Result = ~Result; }
+OneWork: "not" is nopcode=0x10b & $(ONE_WIDE) & Wide { <<EVALUATE>> Wide = ~Wide; }
+OneWork: "exp" is nopcode=0x182 & Input & Result & FlagBank { <<EVALUATE>> exponent(Result, Input, 15, 1, FlagBank); }
+OneWork: "exp" is nopcode=0x182 & $(ONE_MW) & Wide & Result & FlagBank { <<EVALUATE>> exponent(Result, Wide, 39, 9, FlagBank); }
+# Only the left side has a rotator.
+OneWork: "rol" is nopcode=0x10e & $(ONE_SHORT) { <<EVALUATE>> rotateLeft(leftResult); }
+OneWork: "ror" is nopcode=0x10f & $(ONE_SHORT) { <<EVALUATE>> rotateRight(leftResult, 15); }
+OneWork: "rol" is nopcode=0x10e & ($(ONE_WW) | $(ONE_LW)) { <<EVALUATE>> rotateLeft(leftWide); }
+OneWork: "ror" is nopcode=0x10f & ($(ONE_WW) | $(ONE_LW)) { <<EVALUATE>> rotateRight(leftWide, 39); }
+OneWork: "rol" is nopcode=0x10e & $(ONE_WL) { <<EVALUATE>> rotateLongLeft(leftWide); }
+OneWork: "ror" is nopcode=0x10f & $(ONE_WL) { <<EVALUATE>> rotateLongRight(leftWide); }
+
+OneEnd: "" is $(ONE_SUMS) & ($(ONE_WW) | $(ONE_WL)) & Wide & Input & Addend & FlagBank { <<EVALUATE>> arWide(Wide, Wide, Input:1, Addend:1, FlagBank); }
+OneEnd: "" is $(ONE_SUMS) & ($(ONE_WU) | $(ONE_WI)) & Wide & Input & FlagBank { <<EVALUATE>> arExact(Wide, Wide, Input:1, FlagBank); }
+OneEnd: "" is $(ONE_SUMS) & $(ONE_TO_HALF) & Result & Input & Addend & FlagBank { <<EVALUATE>> arWord(Result, Result, Input:1, Addend:1, FlagBank); }
+OneEnd: "" is $(ONE_SUMS) & $(ONE_SHORT) & ($(ONE_TO_WORD) | $(ONE_IN_PLACE)) & Result & Input & Addend & FlagBank {
+ <<EVALUATE>>
+    arMemoryWord(Result, Result, Input:1, Addend:1, FlagBank);
+}
+OneEnd: "" is $(ONE_SUMS) & $(ONE_MW) & Wide & Input & Addend & Result & FlagBank {
+ <<EVALUATE>>
+    local both:4;
+    arMemory(both, Wide, Input:1, Addend:1, 1:1, FlagBank);
+    Result = both(2);
+}
+OneEnd: "" is $(ONE_SUMS) & $(ONE_LW) & Wide & Input & Addend & FlagBank {
+ <<EVALUATE>>
+    local both:4;
+    arMemory(both, Wide, Input:1, Addend:1, 0:1, FlagBank);
+    Wide = zext(both);
+}
+OneEnd: "" is $(ONE_LOGIC) & ($(ONE_WW) | $(ONE_WL)) & Wide & FlagBank { <<EVALUATE>> arLogicWide(Wide, Wide, FlagBank); }
+OneEnd: "" is $(ONE_LOGIC) & $(ONE_TO_HALF) & Result & FlagBank { <<EVALUATE>> arLogicWord(Result, Result, Result s< 0, FlagBank); }
+OneEnd: "" is $(ONE_LOGIC) & ($(ONE_TO_WORD) | $(ONE_IN_PLACE)) & Result & FlagBank {
+ <<EVALUATE>>
+    arLogicWord(Result, Result, Result s< 0, FlagBank);
+    watchStore(Result);
+}
+OneEnd: "" is $(ONE_LOGIC) & $(ONE_LW) & Wide & FlagBank {
+ <<EVALUATE>>
+    arLogicWide(Wide, Wide, FlagBank);
+    watchHigh(Wide);
+}
+OneEnd: "" is nopcode=0x182 & $(ONE_TO_ACC) & Wide & Result { <<EVALUATE>> Wide = sext(Result); }
+OneEnd: "" is nopcode=0x182 & ($(ONE_TO_HALF) | $(ONE_TO_WORD) | $(ONE_IN_PLACE)) { }
+
+# A pointer steps when D1 lets the instruction pass. An accumulator, the
+# flags and a stored word also need the condition in EX.
+OneIndex: "" is ($(ONE_WW) | $(ONE_WI)) & arLow4 [ halfIndex=arLow4; ] { }
+OneIndex: "" is $(ONE_WL) & shiftIndex5 [ halfIndex=shiftIndex5; ] { }
+OneIndex: "" is $(ONE_WU) & stepIndex [ halfIndex=stepIndex; ] { }
+OneIndex: "" is $(ONE_HI) & arLow4 & arHigh4 [ halfIndex=arLow4; halfHigh=arHigh4; ] { }
+OneIndex: "" is ($(ONE_HR) | $(ONE_HU)) & stepIndex & stepHigh [ halfIndex=stepIndex; halfHigh=stepHigh; ] { }
+OneTo: WideTarget is $(ONE_TO_ACC) & pred=0 & OneIndex & WideTarget { }
+OneTo: HalfTarget is $(ONE_TO_HALF) & pred=0 & OneIndex & HalfTarget { }
+OneTo: WideTarget is $(ONE_TO_ACC) & pred=1 & OneIndex & WideTarget & JumpGate {
+ <<COMMIT>>
+    if ((est & (JumpGate << 4)) == 0) goto <done>;
+    build WideTarget;
+  <done>
+}
+OneTo: HalfTarget is $(ONE_TO_HALF) & pred=1 & OneIndex & HalfTarget & JumpGate {
+ <<COMMIT>>
+    if ((est & (JumpGate << 4)) == 0) goto <done>;
+    build HalfTarget;
+  <done>
+}
+OnePlace: WriteWord is ($(ONE_TO_WORD) | $(ONE_PU)) & WriteWord { export WriteWord; }
+OnePlace: IndexedWord is $(ONE_PI) & sourceIndex & IndexedWord [ groupNumber=sourceIndex; singleStore=1; ] { export IndexedWord; }
+OneTo: OnePlace is ($(ONE_TO_WORD) | $(ONE_IN_PLACE)) & pred=0 & OnePlace & Result {
+ <<COMMIT>>
+    build OnePlace;
+    wbStore(OnePlace, Result);
+}
+OneTo: OnePlace is ($(ONE_TO_WORD) | $(ONE_IN_PLACE)) & pred=1 & OnePlace & Result & JumpGate {
+ <<COMMIT>>
+    build OnePlace;
+    if ((est & (JumpGate << 4)) == 0) goto <done>;
+    wbStore(OnePlace, Result);
+  <done>
+}
+OneTo: LongAddress is $(ONE_LW) & pred=0 & LongAddress & Wide [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<COMMIT>>
+    build LongAddress;
+    local both:4 = Wide:4;
+    storeLong(LongAddress, both);
+}
+OneTo: LongAddress is $(ONE_LW) & pred=1 & LongAddress & Wide & JumpGate [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<COMMIT>>
+    build LongAddress;
+    if ((est & (JumpGate << 4)) == 0) goto <done>;
+    local both:4 = Wide:4;
+    storeLong(LongAddress, both);
+  <done>
+}
+
+# Every address of a word passes through Other. A source is read before the
+# address of the destination takes that place.
+OneMemory: OneTo "=" OneWork^"("^OneFrom^")" is ($(ONE_TO_ACC) | $(ONE_TO_HALF) | $(ONE_TO_WORD) | $(ONE_LW))
+    & OneTo & OneFrom & OneNumber & OneWork & OneEnd {
+ <<SAMPLED>>
+    build OneFrom;
+    build OneTo;
+ <<EVALUATE>>
+    build OneFrom;
+    build OneNumber;
+    build OneWork;
+    build OneEnd;
+ <<COMMIT>>
+    build OneTo;
+    build OneFrom;
+}
+OneMemory: OneWork^"("^OneTo^")" is $(ONE_IN_PLACE) & OneTo & OneNumber & OneWork & OneEnd & Other & Input {
+ <<SAMPLED>>
+    build OneTo;
+    sampleData(Input, Other);
+ <<EVALUATE>>
+    build OneNumber;
+    build OneWork;
+    build OneEnd;
+}
+
+# An in-place change counts as a store, not a read, for pointer steps.
+@define ONE_TO_REGISTER "($(ONE_TO_ACC) | $(ONE_WR) | $(ONE_HW) | $(ONE_TO_HALF))"
+OneAlone: "" is rightSide=0 [ leftPart=3; ] { }
+OneAlone: "" is rightSide=1 { }
+OneAlone: "" is rightSide=1 & $(ONE_TO_REGISTER) & leftAcc=halfIndex+1 & SkwRefuse { build SkwRefuse; }
+
+# Registers and halves with a reserved number stay in the fallback.
+@define ONE_VALID "((($(ONE_WW) | $(ONE_HW)) & arLow4<6 & sourceIndex<6) | (($(ONE_WR) | $(ONE_HR)) & stepIndex<6 & stepCode<30) | ($(ONE_WU) & stepIndex<6) | ($(ONE_WI) & arLow4<6) | ($(ONE_WL) & shiftIndex5<6) | $(ONE_HU) | $(ONE_HI) | $(ONE_PU) | $(ONE_PI) | (($(ONE_MW) | $(ONE_LW)) & sourceIndex<6) | ($(ONE_MR) & stepCode<30) | $(ONE_MU) | $(ONE_MI))"
+@define ONE_REGISTER "(($(ONE_WW) & (nopcode=0x182 | nopcode=0x10b | $(ONE_SUMS))) | $(ONE_WR) | $(ONE_HW) | ($(ONE_HR) & (nopcode=0x182 | nopcode=0x10b | $(ONE_SUMS))))"
+@define ONE_SIDE "(rightSide=0 | (rightSide=1 & (nopcode=0x10b | $(ONE_SUMS))))"
+@define ONE_OTHER "($(ONE_TO_WORD) | $(ONE_LW) | $(ONE_IN_PLACE) | $(ONE_WU) | $(ONE_WI) | $(ONE_WL) | $(ONE_HU) | $(ONE_HI) | (($(ONE_WW) | $(ONE_HR)) & $(ONE_ROTATES)))"
+with Word : $(ONE_SIDE) & $(ONE_VALID) {
+    :RegisterUnary is pred=0 & $(ONE_REGISTER) & RegisterUnary { build RegisterUnary; }
+    :OneMemory is pred=0 & $(ONE_OTHER) & OneMemory { build OneMemory; }
+    :StepGate RegisterUnary is pred=1 & $(ONE_REGISTER) & StepGate & RegisterUnary & OneAlone {
+        build OneAlone;
+        build RegisterUnary;
+     <<SAMPLED>>
+        build StepGate;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build RegisterUnary;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & StepGate) == 0 || (est & (StepGate << 4)) == 0) goto <done>;
+        build RegisterUnary;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & StepGate) == 0 || (est & (StepGate << 4)) == 0) goto <done>;
+        build RegisterUnary;
+      <done>
+    }
+    :StepGate OneMemory is pred=1 & $(ONE_OTHER) & StepGate & OneMemory & OneAlone {
+        build OneAlone;
+        build OneMemory;
+     <<SAMPLED>>
+        build StepGate;
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build OneMemory;
+      <done>
+     <<EVALUATE>>
+        if ((gateHistory & StepGate) == 0 || (est & (StepGate << 4)) == 0) goto <done>;
+        build OneMemory;
+      <done>
+     <<COMMIT>>
+        if ((gateHistory & StepGate) == 0) goto <done>;
+        build OneMemory;
+      <done>
+    }
+}

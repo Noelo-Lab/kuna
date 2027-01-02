@@ -528,6 +528,9 @@ impl Action for ActionVarnodeProps {
                     v.is_read_only(),
                     v.is_external_ref(),
                     v.is_volatile(),
+                    data.get_arch().carmel_entry_word && v.is_free() && !v.has_no_descend()
+                        && !v.is_read_only() && !v.is_annotation()
+                        && super::kuna_storecopyeffects::untyped_data(data, v.get_addr(), v.get_size()),
                     v.get_nz_mask(),
                     v.get_consume(),
                     v.is_constant(),
@@ -545,6 +548,7 @@ impl Action for ActionVarnodeProps {
                 is_read_only,
                 is_external_ref,
                 is_volatile,
+                data_read,
                 nz_mask,
                 consume,
                 is_constant,
@@ -597,7 +601,7 @@ impl Action for ActionVarnodeProps {
                         }
                     }
                     skip |= crate::kuna_stackalias::holds_store(data, vn);
-                    skip |= data.kuna_stack_scope_holds.contains(&vn);
+                    skip |= data.kuna_stack_scope_holds.contains(&vn) || data.joined_frame_stores.contains(&vn);
                     skip |= def.is_some_and(|op| crate::p3_dataflow::kuna_volatileload::is_volatile(data, op));
                     if !skip {
                         data.vbank_mut()
@@ -607,7 +611,7 @@ impl Action for ActionVarnodeProps {
                         self.base.count += 1;
                     }
                 }
-            } else if has_action_property {
+            } else if has_action_property || data_read {
                 // (kuna `dynrelocs`) `cachereadonly` is the program-wide `option
                 // readonly`. A PT_GNU_RELRO-frozen dynamic-relocation slot folds
                 // regardless: its value was computed by the linker and the range
@@ -644,7 +648,7 @@ impl Action for ActionVarnodeProps {
                     if data.fillin_read_only(vn).unwrap_or(false) {
                         self.base.count += 1;
                     }
-                } else if is_volatile {
+                } else if is_volatile || data_read {
                     if data.replace_volatile(vn).unwrap_or(false) {
                         self.base.count += 1;
                     }
@@ -1046,6 +1050,7 @@ impl Action for ActionDeterminedBranch {
         // — so `bblocks_get_size()` is stable across the loop (matching the C++
         // `for(i=0;i<graph.getSize();++i)`).
         let size = data.bblocks_get_size();
+        let mut pruned = Vec::new();
         for i in 0..size {
             let bb = data.bblocks_get_block(i);
             let cbranch = match data.bb_op_tail(bb) {
@@ -1078,8 +1083,12 @@ impl Action for ActionDeterminedBranch {
                 cond_vn.get_offset()
             };
             let num: kuna_base::types::int4 = if (val != 0) != is_flip { 0 } else { 1 };
-            self.base.count += data.remove_branch(bb, num).map(|_| 1).unwrap_or(0);
+            if data.remove_branch(bb, num).is_ok() {
+                self.base.count += 1;
+                pruned.push(bb);
+            }
         }
+        super::kuna_haltloopguard::after_pruning(data, &pruned);
         0
     }
 }

@@ -72,3 +72,51 @@ fn an_export_declares_the_registers_its_code_names() {
         assert!(!stderr.contains(&format!("'{name}' undeclared")), "{name} is undeclared:\n{stderr}");
     }
 }
+
+/// Carmel: a frame save in the first issue stores at the entry stack pointer,
+/// unless a load of `sp` is still in flight. The export wrote those pointers to
+/// `Register0074`, which the header declares as an integer. The pointer is a
+/// local, and the word it starts at is one too.
+///
+/// ```text
+/// 40: link(r1,-5); nop; r1 -= 1; *r1++ = a0l; nop; leave(r1); return
+/// ```
+#[test]
+fn an_export_assigns_no_pointer_to_the_stack_pointer() {
+    const N: u32 = 0x2bec00;
+    let words = [
+        0xbffffb, 0xc60287, N, N, 0x2c8060, N, 0x315220, N, N, N, 0x2c5802, N, 0x2bd800, N,
+    ];
+    let image = common::scratch_file("joined-sp", "bin");
+    let bytes: Vec<u8> = words.iter().flat_map(|w: &u32| w.to_le_bytes().into_iter().take(3)).collect();
+    std::fs::write(&image, bytes).unwrap();
+    let dir = common::scratch_file("joined-sp", "out");
+    let (_stdout, stderr, code) = common::run_kuna(&[
+        "decompile-project",
+        image.to_str().unwrap(),
+        "--raw-image",
+        "--target",
+        "Carmel:LE:24:default",
+        "--base",
+        "0x40",
+        "--entry",
+        "0x40",
+        "-o",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "kuna decompile-project: {stderr}");
+    let stem = image.file_name().unwrap().to_str().unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{stem}.c"))).unwrap();
+    let header = std::fs::read_to_string(dir.join(format!("{stem}.h"))).unwrap();
+    assert!(!body.contains("Register0074") && !header.contains("Register0074"), "{header}\n{body}");
+
+    let word = body.lines().find_map(|line| line.trim().strip_suffix("; // stack + 0x0"));
+    let word = word.and_then(|decl| decl.rsplit([' ', '*']).next()).unwrap_or_else(|| panic!("no local at sp:\n{body}"));
+    let pointer = body.lines().find_map(|line| line.trim().strip_suffix(&format!(" = &{word};")));
+    let pointer = pointer.unwrap_or_else(|| panic!("no address of {word}:\n{body}"));
+    for loaded in ["pendingSp", "olderSp"] {
+        let assigned = |line: &str| line.trim().starts_with(&format!("{pointer} = (")) && line.ends_with(&format!("*){loaded};"));
+        assert!(body.lines().any(assigned), "{pointer} does not take {loaded}:\n{body}");
+    }
+    assert!(body.contains(&format!("*{pointer} = ")), "no store through {pointer}:\n{body}");
+}

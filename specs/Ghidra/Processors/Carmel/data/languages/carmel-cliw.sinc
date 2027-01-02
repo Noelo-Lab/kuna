@@ -1,0 +1,322 @@
+# An indexed issue has four arithmetic units and two moves. Values crossing
+# from one stage to the next live in distinct issue-local registers.
+define register offset=0x1800 size=2 [ clWord1 clWord2 clWord3 clWord4 ];
+define register offset=0x1800 size=4 [ clPair12 clPair34 ];
+define register offset=0x1808 size=2 [ clAt1 clAt2 clAt3 clAt4 ];
+define register offset=0x1810 size=2 [ clEntry clStatus1 clStatus2 clIndex ];
+define register offset=0x1818 size=1 clNoFlags;
+define register offset=0x1820 size=5 [ clMac1 clAlu1 clMac2 clAlu2 ];
+define register offset=0x1838 size=5 [ clValue clFirst clSecond ];
+
+define register offset=0x1850 size=4 [ clMacMem1 clAluMem1 clMacMem2 clAluMem2 ];
+
+attach variables [ clRnReg ] [ rn4 rn5 rn6 rn7 ];
+# Bind registers in the pattern, before the next unit takes over the
+# selectors. Attached variables would use the last unit at handle time.
+ClHalf: a0l is clSourceHalf=0 & a0l { export a0l; }
+ClHalf: a1l is clSourceHalf=1 & a1l { export a1l; }
+ClHalf: a2l is clSourceHalf=2 & a2l { export a2l; }
+ClHalf: a3l is clSourceHalf=3 & a3l { export a3l; }
+ClHalf: a4l is clSourceHalf=4 & a4l { export a4l; }
+ClHalf: a5l is clSourceHalf=5 & a5l { export a5l; }
+ClHalf: ff1 is clSourceHalf=6 & ff1 { export ff1; }
+ClHalf: ff2 is clSourceHalf=7 & ff2 { export ff2; }
+ClHalf: a0h is clSourceHalf=8 & a0h { export a0h; }
+ClHalf: a1h is clSourceHalf=9 & a1h { export a1h; }
+ClHalf: a2h is clSourceHalf=10 & a2h { export a2h; }
+ClHalf: a3h is clSourceHalf=11 & a3h { export a3h; }
+ClHalf: a4h is clSourceHalf=12 & a4h { export a4h; }
+ClHalf: a5h is clSourceHalf=13 & a5h { export a5h; }
+
+ClAcc: a0 is clSourceAcc=0 & a0 { export a0; }
+ClAcc: a1 is clSourceAcc=1 & a1 { export a1; }
+ClAcc: a2 is clSourceAcc=2 & a2 { export a2; }
+ClAcc: a3 is clSourceAcc=3 & a3 { export a3; }
+ClAcc: a4 is clSourceAcc=4 & a4 { export a4; }
+ClAcc: a5 is clSourceAcc=5 & a5 { export a5; }
+
+ClPort: "*ma1" is clDestPort=0 { }
+ClPort: "*ma2" is clDestPort=1 { }
+ClPort: "*ma3" is clDestPort=2 { }
+ClPort: "*ma4" is clDestPort=3 { }
+
+ClPick: "*ma1" is clMovePort=0 { export clWord1; }
+ClPick: "*ma2" is clMovePort=1 { export clWord2; }
+ClPick: "*ma3" is clMovePort=2 { export clWord3; }
+ClPick: "*ma4" is clMovePort=3 { export clWord4; }
+
+ClOut: "" is clSlot=0 { export clMac1; }
+ClOut: "" is clSlot=1 { export clAlu1; }
+ClOut: "" is clSlot=2 { export clMac2; }
+ClOut: "" is clSlot=3 { export clAlu2; }
+ClStore: "" is clSlot=0 { export clMacMem1; }
+ClStore: "" is clSlot=1 { export clAluMem1; }
+ClStore: "" is clSlot=2 { export clMacMem2; }
+ClStore: "" is clSlot=3 { export clAluMem2; }
+ClStatus: "" is rightSide=0 { export clStatus1; }
+ClStatus: "" is rightSide=1 { export clStatus2; }
+ClBit: "" is rightSide=0 { export 0x1000:2; }
+ClBit: "" is rightSide=1 { export 0x2000:2; }
+ClWhen: "" is clGate=0 { export 0:2; }
+ClWhen: "ifexe(ce1) " is clGate=1 & rightSide=0 { export 0x1000:2; }
+ClWhen: "ifexe(ce2) " is clGate=1 & rightSide=1 { export 0x2000:2; }
+
+# Only read an index when a definition names it. It belongs to D2, like
+# the indices used in the port addresses, not to the arithmetic stage.
+ClIndex: "" is clReadRn=0 { }
+ClIndex: "" is clReadRn=1 & clRnReg {
+ <<SAMPLED>>
+    d2Read(clIndex, clRnReg);
+}
+
+ClFactor: a0l is clFactor=0 & a0l { export a0l; }
+ClFactor: a1l is clFactor=1 & a1l { export a1l; }
+ClFactor: a2l is clFactor=2 & a2l { export a2l; }
+ClFactor: a3l is clFactor=3 & a3l { export a3l; }
+ClFactor: a0h is clFactor=4 & a0h { export a0h; }
+ClFactor: a1h is clFactor=5 & a1h { export a1h; }
+ClFactor: a2h is clFactor=6 & a2h { export a2h; }
+ClFactor: a3h is clFactor=7 & a3h { export a3h; }
+ClFactor: ff1 is clFactor=12 & ff1 { export ff1; }
+ClFactor: ff2 is clFactor=13 & ff2 { export ff2; }
+ClFactor: "*ma1" is clFactor=8 { export clWord1; }
+ClFactor: "*ma2" is clFactor=9 { export clWord2; }
+ClFactor: "*ma3" is clFactor=10 { export clWord3; }
+ClFactor: "*ma4" is clFactor=11 { export clWord4; }
+ClFactor: clRnReg is clFactor=14 & clRnReg { export clIndex; }
+ClFactor: x1 is clFactor=15 & rightSide=0 & x1 { export x1; }
+ClFactor: x2 is clFactor=15 & rightSide=1 & x2 { export x2; }
+ClL: ClFactor is clL & ClFactor [ clFactor=clL; ] { export ClFactor; }
+ClR: ClFactor is clR & ClFactor [ clFactor=clR; ] { export ClFactor; }
+
+# A word arrives in the low bits, with its sign. Operations that use a
+# high half or an unsigned operand choose that alignment themselves.
+ClRead: ClHalf is clSource<14 & ClHalf {
+    export clValue;
+ <<EVALUATE>>
+    clValue = sext(ClHalf);
+}
+ClRead: clRnReg is clSource=15 & clRnReg { export clValue; <<EVALUATE>> clValue = sext(clIndex); }
+ClRead: ClAcc is clSource>=16 & clSource<22 & ClAcc { export ClAcc; }
+ClRead: ff12 is clSource=23 & ff12 { export clValue; <<EVALUATE>> clValue = sext(ff12); }
+ClRead: "*ma1" is clSource=24 & clLong12=0 { export clValue; <<EVALUATE>> clValue = sext(clWord1); }
+ClRead: "*ma2" is clSource=25 { export clValue; <<EVALUATE>> clValue = sext(clWord2); }
+ClRead: "*ma3" is clSource=26 & clLong34=0 { export clValue; <<EVALUATE>> clValue = sext(clWord3); }
+ClRead: "*ma4" is clSource=27 { export clValue; <<EVALUATE>> clValue = sext(clWord4); }
+ClRead: "*(long*)ma1" is clSource=24 & clLong12=1 { export clValue; <<EVALUATE>> clValue = sext(clPair12); }
+ClRead: "*(long*)ma3" is clSource=26 & clLong34=1 { export clValue; <<EVALUATE>> clValue = sext(clPair34); }
+ClRead: "none" is clSource=31 { export 0:5; }
+ClRead: "?" is epsilon unimpl
+# A MAC addend and the first ALU input of its side share the selector
+# for ff and DATA. If they disagree, both take ff1 for the two ff words,
+# otherwise all ones. A collision involving a long is not established.
+@define CL_CONFLICT "((clPeer=6 | clPeer=7 | (clPeer>=23 & clPeer<28)) & (clF=6 | clF=7 | (clF>=23 & clF<28)) & clPeer!=clF)"
+ClShared: "" is epsilon unimpl
+ClShared: "" is clFWide=0 & clPeerWide=0 & (clF>=8 | clPeer>=8) { <<EVALUATE>> clFirst = -1; }
+ClShared: "" is clFWide=0 & clPeerWide=0 & clF<8 & clPeer<8 { <<EVALUATE>> clFirst = sext(ff1); }
+ClBus: "" is epsilon { }
+ClBus: "" is $(CL_CONFLICT) & ClShared { <<EVALUATE>> build ClShared; }
+ClF: ClRead is clF & ClRead & ClBus [ clSource=clF; ] {
+    export clFirst;
+ <<EVALUATE>>
+    build ClRead;
+    clFirst = ClRead;
+    build ClBus;
+}
+ClS: ClRead is clS & ClRead [ clSource=clS; ] {
+    export clSecond;
+ <<EVALUATE>>
+    build ClRead;
+    clSecond = ClRead;
+}
+
+ClDouble: a0 is rightSide=0 & clDWide=1 & a0 & ClOut { <<COMMIT>> a0 = ClOut; }
+ClDouble: a1 is rightSide=1 & clDWide=1 & a1 & ClOut { <<COMMIT>> a1 = ClOut; }
+ClDouble: a0h is rightSide=0 & clDWide=0 & a0h & ClOut { <<COMMIT>> a0h = ClOut:2; }
+ClDouble: a1h is rightSide=1 & clDWide=0 & a1h & ClOut { <<COMMIT>> a1h = ClOut:2; }
+
+ClTarget: ClHalf is clD<14 & clD & ClHalf [ clSource=clD; ] { }
+ClTarget: ClAcc is clD>=16 & clD<22 & clD & ClAcc [ clSource=clD; ] { }
+ClTarget: ff12 is clD=23 & ff12 { }
+ClTarget: ClPort is clD>=24 & clD<28 & ClPort { }
+ClTarget: "*(long*)ma1" is clD=24 & clLong12=1 { }
+ClTarget: "btr1" is clD=30 & rightSide=0 { }
+ClTarget: "btr2" is clD=30 & rightSide=1 { }
+ClTarget: ClDouble^", "^ClPort is (clD=28 | clD=29) & ClDouble & ClPort { }
+ClTarget: "none" is clD=31 { }
+ClTarget: "?" is epsilon unimpl
+
+ClPut: "" is clD<14 & clD & ClHalf & ClOut [ clSource=clD; ] { <<COMMIT>> ClHalf = ClOut:2; }
+ClPut: "" is clD>=16 & clD<22 & clD & ClAcc & ClOut [ clSource=clD; ] { <<COMMIT>> ClAcc = ClOut; }
+ClPut: "" is clD=23 & ClOut { <<COMMIT>> ff12 = ClOut:4; }
+ClPut: "" is clD=24 & clLong12=0 & ClOut { <<COMMIT>> wbStore(clAt1, ClOut:2); }
+ClPut: "" is clD=24 & clLong12=1 & ClOut { <<COMMIT>> local value:4 = ClOut:4; storeLong(clAt1, value); }
+ClPut: "" is clD=25 & ClOut { <<COMMIT>> wbStore(clAt2, ClOut:2); }
+ClPut: "" is clD=28 & clLong12=0 & ClDouble & ClStore { <<COMMIT>> build ClDouble; wbStore(clAt1, ClStore:2); }
+ClPut: "" is clD=28 & clLong12=1 & ClDouble & ClStore { <<COMMIT>> build ClDouble; storeLong(clAt1, ClStore); }
+ClPut: "" is clD=29 & ClDouble & ClStore { <<COMMIT>> build ClDouble; wbStore(clAt2, ClStore:2); }
+# A division or choice updates its own BTR. No other destination is implicit.
+ClPut: "" is (clD=30 | clD=31) { }
+ClPut: "" is epsilon unimpl
+
+@include "carmel-cliw-ports.sinc"
+@include "carmel-cliw-mac.sinc"
+@include "carmel-cliw-alu.sinc"
+
+# Destination masks track the six low halves and ff1/ff2, then the six
+# high halves and the two store ports. A whole result occupies both halves.
+# No priority between overlapping destinations is implied by build order.
+ClClaims: "" is clD & rightSide & clDWide & clDual
+    [ clPart=((1<<clD) | (((1<<clD)>>16)&63) | ((((1<<clD)>>23)&1)*0xc0)
+                | ((clDual & clDWide)<<rightSide)) & 255;
+      clClash=clClash | (((clPart & clLoUsed)+255)>>8);
+      clLoUsed=clLoUsed | clPart;
+      clPart=(((1<<clD)>>24) | ((1<<clD)>>28)) & 3;
+      clWrites=clWrites | clPart;
+      clPart=(clPart<<6) | (((1<<clD)>>8)&63) | (((1<<clD)>>16)&63) | (clDual<<rightSide);
+      clClash=clClash | (((clPart & clHiUsed)+255)>>8);
+      clHiUsed=clHiUsed | clPart; ] { }
+
+ClLatch: "" is epsilon { }
+ClLatch: "" is clGate=1 & clL>=8 & clL<14 & clOp!=6 & clOp!=13 & clOp!=15 unimpl
+ClCheck: "" is clClash=0 { }
+ClCheck: "" is clClash=1 unimpl
+
+# Each side starts from the incoming flags. An active ALU owns that
+# side's bank except for sticky L. FFTS can come from either unit.
+ClMultiply: ClWhen^ClMac is ClWhen & ClLatch & ClMac & ClPut & ClStatus {
+    build ClLatch;
+    build ClMac;
+    build ClPut;
+ <<EVALUATE>>
+    if ((clEntry & ClWhen) != ClWhen) goto <done>;
+    build ClMac;
+    ClStatus = est;
+    est = clEntry;
+  <done>
+ <<COMMIT>>
+    if ((clEntry & ClWhen) != ClWhen) goto <done>;
+    build ClMac;
+    build ClPut;
+  <done>
+}
+# The MAC of this side has just set cmDo. There is no measurement of
+# the selector when one unit is a nop or the MAC operation is clear.
+ClActivePair: "" is epsilon { }
+ClActivePair: "" is clOp=31 | cmDo=11 | cmDo=13 unimpl
+ClPair: "" is epsilon { }
+ClPair: "" is $(CL_CONFLICT) & ClActivePair { build ClActivePair; }
+ClArithmetic: ClWhen^ClAlu is ClWhen & ClPair & ClAlu & ClPut & ClStatus & FlagBank {
+    build ClPair;
+    build ClAlu;
+    build ClPut;
+ <<EVALUATE>>
+    if ((clEntry & ClWhen) != ClWhen) goto <done>;
+    clNoFlags = 0;
+    build ClAlu;
+    if (clNoFlags != 0) goto <keep>;
+    ClStatus = est | (ClStatus & (0x4000 | (4:2 << FlagBank)));
+  <keep>
+    est = clEntry;
+  <done>
+ <<COMMIT>>
+    if ((clEntry & ClWhen) != ClWhen) goto <done>;
+    build ClAlu;
+    build ClPut;
+  <done>
+}
+
+# A wide value is an accumulator, ff12 or the first port of a long pair.
+# Normalize widths and collect exactly the port names before ClPorts.
+ClMacFields: ClMultiply is clD & clF & clL & clR & clPeer & clLong12 & clLong34 & ClClaims & ClMultiply
+    [ clReads=clReads | ((1<<clF)>>24) | ((1<<clL)>>8) | ((1<<clR)>>8);
+      clReadRn=clReadRn | ((1<<clF)>>15) | ((1<<clL)>>14) | ((1<<clR)>>14);
+      clDual=((clD+4)>>5) & ((clD>>1)^1);
+      clDWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26) | (clLong12<<28))>>clD);
+      clPeerWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26))>>clPeer);
+      clFWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26))>>clF); ] {
+    build ClMultiply;
+}
+ClAluFields: ClArithmetic is clD & clF & clS & clPeer & clLong12 & clLong34 & ClClaims & ClArithmetic
+    [ clReads=clReads | ((1<<clF)>>24) | ((1<<clS)>>24);
+      clReadRn=clReadRn | ((1<<clF)>>15) | ((1<<clS)>>15);
+      clDual=((clD+4)>>5) & ((clD>>1)^1);
+      clDWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26) | (clLong12<<28))>>clD);
+      clPeerWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26))>>clPeer);
+      clFWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26))>>clF);
+      clSWide=((0xbf0000 | (clLong12<<24) | (clLong34<<26))>>clS); ] {
+    build ClArithmetic;
+}
+
+ClM1: ClMacFields is clM1Op & clM1Left & clM1Right & clM1Add & clM1Dest & otherEnables & clA1First & ClMacFields
+    [ clPeer=clA1First; rightSide=0; clSlot=0; clGate=otherEnables>>2; clOp=clM1Op;
+      clL=clM1Left; clR=clM1Right; clF=clM1Add; clD=clM1Dest; ] { build ClMacFields; }
+ClA1: ClAluFields is clA1Hi & clA1Lo & clA1First & clA1Second & clA1Dest & alu1Enable & clM1Add & ClAluFields
+    [ clPeer=clM1Add; rightSide=0; clSlot=1; clGate=alu1Enable; clOp=(clA1Hi<<5) | clA1Lo;
+      clF=clA1First; clS=clA1Second; clD=clA1Dest; ] { build ClAluFields; }
+ClM2: ClMacFields is clM2Op & clM2Left & clM2Right & clM2Add & clM2Dest & otherEnables & clA2First & ClMacFields
+    [ clPeer=clA2First; rightSide=1; clSlot=2; clGate=otherEnables; clOp=clM2Op;
+      clL=clM2Left; clR=clM2Right; clF=clM2Add; clD=clM2Dest; ] { build ClMacFields; }
+ClA2: ClAluFields is clA2Op & clA2First & clA2Second & clA2Dest & otherEnables & clM2Add & ClAluFields
+    [ clPeer=clM2Add; rightSide=1; clSlot=3; clGate=otherEnables>>1; clOp=clA2Op;
+      clF=clA2First; clS=clA2Second; clD=clA2Dest; ] { build ClAluFields; }
+
+# CE and factor-register moves are independent of both arithmetic gates.
+ClMove: "nop" is clMove<2 { }
+ClChannel: "ce1" is rightSide=0 { }
+ClChannel: "ce2" is rightSide=1 { }
+ClMove: ClChannel "= 0" is clMove=2 & ClChannel & ClBit { <<STATUS>> ceWritten = 1; est = est & ~ClBit; }
+ClMove: ClChannel "= 1" is clMove=3 & ClChannel & ClBit { <<STATUS>> ceWritten = 1; est = est | ClBit; }
+ClFF: ff1 is rightSide=0 & ff1 { export ff1; }
+ClFF: ff2 is rightSide=1 & ff2 { export ff2; }
+ClMove: ClFF "=" ClPick is clMove>=4 & ClPick & ClFF
+    & rightSide
+    [ clPart=0x40<<rightSide; clClash=clClash | (((clPart & clLoUsed)+255)>>8);
+      clLoUsed=clLoUsed | clPart; ] {
+ <<COMMIT>>
+    ClFF = ClPick;
+}
+ClMove: ff12 "= *(long*)ma1" is clMove=4 & clLong12=1 & ff12
+    [ clClash=clClash | (((clLoUsed & 0xc0)+255)>>8); clLoUsed=clLoUsed | 0xc0; ] {
+ <<COMMIT>>
+    ff12 = clPair12;
+}
+ClMove: ff12 "= *(long*)ma3" is clMove=6 & clLong34=1 & ff12
+    [ clClash=clClash | (((clLoUsed & 0xc0)+255)>>8); clLoUsed=clLoUsed | 0xc0; ] {
+ <<COMMIT>>
+    ff12 = clPair34;
+}
+ClLoad1: ClMove is clMove1 & ClMove
+    [ rightSide=0; clMove=clMove1; clReads=clReads | ((1<<clMove1)>>4); ] { build ClMove; }
+ClLoad2: ClMove is clMove2 & ClMove
+    [ rightSide=1; clMove=clMove2; clReads=clReads | ((1<<clMove2)>>4); ] { build ClMove; }
+
+# Do not turn a missing definition into an all-zero operation. Retain
+# the raw reference's index (including its high bits) and all port fields.
+ClPacket: ","^frame,ma1,rw1,ma2,rw2,ma3,ma4,enables is clPresent=0 & frame & ma1 & rw1 & ma2 & rw2 & ma3 & ma4 & alu1Enable & otherEnables
+    [ enables=(alu1Enable << 3) | otherEnables; ] unimpl
+ClPacket: ClPorts "{" ClM1 "||" ClA1 "||" ClM2 "||" ClA2 "||" ClLoad1 "||" ClLoad2 "}"
+    is clPresent=1 & clRnLo & clRnHi & ma1 & ma3 & ClM1 & ClA1 & ClM2 & ClA2 & ClLoad1 & ClLoad2 & ClIndex & ClCheck & ClPorts
+    [ clRn=(clRnHi<<1) | clRnLo; clLong12=(ma1+4)>>5; clLong34=(ma3+4)>>5;
+      clLoUsed=0; clHiUsed=0; clClash=0; clReads=0; clWrites=0; clReadRn=0; caMinmax=0; ] {
+    build ClCheck;
+    build ClPorts;
+    build ClM1; build ClA1; build ClM2; build ClA2;
+    build ClLoad1; build ClLoad2;
+ <<SAMPLED>>
+    build ClIndex;
+    build ClPorts;
+    checkReads();
+ <<EVALUATE>>
+    clEntry = est;
+    clStatus1 = est;
+    clStatus2 = est;
+    build ClM1; build ClA1; build ClM2; build ClA2;
+ <<COMMIT>>
+    build ClPorts;
+    build ClM1; build ClA1; build ClM2; build ClA2;
+    build ClLoad1; build ClLoad2;
+ <<STATUS>>
+    est = (clEntry & 0x3000) | (clStatus1 & 0x403f) | (clStatus2 & 0x4fc0);
+    build ClLoad1; build ClLoad2;
+}

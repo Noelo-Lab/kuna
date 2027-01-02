@@ -1,0 +1,105 @@
+# Narrow accesses to a long word of DATA. A long access keeps both address
+# units of its bank busy, so AddressCapacity refuses another access there. A
+# copy uses a unit in the bank of its source: r2 == r5 fits beside *(long*)r0++.
+# A second write of the pointer itself, and a literal, sp or a frame written
+# into the bank, have no established result.
+LongApart: "" is pointerClash=0 { }
+LongApart: "" is pointerClash=1 unimpl
+LongUnits: "" is groupNumber & LongApart
+    [ pointerClash=(writtenPointers >> groupNumber) | (fixedBanks >> (groupNumber >> 2));
+      writtenPointers=writtenPointers | (1 << groupNumber); longBanks=longBanks | (1 << (groupNumber >> 2)); longAccess=1;
+      lowUses=lowUses+2-((groupNumber>>2)<<1); highUses=highUses+((groupNumber>>2)<<1); ] { build LongApart; }
+
+@define CMP_LONG_FIRST "(arUnary8=0x209c | arUnary8=0x20bc)"
+@define CMP_LONG_SECOND "(arUnary8=0x209e | arUnary8=0x20be)"
+@define CHOICE_LONG "(bestTop=9 & bestForm=4 & (bestKind=0 | bestKind=2))"
+
+LongPlace: "*(long*)"^LongUnits is $(CMP_LONG_FIRST) & arLow4 & arHigh4 & LongUnits
+    [ groupNumber=arLow4; groupAction=arHigh4; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(CMP_LONG_SECOND) & sourceIndex & word4to4 & LongUnits
+    [ groupNumber=sourceIndex; groupAction=word4to4; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is $(CHOICE_LONG) & arLow7 & arHigh7 & LongUnits
+    [ groupNumber=arLow7; groupAction=arHigh7; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is stepOp=0xc76 & sourceIndex & addressMode & LongUnits
+    [ groupNumber=sourceIndex; groupAction=addressMode; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is stepOp=0xc7a & arLow4 & word8to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word8to7; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is stepOp=0xaf2 & arLow4 & word7to7 & LongUnits
+    [ groupNumber=arLow4; groupAction=word7to7; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is (arUnary8=0x3025 | modeOp=0x181b8 | modeOp=0x18198) & sourceIndex & word4to4 & LongUnits
+    [ groupNumber=sourceIndex; groupAction=word4to4; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is shiftTop=7 & arForm12=0x3e & storeIndex & word8to8 & LongUnits
+    [ groupNumber=storeIndex; groupAction=word8to8; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is shiftTop=7 & arForm12=0x3c & wideIndex & word11to11 & LongUnits
+    [ groupNumber=wideIndex; groupAction=word11to11; groupComma=0; ] { build LongUnits; }
+LongPlace: "*(long*)"^LongUnits is shiftTop=7 & shiftOp14=0xd & shiftIndex10 & shiftHigh10 & LongUnits
+    [ groupNumber=shiftIndex10; groupAction=shiftHigh10; groupComma=0; ] { build LongUnits; }
+
+LongUnit: "++" is groupAction=2 { export 2:2; }
+LongUnit: "--" is groupAction=3 { export 0xfffe:2; }
+LongStep: Member is groupAction=0 & Member { }
+LongStep: "("^MemberStep^")" is groupAction=1 & MemberStep { build MemberStep; }
+LongStep: Member^LongUnit is groupAction>=2 & Member & LongUnit & MemberNext & MemberLimit & MemberBase {
+ <<SAMPLED>>
+    local mode:2 = (pacfg >> (&:2 Member - &:2 r0)) & 3;
+    local old:2;
+    d2Read(old, Member);
+    windowAdd(MemberNext, old, LongUnit, mode, MemberLimit, MemberBase);
+ <<COMMIT>>
+    d2Early(Member, MemberNext);
+}
+
+# Mode 5 indexes without a step. Modes 4, 6 and 7 name no operand.
+@define LONG_SHIFTED "(shiftTop=7 & (arForm12=0x3e | arForm12=0x3c | shiftOp14=0xd))"
+@define LONG_STEPPED "((stepOp=0xc76 & word6to6=0) | (stepOp=0xc7a & word9to9=0) | stepOp=0xaf2 | arUnary8=0x3025 | modeOp=0x181b8 | modeOp=0x18198 | ($(AR_ANY) & (arForm11=0x60 | arForm11=0x66)) | $(CMP_LONG_FIRST) | $(CMP_LONG_SECOND) | $(CHOICE_LONG) | $(LONG_SHIFTED) | arUnary8=0x3039 | arUnary8=0x303d)"
+@define LONG_INDEXED "((stepOp=0xc76 & arLow4=5) | (stepOp=0xc7a & arLow7=5))"
+LongAddress: LongPlace^LongStep is $(LONG_STEPPED) & LongPlace & LongStep & Member & Other {
+    export Other;
+ <<SAMPLED>>
+    d2Read(Other, Member);
+}
+LongAddress: LongPlace^IndexedAddress is $(LONG_INDEXED) & LongPlace & IndexedAddress { export IndexedAddress; }
+
+LongRead: LongAddress is LongAddress & Addend [ dataReads=dataReads+2; ] {
+    export Addend;
+ <<SAMPLED>>
+    build LongAddress;
+    local both:4;
+    sampleLong(both, LongAddress);
+    Addend = sext(both);
+}
+
+Whole: arAcc7 is stepOp=0xc76 & arAcc7 { export arAcc7; }
+Move: MoveWideResult "=" LongRead is stepOp=0xc76 & arLow7 & MoveWideResult & LongRead & Wide & FlagBank [ halfIndex=arLow7; ] {
+ <<SAMPLED>>
+    build LongRead;
+    Wide = LongRead;
+ <<EVALUATE>>
+    moveFlags(Wide, FlagBank);
+ <<COMMIT>>
+    build LongRead;
+    build MoveWideResult;
+}
+LongResult: "" is pred=0 & Other & Wide & FlagBank {
+ <<COMMIT>>
+    local value:4;
+    scaleAccumulator(value, Wide, FlagBank);
+    storeLong(Other, value);
+}
+LongResult: "" is pred=1 & Other & Wide & FlagBank & MoveEnable {
+ <<COMMIT>>
+    if ((est & MoveEnable) == 0) goto <done>;
+    local value:4;
+    scaleAccumulator(value, Wide, FlagBank);
+    storeLong(Other, value);
+  <done>
+}
+Move: LongAddress "=" sourceAcc is stepOp=0xc7a & LongAddress & sourceAcc & Wide & LongResult
+    [ singleStore=singleStore | doubleStore; doubleStore=1; ] {
+ <<SAMPLED>>
+    build LongAddress;
+    Wide = sourceAcc;
+ <<COMMIT>>
+    build LongAddress;
+    build LongResult;
+}
