@@ -28,6 +28,9 @@ mod indirect_control_flow;
 #[path = "instruction_mask.rs"]
 mod instruction_mask;
 
+#[path = "loongarch_values.rs"]
+mod loongarch_values;
+
 #[path = "macro_symbol.rs"]
 mod macro_symbol;
 
@@ -37,17 +40,26 @@ mod ppc_indexed_load_store;
 #[path = "ppc_lwarx_reservation.rs"]
 mod ppc_lwarx_reservation;
 
+#[path = "ppc_vector_and_divide.rs"]
+mod ppc_vector_and_divide;
+
 #[path = "ppc_ldx_ldarx_encoding.rs"]
 mod ppc_ldx_ldarx_encoding;
 
 #[path = "ppc_nested_operands.rs"]
 mod ppc_nested_operands;
 
+#[path = "riscv_source_before_destination.rs"]
+mod riscv_source_before_destination;
+
 #[path = "sparc_delay_slot_condition.rs"]
 mod sparc_delay_slot_condition;
 
 #[path = "sparc_float_to_integer.rs"]
 mod sparc_float_to_integer;
+
+#[path = "sparc_register_pairs.rs"]
+mod sparc_register_pairs;
 
 #[path = "tricore_dvstep.rs"]
 mod tricore_dvstep;
@@ -143,3 +155,6 @@ mod sla_reuse;
 
 #[path = "operand_pieces.rs"]
 mod operand_pieces;
+
+#[path = "mips_fp_condition.rs"]
+mod mips_fp_condition;

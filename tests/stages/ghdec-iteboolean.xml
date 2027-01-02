@@ -44,7 +44,9 @@
     constant diamond `if (...) v1 = 1; else v1 = 0;`.
     Pass 2 (option iteboolean on, the default) proves the fix: one boolean
     assignment `v1 = ((a0) && (...));` with the short-circuit condition intact.
-    Both passes run under `option iteregion on`: with the default `auto` the
+    Pass 3 prints that again under `option compactc comments`, which leaves out
+    the note on the function header.
+    All passes run under `option iteregion on`: with the default `auto` the
     function's recorded conditional value already prints the diamond as `?:`.
 -->
 <bytechunk space="ram" offset="0x101000">
@@ -64,10 +66,12 @@ e401d05dc3
   <com>option iteboolean on</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option compactc comments</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="iteboolean #1: option off leaves the explicit 0/1 constant diamond (gap reproduced)" min="1" max="1">v1 = 1;</stringmatch>
 <stringmatch name="iteboolean #2: option off emits the else arm storing the 0 constant" min="1" max="1">v1 = 0;</stringmatch>
-<stringmatch name="iteboolean #3: option on re-rolls it into one boolean assignment, short-circuit condition intact" min="1" max="1">v1 = \(\(a0\) &amp;&amp; \(\(\(uint4 \*\)a0\)\[1\] &amp; 0x100\)\);</stringmatch>
-<stringmatch name="iteboolean #4: the re-roll is logged on the function header" min="1" max="1">iteboolean: re-rolled 1 0/1 select diamond\(s\)</stringmatch>
+<stringmatch name="iteboolean #3: option on re-rolls it into one boolean assignment, short-circuit condition intact" min="2" max="2">v1 = \(\(a0\) &amp;&amp; \(\(\(uint4 \*\)a0\)\[1\] &amp; 0x100\)\);</stringmatch>
+<stringmatch name="iteboolean #4: the re-roll is logged on the function header, except under compactc" min="1" max="1">iteboolean: re-rolled 1 0/1 select diamond\(s\)</stringmatch>
 </decompilertest>
