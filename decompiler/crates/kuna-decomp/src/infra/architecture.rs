@@ -525,6 +525,10 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// PPC32 ELF symbol bounds that supply no entry-suppression evidence.
+    pub kuna_ppc32_pc_bodies: Vec<(u64, u64)>,
+    /// Anonymous interior targets with one observed caller, as (target, site).
+    pub kuna_ppc32_pc_calls: Vec<(u64, u64)>,
     /// Function entries a caller seeded without a context before the analysis
     /// commit, which the commit's discovery walk starts from beside its own roots.
     pub kuna_seeded_entries: Vec<u64>,
@@ -539,6 +543,8 @@ pub struct Architecture {
     pub kuna_call_returns: Vec<(u64, u64)>,
     /// Decoded raw Thumb calls and their uniquely owned caller instructions.
     pub kuna_raw_thumb_call_returns: crate::kuna_callerreads::RawThumbCallReturns,
+    /// Flat PPC32 image bounds and explicit entries for the shared-loop check.
+    pub raw_ppc32: Option<crate::kuna_funcboundflow::RawPpc32>,
     /// (kuna `boolbyte`) Offer `bool` as a `getLocalType` candidate for a byte
     /// whose every read is a truth test.  Implementation:
     /// [`kuna_boolbyte`](crate::p5_types::kuna_boolbyte).
@@ -2985,12 +2991,15 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_ppc32_pc_bodies: Vec::new(),
+            kuna_ppc32_pc_calls: Vec::new(),
             kuna_seeded_entries: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
             kuna_call_returns: Vec::new(),
             kuna_raw_thumb_call_returns: Default::default(),
+            raw_ppc32: None,
             bool_byte: true, // (kuna) option boolbyte; reset_defaults sets the shipped default
             arm_constant_shift: crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off,
             arm_shift_guard: crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Always, // (kuna) option armshiftguard; reset_defaults sets the shipped default
@@ -4553,6 +4562,7 @@ impl Architecture {
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
+        ctx.signedness = self.signedness; // (kuna) signedness: a result
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
         if self.float_globals {
             ctx.float_globals = self.kuna_float_globals.clone(); // (kuna) floatglobals
@@ -4656,6 +4666,9 @@ impl Architecture {
         ctx.slot_barrier = self.slot_barrier; // slotbarrier
         ctx.slot_barrier_userops = crate::p3_dataflow::kuna_slotbarrier::userop_ids(&self.userops, self.slot_barrier);
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
+        ctx.octeon_ehb = self.userops.get_op_by_name(b"octeon_ehb")
+            .filter(|op| op.get_inject_id().is_none())
+            .map(|op| op.get_index() as u32);
         ctx.octeon_memory_userops =
             crate::kuna_octeoneffects::userop_ids(&self.userops, self.octeon_effects, &self.octeon_upstream_inject);
         ctx.x64_syscall = self.x64_syscall; // (kuna) x64syscall
@@ -4774,6 +4787,10 @@ impl Architecture {
         // (`option switchmodbound`) so `JumpBasic::recoverModel` reaches it.
         ctx.switch_modulo_bound = self.switch_modulo_bound;
         ctx.switch_extent = self.switch_extent;
+        ctx.ppc64_switch = matches!(
+            self.archid.as_str(),
+            "PowerPC:BE:64:default:default" | "PowerPC:BE:64:default:elfv2" | "PowerPC:LE:64:default:default"
+        );
         ctx.lazy_entry_starts = Rc::clone(&self.lazy_entry_starts);
         // (kuna) carry the constant-select indirect-branch gate
         // (`option constselectjump`) so `JumpTable::recoverModel` reaches it.

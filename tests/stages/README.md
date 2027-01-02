@@ -1,8 +1,35 @@
 # Stage-model issue testcases
 
-`kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
-ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
-and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
+`kuna-arm-cps-hyp.xml` checks A32 CPS in BE8. The Hyp requests and
+selected interrupt masks survive lifting, and flow reaches SETEND and
+the return in the same function.
+
+`kuna-ppc64-loaded-selector.xml` checks a six-way switch on a word
+loaded from memory. It uses the ELFv1 dispatch from `selector_cases`
+in `xrefs_ppc64_toc.rs`, which checks the jump targets with and without
+`switchextent` and refuses a second load.
+
+`kuna-ppc64-entry-offset.xml` checks the load after a PowerPC64 global
+entry rewritten by the linker. On the same executable, the CLI test
+in `xrefs_ppc64_toc.rs` checks which instructions reference a mapped
+low half of the TOC offset.
+
+`kuna-ppc32-shared-loop.xml` checks a raw caller whose return site also
+has an independent caller. The loop stays in the inventory and the first
+caller reaches it. Regenerate the original fixture from the repository root
+with LLVM.
+
+```sh
+printf '%s\n' '.text' 'start: bl helper' 'park: b park' \
+  'helper: li 3,1' 'blr' 'other: bl park' |
+  llvm-mc -triple=powerpc-none-eabi -filetype=obj -o - |
+  llvm-objcopy -O binary -j .text - tests/fixtures/kuna-ppc32-shared-loop.bin
+```
+
+`kuna-ppc64-toc-switch.xml` checks that an ELFv1 low-word comparison
+bounds the full-width index of an inline table under `switchextent`.
+Turning the option off keeps the guarded computed call. The CLI tests
+check both byte orders, the six case bodies and the reference rows.
 `kuna-wordelement.xml` uses Toy's two-byte address unit. A four-byte load
 or store steps by two addresses. An offset of one address or an index
 scaled by four addresses is not a whole-element walk.
@@ -1789,6 +1816,7 @@ readability defaults measured on the angr `fmt` corpus binary, DIV-34+ in
 | `kuna-riscv64-int-float-struct.xml` | RISC-V lp64d passes and returns `struct { long a; double b; }` in a0 + fa0, `{ float, int }` in fa0 + a0 and `{ float, double }` in fa0 + fa1; riscv64-fp.cspec joined all three into a1:a0, so callees read the floating field from an unnamed fa0 and callers stored a stray a1 into it | P4 calls (riscv64-fp.cspec `float-field-struct` and `float-integer-struct` rules, `p4_calls/kuna_aggregateabi.rs` `assign_fields`) | none, one pass (strict correctness fix) |
 | `kuna-riscv32-int-float-struct.xml` | RISC-V ilp32d passes and returns the padded `struct { int a; double b; }` in a0 + fa0; riscv32-fp.cspec passed it through a pointer, so `take_id` subtracted the address of `s` | P4 calls (riscv32-fp.cspec direct-field rules) | none, one pass (strict correctness fix) |
 | `kuna-riscv-narrow-float-struct.xml` | the direct-field rules of the hard-float RISC-V models also reached soft-float (lp64) and single-float (lp64f) images, which pass `struct { long a; double b; }` in a0 + a1, so `put_ld` stored an unnamed a1 into `gd` | P4 calls (`p4_calls/kuna_riscvfloatabi.rs` `apply` drops the rules when the ELF header states a float ABI narrower than double) | none, one pass (strict correctness fix) |
+| `kuna-arrayelementretype.xml` | ARM32 and big-endian PowerPC32 `probe` keep `&frame[1]` in a saved register. Retyping it to a pointer to a record wrapping one element used to split the array and lose its name. P6 `funcdata_spacebase.rs` (`gather_open`) keeps the original element for frame layout and prints the pointer cast. | always on (`retype` directive) |
 | `kuna-opaquepointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a pointer to a bodiless `struct Opaque` added a default one-byte frame range that split the array, the copy holding the address was propagated away, and the retype was refused with `int4 *v3` printed instead. P6 frame layout under the stable-names replay (`p6_variables/funcdata_spacebase.rs` `gather_open`): a value carrying a replayed retype's lock whose pointee has no size lays its range out by the pointee it was printed with (`kuna_stablenames.rs` `printed_pointee`) | always on (`retype` directive) |
 | `kuna-stackpointerretype.xml` | `probe` keeps `&frame[1]` in a saved register (ARM32 r4, PowerPC32 r29); `retype` to a 16-byte `Probe *` re-laid the frame as a `Probe` record, which turned the pointer's definition into a copy that was propagated into its readers: the C printed `consume(&v4)` and the retype was refused. P3 copy propagation (`p3_dataflow/ruleaction_3.rs` `RulePropagateCopy`) keeps a copy that is a definition the replayed retype's lock matched (`p6_variables/kuna_stablenames.rs` `is_retyped_definition`) | always on (`retype` directive) |
 | `kuna-poolfallthru.xml` | ARM32 `probe` (little- and big-endian) ends in a call kuna cannot prove no-return, followed by its PC-relative literal pool; the walk took the call's fall-through, decoded the constants as instructions and printed `halt_baddata(); // warn: Bad instruction` after the call. P2 flow classification (`p2_lift/kuna_funcboundflow.rs` `kuna_should_bound_at_pool`): a call's fall-through onto a literal pool the Listing's trusted loads prove (`kuna-analysis` `listing/kuna_poolextents.rs`) ends the function | `option funcboundflow off\|on` |
@@ -1986,7 +2014,10 @@ the complete emitted functions with Go pointer checks and full-array canaries.
 
 `kuna-elf-unwind-pcread.xml` checks an authored PowerPC PC-relative literal read.
 Between `mflr r9` and the literal load, `lfsux` writes f9 and updates r31.
-The complete body returns `a0 * 3 + 7`. The fixture generator is
+The complete body returns `a0 * 3 + 7`. A second image reads LR twice and
+returns 7 through the second copy, across an `ori` and a four-byte `lswi`.
+A third has the first computation and a sized function symbol but no
+unwind record. All three images are authored by
 `decompiler/crates/kuna-cli/tests/fixtures/elf_unwind_fixture.rs`.
 
 `kuna-assert-callee.xml` checks `override indirect`: an indirect call and an
@@ -2569,6 +2600,9 @@ bytes is stepped by 8 bytes in C too, not by one record.
 the type of its limit: `(char *)0x10000 <= p` for a pointer, `0x10000 <= n` for a number.
 `kuna-choicestore.xml` checks that a value is read behind a store that may change it,
 where two choices in a row move the store's pointer.
+`kuna-truncated-write.xml` checks that a parameter declared `int` gets an integer when half
+of a wider value that also serves as an address is written to it, and one declared `char *`
+a pointer.
 `kuna-zero-shift.xml` checks on x86-64 that functions with a declared prototype
 return 0 for zero shifted left, right or arithmetically right by an unknown count,
 and that one shifted by the same count keeps its shift.

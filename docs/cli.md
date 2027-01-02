@@ -3667,11 +3667,57 @@ apply to `kuna functions` — which never spawns a pool — exactly as they do t
   side and misses it on the other will move the document for reasons that have
   nothing to do with the lanes.
 
+## `kuna arm-unwind` — look up one ARM EHABI record
+
+```sh
+kuna arm-unwind program.elf 0x10004 --json
+kuna arm-unwind library.so 0x1a30
+```
+
+Use a hexadecimal link-time PC in an ARM ELF32 executable or shared
+object. This read-only query prints the covering record and its recipe, or
+with `--json` the document described here. The file is limited to 256 MiB
+and the index to 1 MiB. The query needs no compiler spec or function
+symbols. Usage errors exit 2, file and format errors exit 1. A lookup
+result exits 0, including an absent or malformed index.
+
+`table` names the source, virtual address, file offset and byte count.
+`record` includes the actual eight bytes, both field locations, the signed
+PREL31 reference and the half-open index range. The last row runs to the
+32-bit address limit. A range can cover more than one function. Check
+`relation` for an exact start or coverage by an earlier record.
+
+`mode` describes the queried PC. Function and mapping symbols may identify
+A32, Thumb or data. A mapping symbol describes the bytes at the PC
+more precisely than a function entry tag. Thumb, data, conflicting
+mappings and extended symbol section indices give an unsupported
+result. With `unknown`, a recipe describes the index alone.
+An even index address cannot confirm A32 execution.
+
+| Status | Interpretation |
+| --- | --- |
+| `compact` | Inline personality zero, with a complete supported recipe |
+| `partial` | Supported operations up to the first unknown instruction |
+| `cantunwind` | Explicit entry with descriptor 1 |
+| `missing`, `uncovered` | No index or PC before the first row |
+| `outside_code` | No executable backing for this PC, including an end marker outside code |
+| `unsupported` | Outside A32 or outside the supported personality or encoding |
+| `malformed` | Inconsistent bounds, invalid table or unreadable reference |
+
+`recipe` records positive virtual SP adjustments, core-register pops and
+Finish. Restore offsets are bytes relative to initial virtual SP. For
+example, 0x8001a8b0 places r4 at offset 8 and LR at 12, with final SP
+advance 16. External records expose a reference and header when readable.
+No personality is run. Compare the metadata with `kuna raw-pcode` separately.
+A recipe alone cannot establish which instructions have run, whether a
+saved word is intact, or where a function returns.
+
 ## `kuna xrefs` — cross-references
 
 ```bash
 kuna xrefs ./a.out --to authenticate            # who references this?
 kuna xrefs ./a.out --to 0x1030 --json           # by address, machine-readable
+kuna xrefs ./a.out --json --batch --to authenticate --to 0x1030 --to main
 kuna xrefs ./a.out --from main                  # what does this reference?
 kuna xrefs ./a.out --from main --kind call      # call sites only
 kuna xrefs libplayer.so --to 'Ldemo/Player;->seek(I)V' --option jnicalls on --json
@@ -3683,6 +3729,13 @@ sites, branches, and data references — and `--from` returns what the target
 references: its callees, the functions it tail-jumps to, and the data it touches.
 The two directions and the per-row `kind` mirror the DecLib CLI's
 `xref_to`/`xref_from`, so an agent that knows one knows this.
+
+Use `--batch --json` with one or more `--to` requests on the same object
+image. The ISA, slice, target, mode, options and kind filter apply to
+every lookup. Use a fixed dyld cache selection (`--image` with all required
+images or `--follow-images 0`). This mode rejects `--from` and Intel HEX.
+A lookup that needs a scoped PPC32 PIC import proof reports an item error
+and must be run separately. See [batch results](#batch-results) below.
 
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
@@ -4237,6 +4290,46 @@ byte below it was lifted), `complete`, `instruction_count`, `notes`, `issues` an
 `message`) and `unsupported_pcode_flow` (a relative branch that leaves the
 lift); `complete` means the bounded walk met none of them, not that every
 runtime path is proven. A decode error exits `1` with the graph already built.
+
+If a direct call will never return, add `--noreturn 0xSITE 0xTARGET` to
+`--follow`. For example, `--noreturn 0x10008 0x10010` stops the path through
+the call at 0x10008 to 0x10010. Other calls to 0x10010 still fall through.
+A skipped conditional call and a separate branch can still reach the next
+instruction. The callee need only be mapped in this image, even outside
+the window. Its behavior is your assumption.
+
+Use hex code addresses in the same units as the instruction addresses.
+Repeat once per distinct site. Duplicate sites, bad syntax or omitting
+`--follow` exit 2. Each site must be reached and lifted within the budget,
+with one direct `CALL` as its last op and no competing transfer except
+conditional branches. An indirect call, unmatched site or destination, or
+unmapped target exits 1 with a diagnostic and no graph. Accepted contracts
+appear in the text header and in a JSON `assumptions` array sorted by site
+(`kind: "noreturn"`, `site`, `site_hex`, `target`, `target_hex`). The field
+is absent without contracts.
+
+For several walks, put the image, `--follow --json` and shared load options
+(including ISA, slice, language, mode, definitions and raw image mapping)
+before `--batch`. Start each request with `--walk` and a name, address or
+range. Only that walk gets its `--addr`, `--count`, `--bytes` and `--noreturn`
+flags. A Thumb pointer changes the context for one walk.
+
+```bash
+kuna raw-pcode ./a.out --follow --json --batch --walk main --count 8 --walk 0x401000 --bytes 32
+```
+
+### Batch results
+
+Both commands stream a JSON object with a `results` array in request order,
+including duplicates. Choose a member explicitly with `--member NAME` for
+multi-object archives. Each item has a zero-based `index`, the original
+`request` operand, numeric `status`, an `error` string or null, and `result`
+containing the single-query JSON. A failed lookup has a null result. A
+decode error keeps its partial graph. Diagnostics also go to stderr.
+Image-wide hints appear once per load. The process exits 0 if all requests
+succeed, or 1 after reporting all items if any fail. A shared input error
+can prevent the entire batch.
+Invalid command syntax exits 2 before any answers are written.
 
 ## `kuna disassemble` / `kuna read` — instructions or bytes, when the pseudocode is not enough
 
@@ -5387,8 +5480,9 @@ binary and attempt recompilation:
   globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
   each part the image does not hold. Data-tail addresses
   use their source address space's units, and name the space when it is apart from the
-  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
-  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is such an address in the
+  default data space, and `dat_51_byte1` is the second byte of the word at 0x51; in
+  another memory the name carries it, `dat_EXTMEM_200`. A
   `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was

@@ -5529,7 +5529,9 @@ a directive states for it is no longer a size alone, and stays. A
 parameter inference learned nothing about keeps the undefined type.
 **`ActionOutputPrototype`**
 (`coreaction_protos.rs (ActionOutputPrototype)`) sets the return storage and
-type from the first RETURN's recovered value. Earlier, inside mainloop
+type from the first RETURN's recovered value. (kuna `signedness`) A four-byte
+integer result whose returned values are negative numbers is made signed there
+(09 §9.3). Earlier, inside mainloop
 between return recovery and dead-code elimination, **`ActionRestrictLocal`**
 (`coreaction_protos.rs (ActionRestrictLocal)`, transcribed on the IR side as
 `Funcdata::restrict_local`) marks locked callee argument stack ranges and

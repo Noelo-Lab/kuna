@@ -148,6 +148,8 @@ mod reciprocal_carry_cli;
 
 #[path = "arm_veneer_tailcall.rs"]
 mod arm_veneer_tailcall;
+#[path = "arm_unwind.rs"]
+mod arm_unwind;
 
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
@@ -341,6 +343,10 @@ mod avr_hex;
 
 #[path = "disassemble_cli.rs"]
 mod disassemble_cli;
+#[path = "raw_noreturn.rs"]
+mod raw_noreturn;
+#[path = "batch_queries.rs"]
+mod batch_queries;
 
 #[path = "divopt_modulo_cli.rs"]
 mod divopt_modulo_cli;

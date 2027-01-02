@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="Xtensa:LE:32:default">
+<!--
+    A value from before a block that conditional execution removes.
+
+        int put(char *p, int x, int y) { int c = x != y; if (c) *p = x; return c; }
+
+    assembled at 0x1000:
+
+        364100    entry  a1,32
+        ed02      mov.n  a14,a2        ; p
+        0c1c      movi.n a12,1
+        0c02      movi.n a2,0          ; c
+        4053c0    sub    a5,a3,a4
+        502c93    movnez a2,a12,a5     ; c = x != y
+        471302    beq    a3,a4,L       ; the same condition again
+        324e00    s8i    a3,a14,0
+        1df0   L: retw.n
+
+    The block of the second branch is removed, because the conditional move has decided
+    already. It holds a copy of c, computed before it. That copy stopped the removal
+    halfway, with the branch gone, and the C had an `if` without a condition: the store
+    stood below it.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+364100ed020c1c0c024053c0502c93471302324e001df0
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="put"/>
+</binaryimage>
+<script>
+  <com>lo fu put</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="condexe value #1: the store keeps its condition" min="1" max="1">^  if \(a1 != a2\)$
+^    \*a0 = a1;$
+^  return a1 != a2;$</stringmatch>
+</decompilertest>
