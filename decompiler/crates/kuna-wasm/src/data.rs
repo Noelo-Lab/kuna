@@ -223,6 +223,68 @@ fn c_string(prog: &ConsoleProgram, addr: u64) -> Option<String> {
     (!text.is_empty() && text.iter().all(printable)).then(|| String::from_utf8_lossy(text).into_owned())
 }
 
+struct Pointer {
+    at: u64,
+    value: u64,
+    code: bool,
+}
+
+/// Resolve aligned pointers in display order. Both canonical functions and
+/// items are sorted by address. Equal function addresses take the first name,
+/// while overlapping symbols take the last containing item in that order.
+fn target_names<'a>(
+    pointers: &[Pointer],
+    items: &'a [Item],
+    functions: &'a [(u64, String)],
+) -> Vec<(Option<&'a str>, u64)> {
+    if pointers.len() <= 4 {
+        return pointers
+            .iter()
+            .map(|p| {
+                let i = functions.partition_point(|(addr, _)| *addr < p.value);
+                if let Some((_, name)) = functions.get(i).filter(|(addr, _)| *addr == p.value) {
+                    return (Some(name.as_str()), 0);
+                }
+                let end = items.partition_point(|item| item.address <= p.value);
+                items[..end]
+                    .iter()
+                    .rev()
+                    .find(|item| p.value < item.end())
+                    .map_or((None, 0), |item| (Some(item.name.as_str()), p.value - item.address))
+            })
+            .collect();
+    }
+
+    let mut order: Vec<_> = (0..pointers.len()).collect();
+    order.sort_unstable_by_key(|&i| pointers[i].value);
+    let mut names = vec![(None, 0); pointers.len()];
+    let mut functions = functions.iter().peekable();
+    let mut items = items.iter().peekable();
+    let mut active = Vec::new();
+    for i in order {
+        let value = pointers[i].value;
+        while functions.next_if(|(addr, _)| *addr < value).is_some() {}
+        if let Some((_, name)) = functions.peek().copied().filter(|(addr, _)| *addr == value) {
+            names[i] = (Some(name.as_str()), 0);
+            continue;
+        }
+        // A shorter, later item can hide an outer one. Once it expires,
+        // the next unexpired item below it becomes visible again.
+        while let Some(item) = items.next_if(|item| item.address <= value) {
+            if value < item.end() {
+                active.push(item);
+            }
+        }
+        while active.last().is_some_and(|item| item.end() <= value) {
+            active.pop();
+        }
+        if let Some(item) = active.last() {
+            names[i] = (Some(item.name.as_str()), value - item.address);
+        }
+    }
+    names
+}
+
 /// The `data` document: `{binary, address, start, size, bytes, pointer_size,
 /// target, section, items:[{name, address, size, type, declaration, layout}],
 /// targets:[{at, to, name, offset, text}], assertions}`. `bytes` are the
@@ -264,8 +326,6 @@ pub fn data_json(
         .get_default_data_space()
         .map_or(8, |s| u64::from(s.get_addr_size()));
     let big = prog.arch().archid.split(':').nth(1) == Some("BE");
-    let functions: Vec<(u64, String)> =
-        prog.function_entries_canonical().into_iter().map(|e| (e.addr.get_offset(), e.name)).collect();
     let in_window = |i: &&Item| i.address < end.max(start.saturating_add(1)) && i.end() > start;
     let shown: Vec<&Item> = all.iter().filter(in_window).collect();
     let item_rows = arr(shown.iter().map(|i| {
@@ -277,7 +337,7 @@ pub fn data_json(
             .raw("layout", &layout_json(prog, &i.ty, 3))
             .end()
     }));
-    let mut targets = Vec::new();
+    let mut pointers = Vec::new();
     let held = start.saturating_add(got as u64);
     let first = start.div_ceil(pointer_size.max(1)).checked_mul(pointer_size);
     let readable = (1..=8).contains(&pointer_size) && is_code(prog, &at) && separate_data_space(prog).is_none();
@@ -292,28 +352,28 @@ pub fn data_json(
                 let b = if big { word[i] } else { word[width - 1 - i] };
                 value = (value << 8) | u64::from(b);
             }
-            let target = value.checked_mul(unit).filter(|&v| v != 0 && section_of(&sections, v).is_some());
-            if let Some(value) = target {
-                let symbol = all.iter().filter(|i| i.address <= value && value < i.end()).max_by_key(|i| i.address);
-                let function = functions.iter().find(|(a, _)| *a == value);
-                let (name, offset) = match (symbol, function) {
-                    (_, Some((_, n))) => (Some(n.as_str()), 0),
-                    (Some(i), None) => (Some(i.name.as_str()), value - i.address),
-                    _ => (None, 0),
-                };
-                let code = section_of(&sections, value).is_some_and(|s| s.executable);
-                let text = if code { None } else { c_string(prog, value) };
-                targets.push(
-                    code_addr(prog, code_addr(prog, Obj::new(), "at", at), "to", value)
-                        .opt_str("name", name)
-                        .num("offset", offset)
-                        .opt_str("text", text.as_deref())
-                        .end(),
-                );
+            if let Some(value) = value.checked_mul(unit).filter(|&v| v != 0) {
+                if let Some(section) = section_of(&sections, value) {
+                    pointers.push(Pointer { at, value, code: section.executable });
+                }
             }
             at += pointer_size;
         }
     }
+    let functions: Vec<_> = if pointers.is_empty() {
+        Vec::new()
+    } else {
+        prog.function_entries_canonical().into_iter().map(|e| (e.addr.get_offset(), e.name)).collect()
+    };
+    let names = target_names(&pointers, &all, &functions);
+    let targets = arr(pointers.iter().zip(names).map(|(p, (name, offset))| {
+        let text = if p.code { None } else { c_string(prog, p.value) };
+        code_addr(prog, code_addr(prog, Obj::new(), "at", p.at), "to", p.value)
+            .opt_str("name", name)
+            .num("offset", offset)
+            .opt_str("text", text.as_deref())
+            .end()
+    }));
     let section =
         section_of(&sections, at.get_offset()).map_or_else(|| "null".to_string(), |s| section_json(prog, s));
     let document = Obj::new().str("binary", binary).addr("address", place.address);
@@ -325,7 +385,7 @@ pub fn data_json(
         .raw("target", &target_json(prog))
         .raw("section", &section)
         .raw("items", &item_rows)
-        .raw("targets", &arr(targets));
+        .raw("targets", &targets);
     if !is_code(prog, &at) {
         let (before, after) = more_around(prog, &first_byte, got as u64);
         document = document.bool("more_before", before).bool("more_after", after);
@@ -385,7 +445,55 @@ pub fn uses_json(
 
 #[cfg(test)]
 mod tests {
-    use super::declare;
+    use super::{declare, sort, target_names, Datatype, Item, Pointer, Rc};
+    use kuna_decomp::dtype::type_metatype::TYPE_UNKNOWN;
+
+    #[test]
+    fn pointer_batches_match_the_per_word_lookup() {
+        let item = |name: &str, address, size| Item {
+            name: name.into(),
+            address,
+            ty: Rc::new(Datatype::new(size, TYPE_UNKNOWN)),
+        };
+        let mut items = vec![
+            item("inner", 24, 4),
+            item("outer", 16, 48),
+            item("alias", 24, 4),
+            item("wide", 24, 16),
+            item("crossing", 36, 16),
+            item("point", 80, 0),
+            item("saturating", u64::MAX - 2, 8),
+        ];
+        sort(&mut items);
+        let functions = vec![(25, "first".to_string()), (25, "second".into()), (96, "last".into())];
+        let values = [52, 25, 24, 28, 36, 25, 51, 40, 63, 64, 16, 80, 81, 15, 96, u64::MAX - 1, u64::MAX];
+        let pointers: Vec<_> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| Pointer { at: i as u64 * 8, value, code: false })
+            .collect();
+        let expected: Vec<_> = pointers
+            .iter()
+            .map(|p| {
+                let symbol = items
+                    .iter()
+                    .filter(|item| item.address <= p.value && p.value < item.end())
+                    .max_by_key(|item| item.address);
+                match (symbol, functions.iter().find(|(addr, _)| *addr == p.value)) {
+                    (_, Some((_, name))) => (Some(name.as_str()), 0),
+                    (Some(item), None) => (Some(item.name.as_str()), p.value - item.address),
+                    _ => (None, 0),
+                }
+            })
+            .collect();
+        // Cover single lookups, both sides of the batch cutover and the
+        // unsorted window including aliases and repeated targets.
+        for start in 0..=pointers.len() {
+            for end in start..=pointers.len() {
+                assert_eq!(target_names(&pointers[start..end], &items, &functions), expected[start..end]);
+            }
+        }
+    }
 
     #[test]
     fn declarations_put_the_name_where_c_does() {

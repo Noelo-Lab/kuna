@@ -31,9 +31,9 @@
     <com>print stack objects</com>
     <com>quit</com>
   </script>
-  <stringmatch name="partial stack: off reads fictitious upper fields" min="2" max="2">v2\[0\]\._3_5_</stringmatch>
-  <stringmatch name="partial stack: on copies changed RGB bytes" min="3" max="3">v2\.(view_RGB\.blue|view_uint2) =</stringmatch>
-  <stringmatch name="partial stack: RGB call retains its member view" min="1" max="1">read_rgb\(&amp;v2\.view_RGB\)</stringmatch>
+  <stringmatch name="partial stack: off reads fictitious upper fields" min="2" max="2">v3\[0\]\._3_5_</stringmatch>
+  <stringmatch name="partial stack: on copies changed RGB bytes" min="3" max="3">v3\.(view_RGB\.blue|view_uint2) =</stringmatch>
+  <stringmatch name="partial stack: RGB call retains its member view" min="1" max="1">read_rgb\(&amp;v3\.view_RGB\)</stringmatch>
   <stringmatch name="partial stack: the complete RGB object is defined" min="1" max="1">object_40102c_1 stack=0x8 size=3 state=defined</stringmatch>
   <stringmatch name="partial stack: the word retains its native write" min="1" max="1">^  bytes 0\.\.2 0x401022$</stringmatch>
   <stringmatch name="partial stack: the blue byte retains both native branches" min="1" max="1">^  bytes 2\.\.3 0x40100e\|0x401019$</stringmatch>

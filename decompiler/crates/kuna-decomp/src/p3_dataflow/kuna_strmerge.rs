@@ -169,7 +169,7 @@ fn op(data: &Funcdata, id: OpId) -> Option<&PcodeOp> {
 }
 
 /// The builtin a live CALLOTHER names.
-fn builtin(data: &Funcdata, id: OpId) -> Option<u32> {
+pub(crate) fn builtin(data: &Funcdata, id: OpId) -> Option<u32> {
     let o = op(data, id).filter(|o| o.code() == CPUI_CALLOTHER)?;
     u32::try_from(constant(data, o.get_in(0)?)?).ok()
 }

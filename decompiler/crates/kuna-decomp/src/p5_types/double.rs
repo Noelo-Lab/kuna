@@ -1122,6 +1122,11 @@ fn is_addr_tied_contiguous(data: &Funcdata, lo: VarnodeId, hi: VarnodeId) -> Opt
     // address-tie + storage-adjacency checks below (the load-bearing geometry)
     // are fully transcribed.
 
+    // (kuna `--assert`) The one mismatch that is known: a resized local ends between them.
+    if crate::kuna_resizedlocal::separates(data, lo, hi) {
+        return None;
+    }
+
     let lo_v = data.vbank().get(lo).expect("iatc: lo");
     let hi_v = data.vbank().get(hi).expect("iatc: hi");
     let spc = lo_v.get_space().clone();
@@ -4288,6 +4293,12 @@ impl PhiForm {
 
         let hiphi = self.hiphi.expect("phirule: hiphi");
         let lophi = self.lophi.expect("phirule: lophi");
+        // (kuna `--assert`) The halves of a stack value cut at a resized local.
+        if op_get_out(data, lophi).zip(op_get_out(data, hiphi))
+            .is_some_and(|(lo, hi)| crate::kuna_resizedlocal::separates(data, lo, hi))
+        {
+            return false;
+        }
         let numin = op_num_input(data, hiphi);
         let mut inlist: Vec<SplitVarnode> = Vec::new();
         for j in 0..numin {

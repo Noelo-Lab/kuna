@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-9f2c30ef0509",
+  "probe_id": "p-3e75304e5819",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -36,7 +36,7 @@
       "^  sink = fscale\\(",
       "^  sink = i2f_div\\(a0,3\\);$",
       "^  sink = scl\\(",
-      "twice\\(v[0-9]+\\[1\\]\\) \\+ sink"
+      "^  v[0-9]+ = twice\\(v[0-9]+\\[1\\]\\);$"
     ],
     "stdout_absent": [
       "^  (scale|halfsum|whole_result|fsum|fscale|i2f_div|scl|twice)\\(",

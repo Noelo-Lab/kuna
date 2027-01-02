@@ -5,6 +5,7 @@
 
 pub mod consistency;
 pub mod encode;
+mod incremental;
 mod local_collisions;
 pub mod pcodecompile_actions;
 pub mod slacompmain;

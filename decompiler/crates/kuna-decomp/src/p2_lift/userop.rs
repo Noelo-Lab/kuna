@@ -168,6 +168,8 @@ pub const BUILTIN_STRCPY: uint4 = 0x10000016;
 pub const BUILTIN_WCSLEN: uint4 = 0x10000017;
 pub const BUILTIN_WCSCPY: uint4 = 0x10000018;
 pub const BUILTIN_STRCAT: uint4 = 0x10000019;
+/// Secondary register returned by a Horizon supervisor call (`syscallregs`).
+pub const BUILTIN_SVC_RESULT: uint4 = 0x1000001a;
 
 // ---------------------------------------------------------------------------
 // UserOpBase + UserPcodeOp hierarchy (userop.hh:47-318)
@@ -1056,6 +1058,9 @@ impl UserOpManage {
             }
             BUILTIN_SYSCALL_ERROR => {
                 UserPcodeOp::new_unspecialized(b"syscall_error", BUILTIN_SYSCALL_ERROR as int4)
+            }
+            BUILTIN_SVC_RESULT => {
+                UserPcodeOp::new_unspecialized(b"svc_result", BUILTIN_SVC_RESULT as int4)
             }
             BUILTIN_STRLEN => {
                 let ptr_size = types.get_size_of_pointer();

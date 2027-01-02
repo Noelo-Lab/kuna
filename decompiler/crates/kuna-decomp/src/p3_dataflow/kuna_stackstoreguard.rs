@@ -48,7 +48,7 @@ pub(super) fn frame_unresolved(
 /// Must a read of the stack range at `addr` see the indexed stack STOREs before it? Yes in
 /// the function's own frame, also where only a callee or such a STORE writes the range. A
 /// range above it (a stack parameter) must have a write that is not an INDIRECT or
-/// MULTIEQUAL.
+/// MULTIEQUAL, and so must every range once no layout held the whole guard.
 pub(super) fn indexed_enabled(
     fd: &crate::funcdata::Funcdata,
     addr: &Address,
@@ -56,19 +56,30 @@ pub(super) fn indexed_enabled(
 ) -> bool {
     use kuna_num::opcodes::OpCode;
     let stack = fd.get_arch().manage().get_stack_space();
-    let Some(stack) = stack.filter(|stack| addr.get_space().is_some_and(|space| Rc::ptr_eq(space, stack))) else {
+    if !stack.is_some_and(|stack| addr.get_space().is_some_and(|space| Rc::ptr_eq(space, stack))) {
         return false;
-    };
-    let from_entry = kuna_base::address::sign_extend(addr.get_offset() as i64, stack.get_addr_size() as i32 * 8 - 1);
-    let own = (from_entry < 0) == stack.stack_grows_negative();
-    fd.stack_store_guard()
-        && (own || writes.iter().any(|&vn| {
-            fd.vbank()
-                .get(vn)
-                .and_then(|v| v.get_def())
-                .and_then(|d| fd.obank().get(d))
-                .is_some_and(|d| !matches!(d.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL))
-        }))
+    }
+    let every = fd.guards_every_slot() && in_own_frame(addr);
+    let named = writes.iter().any(|&vn| {
+        fd.vbank()
+            .get(vn)
+            .and_then(|v| v.get_def())
+            .and_then(|d| fd.obank().get(d))
+            .is_some_and(|d| !matches!(d.code(), OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL))
+    });
+    if named && every {
+        fd.note_named_slot(addr.get_offset());
+    }
+    fd.stack_store_guard() && (every || named)
+}
+
+/// Does the stack address `addr` lie in the function's own frame, not above it where the
+/// caller's arguments are?
+fn in_own_frame(addr: &Address) -> bool {
+    addr.get_space().is_some_and(|stack| {
+        let from_entry = kuna_base::address::sign_extend(addr.get_offset() as i64, stack.get_addr_size() as i32 * 8 - 1);
+        (from_entry < 0) == stack.stack_grows_negative()
+    })
 }
 
 /// The element count an unbounded STORE window keeps when the whole window
@@ -374,11 +385,43 @@ pub(crate) fn store_inside(
     slot: crate::context::VarnodeId,
     cover: &crate::cover::Cover,
 ) -> bool {
+    fd.stack_store_guard() && any_store_inside(fd, slot, cover, true)
+}
+
+/// May a store that no INDIRECT shows have written the frame slot `slot` inside `cover`? A
+/// COPY at the start of `cover` would then miss that store. A slot that is read and that
+/// nothing at all is known to write has such a store too: `*p++ = c;` with `p` in the frame.
+pub(crate) fn unseen_store_inside(
+    fd: &crate::funcdata::Funcdata,
+    slot: crate::context::VarnodeId,
+    cover: &crate::cover::Cover,
+) -> bool {
+    fd.vbank().get(slot).is_some_and(|v| v.is_input() && in_own_frame(v.get_addr()))
+        || any_store_inside(fd, slot, cover, false)
+}
+
+/// May a read in the finished function print the value from before a store through an index?
+/// Without the guard it may. Where the guard holds the slots written by name alone, some other
+/// slot has to be read behind such a store.
+pub(crate) fn may_print_stale(fd: &crate::funcdata::Funcdata) -> bool {
+    let behind_store = |vn: crate::context::VarnodeId| {
+        let slot = fd.vbank().get(vn).filter(|v| v.is_addr_tied() && !v.has_no_descend());
+        slot.and_then(|v| v.cover()).is_some_and(|cover| any_store_inside(fd, vn, cover, false))
+    };
+    !fd.stack_store_guard()
+        || (!fd.guards_every_slot() && !fd.get_store_guards().is_empty() && fd.vbank().iter_loc().any(behind_store))
+}
+
+/// Does an indexed stack STORE that may write `slot` lie inside `cover`, one at which the slot
+/// has an INDIRECT (`seen`) or one at which it has none?
+fn any_store_inside(
+    fd: &crate::funcdata::Funcdata,
+    slot: crate::context::VarnodeId,
+    cover: &crate::cover::Cover,
+    seen: bool,
+) -> bool {
     let guards = fd.get_store_guards();
-    if guards.is_empty() || !fd.stack_store_guard() {
-        return false;
-    }
-    let Some(slot) = fd.vbank().get(slot).filter(|v| v.is_addr_tied() && !v.is_persist()) else {
+    let Some(slot) = fd.vbank().get(slot).filter(|v| !guards.is_empty() && v.is_addr_tied() && !v.is_persist()) else {
         return false;
     };
     let (lo, size) = (slot.get_offset(), slot.get_size());
@@ -393,7 +436,7 @@ pub(crate) fn store_inside(
         let block = fd.obank().get(guard.op).filter(|op| !op.is_dead()).and_then(|op| op.get_parent());
         Rc::ptr_eq(&guard.spc, slot.get_space())
             && !guard.dynamic_stack
-            && guard.slots.iter().any(meets)
+            && guard.slots.iter().any(meets) == seen
             && block.is_some_and(|b| cover.contain(fd.block_index_pub(b), fd.op_cover_point_pub(guard.op), 2))
             && may_write(guard)
     })

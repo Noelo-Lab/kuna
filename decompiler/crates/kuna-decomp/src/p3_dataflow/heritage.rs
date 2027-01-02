@@ -82,7 +82,7 @@ use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
 use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, uint4, uintb};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
 use crate::kuna_indexaliasguard::{LEVEL_FULL, LEVEL_GLOBAL, LEVEL_OFF};
@@ -484,6 +484,8 @@ impl TaskList {
 pub struct PriorityQueue {
     /// An array of stacks, indexed by priority (C++ `vector<vector<FlowBlock*>>`).
     queue: Vec<Vec<BlockId>>,
+    /// One entry per nonempty stack, so sparse writes skip unused depths.
+    active: BinaryHeap<int4>,
     /// The current highest priority index with active blocks (C++ `curdepth`).
     curdepth: int4,
 }
@@ -497,7 +499,7 @@ impl Default for PriorityQueue {
 impl PriorityQueue {
     /// Constructor — `curdepth = -2` (C++ `PriorityQueue()`).
     pub fn new() -> PriorityQueue {
-        PriorityQueue { queue: Vec::new(), curdepth: -2 }
+        PriorityQueue { queue: Vec::new(), active: BinaryHeap::new(), curdepth: -2 }
     }
 
     /// Reset to an empty queue with space for `maxdepth+1` stacks
@@ -509,27 +511,41 @@ impl PriorityQueue {
         }
         self.queue.clear();
         self.queue.resize((maxdepth + 1) as usize, Vec::new());
+        self.active.clear();
         self.curdepth = -1;
     }
 
     /// Insert a block at the given priority/depth (C++ `PriorityQueue::insert`).
     pub fn insert(&mut self, bl: BlockId, depth: int4) {
-        self.queue[depth as usize].push(bl);
-        if depth > self.curdepth {
-            self.curdepth = depth;
+        self.push_block::<true>(bl, depth);
+    }
+
+    fn push_block<const SPARSE: bool>(&mut self, bl: BlockId, depth: int4) {
+        let stack = &mut self.queue[depth as usize];
+        if SPARSE && stack.is_empty() {
+            self.active.push(depth);
         }
+        stack.push(bl);
+        self.curdepth = self.curdepth.max(depth);
     }
 
     /// Pop and return the highest-priority block (C++ `PriorityQueue::extract`).
     ///
     /// Must not be called when [`empty`](PriorityQueue::empty).
     pub fn extract(&mut self) -> BlockId {
-        let res = self.queue[self.curdepth as usize].pop().expect("PriorityQueue::extract on empty stack");
-        while self.queue[self.curdepth as usize].is_empty() {
-            self.curdepth -= 1;
-            if self.curdepth < 0 {
-                break;
+        self.pop_block::<true>()
+    }
+
+    fn pop_block<const SPARSE: bool>(&mut self) -> BlockId {
+        let stack = &mut self.queue[self.curdepth as usize];
+        let res = stack.pop().expect("PriorityQueue::extract on empty stack");
+        if !SPARSE {
+            while self.curdepth >= 0 && self.queue[self.curdepth as usize].is_empty() {
+                self.curdepth -= 1;
             }
+        } else if stack.is_empty() {
+            self.active.pop();
+            self.curdepth = self.active.peek().copied().unwrap_or(-1);
         }
         res
     }
@@ -852,6 +868,8 @@ mod heritage_flags {
     pub const mark_node: uint4 = 2;
     /// Node has already been merged.
     pub const merged_node: uint4 = 4;
+    /// Visiting this boundary can neither follow an edge nor descend.
+    pub const empty_boundary: uint4 = 8;
 }
 
 /// Path-traversal configuration flags for the indexed-stack-pointer DFS (C++
@@ -907,10 +925,12 @@ pub struct Heritage {
     /// Parent->child edges in dominator tree (C++ `domchild`).  Stored by
     /// BlockId rather than `FlowBlock *`.
     domchild: Vec<Vec<BlockId>>,
-    /// Augmented edges (C++ `augment`).
+    /// Augmented edges (C++ `augment`). Empty if no block has a frontier.
     augment: Vec<Vec<BlockId>>,
     /// Block properties for the phi-node placement algorithm (C++ `flags`).
     flags: Vec<uint4>,
+    /// Indices with temporary placement flags for the current address range.
+    marked_blocks: Vec<usize>,
     /// Dominator depth of individual blocks (C++ `depth`).
     depth: Vec<int4>,
     /// Maximum depth of the dominator tree (C++ `maxdepth`).
@@ -1052,6 +1072,7 @@ impl Heritage {
             domchild: Vec::new(),
             augment: Vec::new(),
             flags: Vec::new(),
+            marked_blocks: Vec::new(),
             depth: Vec::new(),
             maxdepth: -1,
             pass: 0,
@@ -1296,6 +1317,7 @@ impl Heritage {
         self.domchild.clear();
         self.augment.clear();
         self.flags.clear();
+        self.marked_blocks.clear();
         self.depth.clear();
         self.merge.clear();
         self.clear_info_list();
@@ -1332,17 +1354,15 @@ impl Heritage {
         let root = bblocks.root.expect("Heritage::build_adt: bblocks root not constructed");
         let size = bblocks.block(root).get_size() as usize;
 
-        let mut a: Vec<int4> = vec![0; size];
         let mut b: Vec<int4> = vec![0; size];
         let mut t: Vec<int4> = vec![0; size];
-        let mut z: Vec<int4> = vec![0; size];
         let mut upstart: Vec<BlockId> = Vec::new(); // Up edges (node pair)
         let mut upend: Vec<BlockId> = Vec::new();
 
         self.augment.clear();
-        self.augment.resize(size, Vec::new());
         self.flags.clear();
-        self.flags.resize(size, 0);
+        self.marked_blocks.clear();
+        self.merge.clear();
 
         // domchild = bblocks.buildDomTree(); it returns size+1 buckets, the
         // last being the "no idom" bucket (root).  We keep it as-is; only
@@ -1372,6 +1392,14 @@ impl Heritage {
                 }
             }
         }
+        // Without up-edges every range has an empty dominance frontier.
+        if upstart.is_empty() {
+            return;
+        }
+        self.augment.resize(size, Vec::new());
+        self.flags.resize(size, 0);
+        let mut a: Vec<int4> = vec![0; size];
+        let mut z: Vec<int4> = vec![0; size];
         // Reverse recurrence: a[i], z[i], boundary marking.
         for i in (0..size).rev() {
             let mut k = 0;
@@ -1384,7 +1412,7 @@ impl Heritage {
             a[i] = b[i] - t[i] + k;
             z[i] = 1 + l;
             if self.domchild[i].is_empty() || (z[i] > a[i] + 1) {
-                self.flags[i] |= heritage_flags::boundary_node;
+                self.flags[i] |= heritage_flags::boundary_node | heritage_flags::empty_boundary;
                 z[i] = 1;
             }
         }
@@ -1408,7 +1436,21 @@ impl Heritage {
             while j < k {
                 // while idom(v) properly dominates u
                 self.augment[k as usize].push(v);
+                self.flags[k as usize] &= !heritage_flags::empty_boundary;
                 k = z[k as usize];
+            }
+        }
+    }
+
+    /// Even a merge that needs no visit must have its temporary flags cleared.
+    fn queue_block<const SPARSE: bool>(&mut self, bl: BlockId, index: usize) {
+        if self.flags[index] & heritage_flags::mark_node == 0 {
+            if self.flags[index] & heritage_flags::empty_boundary == 0 {
+                self.pq.push_block::<SPARSE>(bl, self.depth[index]);
+            }
+            self.flags[index] |= heritage_flags::mark_node;
+            if SPARSE {
+                self.marked_blocks.push(index);
             }
         }
     }
@@ -1417,12 +1459,9 @@ impl Heritage {
     /// adding dominance-frontier children to `merge` (C++ `Heritage::visitIncr`,
     /// `heritage.cc:2395`).
     ///
-    /// `qnode` is the parent of `vnode` in the recursion; `augment[i]` holds the
-    /// augmented edges of `vnode`.  Realized recursively, exactly as the C++.
-    fn visit_incr(&mut self, fd: &crate::funcdata::Funcdata, qnode: BlockId, vnode: BlockId) {
+    /// Keep the queued node's index `j_q` fixed while descending to child `i`.
+    fn visit_incr<const SPARSE: bool>(&mut self, fd: &crate::funcdata::Funcdata, j_q: int4, i: usize) {
         let bblocks = fd.bblocks_ref();
-        let i = bblocks.block(vnode).get_index() as usize;
-        let j_q = bblocks.block(qnode).get_index();
 
         // for v in augment[i]: while idom(v).index < qnode.index { merge/mark }
         // The C++ breaks out of the loop on the first v whose idom is *not* a
@@ -1438,10 +1477,7 @@ impl Heritage {
                 if (self.flags[k] & heritage_flags::merged_node) == 0 {
                     self.merge.push(v);
                     self.flags[k] |= heritage_flags::merged_node;
-                }
-                if (self.flags[k] & heritage_flags::mark_node) == 0 {
-                    self.flags[k] |= heritage_flags::mark_node;
-                    self.pq.insert(v, self.depth[k]);
+                    self.queue_block::<SPARSE>(v, k);
                 }
             } else {
                 break;
@@ -1453,8 +1489,8 @@ impl Heritage {
             for jj in 0..nchild {
                 let child = self.domchild[i][jj];
                 let ci = bblocks.block(child).get_index() as usize;
-                if (self.flags[ci] & heritage_flags::mark_node) == 0 {
-                    self.visit_incr(fd, qnode, child);
+                if self.flags[ci] & (heritage_flags::mark_node | heritage_flags::empty_boundary) == 0 {
+                    self.visit_incr::<SPARSE>(fd, j_q, ci);
                 }
             }
         }
@@ -1472,6 +1508,20 @@ impl Heritage {
     /// step since the realized [`place_multiequals`](Heritage::place_multiequals)
     /// driver owns the write Varnode list — `// STUB(W3-op)`).
     pub fn calc_multiequals(&mut self, fd: &crate::funcdata::Funcdata, write_blocks: &[BlockId]) {
+        if self.augment.is_empty() || write_blocks.is_empty() {
+            self.merge.clear();
+            return;
+        }
+        // At one write per 16 blocks or more, scanning the contiguous flags
+        // and depth stacks costs less than indexing every occupied depth.
+        if write_blocks.len().saturating_mul(16) < self.flags.len() {
+            self.place_for_range::<true>(fd, write_blocks);
+        } else {
+            self.place_for_range::<false>(fd, write_blocks);
+        }
+    }
+
+    fn place_for_range<const SPARSE: bool>(&mut self, fd: &crate::funcdata::Funcdata, write_blocks: &[BlockId]) {
         self.pq.reset(self.maxdepth);
         self.merge.clear();
 
@@ -1479,31 +1529,29 @@ impl Heritage {
         // Place write blocks into the pq
         for &bl in write_blocks {
             let j = bblocks.block(bl).get_index() as usize;
-            if (self.flags[j] & heritage_flags::mark_node) != 0 {
-                continue; // Already put in
-            }
-            self.pq.insert(bl, self.depth[j]);
-            self.flags[j] |= heritage_flags::mark_node;
+            self.queue_block::<SPARSE>(bl, j);
         }
         // Make sure start node is in input
         let root = bblocks.root.expect("calc_multiequals: bblocks root");
         let start = bblocks.block(root).get_block(0);
         let start_idx = bblocks.block(start).get_index() as usize;
-        if (self.flags[0] & heritage_flags::mark_node) == 0 {
-            // NOTE: the C++ marks flags[0] and pushes getBlock(0); block 0 is
-            // the start block (index 0) by DFS order, so depth[0]/flags[0] are
-            // the start block's.
-            self.pq.insert(start, self.depth[0]);
-            self.flags[0] |= heritage_flags::mark_node;
-        }
         debug_assert_eq!(start_idx, 0, "start block is index 0 (DFS order invariant)");
+        self.queue_block::<SPARSE>(start, 0);
 
         while !self.pq.empty() {
-            let bl = self.pq.extract();
-            self.visit_incr(fd, bl, bl);
+            let bl = self.pq.pop_block::<SPARSE>();
+            let index = bblocks.block(bl).get_index();
+            self.visit_incr::<SPARSE>(fd, index, index as usize);
         }
-        for f in self.flags.iter_mut() {
-            *f &= !(heritage_flags::mark_node | heritage_flags::merged_node);
+        let keep = !(heritage_flags::mark_node | heritage_flags::merged_node);
+        if SPARSE {
+            for i in self.marked_blocks.drain(..) {
+                self.flags[i] &= keep;
+            }
+        } else {
+            for f in &mut self.flags {
+                *f &= keep;
+            }
         }
     }
 
@@ -1903,19 +1951,16 @@ impl Heritage {
         {
             return true;
         }
-        if fd.get_arch().stack_views || fd.get_arch().stack_alias_deadstore
-            || crate::kuna_localstackviews::preserves_range(
-                fd, &Address::new(Rc::clone(spc), offset), size,
-            )
-        {
-            if !spc.stack_grows_negative() {
-                return true;
-            }
-            let end = spc.wrap_offset(offset.wrapping_add(size.saturating_sub(1) as uintb));
-            return checker.has_local_alias(Some((Rc::clone(spc), end)), &mut access)
-                || checker.has_parameter_alias(end, &mut access);
+        if !spc.stack_grows_negative() {
+            return fd.get_arch().stack_views || fd.get_arch().stack_alias_deadstore
+                || crate::kuna_localstackviews::preserves_range(
+                    fd, &Address::new(Rc::clone(spc), offset), size,
+                );
         }
-        false
+        // The address may lie inside the slot: `v = p; strlen((char *)&v + 1);`.
+        let end = spc.wrap_offset(offset.wrapping_add(size.saturating_sub(1) as uintb));
+        checker.has_local_alias(Some((Rc::clone(spc), end)), &mut access)
+            || checker.has_parameter_alias(end, &mut access)
     }
 
     /// (kuna `slotbarrier`) Guard an escaped stack slot where another thread or
@@ -2224,6 +2269,12 @@ impl Heritage {
                 && (effecttype == effect_type::KILLEDBYCALL
                     || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
                 && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
+            // (kuna) The register whose entry value was stated also stays, if nothing the call runs
+            // writes it. See [`crate::kuna_entryregister::crosses`].
+            let kept = kept
+                || (!preserved
+                    && effecttype == effect_type::KILLEDBYCALL
+                    && crate::kuna_entryregister::crosses(fd, fc, &trans_addr, size));
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
             } else if kept {
@@ -2386,7 +2437,7 @@ impl Heritage {
                 write.iter().filter_map(|&vn| fd.vbank().get(vn).and_then(|v| v.get_def())).collect();
             let parent = |op: &crate::context::OpId| fd.obank().get(*op).and_then(|o| o.get_parent());
             let mut joins = Vec::new();
-            while keep.len() < deferred.len() {
+            while !self.augment.is_empty() && keep.len() < deferred.len() {
                 let mut blocks: Vec<BlockId> = defs.iter().filter_map(parent).collect();
                 blocks.extend(deferred.iter().filter(|op| keep.contains(op)).filter_map(parent));
                 self.calc_multiequals(fd, &blocks);
@@ -5208,7 +5259,14 @@ impl Heritage {
             (v.get_addr().clone(), v.get_size(), v.get_addr().get_space().expect("split_by_refinement: space").clone())
         };
         let mut diff = spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-        let mut cutsz = refine[diff];
+        // Upstream reads the piece's width at `diff`. (kuna `--assert`) A cut at a resized local
+        // leaves accesses that start inside a partition, where no width is recorded: such a piece
+        // runs to the partition's end and `guard` widens it, so no step is ever empty.
+        let step = |diff: usize| match refine[diff] {
+            0 => (diff + 1..refine.len()).find(|&at| refine[at] != 0).unwrap_or(refine.len()) - diff,
+            width => width as usize,
+        } as int4;
+        let mut cutsz = step(diff);
         if sz <= cutsz {
             return; // already refined
         }
@@ -5219,7 +5277,7 @@ impl Heritage {
             curaddr = &curaddr + i64::from(cutsz);
             diff =
                 spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-            cutsz = refine[diff];
+            cutsz = step(diff);
             if cutsz > sz {
                 cutsz = sz; // final piece
             }
@@ -5535,7 +5593,7 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            let cuts = if byte_copy || normal {
+            let mut cuts = if byte_copy || normal {
                 Vec::new()
             } else if pair_split {
                 vec![memrange.size / 2]
@@ -5548,6 +5606,16 @@ impl Heritage {
             } else {
                 Vec::new()
             };
+            if !byte_copy {
+                let resized = super::kuna_resizedlocal::cuts(
+                    fd, &memrange.addr, memrange.size, normal, [&readvars, &writevars, &inputvars],
+                );
+                if !resized.is_empty() {
+                    cuts.extend(resized);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                }
+            }
             if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(
@@ -5616,6 +5684,12 @@ impl Heritage {
             let add_indirects = memrange.new_addresses();
             let revisit = memrange.old_addresses();
             let fl = self.guard(fd, &memrange.addr, size, add_indirects, revisit, &mut readvars, &mut writevars);
+            // Guards still define writes, but no range can need a phi here.
+            if self.augment.is_empty() {
+                self.persist_skips = None;
+                idx += 1;
+                continue;
+            }
             // calcMultiequals(writevars): the realized engine takes the write
             // *blocks* (the C++ derives them as `write[i]->getDef()->getParent()`
             // — the block each normalized write is defined in).  Inputs/written
@@ -7569,6 +7643,28 @@ mod tests {
         assert!(pq.empty());
     }
 
+    #[test]
+    fn priority_queue_reuses_sparse_depths_and_resets_mid_drain() {
+        let mut fd = build_fd();
+        let b = build_cfg(&mut fd, 3, &[(0, 1), (1, 2)]);
+        let mut pq = PriorityQueue::new();
+        pq.reset(4096);
+        pq.insert(b[0], 0);
+        pq.insert(b[1], 4096);
+        pq.insert(b[2], 2048);
+        assert_eq!(pq.extract(), b[1]);
+        pq.insert(b[1], 4096);
+        assert_eq!(pq.extract(), b[1]);
+        assert_eq!(pq.extract(), b[2]);
+        pq.insert(b[2], 2048);
+
+        pq.reset(4096);
+        assert!(pq.empty());
+        pq.insert(b[1], 0);
+        assert_eq!(pq.extract(), b[1]);
+        assert!(pq.empty());
+    }
+
     // ---- HeritageInfo -----------------------------------------------------
 
     #[test]
@@ -7828,6 +7924,75 @@ mod tests {
         h.build_adt(&fd);
         h.calc_multiequals(&fd, &[]);
         assert!(h.merge_points().is_empty(), "no writes -> no phi");
+    }
+
+    #[test]
+    fn phi_placement_descends_through_empty_non_boundary_nodes() {
+        let mut fd = build_fd();
+        let b = build_cfg(&mut fd, 5, &[(0, 1), (0, 4), (1, 2), (1, 3), (2, 3), (2, 4), (3, 4)]);
+        let mut h = Heritage::new();
+        h.build_adt(&fd);
+        // Block 1 reaches 4 only via its children. The join at 3 is local to 1.
+        assert!(h.augment[1].is_empty());
+        let boundaries = h.flags.clone();
+        for (writer, expected) in [(1, vec![b[4]]), (4, vec![]), (2, vec![b[4], b[3]]), (1, vec![b[4]])] {
+            h.place_for_range::<true>(&fd, &[b[writer]]);
+            assert_eq!(h.merge_points(), expected.as_slice());
+            assert_eq!(h.flags, boundaries);
+            h.place_for_range::<false>(&fd, &[b[writer]]);
+            assert_eq!(h.merge_points(), expected.as_slice());
+            assert_eq!(h.flags, boundaries);
+        }
+    }
+
+    #[test]
+    fn phi_placement_rebuilds_between_joined_and_straight_graphs() {
+        let mut diamond = build_fd();
+        let arms = build_cfg(&mut diamond, 4, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
+        let mut chain = build_fd();
+        let line = build_cfg(&mut chain, 4, &[(0, 1), (1, 2), (2, 3)]);
+        let mut h = Heritage::new();
+        for _ in 0..2 {
+            h.build_adt(&diamond);
+            h.calc_multiequals(&diamond, &arms);
+            assert_eq!(h.merge_points(), &[arms[3]]);
+            h.build_adt(&chain);
+            h.calc_multiequals(&chain, &line);
+            assert!(h.merge_points().is_empty());
+        }
+    }
+
+    #[test]
+    fn phi_placement_reuses_flags_and_preserves_merge_order_across_ranges() {
+        // Two independent joins at equal depth. The last distinct write wins the tie.
+        let mut fd = build_fd();
+        let b = build_cfg(
+            &mut fd,
+            7,
+            &[(0, 1), (0, 4), (1, 2), (1, 3), (2, 3), (4, 5), (4, 6), (5, 6)],
+        );
+        let mut h = Heritage::new();
+        h.build_info_list(&fd);
+        h.build_adt(&fd);
+        let boundaries = h.flags.clone();
+        for (writes, expected) in [
+            (vec![b[0], b[2], b[5], b[2]], vec![b[6], b[3]]),
+            (vec![], vec![]),
+            (vec![b[5], b[2]], vec![b[3], b[6]]),
+            // Both joins are also writes, so they are marked before being merged.
+            (vec![b[3], b[2], b[6], b[5]], vec![b[6], b[3]]),
+            (vec![b[2]], vec![b[3]]),
+        ] {
+            h.calc_multiequals(&fd, &writes);
+            assert_eq!(h.merge_points(), expected.as_slice());
+            assert_eq!(h.flags, boundaries);
+            h.place_for_range::<true>(&fd, &writes);
+            assert_eq!(h.merge_points(), expected.as_slice());
+            assert_eq!(h.flags, boundaries);
+            h.place_for_range::<false>(&fd, &writes);
+            assert_eq!(h.merge_points(), expected.as_slice());
+            assert_eq!(h.flags, boundaries);
+        }
     }
 
     #[test]

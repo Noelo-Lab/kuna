@@ -54,7 +54,9 @@
 //! array such a store may write recovered as one local (`recover_backing`). Where
 //! that layout fails too and a float kept the hints of a reach, the next copy lays
 //! every reach out as bytes; otherwise, and where that is spoiled as well, it runs
-//! without the guard and prints the unguarded analysis (`next_guard`).
+//! without the guard and prints the unguarded analysis (`next_guard`). Before each of
+//! these steps the same one is tried with the guard on only the slots that the function
+//! also writes by name (`Funcdata::guards_every_slot`), unless one of those is spoiled already.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,7 +124,7 @@ pub enum StoreGuard {
     Off,
 }
 
-/// What the C of a function analyzed without the guard may have wrong.
+/// What the C of a function analyzed without the guard, or with a part of it, may have wrong.
 pub(crate) const UNGUARDED: &str =
     "stackstoreguard: a read after a store through an index may print the value from before the store";
 
@@ -1028,10 +1030,24 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
             };
             let lies_below = |&(store, (lo, hi)): &(OpId, (intb, intb))| {
                 named_address(fd, store, sb)
-                    .map(signed)
+                    .filter(|&(_, least)| least.is_none_or(|least| least < 0))
+                    .map(|(at, _)| signed(at))
                     .is_some_and(|at| hi <= at && !locals(at, at + 1).iter().any(|&(s, _)| s <= lo))
                     && !misses(store, lo, hi)
             };
+            // Where a slot written by name is spoiled, the guard on those slots alone is as well.
+            let named = |lo: intb| fd.is_named_slot(space.wrap_offset(lo as uintb));
+            if fd.guards_every_slot()
+                && (effects.read.iter().any(|read| {
+                    let (lo, hi) = read.1;
+                    named(lo) && (locals(lo, hi).len() > 1 || lies_below(read))
+                }) || effects.wide.iter().any(|(&store, slots)| {
+                    let slots: Vec<(intb, intb)> = slots.iter().copied().filter(|slot| named(slot.0)).collect();
+                    !slots.is_empty() && !indexes_own_array(fd, store, sb, &space, &symbols, Some(&slots))
+                }))
+            {
+                fd.spoil_named_slots();
+            }
             effects.read.iter().any(lies_below)
                 || indexed
                     .iter()
@@ -1054,25 +1070,69 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
 }
 
 /// The stack address of the local that the C writes `store` through: the one its
-/// pointer's sums start from. A join of pointers names no single local.
-fn named_address(fd: &Funcdata, store: OpId, sb: VarnodeId) -> Option<uintb> {
+/// pointer's sums start from. A join of pointers names no single local. With it the least
+/// that the sums add to the address, where that is known (`least`).
+fn named_address(fd: &Funcdata, store: OpId, sb: VarnodeId) -> Option<(uintb, Option<intb>)> {
     let mut cur = fd.obank().get(store)?.get_in(1)?;
+    let mut sum = Some(0);
     for _ in 0..12 {
         let op = fd.obank().get(fd.vbank().get(cur)?.get_def()?)?;
         let first = op.get_in(0)?;
         cur = match op.code() {
-            OpCode::CPUI_PTRSUB if first == sb => return Some(fd.vbank().get(op.get_in(1)?)?.get_offset()),
-            OpCode::CPUI_INT_ADD if !comes_from(fd, first, sb) => op.get_in(1)?,
-            OpCode::CPUI_PTRSUB
-            | OpCode::CPUI_PTRADD
-            | OpCode::CPUI_INT_ADD
-            | OpCode::CPUI_COPY
+            OpCode::CPUI_PTRSUB if first == sb => return Some((fd.vbank().get(op.get_in(1)?)?.get_offset(), sum)),
+            OpCode::CPUI_INT_ADD if !comes_from(fd, first, sb) => {
+                sum = add(sum, least(fd, first, 0));
+                op.get_in(1)?
+            }
+            OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD | OpCode::CPUI_INT_ADD => {
+                let scale = op.get_in(2).map_or(Some(1), |scale| least(fd, scale, 0).filter(|&scale| scale > 0));
+                let term = least(fd, op.get_in(1)?, 0).zip(scale).and_then(|(term, scale)| term.checked_mul(scale));
+                sum = add(sum, term);
+                first
+            }
+            OpCode::CPUI_COPY
             | OpCode::CPUI_CAST
             | OpCode::CPUI_INDIRECT => first,
             _ => return None,
         };
     }
     None
+}
+
+fn add(a: Option<intb>, b: Option<intb>) -> Option<intb> {
+    a.zip(b).and_then(|(a, b)| a.checked_add(b))
+}
+
+/// The least value of the index `vn`, as a signed number: `((a & 1) + 1) - 1` is not below 0,
+/// though the constant that it ends in is. `None` where a sum may wrap.
+fn least(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<intb> {
+    let value = fd.vbank().get(vn)?;
+    let half = calc_mask(value.get_size()) >> 1;
+    let signed = |v: &crate::varnode::Varnode| sign_extend(v.get_offset() as intb, v.get_size() * 8 - 1);
+    if value.is_constant() {
+        return Some(signed(value));
+    }
+    let bound = |vn| index_bound(fd, vn, None).filter(|&bound| bound <= half);
+    let plain = || bound(vn).map(|_| 0);
+    let Some(op) = value.get_def().and_then(|op| fd.obank().get(op)).filter(|_| depth < 8) else { return plain() };
+    let input = op.get_in(0)?;
+    let constant = || op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant());
+    match op.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_SEXT => least(fd, input, depth + 1),
+        OpCode::CPUI_INT_ZEXT => least(fd, input, depth + 1).filter(|&least| least >= 0).or_else(plain),
+        code @ (OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB) => constant()
+            .map(signed)
+            .and_then(|c| if code == OpCode::CPUI_INT_SUB { c.checked_neg() } else { Some(c) })
+            .filter(|&c| bound(input).is_some_and(|most| most.checked_add(c.max(0) as uintb).is_some_and(|sum| sum <= half)))
+            .and_then(|c| add(least(fd, input, depth + 1), Some(c)))
+            .or_else(plain),
+        OpCode::CPUI_INT_MULT => constant()
+            .map(signed)
+            .filter(|&c| c > 0 && bound(input).is_some_and(|most| most.checked_mul(c as uintb).is_some_and(|v| v <= half)))
+            .and_then(|c| least(fd, input, depth + 1)?.checked_mul(c))
+            .or_else(plain),
+        _ => plain(),
+    }
 }
 
 /// Does a wider written-slot STORE write, at each stack address its pointer

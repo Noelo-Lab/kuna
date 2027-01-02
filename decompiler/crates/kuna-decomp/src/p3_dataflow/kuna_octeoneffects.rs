@@ -1,5 +1,5 @@
-//! (kuna `octeoneffects`) Memory effects and types of the Octeon atomic,
-//! reservation and ordering user operations declared by `octeonAtomics.sinc`.
+//! (kuna `octeoneffects`) Memory effects and types of the Octeon operations
+//! declared by `octeonAtomics.sinc` and `octeonSystem.sinc`.
 //! An atomic update, load-linked, store-conditional or cache-block zero accesses
 //! memory through its address operand; `atomic` (the default) guards writable
 //! memory across those, `ordered` also across every ordering operation, and
@@ -30,7 +30,7 @@ pub enum OcteonEffectsMode {
     /// Upstream's lifting: `ll`/`sc` as a plain load and an always-successful
     /// store, `sync` as `SYNC(n)`, and no memory effects or types for the rest.
     Off,
-    /// Atomic updates, load-linked, store-conditionals and cache-block zeroing.
+    /// Atomic updates, reservations, cache operations and translation changes.
     #[default]
     Atomic,
     /// Those and every ordering operation.
@@ -72,6 +72,9 @@ pub enum Kind {
     StoreConditional,
     /// Zeroes the cache block holding the address.
     ZeroBlock,
+    /// Can change the visible contents of writable memory, including private
+    /// stack slots, without an ordinary pointer store.
+    System,
     /// Orders memory accesses; touches no address of its own.
     Order,
 }
@@ -92,13 +95,20 @@ impl Effect {
         Effect { kind, width, value, result }
     }
 
-    /// Does the operation access memory through an address operand?
+    /// Is payload input one a RAM pointer subject to address truncation?
+    /// Cache indices and CP0 values retain all 64 bits even under N32.
     pub fn addressed(self) -> bool {
+        !matches!(self.kind, Kind::Order | Kind::System)
+    }
+
+    /// Does the default mode need a guard even in a single-threaded program?
+    fn guards_by_default(self) -> bool {
         self.kind != Kind::Order
     }
 }
 
 const ORDER: Effect = Effect::new(Kind::Order, 0, false, 0);
+const SYSTEM: Effect = Effect::new(Kind::System, 0, false, 0);
 
 /// A cache-block zero clears a whole block, not a value of any width, so its
 /// address stays untyped.
@@ -119,6 +129,17 @@ const OPERATIONS: &[(&str, Effect)] = &[
     ("octeon_syncws", ORDER),
     ("octeon_syncs", ORDER),
     ("octeon_sync_unknown", ORDER),
+    ("octeon_synci", ORDER),
+    ("octeon_wait", ORDER),
+    ("octeon_cache", SYSTEM),
+    ("octeon_pref_block", SYSTEM),
+    ("octeon_memctl_write", SYSTEM),
+    ("octeon_entryhi_write", SYSTEM),
+    ("octeon_tlbr_hi", SYSTEM),
+    ("octeon_tlbwi", SYSTEM),
+    ("octeon_tlbwr", SYSTEM),
+    ("octeon_guest_tlb", SYSTEM),
+    ("octeon_hypcall", SYSTEM),
 ];
 
 /// One callother fixup: the user operation, its output and input operand names,
@@ -200,7 +221,7 @@ pub fn effect(data: &Funcdata, op: OpId) -> Option<Effect> {
 
 /// Does `op` take a guard under the current mode?
 pub fn guards(data: &Funcdata, op: OpId) -> bool {
-    effect(data, op).is_some_and(|e| e.addressed() || data.get_arch().octeon_effects == OcteonEffectsMode::Ordered)
+    effect(data, op).is_some_and(|e| e.guards_by_default() || data.get_arch().octeon_effects == OcteonEffectsMode::Ordered)
 }
 
 /// Selected operations that a memory observation must not move across.
@@ -216,14 +237,16 @@ pub fn memory_ops(data: &Funcdata) -> Vec<OpId> {
 const CACHE_BLOCK: i64 = 128;
 
 /// Must the guard of `op` over the stack local `[addr, addr+size)` survive even
-/// though no alias of that local escapes? Only at a cache-block zero, which
-/// clears the whole aligned block holding its address and so reaches neighbors
-/// of the byte it names. A frame-derived or transformed address may reach any
+/// though no alias of that local escapes? Translation changes and cache
+/// maintenance can affect the frame without a pointer into it. A cache-block
+/// zero clears neighbors of the byte it names. A frame-derived or transformed address may reach any
 /// local. An unchanged entry address keeps the top-[`CACHE_BLOCK`]-byte bound;
 /// only operations preserving every target address bit can carry that proof.
 pub fn keeps_unaliased_guard(data: &Funcdata, op: OpId, addr: &Address, size: int4) -> bool {
-    if !effect(data, op).is_some_and(|e| e.kind == Kind::ZeroBlock) {
-        return false;
+    match effect(data, op).map(|e| e.kind) {
+        Some(Kind::System) => return true,
+        Some(Kind::ZeroBlock) => {}
+        _ => return false,
     }
     let Some(space) = addr.get_space().filter(|s| s.get_type() == spacetype::IPTR_SPACEBASE) else {
         return true;
@@ -353,10 +376,11 @@ mod tests {
     }
 
     #[test]
-    fn every_operation_but_an_ordering_one_is_addressed() {
-        let ordering: Vec<&str> = OPERATIONS.iter().filter(|(_, e)| !e.addressed()).map(|(n, _)| *n).collect();
-        assert!(ordering.iter().all(|n| n.starts_with("octeon_sync")));
-        assert_eq!(ordering.len(), 6);
+    fn only_ordering_operations_require_ordered_mode() {
+        let ordering: Vec<&str> = OPERATIONS.iter().filter(|(_, e)| !e.guards_by_default()).map(|(n, _)| *n).collect();
+        assert!(ordering.iter().all(|n| n.starts_with("octeon_sync") || *n == "octeon_wait"));
+        assert!(ordering.contains(&"octeon_synci") && ordering.contains(&"octeon_wait"));
+        assert!(SYSTEM.guards_by_default() && !SYSTEM.addressed());
         assert!(OPERATIONS.iter().filter(|(_, e)| e.kind == Kind::Order).all(|(_, e)| e.width == 0));
         assert!(OPERATIONS.iter().filter(|(_, e)| e.kind == Kind::ZeroBlock).all(|(_, e)| e.width == 0));
     }

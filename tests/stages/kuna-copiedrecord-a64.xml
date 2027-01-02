@@ -1,0 +1,45 @@
+<decompilertest>
+<!--
+    A record of eight bytes that is copied whole, changed in one member and filled by a call
+    (P6; kuna_copiedrecord.rs, AArch64, clang -O2). fill is an import.
+
+        int first(const pair *q)    { pair p = *q; p.a = 3; fill(&p); return p.a * p.b; }
+        int second(const pair *q)   { pair p = *q; p.b = 3; fill(&p); return p.a * p.b; }
+        int triple(const three *q)  { three p = *q; p.a = 3; fill(&p); return p.a * p.b + p.c; }
+
+    pair is { int a; short b; } and three is { short a, b; int c; }. The store of a member made the
+    slot two locals, `v1 = CONCAT44(v2, 3); fill(&v1); return (short)v2 * v1;`, so the C read
+    the other member as it was before the call. What the call gets the address of is one local now.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff8300d1090040f968008052e0230091fd7b01a9fd430091e90700f9e80b00b9
+36000094e80b40b9e91bc079fd7b41a9007d091bff830091c0035fd6ff8300d1
+090040f968008052e0230091fd7b01a9fd430091e90700f9e81b007927000094
+e80b40b9e91bc079fd7b41a9007d091bff830091c0035fd6ff8300d1090040f9
+68008052e0230091fd7b01a9fd430091e90700f9e813007918000094e813c079
+e917c079ea0f40b9fd7b41a92029081bff830091c0035fd6ff8300d1090040f9
+68008052fd7b01a9fd430091e90700f9e80b00b9e823009100017eb207000094
+e80b40b9e91bc079fd7b41a9007d091bff830091c0035fd610090090110640f9
+20021fd61f2003d5
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="first"/>
+<symbol space="ram" offset="0x10003c" name="second"/>
+<symbol space="ram" offset="0x100078" name="triple"/>
+<symbol space="ram" offset="0x1000f8" name="fill"/>
+</binaryimage>
+<script>
+  <com>lo fu first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu triple</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="COPIEDRECORD-A64 #1: each second member is read from the record behind the call" min="3" max="3">^  return .*\(\(int2 \*\)&amp;v1\)\[[12]\]</stringmatch>
+<stringmatch name="COPIEDRECORD-A64 #2: and the last one of three too" min="1" max="1">^  return .*\(\(int4 \*\)&amp;v1\)\[1\]</stringmatch>
+</decompilertest>

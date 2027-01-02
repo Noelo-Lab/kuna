@@ -66,6 +66,20 @@ impl ResultStore {
         })
     }
 
+    /// Add a warning below the C of slot `index` and to its list of warnings.
+    pub(crate) fn warn(&mut self, index: usize, text: &str) {
+        let Some(mut r) = self.get(index) else { return };
+        let Some(code) = &mut r.code else { return };
+        if !code.ends_with('\n') {
+            code.push('\n');
+        }
+        let line = code.lines().count() + 1;
+        code.push_str(&format!("// warn: {text}\n"));
+        let text = format!("WARNING: {text}");
+        r.warnings.push(kuna_decomp::kuna_functionwarnings::Warning { address: Some(r.address), text, line });
+        self.put(index, r);
+    }
+
     /// Slot `index` as it stands, for [`Self::restore`]. The file is only ever
     /// appended to, so a result written there is not copied.
     pub(crate) fn snapshot(&self, index: usize) -> Option<Slot> {
@@ -199,6 +213,24 @@ mod tests {
         assert_eq!(all[1].aliases, ["alias"]);
         assert_eq!(all[1].warnings, [warning]);
         assert_eq!(all[2].detail.as_ref().and_then(|d| d.tokens_error.as_deref()), Some("kept with the record"));
+    }
+
+    #[test]
+    fn a_warning_stays_in_the_c_and_in_the_list() {
+        for mut store in [ResultStore::new(3), ResultStore::over(None, 3)] {
+            store.put(0, result("a", Some("int a(void)\n{\n}")));
+            store.put(1, result("b", None));
+            store.warn(0, "one");
+            store.warn(0, "two");
+            store.warn(1, "no C to add it to");
+            store.warn(2, "nothing there");
+            let all = store.into_results();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].code.as_deref(), Some("int a(void)\n{\n}\n// warn: one\n// warn: two\n"));
+            let listed: Vec<_> = all[0].warnings.iter().map(|w| (w.text.as_str(), w.line)).collect();
+            assert_eq!(listed, [("WARNING: one", 4), ("WARNING: two", 5)]);
+            assert!(all[1].warnings.is_empty());
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::cover::Cover;
 use crate::funcdata::Funcdata;
 use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
-use crate::p3_dataflow::kuna_stackstoreguard::store_inside;
+use crate::p3_dataflow::kuna_stackstoreguard::{store_inside, unseen_store_inside};
 
 /// The blocks one walk enters at most; a longer walk keeps the two apart.
 const MAX_BLOCKS: usize = 1024;
@@ -203,7 +203,7 @@ pub(crate) fn outlives_store(fd: &Funcdata, slot: HighVariableId, value: HighVar
 pub(crate) fn reads_across_store(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
     let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
     let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
-    !out.is_some_and(same) && store_inside(fd, slot, cover)
+    !out.is_some_and(same) && store_inside(fd, slot, cover) && !unseen_store_inside(fd, slot, cover)
 }
 
 /// Would `value`, printed where it is read, read a frame slot again after a guarded `STORE`
