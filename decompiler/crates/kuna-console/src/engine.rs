@@ -794,6 +794,9 @@ pub struct ConsoleProgram {
     /// that this address IS a function, so it outranks the section-flag test
     /// that list otherwise filters by.
     declared_entries: BTreeSet<u64>,
+    // Keep loader evidence separate from reversible caller declarations.
+    ppc32_pc_symbols: Vec<(u64, u64)>,
+    ppc32_pc_mappings: BTreeSet<u64>,
     /// (kuna, issue #1971) The `--boundaries` ranges and what they dropped
     /// (`kuna_boundaries`). Empty unless the caller listed ranges.
     exact_boundaries: kuna_boundaries::ExactBoundaries,
@@ -1129,7 +1132,7 @@ impl ConsoleProgram {
     }
 
     /// The loaded image's file name, as the loader reports it.
-    fn image_path(&self) -> String {
+    pub fn image_path(&self) -> String {
         self.arch().translate().loader_rc().borrow().get_file_name().to_string()
     }
 
@@ -3147,6 +3150,34 @@ impl ConsoleProgram {
         self.register_symbol_record(name, addr, true, Some(origin));
     }
 
+    /// Refresh a symbol's eligibility when a caller adds or removes an
+    /// interior function. The original bounds never suppress entries.
+    fn refresh_pc_read_bound(&mut self, vma: u64) {
+        let i = self.ppc32_pc_symbols.partition_point(|&(lo, _)| lo < vma);
+        if i == 0 {
+            return;
+        }
+        let (lo, hi) = self.ppc32_pc_symbols[i - 1];
+        if vma >= hi {
+            return;
+        }
+        let allowed = self.declared_entries.range(lo + 1..hi).next().is_none()
+            && self.ppc32_pc_mappings.range(lo + 1..hi).next().is_none();
+        let active = &mut self.arch_mut().kuna_ppc32_pc_bodies;
+        match active.binary_search(&(lo, hi)) {
+            Ok(i) if !allowed => { active.remove(i); }
+            Err(i) if allowed => active.insert(i, (lo, hi)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn note_mapped_function(&mut self, vma: u64) {
+        if self.arch().archid.starts_with("PowerPC:") {
+            self.ppc32_pc_mappings.insert(vma);
+            self.refresh_pc_read_bound(vma);
+        }
+    }
+
     /// [`Self::register_symbol`] for one member of an overload set: a record of
     /// the same name at another address stays, as the loader's funcsym stream
     /// keeps it, since every C++ overload and template instance of one
@@ -3622,6 +3653,10 @@ impl ConsoleProgram {
         self.register_symbol_record(&name, addr.clone(), true, origin);
         self.declare_extent(vma, size);
         self.declared_entries.insert(vma);
+        self.refresh_pc_read_bound(vma);
+        if let Some(raw) = &mut self.arch_mut().raw_ppc32 {
+            raw.explicit.insert(vma);
+        }
         let extent = u64::try_from(size).unwrap_or(0);
         let bytes = crate::kuna_declaredbytes::measure(self, vma, extent);
         self.declared_bytes.insert(
@@ -3844,6 +3879,24 @@ impl ConsoleProgram {
     /// to executable mappings. Unwritten virtual tails remain outside its ranges.
     pub(crate) fn note_materialized_bytes(&mut self, addr: &Address, size: usize) {
         self.rust_profile_image_modified = true;
+        // Only proven data writes preserve caller evidence from the ELF.
+        // The overlay has already been installed when this method runs.
+        if (!self.ppc32_pc_symbols.is_empty() || self.pending_analysis.iter().any(|(_, out)| !out.ppc32_pc_bodies.is_empty()))
+            && !self.arch().translate().loader_rc().try_borrow().is_ok_and(|image| {
+                (0..size).all(|i| {
+                    image.backing_segment_flags(addr.get_offset().wrapping_add(i as u64))
+                        .is_some_and(|flags| flags & section_flags::DATA != 0 && flags & section_flags::CODE == 0)
+                })
+            })
+        {
+            self.ppc32_pc_symbols.clear();
+            self.arch_mut().kuna_ppc32_pc_bodies.clear();
+            self.arch_mut().kuna_ppc32_pc_calls.clear();
+            for (_, out) in &mut self.pending_analysis {
+                out.ppc32_pc_bodies.clear();
+                out.ppc32_pc_calls.clear();
+            }
+        }
         self.callwide_unavailable("effective byte overlays require a new complete image proof");
         if self.pending_entry_thumb.is_none()
             || !self.analysis_code_space.as_ref().zip(addr.get_space())
@@ -4279,6 +4332,9 @@ impl ConsoleProgram {
                 merged.merge(out);
             }
         }
+        // Remember which entries came from the walk of a local bcl.
+        // Earlier roots and named functions have independent evidence.
+        let mut pc_roots = Vec::new();
         // (kuna, PR6 + operand_refs) Deferred decode-driven passes, run at the
         // commit point because they decode through the engine `Translate` whose
         // program loadimage is only attached AFTER the load-time pass list
@@ -4407,11 +4463,17 @@ impl ConsoleProgram {
                             }
                             self.rust_profile_report = Some(report);
                         }
+                        if !merged.ppc32_pc_bodies.is_empty() {
+                            pc_roots.extend_from_slice(&merged.entries);
+                        }
                         for (id, mut out) in consumer_out {
                             if let Some(record) = out.arm_frames.take() {
                                 self.arm_frames = Some(record);
                             }
                             if analysis_pass_enabled(self.arch(), id) {
+                                if !merged.ppc32_pc_bodies.is_empty() && !matches!(id, "funcdisc_recursive" | "fast_funcdisc") {
+                                    pc_roots.extend_from_slice(&out.entries);
+                                }
                                 merged.merge(out);
                             }
                         }
@@ -4466,7 +4528,29 @@ impl ConsoleProgram {
             &mut merged.entries,
             &fde_bodies,
         );
+        if !merged.ppc32_pc_bodies.is_empty() {
+            pc_roots.extend(merged.entries.iter().copied().filter(|addr| {
+                merged.ppc32_pc_calls.binary_search_by_key(addr, |call| call.0).is_err()
+            }));
+            pc_roots.extend(merged.symbols.iter().filter(|sym| {
+                sym.kind == kuna_analysis::pass::SymKind::Function
+            }).map(|sym| sym.addr));
+            pc_roots.extend_from_slice(&merged.fde_interior_entries);
+            pc_roots.sort_unstable();
+            merged.ppc32_pc_bodies.retain(|&(lo, hi)| {
+                let i = pc_roots.partition_point(|&entry| entry <= lo);
+                pc_roots.get(i).is_none_or(|&entry| entry >= hi)
+            });
+            exclude_covered_symbols(&mut merged.ppc32_pc_bodies, &fde_bodies);
+        }
         self.arch_mut().kuna_function_bodies = fde_bodies;
+        self.ppc32_pc_symbols = std::mem::take(&mut merged.ppc32_pc_bodies);
+        let active = self.ppc32_pc_symbols.iter().copied().filter(|&(lo, hi)| {
+            self.declared_entries.range(lo + 1..hi).next().is_none()
+                && self.ppc32_pc_mappings.range(lo + 1..hi).next().is_none()
+        }).collect();
+        self.arch_mut().kuna_ppc32_pc_bodies = active;
+        self.arch_mut().kuna_ppc32_pc_calls = std::mem::take(&mut merged.ppc32_pc_calls);
         // (kuna, `coldentry`) The FDE-interior entries a multi-entry `.cold`
         // fragment is jumped into at, added past the suppression above.
         let cold_entries = std::mem::take(&mut merged.fde_interior_entries);
@@ -4628,6 +4712,19 @@ fn install_named_call_fixup(
         return;
     }
     arch.symboltab.set_function_inject_id(sid, injectid);
+}
+
+fn exclude_covered_symbols(symbols: &mut Vec<(u64, u64)>, fde_bodies: &[(u64, u64)]) {
+    // Several providers can supply nested extents. A shorter ELF frame
+    // cannot end an enclosing Go range. Keep the furthest end seen.
+    let mut providers = fde_bodies.iter().copied().peekable();
+    let mut covered = 0;
+    symbols.retain(|&(lo, hi)| {
+        while let Some((_, end)) = providers.next_if(|&(start, _)| start < hi) {
+            covered = covered.max(end);
+        }
+        covered <= lo
+    });
 }
 
 /// (kuna) Read a `kuna_analysis` pass's per-run enable flag off the
@@ -5654,6 +5751,8 @@ fn empty_program(
         data_name_aliases: HashMap::new(),
         declared_extents: BTreeMap::new(),
         declared_entries: BTreeSet::new(),
+        ppc32_pc_symbols: Vec::new(),
+        ppc32_pc_mappings: BTreeSet::new(),
         exact_boundaries: Default::default(),
         loader_function_entries: Vec::new(),
         loader_split_parts: Vec::new(),
@@ -5828,6 +5927,16 @@ pub(crate) fn bootstrap_raw_image(
         );
     }
 
+    if matches!(
+        kuna_decomp::kuna_langfamily::language_id(&arch_id),
+        "PowerPC:BE:32:default" | "PowerPC:LE:32:default"
+    ) {
+        let arch = raw.sleigh_mut().base_mut().expect("initialized raw architecture");
+        arch.raw_ppc32 = Some(kuna_decomp::kuna_funcboundflow::RawPpc32 {
+            image: image_base..image_end,
+            explicit: normalized_entries.iter().copied().collect(),
+        });
+    }
     let pending_synthetic_entries = normalized_entries
         .into_iter()
         .map(|entry| Address::new(Rc::clone(&code_space), entry))
@@ -8563,6 +8672,9 @@ fn commit_analysis_output(
     //     function Swift already hinted keeps that one.
     commit_input_hints(prog, code_space, &out.objc_self_hints);
     commit_input_hints(prog, code_space, &out.itanium_this_hints);
+    if let Some(vftables) = &out.vftables {
+        prog.arch_mut().loader_vftables = Some(Rc::clone(vftables));
+    }
 
     // 7d. (kuna `swiftmetadata`) Each local Swift enum's case count by its
     //     metadata accessor: the bound of the table its `switch` indexes
@@ -8939,6 +9051,13 @@ mod te_probe_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_nested_frame_cannot_end_an_enclosing_provider_range() {
+        let mut symbols = vec![(0xf80, 0x1000), (0x1040, 0x1060), (0x1100, 0x1120)];
+        super::exclude_covered_symbols(&mut symbols, &[(0x1000, 0x1100), (0x1010, 0x1020)]);
+        assert_eq!(symbols, [(0xf80, 0x1000), (0x1100, 0x1120)]);
+    }
+
     #[test]
     fn function_assertion_index_shares_only_the_selected_report_slots() {
         use crate::assertsyntax::parse_directive;

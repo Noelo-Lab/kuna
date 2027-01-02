@@ -3710,6 +3710,108 @@ record. Refusing one at least as large as the record, as it does for a fixed
 record, let `RulePtrsubUndo` remove each PTRSUB that `RulePtrArith` rebuilt,
 without end: `struct { int n; int data[]; }` read at `data[i]` never finished.
 
+### An object's first word is its vftable (`kuna_vftabletype.rs`)
+
+(kuna `vftableshape`, off by default, PE only.) The analysis recovers the
+vftables of an image built without RTTI (01-program-prep, `vftableshape`).
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_vftabletype.rs (Plan::of)`
+finds the objects of a function whose first word points at such a table, and
+inference gives that word a type, so a virtual call prints through a slot:
+
+```text
+  (**(void (**)(struct_1 *,int,unsigned int))(a0->field_0x0 + 0x10))(a0,a1,a0->field_0x10);
+  (*(void (*)(struct_1 *,int,unsigned int))a0->pVftable->slot_0x10)(a0,a1,a0->field_0x10);
+```
+
+An object is a value and a constant offset from it. Its first word is typed when
+the function shows one of these:
+
+- it loads the word, loads a slot through it and calls that slot with the object
+  itself, adjusted or not, as the first argument;
+- it stores a recovered table's address in the word at offset 0 of what a pointer
+  points at, as a constructor does.
+
+That a recovered table holds the function is no evidence of what its `this`
+holds. A callback in a table runs on the context it was registered with
+(`c->ops->flush(c->ctx)`), whose first word may be another table or a pointer to
+plain data.
+
+Every read has to agree. The object keeps what it prints with the option off when
+a slot read through the word is neither called nor compared with a function's
+address, when the word is read past the longest recovered table, between slots or
+at a computed index, or when the function writes through it, calculates with it
+or accesses a part of it. So does an object of a structure whose members debug
+information or a header declares, also where a union holds the pointer to it, so
+that `m.u.stream->lpVtbl->Read` keeps its name. And so does an object in the
+frame: its first word is a stack variable, whose slot another scope's object may
+take over.
+
+The type is one record for the whole program, `vftable_t`: as many code pointers
+as the longest recovered table has, named `slot_0x<off>`. It names no table and
+no class. Which table the word holds changes while an object is built, destroyed
+or replaced by another in the same storage, and a function that reads the word
+need not show it. A C structure of callbacks that is called with the object
+holding it (`f->ops->close(f)`) is the same thing in machine code and prints the
+same way. An object the function only passes on gets no type.
+
+In a program built with Control Flow Guard the target of an indirect call goes to
+the guard's dispatch pointer in `rax`, which is no argument register, and kuna
+prints the call without it: `(*guard)(a0,3)`. Where a value loaded from a table
+happens to be in an argument register as well, it prints like an argument, and
+`c->fn(c, c->cfg->limit)` prints the same way with a word of plain data there
+(`(*guard)(a0,*(*a0 + 8))`). The two cannot be told apart, so an argument is never
+taken for the called slot, and such a call stays raw.
+
+The type stays on the loaded words, and on copies and merges of nothing but such
+words (`Plan::spread`, `crossing`). A word that is also copied to a stack slot or
+merged with another value has no type, because the two may print as one variable
+and the other value may be an object. Inference does not carry the type through a
+copy, a comparison, a call or a load, and types an object without a record as a
+pointer to a plain word: `vftable_t **` would make tables of its other fields.
+For the same reason `elemptr` does not take the vftable pointer, or the address of
+a table stored in it, as the element of an indexed object (`kuna_elemptr.rs
+(element_type)`).
+Nor does a loaded word become an object by value, which the record of an object
+with no other field is as wide as.
+
+The record is told by a flag on the type, not by its name, so a structure of the
+program's own called `vftable_t` is an ordinary one, and where the program has
+one the analysis declares no record.
+
+`structsynth` names the field `pVftable` (`pVftable_0x<off>` for a later base),
+and synthesizes a record for an object whose vftable pointer is the only field
+the function reads. A parameter's record can come from a callee that treats the
+word as a vftable pointer where this function reads data through it.
+`kuna_structsynth.rs (release_mistyped)` takes such a record off the base.
+
+A record can be shorter than its object. An access behind it would print as a
+member of a second object, `a0[1].pVftable = 0`, where the word may hold
+anything. So no array element is made of a constant offset behind a record with
+a vftable pointer (`addtreestate.rs`, `crossing`), and the access keeps its
+plain address, `(long long)a0 + 0x40`. `release_mistyped` takes off a record
+that another function gave when such an access falls on its vftable pointer, at
+a constant offset or at a variable index that steps by whole records: a
+constructor that fills an array member in a loop stores numbers, not
+`a0[v1 + 1].pVftable`. An access to another field does not count, nor does a word
+that is a vftable pointer by its own evidence. So an array of plain structures keeps its
+record, `a0[a1].field_0x8`. An array of objects with other fields does too where
+each element's first word is only read through as a table, even if the call does
+not show its object. A record that only the
+vftable pointer is the reason for must reach the last offset the function
+accesses, or it is not made. An array element made before the pointer had its
+type stays, so an address that the function passes on may print as `&a0[1]`, or
+as `(long long)&a0[1].pVftable + v1` with a variable index, and a counter that
+shares its variable with an object as `(long long)&v1->pVftable + 1`. None of
+these reads or writes the word. Where a constructor clears two members with one
+wide store and then sets the first, no field can hold the store, and `prune`
+keeps the member under it: `a0->field_0x8 = a1`.
+
+Every class has a vftable pointer, so it is no typed pointer when the ledger
+decides whether two layouts are one record (`ledger.rs (key_of)`).
+
+A slot holds a different method in each class's table, so `calltargettype`
+declares it with no type and each call through it keeps its cast.
+
 ### A rounding user op takes and returns a float (`kuna_roundingops.rs`)
 
 p-code rounds a float to an integral float only toward minus infinity

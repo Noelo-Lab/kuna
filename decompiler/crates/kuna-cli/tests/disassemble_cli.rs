@@ -183,6 +183,46 @@ fn raw_view_avr_uses_code_words_but_keeps_byte_widths() {
 }
 
 #[test]
+fn a32_cps_hyp_keeps_the_next_instruction_and_rejects_reserved_forms() {
+    let path = common::scratch_file("cps-hyp", "bin");
+    // CPS #26, SETEND BE, CPS #19, CPSID if, then reserved mode 25,
+    // a set bit 5, and CPSIE/CPSID with no interrupt mask.
+    let words = [
+        0xf102001a_u32, 0xf1010200, 0xf1020013, 0xf10c00c0,
+        0xf1020019, 0xf102003a, 0xf10a001a, 0xf10e001a,
+    ];
+    std::fs::write(&path, words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    let lift = |target: &str, start: &str, count: &str, status: i32| {
+        let (stdout, stderr, code) = run_kuna(&[
+            "raw-pcode", path.to_str().unwrap(), start, "--raw-image", "--target", target,
+            "--base", "0x1000", "--isa", "arm", "--count", count, "--json",
+        ]);
+        assert_eq!(code, status, "{target} {start}: {stderr}\n{stdout}");
+        serde_json::from_str::<Json>(&stdout).unwrap()
+    };
+    for target in ["ARM:LEBE:32:v7LEInstruction", "ARM:LEBE:32:v8LEInstruction", "ARM:LE:32:v7"] {
+        let doc = lift(target, "0x1000", "4", 0);
+        for (i, (mnemonic, operands, calls)) in [
+            ("cps", "#26", 1), ("setend", "BE", 1), ("cps", "#19", 1), ("cpsid", "if", 2),
+        ].into_iter().enumerate() {
+            let ins = &doc["instructions"][i];
+            assert_eq!(ins["address"], 0x1000 + i * 4);
+            assert_eq!(ins["size"], 4);
+            assert_eq!(ins["mnemonic"], mnemonic);
+            assert_eq!(ins["operands"], operands);
+            let ops = ins["ops"].as_array().unwrap();
+            assert_eq!(ops.len(), calls);
+            assert!(ops.iter().all(|op| op["opcode"] == "CALLOTHER"));
+        }
+        for start in ["0x1010", "0x1014", "0x1018", "0x101c"] {
+            assert_eq!(lift(target, start, "1", 1)["stop_reason"], "decode_error");
+        }
+    }
+    assert_eq!(lift("ARM:LE:32:v6", "0x1000", "1", 1)["stop_reason"], "decode_error");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn raw_view_arm_thumb_pointers_are_not_byte_selectors() {
     let path = common::scratch_file("raw-view-thumb", "bin");
     // movs r0, #7; bx lr.
@@ -1475,6 +1515,23 @@ fn raw_flow_fixture_for(arch: object::Architecture, bytes: &[u8]) -> String {
     let path = common::scratch_file("raw-flow", "o");
     std::fs::write(&path, obj.write().unwrap()).unwrap();
     path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn decoder_padding_does_not_bind_a_call_target() {
+    // call .+32; ret. The only section ends well before the destination.
+    let file = raw_flow_fixture(&[0xe8, 0x1b, 0, 0, 0, 0xc3]);
+    let (text, err, code) = run_kuna(&["raw-pcode", &file, "probe", "--follow", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let doc: Json = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["instruction_count"], 2);
+    let start = doc["start"].as_u64().unwrap();
+    let (_, err, code) = run_kuna(&[
+        "raw-pcode", &file, "probe", "--follow", "--noreturn",
+        &format!("{start:#x}"), &format!("{:#x}", start + 32),
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("not mapped"), "{err}");
 }
 
 #[test]

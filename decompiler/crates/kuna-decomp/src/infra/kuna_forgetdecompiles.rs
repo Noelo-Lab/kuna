@@ -98,6 +98,7 @@ impl Architecture {
         self.kuna_custom_reg_args = Default::default();
         // The whole-binary run's records, and what it decided from them.
         self.kuna_custom_reg_callers = Default::default();
+        self.kuna_custom_reg_each.clear();
         self.kuna_custom_reg_models = Default::default();
         self.kuna_elemptr = Default::default();
         self.kuna_calleevote = Default::default();
@@ -166,10 +167,11 @@ mod tests {
                 "globalref_flash", "globalref_ranges", "go_chanrecv_status_sites", "infer_ptr_spaces", "inst",
                 "kernel_bug_sites", "kernlog_literals", "kuna_call_returns", "kuna_callee_overrides", "kuna_calleeargs",
                 "kuna_float_scan", "kuna_fn_budget", "kuna_function_bodies", "kuna_locked_call_audit",
+                "kuna_ppc32_pc_bodies", "kuna_ppc32_pc_calls",
                 "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
                 "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",
                 "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
-                "loader_swift_enum_cases", "loader_transfer_sites", "mmio_field_masks", "msvcsig_import_slots",
+                "loader_swift_enum_cases", "loader_transfer_sites", "loader_vftables", "mmio_field_masks", "msvcsig_import_slots",
                 "noreturn_import_slots", "noreturn_refusals", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
