@@ -98,6 +98,7 @@ impl Architecture {
         self.kuna_custom_reg_args = Default::default();
         // The whole-binary run's records, and what it decided from them.
         self.kuna_custom_reg_callers = Default::default();
+        self.kuna_custom_reg_each.clear();
         self.kuna_custom_reg_models = Default::default();
         self.kuna_elemptr = Default::default();
         self.kuna_calleevote = Default::default();
@@ -108,6 +109,7 @@ impl Architecture {
         self.kuna_gottailcall = Default::default();
         // The per-image caches.
         self.kuna_callee_write_cache.clear();
+        self.kuna_outline_calls = Default::default();
         self.kuna_callkeep = Default::default();
         self.kuna_wide = Default::default();
         self.kuna_callee_dead_cache.clear();
@@ -168,11 +170,11 @@ mod tests {
                 "kuna_raw_thumb_call_returns", "kuna_retpop", "kuna_seeded_entries", "kuna_snapshot_cache", "kuna_stack_probes",
                 "kuna_stated_stack", "lanerecords", "lazy_entry_starts", "litpool_const", "loader_call_imports", "loader_entry_tracks",
                 "loader_glibc_imports", "loader_input_hints", "loader_mips_imports", "loader_param_locks", "loader_proto_models",
-                "loader_swift_enum_cases", "loader_transfer_sites", "mmio_field_masks", "msvcsig_import_slots",
+                "loader_swift_enum_cases", "loader_transfer_sites", "loader_vftables", "mmio_field_masks", "msvcsig_import_slots",
                 "noreturn_import_slots", "noreturn_refusals", "nullable_literal_values", "nullable_relocations", "octeon_upstream_inject",
                 "opbehaviors", "options", "plt_local", "ppc32_pic_imports", "proto_models", "pspec_symbols", "pspec_xml",
                 "returning_names", "rust_display_formatters", "rust_fmt_constructors", "rust_integer_formatters", "rust_io_writer_profiles",
-                "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "split_records",
+                "rust_str_display_formatters", "rust_string_writer_methods", "segment_defs", "slot_barrier", "split_records",
                 "stated_data_names", "stated_entries", "stated_entry_registers", "stated_jump_targets",
             ],
         ),

@@ -35,7 +35,7 @@
 //! past the guess sits at an offset that says nothing about another call's
 //! slots. On by default on x86-32 Windows (`x86win.cspec`); option
 //! `calleereginputs off` keeps the default model. The default `auto` is that `on`,
-//! or `usercall` on a whole-binary run of an MSVC-linked image ([`resolve_auto`]).
+//! or `usercall` on a run over an MSVC-linked image that can decide it ([`resolve_auto`]).
 //!
 //! An indirect call has no callee to read, but MSVC's virtual dispatch states
 //! its convention in the caller: `mov eax,[ecx]; call [eax+k]` (or the slot
@@ -59,6 +59,7 @@ use crate::architecture::Architecture;
 use crate::context::{OpId, VarnodeId};
 use crate::fspec::{FuncCallSpecs, ProtoModel, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
+use crate::p4_calls::kuna_pushedentry::pushed_arguments;
 
 /// Instructions read from the callee's entry.
 const BUDGET: usize = 64;
@@ -75,7 +76,7 @@ const FOREIGN: u8 = 1 | (1 << 3) | (1 << 4) | (1 << 5);
 
 /// Whether the `custom` extension (callee-saved EBX/ESI/EDI custom arguments)
 /// is on before any option: off. Under the default `auto`, [`resolve_auto`]
-/// turns it on for one run.
+/// turns it on for a run that decides.
 pub const CUSTOM_DEFAULT: bool = false;
 
 /// The callee-saved registers the `custom` extension recovers, with the bit it
@@ -317,6 +318,14 @@ fn register_model_for(arch: &Architecture, entry: &Address) -> Option<Rc<ProtoMo
     arch.get_model(name).cloned()
 }
 
+/// (a selection) The function at `entry` is decompiled next: put the decision
+/// made for it in place, where the run made one per function.
+pub fn enter(arch: &mut Architecture, entry: u64) {
+    if !arch.kuna_custom_reg_each.is_empty() {
+        arch.kuna_custom_reg_callers = arch.kuna_custom_reg_each.get(&entry).cloned().unwrap_or_default();
+    }
+}
+
 /// Look up the synthesized model the whole-image rule decided for `entry` in the
 /// prebuilt per-callee maps.
 fn custom_model(
@@ -367,9 +376,10 @@ pub fn custom_applies(arch: &Architecture) -> bool {
 
 /// (option `calleereginputs auto`, the default) Take `usercall` for this run
 /// when Microsoft's linker wrote the image (its `Rich` header) and the value
-/// can act on it ([`custom_target`]). Only the whole-binary callee-first driver
-/// calls this, before its first decompile: it alone holds every caller and
-/// callee the decision reads. Every other run leaves `auto` as `on`.
+/// can act on it ([`custom_target`]). The drivers that decide call this: the
+/// whole-binary callee-first one before its first decompile, and a selection
+/// (`kuna decompile`, `--addr`, `--functions`), which looks up the callers and
+/// decompiles the callees it needs. Every other run leaves `auto` as `on`.
 pub fn resolve_auto(arch: &mut Architecture) {
     if arch.callee_reginputs_auto && arch.image_rich_header && custom_target(arch) {
         arch.callee_reginputs_custom = true;
@@ -460,6 +470,11 @@ pub const READS_ECX_EDX: u8 = 1 << 3;
 /// stack argument ([`Reach::StackArgument`]), so `usercall` decides nothing
 /// beyond what `custom` does for the callee.
 pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
+/// (`usercall`) The byte of a read mask above those bits holds the [`USERCALL`]
+/// bits of the registers the finished body never uses but the code pushes as an
+/// argument a call takes ([`pushed_arguments`]), and [`SCRATCH_STACK_ARGUMENT`]
+/// where the body hands another one to a call on the stack.
+pub const PUSHED_SHIFT: u32 = 8;
 
 /// (`custom`, `usercall`) What every call the last decompile of each function
 /// printed takes, and the parameter count it recovered.
@@ -541,7 +556,9 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     if !jumps_through_pointer(arch, entry) {
         arch.kuna_custom_reg_args.params.insert(entry.get_offset(), data.get_func_proto().num_params() as usize);
     }
-    let reserved = reserved_slots(arch, data);
+    // Which of EAX, ECX and EDX the code pushes as an argument a call takes.
+    let pushed = std::cell::OnceCell::new();
+    let reserved = reserved_slots(arch, data, &|| *pushed.get_or_init(|| pushed_arguments(arch, entry)));
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         let callee = Some(fc.get_entry_address()).filter(|a| !a.is_invalid()).map(|a| a.get_offset());
@@ -568,6 +585,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         })
         .collect();
     let mut mask = 0u8;
+    let mut handed = 0u8;
     for (addr, _) in reads.read.iter().chain(&reads.declared) {
         if addr.get_space().map(|s| s.get_index()) != Some(reg_idx) {
             continue;
@@ -583,7 +601,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     // merge a `mov bh,1` makes with the rest of the entry EBX) is not an input.
     let custom = CUSTOM.iter().fold(0u8, |acc, &(_, bit)| acc | bit);
     if mask & custom != 0 {
-        mask &= !custom | used_inputs(arch, data, &CUSTOM, false).0;
+        mask &= !custom | used_inputs(arch, data, &CUSTOM, false).used;
     }
     // An ECX or EDX the finished body uses, or pushes for a call (`push edx` for
     // an import, which the straight-line walk takes for a save), is an argument
@@ -591,18 +609,30 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     // argument after it. A call's last stack argument is not counted: the slot a
     // prologue `push ecx` reserves lands there, and only that slot is lost.
     if mask & custom != 0 && mask & READS_ECX_EDX == 0 {
-        let (used, _, inner) = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
-        if used != 0 || inner {
+        let inputs = used_inputs(arch, data, &[("ECX", READS_ECX_EDX), ("EDX", READS_ECX_EDX)], true);
+        if inputs.used != 0 || inputs.inner {
             mask |= READS_ECX_EDX;
         }
     }
     if arch.callee_reginputs_usercall {
-        let (used, stack_argument, _) = used_inputs(arch, data, &USERCALL, true);
-        mask |= used;
-        if stack_argument {
+        let inputs = used_inputs(arch, data, &USERCALL, true);
+        mask |= inputs.used;
+        if inputs.stacked != 0 {
             mask |= SCRATCH_STACK_ARGUMENT;
         }
+        // The body drops an unset register pushed for a call from its arguments,
+        // so the code is asked whatever the body shows.
+        let code = *pushed.get_or_init(|| pushed_arguments(arch, entry));
+        handed = USERCALL
+            .iter()
+            .filter(|(name, _)| REGISTERS.iter().position(|r| r == name).is_some_and(|k| code & (1 << k) != 0))
+            .fold(0, |m, &(_, bit)| m | bit)
+            & !inputs.used;
+        if inputs.stacked & !inputs.used & !handed != 0 {
+            handed |= SCRATCH_STACK_ARGUMENT;
+        }
     }
+    let mask = mask as u16 | (handed as u16) << PUSHED_SHIFT;
     if mask != 0 {
         arch.kuna_custom_reg_reads.insert(entry.get_offset(), mask);
     } else {
@@ -615,10 +645,8 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
 /// reader other than a `RETURN`, followed through copies, merges and a call's
 /// indirect effect. A saved register's push and pop are gone by then.
 /// `scratch` is set for EAX, ECX and EDX, registers a callee need not
-/// preserve, whose entry value is often junk ([`reaches_use`]); the two flags
-/// say one of them reaches a call only as a stack argument, and as one in front
-/// of another.
-fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool, bool) {
+/// preserve, whose entry value is often junk ([`reaches_use`]).
+fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> Inputs {
     let regs: Vec<(u64, u64, u8, u8)> = regs
         .iter()
         .filter_map(|&(name, bit)| {
@@ -628,11 +656,9 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
         })
         .collect();
     let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else {
-        return (0, false, false);
+        return Inputs::default();
     };
-    let mut mask = 0u8;
-    let mut stack_argument = false;
-    let mut inner = false;
+    let mut inputs = Inputs::default();
     let mut in_code = None;
     for vn in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
         let Some(v) = data.vbank().get(vn) else { continue };
@@ -641,34 +667,45 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
         }
         let at = v.get_addr().get_offset();
         let Some(&(_, _, bit, tracked)) = regs.iter().find(|&&(lo, hi, ..)| (lo..hi).contains(&at)) else { continue };
-        if mask & bit == 0 {
+        if inputs.used & bit == 0 {
             let printed = || {
                 v.descend_iter().any(|op| data.obank().get(op).is_some_and(|o| o.code() != OpCode::CPUI_RETURN))
             };
             match reaches_use(data, vn, scratch) {
-                Reach::Used => mask |= bit,
+                Reach::Used => inputs.used |= bit,
                 _ if scratch
                     && printed()
                     && *in_code.get_or_insert_with(|| entry_reads(arch, data.get_address())) & tracked != 0 =>
                 {
-                    mask |= bit
+                    inputs.used |= bit
                 }
                 Reach::StackArgument(in_front) => {
-                    stack_argument = true;
-                    inner |= in_front;
+                    inputs.stacked |= bit;
+                    inputs.inner |= in_front;
                 }
                 Reach::Unused => {}
             }
         }
     }
-    (mask, stack_argument, inner)
+    inputs
+}
+
+/// What [`used_inputs`] finds, as the bits of its registers.
+#[derive(Default)]
+struct Inputs {
+    used: u8,
+    /// (`scratch`) One of the register's varnodes reaches a call only as a stack
+    /// argument.
+    stacked: u8,
+    /// (`scratch`) A stacked one is in front of another stack argument.
+    inner: bool,
 }
 
 /// The entry values of EAX, ECX and EDX that reach a call of `data` only as a
 /// stack argument and that its instructions never read: what a slot the
 /// prologue reserved with `push ecx` held when the call's arguments were
 /// pushed below it.
-fn reserved_slots(arch: &Architecture, data: &Funcdata) -> Vec<VarnodeId> {
+fn reserved_slots(arch: &Architecture, data: &Funcdata, pushed: &dyn Fn() -> u8) -> Vec<VarnodeId> {
     let Some(space) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else { return Vec::new() };
     let regs: Vec<(u64, u8)> = REGISTERS[..3]
         .iter()
@@ -685,7 +722,7 @@ fn reserved_slots(arch: &Architecture, data: &Funcdata) -> Vec<VarnodeId> {
             });
             tracked.is_some_and(|&(_, bit)| {
                 matches!(reaches_use(data, vn, true), Reach::StackArgument(_))
-                    && *in_code.get_or_insert_with(|| entry_reads(arch, data.get_address())) & bit == 0
+                    && *in_code.get_or_insert_with(|| entry_reads(arch, data.get_address()) | pushed()) & bit == 0
             })
         })
         .collect()
@@ -708,7 +745,7 @@ const FLAGS: [&str; 7] = ["CF", "PF", "AF", "ZF", "SF", "OF", "DF"];
 /// where a call takes the slot or a load reads it back ([`slot_read`]): MSVC
 /// also reserves a by-value argument's slot below the frame and builds the
 /// argument in it.
-fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
+pub(crate) fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
     let (Some(space), Some(regs)) = (entry.get_space().cloned(), registers(arch)) else { return 0 };
     let flags: Vec<VarnodeData> = FLAGS
         .iter()

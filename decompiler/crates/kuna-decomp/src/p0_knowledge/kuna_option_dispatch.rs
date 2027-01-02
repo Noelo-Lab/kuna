@@ -248,6 +248,11 @@ kuna_options! { self, p1;
         self.be_join = mode;
         Ok(msg)
     },
+    "slotbarrier" => {
+        let (mode, msg) = crate::p3_dataflow::kuna_slotbarrier::SlotBarrierMode::parse(p1)?;
+        self.slot_barrier = mode;
+        Ok(msg)
+    },
     "octeoneffects" => {
         let (mode, msg) = crate::kuna_octeoneffects::OcteonEffectsMode::parse(p1)?;
         self.octeon_effects = mode;
@@ -622,6 +627,8 @@ kuna_options! { self, p1;
     "outline" => {
         let (val, msg) =
             crate::p8_structure::kuna_outline::OptionOutline.apply(p1)?;
+        // The calls a function was printed with are not in its next decompile.
+        self.commentdb.retain_comments(|c| !c.text.starts_with(crate::p8_structure::kuna_outlinecall::HEADER));
         self.outline_spec = val;
         Ok(msg)
     },

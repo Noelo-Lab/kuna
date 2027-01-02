@@ -47,6 +47,7 @@ mod kuna_skipvalue;
 pub mod kuna_threadguard;
 pub mod kuna_outline;
 pub mod kuna_outlinetwin;
+pub mod kuna_outlinecall;
 pub mod kuna_earlyreturn;
 pub mod kuna_fatalchain;
 pub(crate) mod kuna_foldentry;

@@ -1,0 +1,129 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A local whose address was handed out can be written by another thread or by
+    the kernel, so where one of those can act its value is read again.
+
+    Stage / sub-stage: P3 heritage-guard.
+    P0 assertion:      option slotbarrier off|sync|poll  (default poll).
+
+    Source (clang -O2 -target x86_64-linux-gnu -c, the .text bytes below):
+
+        void publish(int *p);  void slow(int *p, int v);     (both only return)
+        int poll(int **out) {
+          int s = 0; *out = &s; *(volatile int *)&s = 1;
+          while (*(volatile int *)&s == 1) ;
+          return -1;
+        }
+        int cancel(void) {
+          int s = 1; publish(&s);
+          int c = __atomic_load_n(&s, 0);
+          if (c && !__sync_bool_compare_and_swap(&s, c, 0)) slow(&s, c);
+          return s;
+        }
+        int pure(int **out) {                       // PURE: aesenc
+          int s; *out = &s; *(volatile int *)&s = 3; PURE;
+          return *(volatile int *)&s;
+        }
+        int private(int *n) {
+          int t; *(volatile int *)&t = 7; __atomic_fetch_add(n, 1, 5);
+          return *(volatile int *)&t;
+        }
+        int kept(int *n, int a) {
+          int x = a; int *volatile p = &x; __atomic_fetch_add(n, 1, 5);
+          return *p + 1;
+        }
+
+    `cancel` stores 1, publishes the local and swaps it for 0. The swap fails if
+    another thread was first, and `slow` runs. `off` takes the local for private:
+    the comparison is always true and the call is dropped. The guards sit at the
+    LOCK and UNLOCK the prefix lifts to, so `sync` keeps the call too.
+    `poll` calls nothing and passes no barrier, so no instruction says the value
+    can change; only the loop does, which rereads a local it never writes and
+    leaves on that value alone. `sync` and `off` print it endless.
+    Controls, the same in every pass: `aesenc` in `pure` is a user operation that
+    computes and touches no memory, so the 3 stored ahead of it is returned; the
+    local in `private` never escapes, so the locked add does not affect it. The
+    address of the one in `kept` is stored, but only in another local.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3662e0f1f8400000000000f1f440000c3662e0f1f8400000000000f1f440000c74424fc0000
+0000488d4424fc488907c74424fc010000000f1f8400000000008b4424fc83f80175040f05eb
+f3b8ffffffffc3662e0f1f8400000000000f1f00c74424fc00000000488d4424fc488907c744
+24fc010000000f1f8400000000008b4424fc83f80174f7b8ffffffffc39050c7442404010000
+00488d7c2404e85dffffff8b74240485f6741631c989f0f00fb14c2404740a488d7c2404e84f
+ffffff8b44240459c3660f1f840000000000488d4424fc488907c74424fc03000000660f38dc
+c18b4424fcc3660f1f440000c74424fc07000000f08307018b4424fcc3662e0f1f8400000000
+000f1f440000897424f4488d4424f448894424f8f0830701488b4424f88b0083c001c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="publish"/>
+<symbol space="ram" offset="0x100010" name="slow"/>
+<symbol space="ram" offset="0x100020" name="wait"/>
+<symbol space="ram" offset="0x100060" name="poll"/>
+<symbol space="ram" offset="0x100090" name="cancel"/>
+<symbol space="ram" offset="0x1000d0" name="pure"/>
+<symbol space="ram" offset="0x1000f0" name="private"/>
+<symbol space="ram" offset="0x100110" name="kept"/>
+</binaryimage>
+<script>
+  <com>lo fu poll</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier sync</com>
+  <com>lo fu poll</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option slotbarrier off</com>
+  <com>lo fu poll</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cancel</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pure</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu private</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SLOTBARRIER-X64 #1: poll keeps its test and its return by default" min="1" max="1">while \(v1 == 1\) \{
+\}
+return -1;</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #2: poll is endless with sync and off" min="2" max="2">while\( true \) \{
+\}</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #3: cancel calls slow by default and with sync" min="2" max="2">slow\(&amp;v2\);</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #4: cancel compares the local under the lock" min="2" max="2">LOCK\(\);
+v3 = v1 == v2;</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #5: pure returns the stored 3 in every pass" min="3" max="3">return 3;</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #6: private returns the stored 7 in every pass" min="3" max="3">return 7;</stringmatch>
+<stringmatch name="SLOTBARRIER-X64 #7: kept returns its argument plus one in every pass" min="3" max="3">return a1 \+ 1;</stringmatch>
+</decompilertest>

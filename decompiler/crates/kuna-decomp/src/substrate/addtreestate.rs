@@ -505,6 +505,12 @@ impl<'a> AddTreeState<'a> {
             self.valid = false;
             return;
         }
+        // (kuna `vftableshape`) A constant past an object's record is a member the
+        // record lacks, not the vftable pointer of a second object.
+        if self.multsum != 0 && self.multiple.is_empty() && crate::kuna_vftabletype::holds_a_table(&self.base_type) {
+            self.valid = false;
+            return;
+        }
         if self.nonmult.is_empty() {
             if !has_index {
                 self.valid = false;

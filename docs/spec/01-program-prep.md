@@ -6725,9 +6725,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   one name. A table whose constructors were all inlined into their callers, with
   no out-of-line destructor storing it, has no installer and stays unnamed, and
   a table followed by one no instruction materializes absorbs it (and is refused
-  when an absorbed slot fails the first-word test). Typing `this` through a
-  recovered table, slot names at virtual call sites and constructor and
-  destructor names for these nameless classes are not done. A C ops struct
+  when an absorbed slot fails the first-word test). Constructor and destructor
+  names for these nameless classes are not done. A C ops struct
   stored in an object's first field, whose functions take that object, is a
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
@@ -6737,6 +6736,17 @@ every other binary's pass list is byte-identical to before the pass existed):
   second parameter). The pass reads the Listing, which `fast` mode (what `auto`
   picks at 2 MiB and up) turns off: there it needs `--option listing on` or
   `--mode reliable`.
+
+  The same option types the objects. The pass declares one record, `vftable_t`,
+  with a code pointer `slot_0x<off>` for each slot of the longest kept table
+  (`decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftabletypes.rs`),
+  and hands it to type inference with the tables' addresses. Inference decides per
+  object from what the function does with it (05-types, "An object's first word is
+  its vftable"). The tables themselves keep the symbols above and get no type.
+
+  With the option on, `kuna xrefs --to vftable_<addr>` finds the constructors
+  and destructors of a table by name, given `--option listing on` (the query's
+  default load does not build the Listing).
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
@@ -14447,7 +14457,7 @@ pool word is only foldable if it **starts a decoded row**, so anything that puts
 the listing off the instruction grid vetoes every word after it. A byte the
 translator refuses is listed as a `.byte` row rather than ending the listing, and
 where the walk resumes from one is architecture-dependent
-(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, recovery_span)`).
+(`decompiler/crates/kuna-console/src/disasm.rs (resume_grid, resume_span)`).
 Advancing one byte is right where any address can start an instruction and wrong
 where they must be aligned: on ARM a refused pool word cost one byte, and the
 four rows after it started at `main+0xd5`, `+0xd9`, `+0xdd` and `+0xe1` —
@@ -14458,9 +14468,16 @@ refused byte therefore took the whole pool with it. The recovery row instead run
 which is what puts the following row back on the grid. The grid is the alignment
 every row decoded so far shares — the OR of their addresses and sizes — so an ARM
 listing of 4-byte rows resumes on 4 and a Thumb listing that has decoded a 2-byte
-row resumes on 2; an architecture that declares no instruction alignment
-(SLEIGH `define alignment=1`), or a listing with nothing decoded yet to infer a
-grid from, keeps the byte-at-a-time recovery unchanged.
+row resumes on 2. A listing with nothing decoded yet takes the grid from the
+instruction set (`instruction_grid`: the SLEIGH `define alignment`, raised to 4
+where the context selects A32, MIPS32 or PowerPC outside VLE), and an architecture
+that declares no alignment (`define alignment=1`) keeps the byte-at-a-time
+recovery. The row ends early where an instruction can start inside it: where the
+context switches the instruction set, as at Thumb code at 2 mod 4 that a `$t`
+symbol marks behind A32 data, or at a known function. An instruction that
+decodes across a switch is listed as data up to it only where an ARM `$a` or `$t`
+symbol marks the switch (`crosses_marked_switch`): the mode inferred for a stripped
+image can change inside a real A32 instruction.
 
 (kuna) The walk also has to carry its own **end of mapped memory**, because the
 load image will not stop it. `LoadImage::load_fill` answers a read that STARTS on

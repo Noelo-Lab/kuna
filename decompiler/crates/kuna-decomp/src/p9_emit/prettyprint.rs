@@ -1110,7 +1110,9 @@ impl EmitMarkup {
     }
 
     /// The `<type>` encoding of `tag_type`: one token, or identifier words as
-    /// `<type>` tokens and separator runs as `<syntax>` tokens.
+    /// `<type>` tokens and separator runs as `<syntax>` tokens. A number (the
+    /// `16` of `(*)[16]`, the `0` of `(long){0}`) is `<syntax>` too: the client
+    /// cleans a type token as an identifier, which cannot start with a digit.
     fn tag_type_split(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
         if markup_type_token_needs_split(name) {
             let mut chunk = String::new();
@@ -1131,14 +1133,14 @@ impl EmitMarkup {
                     chunk.push(c);
                 } else {
                     if !chunk.is_empty() {
-                        self.tag_type_single(&chunk, hl, markup);
+                        self.tag_type_chunk(&chunk, hl, markup);
                         chunk.clear();
                     }
                     syn.push(c);
                 }
             }
             if !chunk.is_empty() {
-                self.tag_type_single(&chunk, hl, markup);
+                self.tag_type_chunk(&chunk, hl, markup);
             }
             if !syn.is_empty() {
                 self.print(&syn, SyntaxHighlight::NoColor);
@@ -1146,6 +1148,15 @@ impl EmitMarkup {
             return;
         }
         self.tag_type_single(name, hl, markup);
+    }
+
+    /// One word of a split type: a number as `<syntax>`, anything else as `<type>`.
+    fn tag_type_chunk(&mut self, chunk: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
+        if chunk.bytes().all(|b| b.is_ascii_digit()) {
+            self.print(chunk, SyntaxHighlight::NoColor);
+        } else {
+            self.tag_type_single(chunk, hl, markup);
+        }
     }
 
     /// Write ONE `<type>` token (the pre-split body of `tag_type`; C++
@@ -1408,8 +1419,8 @@ impl Emit for EmitMarkup {
         // scripts/exports receive `unsigned_long__a1`.  Split here, at the
         // markup emitter (the flattened byte stream is unchanged, and the
         // EmitNoMarkup/EmitPrettyPrint standalone paths never enter this
-        // code): identifier words stay <type> tokens, separator runs become
-        // <syntax> tokens.  Template payloads (`<…>`) stay inside their word
+        // code): identifier words stay <type> tokens, separator runs and
+        // numbers become <syntax> tokens.  Template payloads (`<…>`) stay inside their word
         // (the Java transformer accepts them verbatim).
         self.capture(name, TokenKind::Type, hl, Some(markup), None);
         if let Some(c) = self.capture.as_mut() {
