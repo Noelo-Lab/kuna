@@ -3483,9 +3483,9 @@ multiply or a division: `dat_<slot> | 1`, never `&<import> | 1`); an addition st
 (kuna `kernlog`, default on) The log-level prefix of a Linux kernel message
 literal prints as its macro
 (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_kernlog.rs (level_macro)`).
-Escaped as bytes, `"\x01" "4" "%s: up\n"` is `"\x014%s: up\n"`, which a C compiler
-reads as the single character 0x14 followed by `%s`: the hex escape swallows the
-level. `printCharacterConstant` instead emits `KERN_WARNING "%s: up\n"`, the
+The bytes `01 34` represent the level prefix `"\x01" "4"`. Joining them in
+one token as `"\x014"` would change the prefix to a single character, 0x14.
+For a recognized message, `print_character_constant` emits `KERN_WARNING "%s: up\n"`, the
 macro of `include/linux/kern_levels.h` followed by the rest of the literal, and
 the macro alone when nothing follows the prefix (`KERN_CONT`). Only a literal at
 an address the analysis tier reported (`Architecture::kernlog_literals`, chapter
@@ -4271,12 +4271,18 @@ results — keyed by address and the complete decode mode (character width plus
 opaque-string status), so one interpretation cannot supply the cached result
 for another regardless of function-decompilation order. The decode mode is
 marshalled with the result; legacy entries without it are not cache hits
-(`stringmanage.rs (StringManagerUnicode::get_string_data)`). Rendering escapes per codepoint:
-`printlanguage.rs (unicode_needs_escape)` classifies control characters,
-separators, bidi markers, surrogates and private-use ranges as escape-worthy,
-and `printc.rs (print_unicode)` emits the named C escapes then falls to `print_char_hex_escape`, which emits only `\x` (zero-padded to 2/4/8 hex digits by codepoint magnitude). Internal strings
-(not in the loadimage) can be registered under a constant-space hash address
-and resolve through the same cache.
+(`stringmanage.rs (StringManagerUnicode::get_string_data)`). The same cache resolves
+internal strings registered under a constant-space hash address.
+
+`printlanguage.rs (unicode_needs_escape)` marks control characters, separators,
+bidi markers, surrogates and private-use ranges for escaping.
+`printc.rs (print_unicode)` uses named C escapes where possible.
+For other characters that need escaping, `print_char_hex_escape` writes `\x`
+followed by 2, 4 or 8 hex digits. C consumes every following hex digit in the
+same token before joining adjacent literals (C11 §§6.4.4.4 and 6.4.5).
+When the next character is a hex digit, `print_character_constant` starts a new
+literal. The bytes `01 41` print as `"\x01" "A"`. Wide strings repeat the prefix,
+as in `L"\x200b" L"F"`. See `tests/stages/kuna-hex-escape.xml`.
 
 When `globalarrayanchor` is enabled, `ActionConstantPtr` records its per-function
 pass count for the P3 folding guard (§3.5). Reset activates this count only for

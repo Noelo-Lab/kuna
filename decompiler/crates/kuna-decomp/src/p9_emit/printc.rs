@@ -14877,7 +14877,10 @@ impl PrintC {
             return false;
         }
         // doEmitWideCharPrefix() (always true for PrintC) && size>1 && !opaque -> 'L'
-        if self.out_lang != crate::kuna_lang::OutLang::Go && char_type.get_size() > 1 && !char_type.is_opaque_string() {
+        let wide = self.out_lang != crate::kuna_lang::OutLang::Go
+            && char_type.get_size() > 1
+            && !char_type.is_opaque_string();
+        if wide {
             s.push('L');
         }
         // (kuna kernlog) a kernel message's `\x01` + level prefix is its macro.
@@ -14907,7 +14910,16 @@ impl PrintC {
                 break;
             }
             match self.lang().forms.string_escape {
-                crate::kuna_lang::StringEscape::CEscapes => print_unicode(s, codepoint),
+                crate::kuna_lang::StringEscape::CEscapes => {
+                    let start = s.len();
+                    print_unicode(s, codepoint);
+                    // C's \x consumes every following hex digit in the same token.
+                    if s[start..].starts_with("\\x")
+                        && buffer.get((i + skip) as usize).is_some_and(u8::is_ascii_hexdigit)
+                    {
+                        s.push_str(if wide { "\" L\"" } else { "\" \"" });
+                    }
+                }
                 crate::kuna_lang::StringEscape::RustEscapes => print_unicode_rust(s, codepoint),
                 crate::kuna_lang::StringEscape::GoEscapes => crate::kuna_langgo::escape(s, codepoint, '"'),
             }

@@ -1,0 +1,43 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    P9 C string literals, unconditional correctness fix. Each function
+    returns the address of a string. C reads \x01A as one character, 0x1a,
+    losing the A. End the token before a hex digit, including in wide
+    literals. A named escape, an escaped backslash and a non-hex follower
+    need no split.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+b800011000c3 b820011000c3 b840011000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100100" readonly="true">
+01413a02663a03370000000000000000
+00000000000000000000000000000000
+04473a0a423a5c783031410000000000
+00000000000000000000000000000000
+0b200000460000000000000000000000
+00000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="digits"/>
+<symbol space="ram" offset="0x100006" name="ordinary"/>
+<symbol space="ram" offset="0x10000c" name="wide"/>
+</binaryimage>
+<script>
+  <com>parse line extern char *digits(void);</com>
+  <com>parse line extern char *ordinary(void);</com>
+  <com>parse line extern wchar4 *wide(void);</com>
+  <com>lo fu digits</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ordinary</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="C hex escapes leave uppercase, lowercase and decimal digits intact" min="1" max="1">return "\\x01" "A:\\x02" "f:\\x03" "7";</stringmatch>
+<stringmatch name="Unambiguous C string escapes stay in one literal" min="1" max="1">return "\\x04G:\\nB:\\\\x01A";</stringmatch>
+<stringmatch name="Wide C hex escapes leave the next digit in a wide literal" min="1" max="1">return L"\\x200b" L"F";</stringmatch>
+</decompilertest>
