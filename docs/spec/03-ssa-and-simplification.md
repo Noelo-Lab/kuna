@@ -3717,7 +3717,7 @@ their full width. Ordering operations have no pointer input.
 
 **(kuna) Octeon memory effects — `option octeoneffects`, default `atomic`,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_octeoneffects.rs`.** It
-resolves the atomic, reservation and ordering operations an Octeon language
+resolves the atomic, reservation, system and ordering operations an Octeon language
 declares, unless a compiler spec injects its own p-code for one. A
 fetch-and-add, exchange, load-linked, store-conditional or cache-block zero
 accesses memory through its address operand, so under `atomic` heritage places
@@ -3727,9 +3727,20 @@ partial overlaps, through the shared helper in
 that the system-call guards also use. A guard retains preceding stores even when the
 instruction result has no scalar consumer, so a store that only a load-linked
 reads is kept, and a later read cannot reuse a value from before the update.
+Both guarded modes also retain writable memory across changes to EntryHi
+and CVMMemCtl, TLBR, TLBWI, TLBWR, guest TLB operations and hypercalls.
+CACHE and the two PREF block commands (29 discards dirty state and 30
+prepares for store) receive the same conservative treatment. Their effect
+can extend beyond a single operand or the current virtual mapping. Even
+private stack ranges retain guards. Ordinary PREF hints receive no guard.
+WAIT and SYNCI take a guard only in `ordered`. EHB resolves execution
+hazards and carries no RAM effect. None of these operations makes its first
+argument a RAM pointer for N32 truncation. Under `off` the system operations
+remain visible without the guards.
+
 Read-only image ranges are never guarded, so a GOT or `.rodata` read still
 folds as it does after an ordinary store, and only an address-tied range is
-forced: a guard on a local whose address never escapes collapses under
+forced. For the atomic families a guard on a local whose address never escapes collapses under
 `RuleIndirectCollapse`, so a spill stays a value. Cache-block zeroing is the
 exception: it can overwrite such a local through a neighboring stack address,
 so its guards survive even when that local's own address never escapes

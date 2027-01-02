@@ -5678,6 +5678,48 @@ ErrorEPC and clears ERL if ERL was set. Otherwise the instruction samples EPC
 and clears EXL.
 Octeon III also accepts `eretnc` with the same return-address selection.
 
+The four profiles share
+`specs/Ghidra/Processors/MIPS/data/languages/octeonSystem.sinc`.
+DEPC (24,0) follows the same width rules as EPC. `deret` samples DEPC,
+clears Debug.DM and returns without a delay slot. The execution hazard
+barrier `octeon_ehb()` remains visible after CP0 writes. Only the
+zero-argument, output-free operation without a compiler fixup preserves
+known registers in the bounded return-prefix evaluation. An unknown user
+operation still ends the proof.
+
+System transfers use the following successful-access contracts. The
+processor specification marks the affected registers volatile so repeated
+observations and writes remain distinct.
+
+* Select zero of registers 0 through 13 and 23 uses a full register sample
+  before a word read narrows and sign-extends. Except for Status and EntryHi,
+  writes use `octeon_cp0_write(rd, sel, value)`. The result is the value
+  accepted by the implementation. A hardware model owns register masks,
+  read-only fields, counter progression and timer acknowledgement.
+* Selects 6 and 7 of register 9 are CVMCount and CVMCtl. Hardware register
+  31 samples the same CVMCount as CP0. Selects 6 and 7 of register 11 are
+  PowThrottle and CVMMemCtl. Register availability depends on the part.
+  The dedicated EntryHi and CVMMemCtl writes expose changes to memory
+  visibility. Other selectors retain their existing handling.
+* TLBP probes EntryHi and writes Index. TLBR samples Index once for
+  EntryHi, both EntryLo values and PageMask. TLBWI passes those four
+  values with Index and TLBWR passes them with Random. The TLB is external
+  state. WAIT keeps its 19-bit code. CACHE, PREF and SYNCI pass the full
+  effective address, with signed displacement and a literal zero base
+  when selected. The cache and prefetch operations also carry their
+  five-bit selector. Chapter 3 describes their memory guards.
+* Only DMFC2 and DMTC2 use CP2 transfer ports. Each passes an unsigned
+  16-bit selector and transfers 64 bits. A command can consume a value
+  or produce a result independently of an earlier write. Reading into
+  zero still consumes a result. Generic CP2 word, control, branch and
+  function forms are unavailable on these profiles.
+* On III, guest CP0 operations address an independent bank by register and
+  select. The guest TLB operation carries its function field, including
+  TLBGP at function 16 in place of the obsolete RFE. HYPCALL carries
+  its ten-bit code. Guest state, privilege checks, exception delivery,
+  CP2 computations and device completion require an external model.
+  The instruction contracts describe successful execution only.
+
 With `returnbranch` on, the bounded straight-line entry prefix may supply
 one or both saved PCs. The flow follower compares the single architectural
 sample with each candidate that maps to a complete local instruction. An
