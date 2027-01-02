@@ -5445,8 +5445,9 @@ binary and attempt recompilation:
   globals plus every `dat_<hex>` the `.c` references, with raw bytes and an `??` line for
   each part the image does not hold. Data-tail addresses
   use their source address space's units, and name the space when it is apart from the
-  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is a byte offset in the
-  default data space; in another memory the name carries it, `dat_EXTMEM_200`. A
+  code (`; EXTMEM:0x200`). The number in a `dat_<hex>` name is such an address in the
+  default data space, and `dat_51_byte1` is the second byte of the word at 0x51; in
+  another memory the name carries it, `dat_EXTMEM_200`. A
   `dat_` name aliases a named symbol only at the same place.
 
   A narrowed export (`--functions` or `--addr`) sweeps only the code its `.c` was
