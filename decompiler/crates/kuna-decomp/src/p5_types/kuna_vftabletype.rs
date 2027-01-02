@@ -78,8 +78,9 @@ pub struct Plan {
     loads: BTreeSet<VarnodeId>,
     /// Where each base is loaded from or stored to, and how many bytes.
     accesses: BTreeMap<VarnodeId, BTreeSet<(intb, int4)>>,
-    /// The same at a variable index, and its step, for words that are no vftable pointer.
-    indexed: BTreeMap<VarnodeId, BTreeSet<(intb, int4, intb)>>,
+    /// The same at a variable index, its step, and whether the word is used as a
+    /// vftable pointer; not the words that are one.
+    indexed: BTreeMap<VarnodeId, BTreeSet<(intb, int4, intb, bool)>>,
     /// The type of such a pointer.
     pointer: Option<Rc<Datatype>>,
 }
@@ -87,6 +88,8 @@ pub struct Plan {
 struct Word {
     /// It is a vftable pointer.
     typed: bool,
+    /// It is read, and only as one.
+    fits: bool,
     loads: Vec<VarnodeId>,
 }
 
@@ -133,16 +136,22 @@ impl Plan {
             let uses = all_uses(data, &read, ptr, end, &is_object);
             let whole = !plan.accesses.get(&object.0).is_some_and(|a| a.iter().any(part));
             let typed = whole && uses.is_some_and(|dispatched| dispatched || stored.contains(&object));
+            let fits = whole && uses.is_some() && !read.is_empty();
             if typed {
                 plan.loads.extend(&read);
             }
-            plan.words.insert(object, Word { typed, loads: read });
+            plan.words.insert(object, Word { typed, fits, loads: read });
         }
         for (&sum, at) in &plan.accesses {
             let Some((base, step)) = element(data, sum) else { continue };
             let (base, off) = peel(data, base);
-            let plain = at.iter().filter(|(o, _)| !plan.words.get(&(sum, *o)).is_some_and(|w| w.typed));
-            plan.indexed.entry(base).or_default().extend(plain.map(|&(o, width)| (off.wrapping_add(o), width, step)));
+            let found = plan.indexed.entry(base).or_default();
+            for &(o, width) in at {
+                let word = plan.words.get(&(sum, o));
+                if !word.is_some_and(|w| w.typed) {
+                    found.insert((off.wrapping_add(o), width, step, word.is_some_and(|w| w.fits)));
+                }
+            }
         }
         plan.spread(data, &facts);
         plan
@@ -206,18 +215,20 @@ impl Plan {
             .collect();
         let Some(record) = record.filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT && r.get_size() > 0) else { return found };
         let size = intb::from(record.get_size());
-        let indexed = self.indexed.get(&base).into_iter().flatten().filter(|(_, _, step)| step % size == 0);
-        found.extend(indexed.map(|(off, ..)| *off));
-        for &(off, width) in self.accesses.get(&base).into_iter().flatten() {
+        // Does the access at `off` of some `base[i]`, or of a later object, fall on its vftable pointer?
+        let on_table = |off: intb, width: int4, element: bool| {
             let at = off.rem_euclid(size);
-            let hit = (0..record.num_depend()).filter_map(|i| record.get_field(i)).any(|f| {
+            (0..record.num_depend()).filter_map(|i| record.get_field(i)).any(|f| {
                 let (start, whole) = (intb::from(f.offset), f.field_type.get_size());
-                points_at_table(&f.field_type) && at < start + intb::from(whole) && start < at + intb::from(width) && (at != off || width != whole)
-            });
-            if hit && !self.words.get(&(base, off)).is_some_and(|w| w.typed) {
-                found.push(off);
-            }
-        }
+                points_at_table(&f.field_type) && at < start + intb::from(whole) && start < at + intb::from(width) && (element || at != off || width != whole)
+            })
+        };
+        let constant = self.accesses.get(&base).into_iter().flatten().filter(|(off, _)| !self.words.get(&(base, *off)).is_some_and(|w| w.typed));
+        found.extend(constant.filter(|&&(off, width)| on_table(off, width, false)).map(|(off, _)| *off));
+        let indexed = self.indexed.get(&base).into_iter().flatten().filter(|(_, _, step, _)| step % size == 0);
+        // In a record of more than the pointer, an element used as one agrees with it.
+        let agrees = |fits: bool, width: int4| fits && size > intb::from(width);
+        found.extend(indexed.filter(|&&(off, width, _, fits)| on_table(off, width, true) && !agrees(fits, width)).map(|(off, ..)| *off));
         found
     }
 

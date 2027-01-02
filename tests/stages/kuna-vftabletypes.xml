@@ -218,7 +218,7 @@ c3
   <com>option listing on</com>
   <com>option vftableshape on</com>
   <com>read symbols</com>
-  <com>load addr 0x2001060</com>
+  <com>load addr 0x20012b0</com>
   <com>decompile</com>
   <com>print C</com>
   <com>quit</com>

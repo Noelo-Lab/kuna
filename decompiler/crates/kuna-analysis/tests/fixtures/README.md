@@ -4406,13 +4406,15 @@ Used by `tests/stages/kuna-vftabletypes.xml`.
 
 ## vftablefill_pe_x64.exe, vftablefill_pe_x86.exe
 
-`vftablefill_pe_x64.exe` (3072 bytes, PE32+/x86-64, SHA-256
-`bc7d7e6a90dc52236e255b912e52361735b4672cd06fcf5de6d52bcd9298f5bc`) and `vftablefill_pe_x86.exe`
-(2560 bytes, PE32/i386, SHA-256
-`94be0dcff00caf14b63f439a97c7ad56d61d16e5b3790e0ee3912f7ea39bf673`), stripped, are built from
+`vftablefill_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`1b878b0907454ec9cd3b5e627b362228374bc180a3c1df3c03bb26ce6bbc49e1`) and `vftablefill_pe_x86.exe`
+(3072 bytes, PE32/i386, SHA-256
+`b359c0b4114e9e5c3d448e6b45d59e78b48debf6592afaa6536e1a9f115087ac`), stripped, are built from
 `vftablefill.cpp` like `vftablearray_pe_x64.exe` above, but with `/Od` and at image bases `0x1f0000000` and
-`0x2000000`. `Filled::Filled` (`0x1f0001070`, `0x2001060`) calls `Poly`'s constructor and then fills an
-array member in a loop. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
+`0x2000000`. `Filled::Filled` (`0x1f0001340`, `0x20012b0`) calls `Poly`'s constructor and then fills an
+array member in a loop. `carry` (`0x1f0001020`) indexes an array of plain structures and `fill`
+(`0x1f00010e0`) one of objects with a vftable pointer, as does `again` (`0x1f0001170`), which computes the
+element's address again for the call. Used by `kuna-cli/tests/vftable_types.rs` and, for x86,
 `tests/stages/kuna-vftabletypes.xml`.
 
 ## ownvftable_x86_64

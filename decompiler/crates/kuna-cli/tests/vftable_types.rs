@@ -36,13 +36,28 @@ fn a_whole_program_prints_its_virtual_calls_through_slots() {
 /// alone, which the array member filled in a loop is no element of.
 #[test]
 fn an_array_member_filled_in_a_loop_is_no_second_object() {
-    for (name, entry, store) in [("x64", "0x1f0001070", "a0[v1 + 1LL] = "), ("x86", "0x2001060", "a0[v1 + 1] = ")] {
+    for (name, entry, store) in [("x64", "0x1f0001340", "a0[v1 + 1LL] = "), ("x86", "0x20012b0", "a0[v1 + 1] = ")] {
         let binary = common::fixture(&format!("vftablefill_pe_{name}.exe"));
         let text = run(&["decompile-all", &binary, "--option", "vftableshape", "on"]);
         let (_, body) = text.split_once(&format!("@ {entry}\n")).expect("the constructor");
         let body = body.split_once("\n}").expect("its end").0;
         assert!(body.contains(store) && body.contains("unsigned") && body.contains("int v1;"), "{body}");
         assert!(text.contains("a0->pVftable = (vftable_t *)vftable_") && !body.contains("pVftable"), "{text}");
+    }
+}
+
+/// An indexed array of structures keeps the record another function gave: the
+/// access falls on a plain field, or the word is read as a vftable pointer.
+#[test]
+fn an_indexed_array_of_structures_keeps_its_record() {
+    let text = run(&["decompile-all", &common::fixture("vftablefill_pe_x64.exe"), "--option", "vftableshape", "on"]);
+    for line in [
+        "a0[a1].field_0x8 = a2 + a0->field_0x8;",
+        "a0[v3].field_0x8 = (long long)v4;",
+        "(a0[v3].pVftable)->slot_0x0;",
+        "a0[v2].field_0x8 = (long long)v3;",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
     }
 }
 
