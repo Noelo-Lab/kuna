@@ -983,7 +983,7 @@ impl Funcdata {
                         def.get_in(slot).and_then(|i| self.vbank().get(i))
                             .is_some_and(|iv| addr_eq(v.get_addr(), iv.get_addr()))
                     });
-                    if !same || self.is_read_active(vn) {
+                    if !same || self.is_read_active(vn) || super::kuna_copiedrecord::fills_parts(self, op) {
                         state.add_fixed_type_pub(offset, vtype, 0, types);
                     }
                 }

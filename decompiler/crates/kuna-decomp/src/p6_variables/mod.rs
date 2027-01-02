@@ -77,4 +77,5 @@ pub(crate) mod kuna_wrappedstackaggregate;
 
 pub(crate) mod kuna_callarrayextent;
 pub(crate) mod kuna_splitinit;
+mod kuna_copiedrecord;
 pub(crate) mod kuna_stackstruct;

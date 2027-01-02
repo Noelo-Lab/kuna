@@ -2193,7 +2193,14 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 `varmap.rs (RangeHint)` per source:
 
 - `funcdata_spacebase.rs (Funcdata::gather_varnodes)` — a *fixed* hint per
-  live stack Varnode, from its current data-type;
+  live stack Varnode, from its current data-type. One that only its own parts are
+  read from gives none, so a record that is copied whole and then changed in a
+  member became a local for each part. Kuna gives it one where a call gets the
+  address of its start and a part is read after the call
+  (`kuna_copiedrecord.rs (fills_parts)`): the callee may set the other members, and the
+  C read them as they were before the call. It asks for a record that the function got
+  in one piece, because a slot that only callees fill may be an array, and so may one
+  whose first bytes are a constant;
 - `funcdata_spacebase.rs (Funcdata::gather_open)` — an *open* (array-like)
   hint per pointer into the stack found by the alias checker; if the pointer
   arithmetic had an index Varnode, at least indices [0,3] are assumed

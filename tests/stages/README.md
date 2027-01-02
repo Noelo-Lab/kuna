@@ -2643,3 +2643,10 @@ the first element, which only the walk may read, stays.
 
 `kuna-insideslot.xml` checks a stored word of which a declared callee gets the address of the
 second byte: the word stays stored and the call gets the address inside it.
+
+
+`kuna-copiedrecord.xml` checks a record that is copied whole, changed in one member and filled by a
+call: it stays one local, and its other members are read from it after the call. Where the call gets
+the address of the other member alone, the slot stays as it was.
+
+`kuna-copiedrecord-a64.xml` checks the same record on AArch64.

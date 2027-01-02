@@ -1,0 +1,50 @@
+<decompilertest>
+<!--
+    A record of eight bytes that is copied whole, changed in one member and filled by a call
+    (P6; kuna_copiedrecord.rs, x86-64, clang -O2). fill is an import.
+
+        int first(const pair *q)    { pair p = *q; p.a = 3; fill(&p); return p.a * p.b; }
+        int second(const pair *q)   { pair p = *q; p.b = 3; fill(&p); return p.a * p.b; }
+        int triple(const three *q)  { three p = *q; p.a = 3; fill(&p); return p.a * p.b + p.c; }
+        int kept(const pair *q)     { pair p = *q; p.a = 3; fill(&p.b); return p.a * p.b; }
+
+    pair is { int a; short b; } and three is { short a, b; int c; }. The store of a member made the
+    slot two locals, `v1 = CONCAT44(v2, 3); fill(&v1); return (short)v2 * v1;`, so the C read
+    the other member as it was before the call. What the call gets the address of is one local now.
+    In kept the call gets the address of the second member alone, and the slot stays as it was.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+50488b0748890424c70424030000004889e7e8a90000000fbf4424040faf0424
+59c366666666662e0f1f84000000000050488b074889042466c7442404030048
+89e7e8790000000fbf4424040faf042459c366666666662e0f1f840000000000
+50488b074889042466c7042403004889e7e84a0000000fbf0c240fbf4424020f
+afc10344240459c30f1f84000000000050488b0748890424c704240300000048
+8d7c2404e8170000000fbf4424040faf042459c3cccccccccccccccccccccccc
+ff2500000200662e0f1f840000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="first"/>
+<symbol space="ram" offset="0x100030" name="second"/>
+<symbol space="ram" offset="0x100060" name="triple"/>
+<symbol space="ram" offset="0x100090" name="kept"/>
+<symbol space="ram" offset="0x1000c0" name="fill"/>
+</binaryimage>
+<script>
+  <com>lo fu first</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu triple</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="COPIEDRECORD #1: each second member is read from the record behind the call" min="3" max="3">^  return .*\(\(int2 \*\)&amp;v1\)\[[12]\]</stringmatch>
+<stringmatch name="COPIEDRECORD #2: and the last one of three too" min="1" max="1">^  return .*\(\(int4 \*\)&amp;v1\)\[1\]</stringmatch>
+<stringmatch name="COPIEDRECORD #3: a call that gets a member alone joins nothing" min="1" max="1">^  return \(int2\)v1 \* v2;$</stringmatch>
+</decompilertest>
