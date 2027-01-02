@@ -13,6 +13,7 @@
   <com>option sourcelang auto</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-string-projection/amd64</com>
+  <com>option unsetreads off</com>
   <com>option godwarfsig on</com>
   <com>read symbols</com>
   <com>option outlang go</com>
@@ -24,6 +25,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-string-projection/amd64</com>
+  <com>option unsetreads off</com>
   <com>option godwarfsig on</com>
   <com>option gostringargs on</com>
   <com>read symbols</com>
@@ -74,6 +76,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-string-projection/amd64</com>
+  <com>option unsetreads off</com>
   <com>option godwarfsig off</com>
   <com>option gostringargs on</com>
   <com>read symbols</com>
@@ -83,6 +86,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-dwarf-signatures/compressed</com>
+  <com>option unsetreads off</com>
   <com>option tailform off</com>
   <com>option godwarfsig on</com>
   <com>option gostringargs on</com>

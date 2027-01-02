@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kuna_base::filemanage::FileManage;
+use crate::incremental::Cache;
 use crate::slgh_compile::SleighCompile;
 
 const SLAEXT: &str = ".sla";
@@ -19,6 +20,8 @@ const SLASPECEXT: &str = ".slaspec";
 fn usage() {
     eprintln!("USAGE: slacomp [options] inputfile [outputfile]");
     eprintln!("   -a              scan for all slaspec files recursively where inputfile is a directory");
+    eprintln!("   --incremental DIR  with -a, reuse verified outputs using DIR for manifests");
+    eprintln!("   --rebuild DIR      with -a, rebuild and refresh manifests in DIR");
     eprintln!("   -y              write .sla using XML debug format");
     eprintln!("   -u              print warnings for unnecessary pcode instructions");
     eprintln!("   -l              report pattern conflicts");
@@ -36,8 +39,8 @@ fn compile_one(
     slaspec: &str,
     sla_out: &str,
     opts: &CompileOptions,
+    compiler: &mut SleighCompile,
 ) -> i32 {
-    let mut compiler = SleighCompile::new();
     compiler.set_all_options(
         &opts.defines,
         opts.unnecessary_pcode_warning,
@@ -59,7 +62,7 @@ fn compile_one(
 }
 
 /// Parsed command-line options (the toggles from C++ `main`).
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct CompileOptions {
     defines: BTreeMap<Vec<u8>, Vec<u8>>,
     unnecessary_pcode_warning: bool,
@@ -94,6 +97,7 @@ pub fn main(argv: Vec<String>) -> ExitCode {
         ..Default::default()
     };
     let mut compile_all = false;
+    let mut cache_dir = None;
 
     // Parse leading `-` options (slgh_compile.cc:3970-4009).
     let mut i = 1usize;
@@ -101,6 +105,15 @@ pub fn main(argv: Vec<String>) -> ExitCode {
         let arg = &argv[i];
         if !arg.starts_with('-') {
             break;
+        }
+        if matches!(arg.as_str(), "--incremental" | "--rebuild") {
+            let Some(dir) = argv.get(i + 1) else {
+                usage();
+                return ExitCode::from(1);
+            };
+            cache_dir = Some((dir, arg == "--rebuild"));
+            i += 2;
+            continue;
         }
         let flag = arg.as_bytes().get(1).copied().unwrap_or(b'\0');
         match flag {
@@ -136,6 +149,10 @@ pub fn main(argv: Vec<String>) -> ExitCode {
     }
 
     let mut retval = 0i32;
+    if cache_dir.is_some() && !compile_all {
+        eprintln!("Incremental builds require -a");
+        return ExitCode::from(1);
+    }
 
     if compile_all {
         // Recurse a directory for *.slaspec (slgh_compile.cc:4011-4045).
@@ -145,12 +162,32 @@ pub fn main(argv: Vec<String>) -> ExitCode {
         }
         let dir = if i != argv.len() { argv[i].clone() } else { ".".to_string() };
         let mut slaspecs: Vec<String> = Vec::new();
+        let mut cache = match cache_dir {
+            Some((path, force)) => match Cache::open(path, &format!("{opts:?}"), force) {
+                Ok(cache) => Some(cache),
+                Err(e) => {
+                    eprintln!("Cannot open SLEIGH cache {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => None,
+        };
         find_sla_specs(&mut slaspecs, &dir, SLASPECEXT);
         println!("Compiling {} slaspec files in {}", slaspecs.len(), dir);
         for spec in &slaspecs {
             let sla = format!("{}{}", &spec[..spec.len() - SLASPECEXT.len()], SLAEXT);
-            println!("Compiling {spec}:");
-            let res = compile_one(spec, &sla, &opts);
+            let compile = |out: &str, compiler: &mut SleighCompile| {
+                println!("Compiling {spec}:");
+                compile_one(spec, out, &opts, compiler)
+            };
+            let res = if let Some(cache) = &mut cache {
+                cache.compile(spec, &sla, compile).unwrap_or_else(|e| {
+                    eprintln!("Cannot build {spec}: {e}");
+                    2
+                })
+            } else {
+                compile(&sla, &mut SleighCompile::new())
+            };
             if res != 0 {
                 retval = res;
             }
@@ -181,7 +218,7 @@ pub fn main(argv: Vec<String>) -> ExitCode {
         } else {
             format!("{}{}", &slaspec[..slaspec.len() - SLASPECEXT.len()], SLAEXT)
         };
-        retval = compile_one(&slaspec, &sla_out, &opts);
+        retval = compile_one(&slaspec, &sla_out, &opts, &mut SleighCompile::new());
     }
 
     ExitCode::from(retval as u8)

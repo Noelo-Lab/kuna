@@ -14,12 +14,12 @@ publish.workspace = true
 kuna-base.workspace = true
 kuna-num.workspace = true
 kuna-sleigh.workspace = true
+sha2 = "0.11"
+tempfile = "3.27"
 
 [dev-dependencies]
 # Compare decompressed .sla element streams in the encoding tests.
 flate2.workspace = true
-sha2 = "0.11"
-tempfile = "3.27"
 
 [lints]
 workspace = true

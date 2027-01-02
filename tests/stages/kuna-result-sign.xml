@@ -1,0 +1,91 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    kuna `signedness`: a function that returns a negative number returns a signed one.
+
+    A result that is only constants and moved values has no operation that decides its
+    sign, so it was `unsigned int`, -1 came back as 0xffffffff, and a caller that tests
+    the sign had to cast the call.
+
+    gcc -m32 -O2 of:
+
+        int      store (int *p, int v)      { if (!p) return -1; *p = v; return 0; }
+        int      twice (int *p, int v)      { if (store(p, v) < 0) return -22;
+                                              return store(p + 1, v); }
+        unsigned status(int *p, int v)      { if (!p) return 0x8000000e; *p = v; return 0; }
+        unsigned owner (unsigned *p)        { if (!p) return -1u; return *p; }
+        unsigned full  (unsigned *p, unsigned v) { if (*p) return 0; *p = v; return 1; }
+        unsigned half  (unsigned *p)        { if (!p) return -22; return *p >> 1; }
+
+    `store` returns -1 beside 0 and `twice` returns -22: both are signed, and `twice`
+    tests the call without a cast. Four must stay: `status` returns a status code of
+    UEFI, whose top bit is set but which is no small negative number; `owner` returns
+    a lone -1, often the largest unsigned value; `full` returns no negative number;
+    `half` returns -22 and an unsigned shift, which disagree.
+
+    A stated prototype wins: the last pass declares `store` unsigned.
+
+    Pass 1 is `signedness upstream`: `unsigned int` and 0xffffffff.
+-->
+<bytechunk space="ram" offset="0x8049000" readonly="true">
+8b44240485c074098b542408891031c0c3b8ffffffffc3902e8db42600000000
+83ec14ff74241cff74241ce8d0ffffff83c41085c0782183ec08ff74241c8b44
+241c83c00450e8b5ffffff83c41083c40cc38db600000000b8eaffffffebef90
+8b44240485c074108b542408891031c0c38db42600000000b80e000080c36690
+8b44240485c074088b00c32e8d742600b8ffffffffc366902e8db42600000000
+8b54240431c08b0a85c9750b8b4424088902b801000000c32e8db42600000000
+8b44240485c074088b00d1e8c38d7600b8eaffffffc3
+</bytechunk>
+<symbol space="ram" offset="0x8049000" name="store"/>
+<symbol space="ram" offset="0x8049020" name="twice"/>
+<symbol space="ram" offset="0x8049060" name="status"/>
+<symbol space="ram" offset="0x8049080" name="owner"/>
+<symbol space="ram" offset="0x80490a0" name="full"/>
+<symbol space="ram" offset="0x80490c0" name="half"/>
+</binaryimage>
+<script>
+  <com>option signedness upstream</com>
+  <com>lo fu store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option signedness auto</com>
+  <com>lo fu store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu owner</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu full</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu half</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern uint4 store(int4 *p, int4 v);</com>
+  <com>lo fu store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="result sign #1: without the rule `store` is unsigned" min="1" max="1">^unsigned int store\(</stringmatch>
+<stringmatch name="result sign #2: -1 beside 0 makes it signed" min="1" max="1">^int4 store\(</stringmatch>
+<stringmatch name="result sign #3: and -1 prints as -1" min="1" max="1">^  return -1;$</stringmatch>
+<stringmatch name="result sign #4: without the rule `twice` is unsigned" min="1" max="1">^unsigned int twice\(</stringmatch>
+<stringmatch name="result sign #5: -22 makes it signed" min="1" max="1">^int4 twice\(</stringmatch>
+<stringmatch name="result sign #6: and prints as -0x16" min="1" max="1">^  return -0x16;$</stringmatch>
+<stringmatch name="result sign #7: a UEFI status code stays unsigned" min="1" max="1">^unsigned int status\(</stringmatch>
+<stringmatch name="result sign #8: and keeps its value" min="1" max="1">^  return 0x8000000e;$</stringmatch>
+<stringmatch name="result sign #9: a lone -1 is not enough" min="1" max="1">^unsigned int owner\(</stringmatch>
+<stringmatch name="result sign #10: 0 and 1 say nothing" min="1" max="1">^unsigned int full\(</stringmatch>
+<stringmatch name="result sign #11: an unsigned shift disagrees" min="1" max="1">^uint4 half\(</stringmatch>
+<stringmatch name="result sign #12: a stated prototype keeps `store` unsigned" min="1" max="1">^uint4 store\(</stringmatch>
+</decompilertest>

@@ -304,6 +304,9 @@ impl FlowEnvironment for ArchFlowEnv {
         // entry (via `query_call`) so the next function is not decoded into this one.
         self.arch().funcbound_flow
     }
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        self.arch().raw_ppc32.as_ref()
+    }
     fn funcbound_entry_is_unconditional_return(&self, entry: &Address) -> bool {
         // Decode exactly the candidate entry instruction out of band.  The
         // probe builds no Funcdata IR and a failure is conservative (the caller
@@ -562,8 +565,34 @@ impl FlowEnvironment for ArchFlowEnv {
         if !arch.archid.starts_with("PowerPC:") {
             return false;
         }
-        crate::p2_lift::kuna_ppcpcread::is_pc_capture(fd, op, &arch.kuna_function_bodies,
-            |dest| self.query_call(dest).is_some())
+        use crate::p2_lift::kuna_ppcpcread::is_pc_capture;
+        let entry = fd.get_address().get_offset();
+        let bodies = &arch.kuna_ppc32_pc_bodies;
+        let symbol = bodies.binary_search_by_key(&entry, |b| b.0).ok()
+            .filter(|_| arch.archid.split(':').nth(2) == Some("32"));
+        let Some(index) = symbol else {
+            return is_pc_capture(fd, op, &arch.archid, &arch.kuna_function_bodies, |dest| {
+                self.query_call(dest).is_some()
+            });
+        };
+        let (_, end) = bodies[index];
+        if fd.get_size() > 0 && (fd.get_size() as u64) < end - entry {
+            return false;
+        }
+        if arch.kuna_callee_overrides.values().any(|sites| {
+            sites.values().any(|target| (entry + 1..end).contains(&target.get_offset()))
+        }) {
+            return false;
+        }
+        is_pc_capture(fd, op, &arch.archid, &bodies[index..=index], |dest| {
+            // The walk may encounter another PC read in this body.
+            // Each anonymous target needs its own sole-caller evidence.
+            let addr = dest.get_offset();
+            self.query_call(dest).is_some_and(|name| {
+                name != arch.name_function(dest)
+                    || arch.kuna_ppc32_pc_calls.binary_search_by_key(&addr, |call| call.0).is_err()
+            })
+        })
     }
 
     fn pc_read(&self, site: &Address, dest: &Address) -> crate::kuna_pcread::PcRead {
@@ -1287,7 +1316,9 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let mut data = generate_flow_once(arch, fd, ppc32_lr, lr_branches)?;
+    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
+    crate::p8_structure::kuna_outlinecall::withdraw(arch);
+    let mut data = followed?;
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1339,6 +1370,11 @@ fn generate_flow_once(
     // (kuna `noreturn_propagate`) A no-return rule refused this function.
     if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
         fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
+    // (kuna `outline twin`) A region that repeats another function is lifted as
+    // a call to it, for this flow alone.
+    if recovered.is_none() && CONTRACT_DEPTH.with(|depth| depth.get()) == 0 {
+        crate::p8_structure::kuna_outlinecall::serve(arch, &mut fd);
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
@@ -1765,6 +1801,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // (kuna `zerofillreturn`) And the zero fills, read off the fresh p-code.
     crate::p4_calls::kuna_zerofillreturn::seed(fd);
     crate::p4_calls::kuna_wordreturn::seed(arch, fd);
+    crate::p3_dataflow::kuna_slotbarrier::seed(arch, fd);
     // (kuna `protoorder types`) And for the parameter types earlier callees stated.
     crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, fd);
     crate::p4_calls::kuna_callrettype::seed(arch, fd);
@@ -1777,6 +1814,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // The call-guard seam's view of the callee's writes; shares rustabi's
     // cache, so this is a map lookup.
     crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_entryregister::seed(arch, fd);
     crate::kuna_calleememory::seed(arch, fd);
 }
 
@@ -2317,6 +2355,23 @@ fn recover_own_export(
     stated.map(|types| (key, types))
 }
 
+/// (kuna `outline twin`) What `read` takes from the function at `entry`
+/// decompiled from here: a copy of its body calls what it
+/// calls, so what is stated of those is what its own decompile sees. It states
+/// and mints nothing, so the run's own statements and structure names stay.
+pub(crate) fn recover_callee_shape<T>(
+    arch: &mut Architecture,
+    entry: &Address,
+    read: impl FnOnce(&Funcdata) -> Option<T>,
+) -> Option<T> {
+    let prior = arch.kuna_protoorder_types.clone();
+    let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
+    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd));
+    arch.struct_synth = structures;
+    arch.kuna_protoorder_types = prior;
+    found
+}
+
 /// How a nested drive stands to the function the caller asked for.
 #[derive(Clone, Copy)]
 enum Nesting {
@@ -2672,7 +2727,8 @@ pub fn decompile_func_full_with_objects(
             purpose,
         )
     };
-    if !arch.simplifies_mba() {
+    let (mba, twin) = (arch.simplifies_mba(), crate::p8_structure::kuna_outlinecall::wanted(arch));
+    if !mba && !twin {
         return drive(arch, prefollowed);
     }
     let staged = (
@@ -2681,11 +2737,23 @@ pub fn decompile_func_full_with_objects(
         arch.kuna_pending_proto_model.clone(),
     );
     let before = crate::kuna_mba::Before::take(arch, &funcaddr);
-    let first = drive(arch, prefollowed)?;
-    crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
+    let again = |arch: &mut Architecture| {
         (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();
         drive(arch, None)
-    })
+    };
+    let shorter = |arch: &mut Architecture, first: Funcdata| {
+        if mba { crate::kuna_mba::unless_it_prints_longer(arch, first, &before, again) } else { Ok(first) }
+    };
+    let first = drive(arch, prefollowed)?;
+    let fd = shorter(arch, first)?;
+    // (kuna `outline twin`) Only a function decompiled to be printed.
+    if !twin || !arch.kuna_drive_publishes() || CONTRACT_DEPTH.with(|d| d.get()) != 0 {
+        return Ok(fd);
+    }
+    Ok(crate::p8_structure::kuna_outlinecall::with_calls(arch, fd, &before, |arch| {
+        let first = again(arch)?;
+        shorter(arch, first)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2982,6 +3050,8 @@ fn decompile_func_full_with_objects_inner(
         // into the whole return register, which read like 32-bit writes once
         // lifted.
         crate::p4_calls::kuna_wordreturn::seed(arch, &mut fd);
+        // (kuna `slotbarrier`) And which instructions read memory atomically.
+        crate::p3_dataflow::kuna_slotbarrier::seed(arch, &mut fd);
         // (kuna `protoorder` single-function drive) A `kuna decompile` of one
         // function has no callee-first run behind it, so it may state the
         // prototypes of the direct callees its own call sites pass preferred-split
@@ -3024,6 +3094,7 @@ fn decompile_func_full_with_objects_inner(
         // The call-guard seam's view of the same decode: the registers the
         // callee is proven NOT to write.
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
+        crate::kuna_entryregister::seed(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3032,6 +3103,7 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                crate::p8_structure::kuna_outlinecall::unlock_result(arch, &mut fd);
                 if let Some(Some(note)) = withdrawn {
                     fd.warning_header(note);
                 }
@@ -4235,12 +4307,41 @@ fn resolve_markup_provenance(
             Some((op.get_time() as u64, op.get_addr().get_offset()))
         })
         .collect();
-    resolve_markup_provenance_with_addresses(markup, &op_addresses)
+    resolve_markup_provenance_with_addresses(markup, &op_addresses, &tested_by_branches(fd))
+}
+
+/// The addresses of the conditional branches that test the result of each op printed
+/// as part of their condition, by the op's time. The branch itself prints no token,
+/// so its line is that of the comparison.
+fn tested_by_branches(fd: &Funcdata) -> BTreeMap<u64, Vec<u64>> {
+    let mut tested: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (_, id) in fd.obank().iter_all() {
+        let Some(branch) = fd.obank().get(id).filter(|op| op.code() == OpCode::CPUI_CBRANCH && !op.is_dead()) else {
+            continue;
+        };
+        if branch.get_addr().get_space().is_none() {
+            continue;
+        }
+        let mut condition = branch.get_in(1);
+        // A condition that is not implied is a variable set on a line of its own.
+        while let Some(def) = condition
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|vn| vn.is_implied())
+            .and_then(|vn| fd.obank().get(vn.get_def()?))
+        {
+            tested.entry(def.get_time() as u64).or_default().push(branch.get_addr().get_offset());
+            condition = matches!(def.code(), OpCode::CPUI_BOOL_NEGATE | OpCode::CPUI_COPY)
+                .then(|| def.get_in(0))
+                .flatten();
+        }
+    }
+    tested
 }
 
 fn resolve_markup_provenance_with_addresses(
     markup: &crate::prettyprint::MarkupProvenance,
     op_addresses: &BTreeMap<u64, u64>,
+    branches: &BTreeMap<u64, Vec<u64>>,
 ) -> CodeProvenance {
     let mut line_addresses: BTreeMap<usize, BTreeSet<u64>> = BTreeMap::new();
     let mut variable_lines: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
@@ -4250,7 +4351,9 @@ fn resolve_markup_provenance_with_addresses(
             continue;
         }
         if let Some(address) = association.opref.and_then(|opref| op_addresses.get(&opref)) {
-            line_addresses.entry(association.line_number).or_default().insert(*address);
+            let line = line_addresses.entry(association.line_number).or_default();
+            line.insert(*address);
+            line.extend(association.opref.and_then(|opref| branches.get(&opref)).into_iter().flatten());
         }
         if let Some(varref) = association.varref {
             variable_lines.entry(varref).or_default().insert(association.line_number);

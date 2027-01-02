@@ -1,0 +1,24 @@
+<decompilertest>
+<!-- kuna `map entry-register *`: long worker(long n) { return n + r12; } twice. The value stated for
+     every function is read by both, but the one stated for worker alone, which comes first, wins there. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1000" readonly="true">4c89e04801f8c3</bytechunk>
+<bytechunk space="ram" offset="0x1010" readonly="true">4c89e04801f8c3</bytechunk>
+<symbol space="ram" offset="0x1000" name="worker"/>
+<symbol space="ram" offset="0x1010" name="twin"/>
+</binaryimage>
+<script>
+  <com>map entry-register worker R12 0x222222222222</com>
+  <com>map entry-register * R12 0x111111111111</com>
+  <com>lo fu worker</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twin</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="entry-register every #1: the function with a value of its own reads that one" min="1" max="1">0x222222222222;</stringmatch>
+<stringmatch name="entry-register every #2: the other function reads the one stated for all" min="1" max="1">0x111111111111;</stringmatch>
+<stringmatch name="entry-register every #3: neither reads the register" min="0" max="0">r12</stringmatch>
+</decompilertest>
