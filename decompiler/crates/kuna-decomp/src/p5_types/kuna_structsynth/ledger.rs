@@ -156,9 +156,10 @@ use crate::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 /// How far a pointer chain is followed when a field type is spelled.
 const MAX_POINTEE_DEPTH: u32 = 3;
 
-/// The prefix every synthesized member carries, and the guard that keeps a
-/// same-named type from somewhere else (DWARF, a parsed header) out of the
-/// ledger.
+/// The prefix a synthesized member carries, a vftable pointer
+/// ([`is_field`](crate::kuna_vftabletype::is_field)) apart. The names
+/// keep a same-named type from somewhere else (DWARF, a parsed header) out of
+/// the ledger.
 const FIELD_PREFIX: &str = "field_0x";
 
 /// How a field that points at its own structure is spelled in a [`FieldKey`].
@@ -234,7 +235,7 @@ pub(crate) struct FieldKey {
     /// The field type, spelled by [`type_key`].
     pub ty: String,
     /// The field is a pointer whose pointee is a type: `char *`, `long *`,
-    /// `struct_N *`.
+    /// `struct_N *`, but not a vftable pointer.
     pub pointer: bool,
     /// The field is a pointer to code, to `void` or to an undefined type.
     pub opaque: bool,
@@ -386,7 +387,8 @@ fn key_of(f: &TypeField) -> Option<FieldKey> {
         offset: f.offset,
         width: f.field_type.get_size(),
         ty: type_key(&f.field_type),
-        pointer: is_ptr && !opaque,
+        // Every class has a vftable pointer, so one says nothing about which.
+        pointer: is_ptr && !opaque && !crate::kuna_vftabletype::points_at_table(&f.field_type),
         opaque,
     })
 }
@@ -424,7 +426,7 @@ pub(crate) fn layout_of(ct: &Datatype) -> Option<Layout> {
     let mut fields = Vec::new();
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !f.name.starts_with(FIELD_PREFIX) {
+        if !crate::kuna_vftabletype::is_field(f) {
             return None;
         }
         if points_at(f, ct.get_name()) {
@@ -445,7 +447,7 @@ fn claims_of(ct: &Datatype) -> Option<(usize, Option<int4>)> {
     let (mut claimed, mut first) = (0, None);
     for i in 0..ct.num_depend() {
         let f = ct.get_field(i)?;
-        if !f.name.starts_with(FIELD_PREFIX) {
+        if !crate::kuna_vftabletype::is_field(f) {
             return None;
         }
         if f.field_type.get_metatype() != type_metatype::TYPE_ARRAY {
@@ -921,6 +923,27 @@ mod tests {
 
     fn filler(offset: int4, size: int4) -> Member {
         Member { offset, size, claim: None }
+    }
+
+    /// Two classes agree on their vftable pointer and on an integer after it.
+    #[test]
+    fn a_vftable_pointer_is_no_evidence_of_one_record() {
+        let types = crate::dtype::TypeFactoryImpl::new();
+        types.set_default_alignment_map();
+        let record = |flags: u32| {
+            let mut t = Datatype::new(16, type_metatype::TYPE_STRUCT);
+            t.name = "vftable_t".into();
+            t.flags |= flags;
+            types.get_type_pointer(8, Rc::new(t), 1).unwrap()
+        };
+        let table = claim_key(0, &record(crate::dtype::flags::vftable_record)).unwrap();
+        let other = claim_key(0, &record(0)).unwrap();
+        assert!(!table.pointer && !table.opaque && other.pointer);
+        let (own, more) = (f(8, 8, type_metatype::TYPE_UINT), f(16, 8, type_metatype::TYPE_UINT));
+        let answers = |first: FieldKey| {
+            layout(24, vec![first.clone(), own.clone(), more.clone()]).answers_for(&layout(16, vec![first, own.clone()]))
+        };
+        assert!(answers(other) && !answers(table));
     }
 
     /// cx6 `rd_c8` loads four bytes at 7 and stores a byte at 8; its writer

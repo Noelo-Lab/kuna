@@ -182,6 +182,8 @@ pub struct SimSymbol {
     pub type_size: Option<i64>,
     /// The type child's `name` attribute.
     pub type_name: Option<String>,
+    /// The id of a `<typeref>` type child.
+    pub type_ref_id: Option<u64>,
     /// The symbol's data-type body was `<void/>` — a 0-sized type, which
     /// `MappedEntry.decode` rejects.
     pub type_is_void: bool,
@@ -903,6 +905,7 @@ fn parse_mapsym(dec: &mut PackedDecode) -> SimSymbol {
         has_type: false,
         type_size: None,
         type_name: None,
+        type_ref_id: None,
         type_is_void: false,
         entry_storage: None,
         first_use: None,
@@ -956,6 +959,8 @@ fn parse_mapsym(dec: &mut PackedDecode) -> SimSymbol {
                                     )
                                     .into_owned(),
                                 );
+                            } else if aid == ATTRIB_ID_ID && b == ELEM_TYPEREF_ID {
+                                sym.type_ref_id = Some(dec.read_unsigned_integer().expect("type id"));
                             }
                         }
                     }
@@ -1243,6 +1248,19 @@ pub fn assert_phase4_traps(parsed: &ParsedDoc, label: &str) {
                 "{label}: <symbol {}> has a 0-sized data-type (MappedEntry.decode throws)",
                 s.name
             );
+            // A type kuna made up has a hash of its name for an id, which Java's
+            // `findBaseType` cannot find: the symbol's type is null, and
+            // `MappedEntry.decode` throws.
+            if let (Some(id), Some(name)) = (s.type_ref_id, &s.type_name) {
+                let core = DEFAULT_CORETYPES_XML
+                    .windows(name.len() + 2)
+                    .any(|w| w == format!("\"{name}\"").as_bytes());
+                assert!(
+                    core || id != kuna_decomp::dtype::Datatype::hash_name(name),
+                    "{label}: <symbol {}> refers to `{name}`, a type Ghidra does not know",
+                    s.name
+                );
+            }
             if s.cat == 0 {
                 assert!(
                     s.index.is_some(),

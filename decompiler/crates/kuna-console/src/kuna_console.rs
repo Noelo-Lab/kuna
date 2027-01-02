@@ -286,6 +286,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // (kuna `bejoin`) Three-valued, so it reports its own token.
         "bejoin" => conf.be_join.as_str(),
         "bejoinpass" => conf.be_join_pass.as_str(),
+        "slotbarrier" => conf.slot_barrier.as_str(),
         "octeoneffects" => conf.octeon_effects.as_str(),
         "sparcstructret" => on_off(conf.sparc_struct_return),
         "arraystride" => on_off(conf.recover_array_stride),
@@ -1683,6 +1684,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(IfcKunaQuality), &["quality"]);
     status.register_com(Box::new(IfcKunaFunctions), &["functions"]);
     status.register_com(Box::new(IfcCallwidePrepare), &["callwide", "prepare"]);
+    status.register_com(Box::new(crate::kuna_registerargs::IfcRegistersDecide), &["registers", "decide"]);
     status.register_com(Box::new(IfcKunaRegionTree), &["region", "tree"]);
     status.register_com(Box::new(IfcKunaRegionBlocks), &["region", "blocks"]);
     status.register_com(Box::new(IfcKunaRegionWalk), &["region", "walk"]);
@@ -1710,6 +1712,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(crate::ifacedecomp::IfcMapImport), &["map", "import"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMapDataName), &["map", "data-name"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMapEntryRegister), &["map", "entry-register"]);
+    status.register_com(Box::new(crate::ifacedecomp::IfcMapKeeps), &["map", "keeps"]);
     status.register_com(Box::new(crate::ifacedecomp::IfcMmioMask), &["map", "mmio-mask"]);
 }
 

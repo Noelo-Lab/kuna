@@ -986,6 +986,8 @@ pub struct Heritage {
     /// (kuna) This pass's user operations with memory effects
     /// ([`super::kuna_memoryguard::memory_ops`]), found at most once.
     memory_ops: Option<Vec<crate::context::OpId>>,
+    /// (kuna `slotbarrier`) This pass's barriers and polling loops.
+    slot_barriers: super::kuna_slotbarrier::SlotBarriers,
     /// The copy and fill builtins `repstring frame` placed over the frame
     /// ([`crate::kuna_repstring::frame_builtins`]), found at most once a pass.
     frame_builtins: Option<Vec<crate::context::OpId>>,
@@ -1078,6 +1080,7 @@ impl Heritage {
             persist_pruned: Vec::new(),
             persist_skips: None,
             memory_ops: None,
+            slot_barriers: Default::default(),
             frame_builtins: None,
             halt_loops: None,
             vararg_exact: None,
@@ -1789,6 +1792,7 @@ impl Heritage {
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
             self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
             super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
+            self.guard_slot_barriers(fd, fl, addr, size, read, write);
             super::kuna_memoryguard::guard_frame_builtins(fd, &mut self.frame_builtins, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
             if (fl & varnode_flags::persist) != 0 {
@@ -1905,6 +1909,44 @@ impl Heritage {
                 || checker.has_parameter_alias(end, &mut access);
         }
         false
+    }
+
+    /// (kuna `slotbarrier`) Guard an escaped stack slot where another thread or
+    /// the kernel can write it.
+    fn guard_slot_barriers(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        fl: uint4,
+        addr: &Address,
+        size: int4,
+        read: &[crate::context::VarnodeId],
+        write: &mut Vec<crate::context::VarnodeId>,
+    ) {
+        if !super::kuna_slotbarrier::applies(fd, addr) {
+            return;
+        }
+        let memory_ops = self.memory_ops.get_or_insert_with(|| super::kuna_memoryguard::memory_ops(fd));
+        if !self.slot_barriers.any(fd, memory_ops) {
+            return;
+        }
+        let Some(spc) = addr.get_space().map(Rc::clone) else { return };
+        if self.protostack_is_aliased(fd, &spc, addr.get_offset(), size) && self.slot_is_published(fd, &spc, addr, size) {
+            let memory_ops = self.memory_ops.as_deref().unwrap_or_default();
+            let (barriers, shared) = self.slot_barriers.sites(fd, memory_ops, &spc, addr, size, read);
+            super::kuna_memoryguard::guard(fd, &barriers, fl, addr, size, write);
+            super::kuna_slotbarrier::guard_reads(fd, &shared, fl, addr, size, write);
+        }
+    }
+
+    /// (kuna `slotbarrier`) Can an address that left the function reach a byte of
+    /// the slot? Call after `protostack_is_aliased` gathered the pointers.
+    fn slot_is_published(&mut self, fd: &crate::funcdata::Funcdata, spc: &Rc<AddrSpace>, addr: &Address, size: int4) -> bool {
+        let Some(checker) = self.protostack_alias.as_ref().and_then(|c| c.as_ref()) else { return true };
+        if !spc.stack_grows_negative() {
+            return true;
+        }
+        let published = self.slot_barriers.published(|| super::kuna_slotescape::published(fd, checker, spc));
+        published.reaches(spc.wrap_offset(addr.get_offset().wrapping_add(size.saturating_sub(1) as uintb)))
     }
 
     /// Guard CALL ops (C++ `Heritage::guardCalls`, `heritage.cc:1444`).
@@ -2175,6 +2217,12 @@ impl Heritage {
                 && (effecttype == effect_type::KILLEDBYCALL
                     || (effecttype == effect_type::UNKNOWN_EFFECT && fc.proto().is_auto_killed_by_call()))
                 && crate::p4_calls::kuna_argkeep::keeps_for_itself(fd, fc, &trans_addr, size);
+            // (kuna) The register whose entry value was stated also stays, if nothing the call runs
+            // writes it. See [`crate::kuna_entryregister::crosses`].
+            let kept = kept
+                || (!preserved
+                    && effecttype == effect_type::KILLEDBYCALL
+                    && crate::kuna_entryregister::crosses(fd, fc, &trans_addr, size));
             if preserved {
                 effecttype = effect_type::UNAFFECTED;
             } else if kept {
@@ -5159,7 +5207,14 @@ impl Heritage {
             (v.get_addr().clone(), v.get_size(), v.get_addr().get_space().expect("split_by_refinement: space").clone())
         };
         let mut diff = spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-        let mut cutsz = refine[diff];
+        // Upstream reads the piece's width at `diff`. (kuna `--assert`) A cut at a resized local
+        // leaves accesses that start inside a partition, where no width is recorded: such a piece
+        // runs to the partition's end and `guard` widens it, so no step is ever empty.
+        let step = |diff: usize| match refine[diff] {
+            0 => (diff + 1..refine.len()).find(|&at| refine[at] != 0).unwrap_or(refine.len()) - diff,
+            width => width as usize,
+        } as int4;
+        let mut cutsz = step(diff);
         if sz <= cutsz {
             return; // already refined
         }
@@ -5170,7 +5225,7 @@ impl Heritage {
             curaddr = &curaddr + i64::from(cutsz);
             diff =
                 spc.wrap_offset(curaddr.get_offset().wrapping_sub(addr.get_offset())) as usize;
-            cutsz = refine[diff];
+            cutsz = step(diff);
             if cutsz > sz {
                 cutsz = sz; // final piece
             }
@@ -5452,6 +5507,7 @@ impl Heritage {
         self.persist_sparse = self.persist_cross_product(fd);
         self.persist_memory.clear();
         self.memory_ops = None;
+        self.slot_barriers = Default::default();
         self.frame_builtins = None;
         self.halt_loops = None;
         self.halt_loop_marks.clear();
@@ -5485,7 +5541,7 @@ impl Heritage {
                     fd, &memrange.addr, memrange.size, maxw, &readvars, &writevars, &inputvars,
                 );
             let normal = memrange.size > 4 && maxw < memrange.size;
-            let cuts = if byte_copy || normal {
+            let mut cuts = if byte_copy || normal {
                 Vec::new()
             } else if pair_split {
                 vec![memrange.size / 2]
@@ -5498,6 +5554,16 @@ impl Heritage {
             } else {
                 Vec::new()
             };
+            if !byte_copy {
+                let resized = super::kuna_resizedlocal::cuts(
+                    fd, &memrange.addr, memrange.size, normal, [&readvars, &writevars, &inputvars],
+                );
+                if !resized.is_empty() {
+                    cuts.extend(resized);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                }
+            }
             if byte_copy || normal || !cuts.is_empty() {
                 if let Some(refiter) =
                     self.refinement(

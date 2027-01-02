@@ -432,6 +432,9 @@ fn a_named_jdk_that_is_missing_is_an_error() {
 
 #[test]
 fn the_other_subcommands_answer_with_capability_errors() {
+    let out = kuna(&["raw-pcode", "--follow", "--noreturn", "0x1000", "0x2000", &jar(), "main"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("does not lift bytecode to p-code"), "{}", stderr(&out));
     for (sub, what) in [
         ("strings", "string inventory"),
         ("xrefs", "cross-reference index"),

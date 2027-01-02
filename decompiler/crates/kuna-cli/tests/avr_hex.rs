@@ -39,7 +39,10 @@ fn processor_choice_depends_on_the_part_not_the_file_size() {
     let file = flash();
     let menu = doc(&["targets", &file, "--json"]);
     assert_eq!(menu["format"], "Intel HEX");
-    assert_eq!(menu["segments"], serde_json::json!([{"start":0,"size":4},{"start":512,"size":46}]));
+    assert_eq!(menu["segments"], serde_json::json!([
+        {"start":0,"start_hex":"0x0","size":4},
+        {"start":512,"start_hex":"0x200","size":46},
+    ]));
     assert_eq!(menu["start"], Value::Null);
     assert!(menu["targets"].as_array().unwrap().iter().any(|p| p["id"] == PART && p["fits"] == true));
     rejected(&["functions", &file], "does not name its processor");
@@ -55,7 +58,7 @@ fn processor_choice_depends_on_the_part_not_the_file_size() {
     let file = path.to_str().unwrap();
     std::fs::write(&path, ":020000040002F8\n:02010000089560\n:0400000500020100F4\n:00000001FF\n").unwrap();
     let menu = doc(&["targets", file, "--json"]);
-    assert_eq!(menu["start"], 0x20100);
+    assert_eq!((&menu["start"], &menu["start_hex"]), (&0x20100.into(), &"0x20100".into()));
     let fits = |id: &str| menu["targets"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["fits"].as_bool().unwrap();
     assert!(!fits(PART));
     assert!(fits(LARGE));
