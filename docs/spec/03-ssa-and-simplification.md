@@ -4682,7 +4682,10 @@ satisfy the two-block merge condition
    `flags & mask` can compute the AND separately if both inputs are the
    same SSA values or equal constants. This does not extend to address-tied,
    persistent or volatile inputs, or inputs defined by a marker such as
-   MULTIEQUAL. Two polls of the same address need not read the same value;
+   MULTIEQUAL. Two polls of the same address need not read the same value.
+   (kuna) Two conditions that mask the lowest bit out of one value match as
+   well, whatever copies and negations follow the mask (`LowBit::of`): Hexagon
+   tests a predicate as `p0 & 1` or its complement, computed anew at each jump;
 4. every op in the iblock other than its branch is removable or movable
    (`test_removability`): no call, no flow-break, no LOAD/STORE/INDIRECT, no
    address-tied output; a MULTIEQUAL's readers must each tolerate the phi being
