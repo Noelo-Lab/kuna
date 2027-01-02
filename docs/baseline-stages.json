@@ -2295,6 +2295,8 @@
     "data:INFLOOPSTYLE #3: body call preserved in both forms",
     "data:INFLOOPSTYLE #4: conditional do-while preserved in both passes",
     "data:INFLOOPSTYLE #5: live style follows the option",
+    "data:INSIDESLOT #1 the word is stored",
+    "data:INSIDESLOT #2 and the call gets the address of its second byte",
     "data:INT3PAD #1: the four-byte pad is counted and named (warn and halt passes only)",
     "data:INT3PAD #2: the trap is the function's return value except when it ends the flow",
     "data:INT3PAD #3: int3pad halt renders the trap as a statement, not a returned call",

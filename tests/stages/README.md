@@ -2640,3 +2640,6 @@ takes the signs of eight shorts from a comparison with it.
 the first element, which only the walk may read, stays.
 
 `kuna-movedstart-a64.xml` checks the same function on AArch64, where the array also keeps its length.
+
+`kuna-insideslot.xml` checks a stored word of which a declared callee gets the address of the
+second byte: the word stays stored and the call gets the address inside it.
