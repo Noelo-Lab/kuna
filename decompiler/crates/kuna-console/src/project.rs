@@ -103,9 +103,6 @@ pub struct FuncResult {
     /// with the declaration the project header gives each. Never serialized
     /// into `decompile-all --json`; the `decompile-project` header declares them.
     pub globals: Vec<GlobalInfo>,
-    /// (kuna `calltargettype`) The calls through fields of synthesized records,
-    /// which the project header declares where they all agree.
-    pub field_calls: Vec<kuna_decomp::kuna_calltargettype::FieldDecl>,
     /// (kuna `structheadless`) The records a call argument is cast from or to,
     /// whose definitions the project header marks as aliased.
     pub viewed_records: Vec<String>,
@@ -228,12 +225,21 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
     }
 }
 
-/// The reconciliation of a batch whose header declares the globals, a project
-/// export's: a named global the functions read at two types is reconciled
-/// first ([`crate::kuna_globaltypes`]), which moves the calls' recorded sites
-/// with it, then the calls. A surface with no header keeps each function's
-/// own spelling of its globals and reconciles only the calls.
+/// The reconciliation of a buffered batch's final results: a field every call
+/// goes through at one type loses its casts ([`crate::kuna_calledfields`]), which
+/// moves the calls' recorded sites, then the calls. This batch prints no header,
+/// so each function keeps its own spelling of its globals.
+pub fn reconcile_document(results: &mut [FuncResult]) {
+    crate::kuna_calledfields::reconcile(results);
+    reconcile_pointer_arguments(results);
+}
+
+/// [`reconcile_document`] for a batch whose header declares the globals, a
+/// project export's: a named global the functions read at two types is
+/// reconciled too ([`crate::kuna_globaltypes`]), after the fields and before the
+/// calls, whose sites move with it.
 pub fn reconcile_export(results: &mut [FuncResult]) {
+    crate::kuna_calledfields::reconcile(results);
     crate::kuna_globaltypes::reconcile(results);
     reconcile_pointer_arguments(results);
 }
@@ -373,6 +379,9 @@ fn record_for_others(
     if prog.arch().kuna_structflow.recording {
         kuna_decomp::kuna_structflow::record(prog.arch_mut(), entry, fd);
     }
+    if prog.arch().kuna_structflow.watching {
+        kuna_decomp::kuna_structflow::note_uses(prog.arch_mut(), entry, fd);
+    }
     // (kuna `callbacktype`) Record every constant it hands to a
     // declared callback slot.
     if prog.arch().kuna_callbacktype.recording {
@@ -436,18 +445,8 @@ pub fn decompile_export_targets(
     prog: &mut ConsoleProgram,
     targets: Vec<FunctionEntry>,
 ) -> Vec<FuncResult> {
-    decompile_export_targets_watched(prog, targets, &mut |_| {})
-}
-
-/// [`decompile_export_targets`], handing `landed` each target's first result as
-/// it finishes — before a convergence sweep may decide it again.
-pub fn decompile_export_targets_watched(
-    prog: &mut ConsoleProgram,
-    targets: Vec<FunctionEntry>,
-    landed: &mut dyn FnMut(&FuncResult),
-) -> Vec<FuncResult> {
     let opts = export_options(targets.len() == 1);
-    decompile_batch(prog, targets, &opts, landed)
+    decompile_batch(prog, targets, &opts, &mut |_| {})
 }
 
 /// The options [`decompile_export_targets`] runs with, for a driver that owns
@@ -472,6 +471,29 @@ fn decompile_batch(
     opts: &DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
+    let mut out = decompile_unreconciled(prog, targets, opts, landed);
+    reconcile_batch(opts, &mut out);
+    out
+}
+
+/// The reconciliation `opts` asks for, once over a batch's final results.
+pub fn reconcile_batch(opts: &DecompileOptions, results: &mut [FuncResult]) {
+    if opts.want_pointer_arguments && opts.header_carries_types {
+        reconcile_export(results);
+    } else if opts.want_pointer_arguments {
+        reconcile_document(results);
+    }
+}
+
+/// A batch whose results are not final: [`reconcile_batch`] is the caller's to
+/// run once they are. `opts.single_target` says whether the batch is all the run
+/// decompiles, and not how many of its functions this pass does again.
+pub fn decompile_unreconciled(
+    prog: &mut ConsoleProgram,
+    targets: Vec<FunctionEntry>,
+    opts: &DecompileOptions,
+    landed: &mut dyn FnMut(&FuncResult),
+) -> Vec<FuncResult> {
     let mut out = Vec::with_capacity(targets.len());
     // Only the surfaces that can decide a function again pay for the replay list.
     let replay = if prog.arch().struct_synth.fires() || prog.arch().elem_ptr {
@@ -479,7 +501,7 @@ fn decompile_batch(
     } else {
         Vec::new()
     };
-    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), targets.len() <= 1);
+    kuna_decomp::kuna_elemptr::start(prog.arch_mut(), opts.single_target && targets.len() <= 1);
     let mut pending = targets.into_iter();
     decompile_pulled(prog, opts, &mut || pending.next(), &mut |r| {
         landed(&r);
@@ -488,11 +510,6 @@ fn decompile_batch(
     converge_synthesized_structs(prog, opts, &replay, &mut out, &mut |_| {});
     converge_element_globals(prog, opts, &replay, &mut out);
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
-    if opts.want_pointer_arguments && opts.header_carries_types {
-        reconcile_export(&mut out);
-    } else if opts.want_pointer_arguments {
-        reconcile_pointer_arguments(&mut out);
-    }
     out
 }
 
@@ -558,6 +575,31 @@ pub fn converge_synthesized_structs(
     starting: &mut dyn FnMut(usize),
 ) {
     let stale = superseded_struct_names(prog);
+    converge_structs(prog, opts, targets, out, starting, stale);
+}
+
+/// [`converge_synthesized_structs`] after some of `out` were decompiled again,
+/// for the structures superseded since `settled` was read.
+pub fn converge_newer_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    settled: &[String],
+) {
+    let mut stale = superseded_struct_names(prog);
+    stale.retain(|name| !settled.contains(name));
+    converge_structs(prog, opts, targets, out, &mut |_| {}, stale);
+}
+
+fn converge_structs(
+    prog: &mut ConsoleProgram,
+    opts: &DecompileOptions,
+    targets: &[FunctionEntry],
+    out: &mut [FuncResult],
+    starting: &mut dyn FnMut(usize),
+    stale: Vec<String>,
+) {
     if stale.is_empty() {
         return;
     }
@@ -812,7 +854,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
@@ -859,7 +900,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
@@ -894,7 +934,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
@@ -911,6 +950,8 @@ pub fn decompile_pulled(
             });
             continue;
         }
+        // (kuna `calleereginputs`) A selection decides for each function alone.
+        kuna_decomp::kuna_calleereginputs::enter(prog.arch_mut(), byte_address);
         // Mirror IfcDecompile: re-seed this function's DWARF stack locals (so a
         // `-g` binary renders DWARF names/types) and decompile.  The drive itself
         // catches un-ported-seam panics and returns Err, so a single bad function
@@ -973,6 +1014,7 @@ pub fn decompile_pulled(
             });
         // (kuna `flowgraph`) A decompile that fails drops the flow it followed.
         let watch = kuna_decomp::kuna_flowgraph::Watch::of(entry.clone());
+        let noted = replay.then(|| prog.arch().commentdb.comments_of(&entry));
         prog.arch_mut().kuna_record_names = replay;
         let step = drive(prog);
         prog.arch_mut().kuna_record_names = false;
@@ -985,8 +1027,34 @@ pub fn decompile_pulled(
         // invocation keeps its current cost.
         let mut replayed: Vec<crate::assertions::Expected> = Vec::new();
         let result = match step.result {
-            Ok(mut fd) if replay => {
-                if let Some(expected) = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target) {
+            Ok(fd) if replay => {
+                let mut first = Some(fd);
+                let mut result = Err(kuna_base::error::KunaError::lowlevel("no decompile"));
+                let refused = crate::kuna_resizecheck::settle(|refused| {
+                    let plain = match first.take() {
+                        Some(fd) => Ok(fd),
+                        None => {
+                            prog.arch_mut().commentdb.replace_comments_of(&entry, noted.clone().unwrap_or_default());
+                            prog.arch_mut().kuna_record_names = true;
+                            let plain = drive(prog).result;
+                            prog.arch_mut().kuna_record_names = false;
+                            plain
+                        }
+                    };
+                    let mut fd = match plain {
+                        Ok(fd) => fd,
+                        failed => {
+                            result = failed;
+                            return None;
+                        }
+                    };
+                    let before = kuna_decomp::kuna_framelayout::Layout::of(prog.arch(), &fd);
+                    let expected = crate::assertions::apply_symbol_scoped(prog, &mut fd, &name, single_target, refused);
+                    replayed.clear();
+                    let Some(expected) = expected else {
+                        result = Ok(fd);
+                        return None;
+                    };
                     let carried = crate::assertions::carried_symbols(&fd);
                     let carried_usepoint = crate::assertions::carried_usepoint_symbols(&fd);
                     let carried_dynamic = crate::assertions::carried_dynamic_symbols(&fd);
@@ -998,7 +1066,7 @@ pub fn decompile_pulled(
                         crate::decompile_step::decompile_one_prefollowed(
                             arch,
                             &name,
-                            entry,
+                            entry.clone(),
                             declared,
                             &crate::decompile_step::DecompileSeed {
                                 purpose: kuna_decomp::decompile_drive::DrivePurpose::Batch,
@@ -1017,11 +1085,16 @@ pub fn decompile_pulled(
                         .result
                     };
                     prog.arch_mut().kuna_prior_names = Default::default();
+                    let run = second
+                        .as_ref()
+                        .ok()
+                        .map(|fd| crate::assertions::replayed_batch(prog, before, fd, &expected, refused));
                     replayed = expected;
-                    second
-                } else {
-                    Ok(fd)
-                }
+                    result = second;
+                    run
+                });
+                crate::assertions::refuse(prog, refused);
+                result
             }
             other => other,
         };
@@ -1142,7 +1215,6 @@ pub fn decompile_pulled(
                         prog.arch().print().unit_registers().declarations()
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
-                    let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
                     let viewed_records = kuna_decomp::kuna_structheadless::viewed_records(&fd);
                     let mut variables =
                         if no_vars { Vec::new() } else { extract_variables(prog.arch(), &fd) };
@@ -1195,7 +1267,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1208,7 +1280,7 @@ pub fn decompile_pulled(
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 let flow = crate::kuna_coverage::output_flow(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
+                    Ok((code, variables, types, (globals, viewed_records, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1241,7 +1313,6 @@ pub fn decompile_pulled(
                         stack_objects,
                         types,
                         globals,
-                        field_calls,
                         viewed_records,
                         line_mappings,
                         aliases,
@@ -1274,7 +1345,6 @@ pub fn decompile_pulled(
                         android_calls: None,
                         stack_objects: Vec::new(),
                         globals: Vec::new(),
-                        field_calls: Vec::new(),
                         viewed_records: Vec::new(),
                         line_mappings: Vec::new(),
                         aliases,
@@ -1308,7 +1378,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 viewed_records: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
@@ -1972,7 +2041,7 @@ pub fn build_header_with_names(
     names: &GlobalAliasNames,
 ) -> Result<String, String> {
     let guard = sanitize_guard(file_name);
-    let types = &mark_viewed_records(declare_called_fields(&prune_unreferenced_synth_types(types, results), results), results);
+    let types = &mark_viewed_records(prune_unreferenced_synth_types(&crate::kuna_calledfields::declare(types, results), results), results);
     validate_callwide_header(prelude, types, results.iter())?;
     let mut globals = String::new();
     for row in global_declarations(results, names, &[prelude, types]) {
@@ -2384,48 +2453,6 @@ pub(crate) fn global_declarations<'a>(
     out
 }
 
-/// (kuna `calltargettype`) Declare each called field of a synthesized record
-/// with the function-pointer type every call through it agrees on.
-///
-/// A record `structsynth` minted is shared by every function that names it, so
-/// one function's calls cannot declare its fields; the export can, once every
-/// function has said what it calls each field as. A field the calls disagree
-/// about, or that some function's calls disagree about, keeps its type.
-fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
-    let mut agreed: BTreeMap<(&str, &str), Option<&str>> = BTreeMap::new();
-    for call in results.iter().flat_map(|r| r.field_calls.iter()) {
-        let entry = agreed.entry((call.record.as_str(), call.field.as_str())).or_insert(call.declaration.as_deref());
-        if *entry != call.declaration.as_deref() {
-            *entry = None;
-        }
-    }
-    if agreed.values().all(Option::is_none) {
-        return types.to_string();
-    }
-    let mut out = String::with_capacity(types.len());
-    let mut record: Option<&str> = None;
-    for line in types.split_inclusive('\n') {
-        if let Some(name) = line.strip_prefix("struct ").and_then(|l| l.strip_suffix(" {\n")) {
-            record = Some(name);
-        } else if line.starts_with("};") {
-            record = None;
-        } else if let Some(rec) = record {
-            let member = line.trim_end().strip_suffix(';').map(|d| {
-                let start = d.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-                &d[start..]
-            });
-            if let Some(Some(declaration)) = member.and_then(|m| agreed.get(&(rec, m))) {
-                out.push_str("    ");
-                out.push_str(declaration);
-                out.push_str(";\n");
-                continue;
-            }
-        }
-        out.push_str(line);
-    }
-    out
-}
-
 /// (kuna `structheadless`) Mark the records that a call argument is cast from or
 /// to. The callee then accesses the caller's object as another type, and gcc and
 /// clang reorder such accesses at -O2 once the call is inlined, unless one of the
@@ -2608,7 +2635,7 @@ pub fn build_data(
     }
     let observed = names.is_none().then(|| GlobalAliasNames::from_results(results));
     let names = names.or(observed.as_ref()).expect("one of the two");
-    let types = declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let types = prune_unreferenced_synth_types(&crate::kuna_calledfields::declare(types, results), results);
     let rows = global_declarations(results, names, &[prelude, &types]);
     let functions = results
         .iter()
@@ -2932,6 +2959,74 @@ mod tests {
         assert!(declarations.contains("float dat_5000"), "{declarations}");
     }
 
+    /// Two functions call `field_0x18` with one argument, two call `field_0x20`
+    /// with one and with two: the export declares the first field and prints its
+    /// calls bare, and leaves the second `void *` with each call cast. The other
+    /// recorded sites move with the text.
+    #[test]
+    fn a_field_is_declared_only_where_every_call_through_it_agrees() {
+        use kuna_decomp::kuna_pointerargs::{FieldSite, Name, Position, Record};
+        let site = |line, column, field: &str, params: &str| FieldSite {
+            record: "struct_0".into(),
+            field: field.into(),
+            declaration: Some(format!("void (*{field})({params})")),
+            position: Position { line, column },
+            bare: false,
+        };
+        let function = |address: u64, code: &str, fields: Vec<FieldSite>| {
+            let mut r = streamed("void f(struct_0 *a0);", "struct_0 *");
+            r.address = address;
+            r.code = Some(code.into());
+            let names = vec![Name { text: "v1".into(), position: Position { line: 2, column: 40 }, storage: None, declaration: None }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), address), parameters: vec![], calls: vec![], names, fields });
+            r
+        };
+        let first = function(
+            0x1000,
+            "{\n  (*(void (*)(long))a0->field_0x18)(1); v1 = 0;\n  (*(void (*)(long))a0->field_0x20)(2);\n}",
+            vec![site(2, 4, "field_0x18", "long"), site(3, 4, "field_0x20", "long")],
+        );
+        let second = function(
+            0x2000,
+            "{\n  (*(void (*)(long))a0->field_0x18)(3); v1 = 0;\n  (*(void (*)(long,long))a0->field_0x20)(4,5);\n}",
+            vec![site(2, 4, "field_0x18", "long"), site(3, 4, "field_0x20", "long,long")],
+        );
+        let types = "typedef struct struct_0 struct_0;\n\nstruct struct_0 {\n    void *field_0x18;\n    void *field_0x20;\n};\n\n";
+        let mut results = vec![first.clone(), second.clone()];
+        let header = super::build_header("sample", "", types, &results).unwrap();
+        assert!(header.contains("    void *field_0x18;\n    void *field_0x20;\n"), "an export that kept its casts declares no field:\n{header}");
+        super::reconcile_export(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("{\n  (*a0->field_0x18)(1); v1 = 0;\n  (*(void (*)(long))a0->field_0x20)(2);\n}")
+        );
+        assert_eq!(
+            results[1].code.as_deref(),
+            Some("{\n  (*a0->field_0x18)(3); v1 = 0;\n  (*(void (*)(long,long))a0->field_0x20)(4,5);\n}")
+        );
+        assert_eq!(results[0].pointerargs.as_ref().unwrap().names[0].position.column, 24);
+        let header = super::build_header("sample", "", types, &results).unwrap();
+        assert!(header.contains("    void (*field_0x18)(long);\n    void *field_0x20;\n"), "{header}");
+        let once = results.clone();
+        super::reconcile_export(&mut results);
+        assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
+        assert_eq!(super::build_header("sample", "", types, &results).unwrap(), header);
+
+        // A call whose cast was not recorded, or is not where the record says,
+        // states nothing, so the field is not declared.
+        let mut unrecorded = second.clone();
+        unrecorded.pointerargs.as_mut().unwrap().fields[0].declaration = None;
+        let mut drifted = second.clone();
+        drifted.pointerargs.as_mut().unwrap().fields[0].position.column = 5;
+        for other in [unrecorded, drifted] {
+            let mut results = vec![first.clone(), other];
+            super::reconcile_export(&mut results);
+            assert_eq!(results[0].code, first.code);
+            assert_eq!(results[1].code, second.code);
+            assert!(!super::build_header("sample", "", types, &results).unwrap().contains("(*field_"));
+        }
+    }
+
     /// `mode` is a `short` to `quarter` and an `unsigned short` to `scaled` and
     /// `set_mode`: the header declares it `unsigned short`, and `quarter` reads
     /// the same bytes as a `short`. Its pointer-argument sites move with the text.
@@ -2971,7 +3066,7 @@ mod tests {
             r.address = address;
             r.code = Some(code.into());
             r.globals = vec![global(ty)];
-            r.pointerargs = Some(Record { entry: ("ram".into(), address), parameters: vec![], calls, names });
+            r.pointerargs = Some(Record { entry: ("ram".into(), address), parameters: vec![], calls, names, fields: vec![] });
             r
         };
         let quarter = function(
@@ -3031,7 +3126,7 @@ mod tests {
                 storage: Some(0x5000),
                 declaration: types.first().map(|ty| format!("{ty} mode")),
             }];
-            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names, fields: vec![] });
             r
         };
         let mut wide = function("w = mode;", &["unsigned int"], 4);
@@ -3137,7 +3232,7 @@ mod tests {
                 declaration: ty.map(|ty| declare(ty, name)),
             })
             .collect();
-        r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+        r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names, fields: vec![] });
         r
     }
 
@@ -3344,7 +3439,7 @@ mod tests {
                 storage: Some(0x5000),
                 declaration: Some(format!("{ty} dat_5000")),
             }];
-            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names, fields: vec![] });
             r
         };
         let results = vec![
@@ -3392,7 +3487,7 @@ mod tests {
                 storage: Some(0x5004),
                 declaration: Some(format!("{pair} dat_5004")),
             }];
-            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names, fields: vec![] });
             r
         };
         let placeholder = fact(0x5000, "unsigned long long", 8, true);
@@ -3468,7 +3563,7 @@ mod tests {
                 storage: Some(0x5000),
                 declaration: (!unknown).then(|| format!("{ty} mode")),
             }];
-            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names, fields: vec![] });
             r
         };
         let results = vec![
@@ -4242,7 +4337,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: vec![],
-            field_calls: Vec::new(),
             viewed_records: Vec::new(),
             line_mappings: vec![],
             aliases: vec![],
@@ -4301,6 +4395,7 @@ mod tests {
             })],
             calls: vec![],
             names: vec![],
+            fields: vec![],
         });
         let mut caller = streamed("long caller(void);", "long");
         caller.code = Some("sink(&v1);".into());
@@ -4312,6 +4407,7 @@ mod tests {
                 site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
             }],
             names: vec![],
+            fields: vec![],
         });
         for failed in [false, true] {
             let mut results = vec![caller.clone(), callee.clone()];

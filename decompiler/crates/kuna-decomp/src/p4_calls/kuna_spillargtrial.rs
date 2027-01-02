@@ -37,6 +37,10 @@
 //! permissiveness:
 //!
 //! * [`LEVEL_OFF`] — upstream-faithful; every STORE rejects.
+//! * [`LEVEL_SIBLING`] (default) — every STORE still rejects, but a call through
+//!   a pointer takes back a spilled argument that another call through that
+//!   pointer passes, when the value or the save shows it is passed here too
+//!   ([`crate::p4_calls::kuna_siblingspill`]). The two levels below do this as well.
 //! * [`LEVEL_RELOAD`] — reject unless the store is one half of a genuine
 //!   caller-save **spill/reload pair**: a later `CPUI_LOAD` reads the same frame
 //!   slot at the same width.  A value that is stored and never read back is a
@@ -75,16 +79,21 @@ use crate::funcdata::Funcdata;
 /// the trial inactive.
 pub const LEVEL_OFF: int4 = 0;
 
+/// `option spillargtrial sibling` — every STORE still rejects, and a call through
+/// a pointer then takes back a spilled argument another call through that pointer
+/// passes. See [`crate::p4_calls::kuna_siblingspill`].
+pub const LEVEL_SIBLING: int4 = 1;
+
 /// `option spillargtrial reload` — tolerate a frame store only when a later LOAD
 /// reads the same slot at the same width (a genuine caller-save spill/reload
 /// pair).
-pub const LEVEL_RELOAD: int4 = 1;
+pub const LEVEL_RELOAD: int4 = 2;
 
 /// `option spillargtrial spill` — tolerate any store of the walked Varnode's
 /// value into a caller-frame slot, reload or not.
-pub const LEVEL_SPILL: int4 = 2;
+pub const LEVEL_SPILL: int4 = 3;
 
-/// `option spillargtrial off|reload|spill` (C++ has no equivalent — upstream is
+/// `option spillargtrial off|sibling|reload|spill` (C++ has no equivalent — upstream is
 /// unconditionally `off`).
 pub struct OptionSpillArgTrial;
 
@@ -92,13 +101,17 @@ impl OptionSpillArgTrial {
     /// The option name.
     pub const NAME: &'static str = "spillargtrial";
 
-    /// Parse `off`/`reload`/`spill` into the predicate level + a confirmation
+    /// Parse `off`/`sibling`/`reload`/`spill` into the predicate level + a confirmation
     /// message.
     pub fn apply(&self, p1: &str) -> KunaResult<(int4, String)> {
         match p1 {
             "off" => Ok((
                 LEVEL_OFF,
                 "Caller-save spill tolerance in input-trial scoring turned off".to_string(),
+            )),
+            "sibling" => Ok((
+                LEVEL_SIBLING,
+                "A call through a pointer keeps a spilled argument its other calls pass".to_string(),
             )),
             // Empty parameter reads as the conservative level, not the permissive
             // one: `option spillargtrial` alone must not silently pick the arm
@@ -116,7 +129,7 @@ impl OptionSpillArgTrial {
                     .to_string(),
             )),
             _ => Err(kuna_base::error::KunaError::parse(
-                "Must specify one of off, reload, spill",
+                "Must specify one of off, sibling, reload, spill",
             )),
         }
     }
@@ -277,8 +290,8 @@ fn has_later_reload(
 /// pointer) into a caller-frame slot, and — below [`LEVEL_SPILL`] — a later LOAD
 /// reads that slot back at the same width.
 pub fn store_is_caller_save_spill(data: &Funcdata, store_op: OpId, vn: VarnodeId) -> bool {
-    let level = data.get_arch().spill_arg_trial;
-    if level <= LEVEL_OFF {
+    let level = if data.kuna_spill_scoring() { LEVEL_SPILL } else { data.get_arch().spill_arg_trial };
+    if level < LEVEL_RELOAD {
         return false;
     }
     let Some(o) = data.obank().get(store_op) else { return false };
@@ -305,15 +318,17 @@ mod tests {
 
     #[test]
     fn levels_are_ordered_by_permissiveness_so_the_gate_can_use_a_threshold() {
-        // `store_is_caller_save_spill` reads `level <= LEVEL_OFF` to opt out and
+        // `store_is_caller_save_spill` reads `level < LEVEL_RELOAD` to opt out and
         // `level >= LEVEL_SPILL` to skip the reload requirement, so the
         // vocabulary must stay monotone in how much it admits.
-        assert!(LEVEL_OFF < LEVEL_RELOAD);
+        assert!(LEVEL_OFF < LEVEL_SIBLING);
+        assert!(LEVEL_SIBLING < LEVEL_RELOAD);
         assert!(LEVEL_RELOAD < LEVEL_SPILL);
     }
 
     #[test]
-    fn apply_parses_the_three_spellings() {
+    fn apply_parses_the_spellings() {
+        assert_eq!(OptionSpillArgTrial.apply("sibling").expect("sibling").0, LEVEL_SIBLING);
         assert_eq!(OptionSpillArgTrial.apply("off").expect("off").0, LEVEL_OFF);
         assert_eq!(OptionSpillArgTrial.apply("reload").expect("reload").0, LEVEL_RELOAD);
         assert_eq!(OptionSpillArgTrial.apply("spill").expect("spill").0, LEVEL_SPILL);

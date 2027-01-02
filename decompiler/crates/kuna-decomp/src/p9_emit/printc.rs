@@ -2770,6 +2770,32 @@ impl PrintC {
         }
     }
 
+    /// Record where the cast `op` to `ct`, whose `(` and type were just printed,
+    /// begins, when it casts the target of a call through a field of a
+    /// synthesized record ([`FieldSite`](crate::kuna_pointerargs::FieldSite)). A
+    /// call printed twice, in a duplicated return, has a site for each.
+    fn record_field_cast(&mut self, fd: &Funcdata, op: OpId, ct: &std::rc::Rc<crate::dtype::Datatype>) {
+        let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) else { return };
+        let Some(target) = fd.obank().get(op).and_then(|o| o.get_out()) else { return };
+        let Some(call) = fd.lone_descend(target) else { return };
+        if fd.obank().get(call).and_then(|o| o.get_in(0)) != Some(target) {
+            return;
+        }
+        let Some(mut at) = fd.kuna_field_calls().iter().position(|c| c.op == call) else { return };
+        let mut position = emit.position();
+        let printed = declaration_text(ct, "", self.rt_ctx.clone()).len() + 1;
+        let Some(column) = position.column.checked_sub(printed) else { return };
+        position.column = column;
+        if record.fields.get(at).is_some_and(|site| site.position.line != 0) {
+            record.fields.push(record.fields[at].clone());
+            at = record.fields.len() - 1;
+        }
+        let Some(site) = record.fields.get_mut(at) else { return };
+        site.position = position;
+        site.declaration = crate::kuna_calltargettype::declarable_in_record(ct)
+            .then(|| declaration_text(ct, &site.field, self.rt_ctx.clone()));
+    }
+
     /// Record pointer-argument facts during the next plain C render, discarding
     /// any record a previous render left behind.
     pub fn set_record_pointer_arguments(&mut self, on: bool) {
@@ -3064,11 +3090,13 @@ impl PrintC {
         self.setup_comments(fd, arch);
         let markup = MarkupRef::none();
 
+        // The preambles belong to the function's element: the Ghidra client
+        // discards an answer that holds anything beside it.
+        let id1 = self.emit.begin_function();
         self.emit_type_definition_preamble(fd);
         self.emit_bytearray_preamble(fd);
         let mmio_definitions = self.plan_mmio_masks(fd, arch);
 
-        let id1 = self.emit.begin_function();
         // emitCommentFuncHeader(fd): the header warning comments (C++
         // printc.cc:2801) — the `Comment::warningheader` lines the analysis
         // buffered into `glb->commentdb` (e.g. "Inlined function: X").  The full
@@ -3254,12 +3282,24 @@ impl PrintC {
         op: OpId,
         vn: VarnodeId,
     ) {
+        self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        self.push_bytearray_element(access, op, vn);
+    }
+
+    /// `name[offset]`, in tokens: a markup client reads a name token as one identifier.
+    fn push_bytearray_element(&mut self, access: &crate::kuna_bytearrayc::Access, op: OpId, vn: VarnodeId) {
+        self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
         self.push_atom(&Atom::with_op_vn(
-            format!("&{}[{}]", access.name, access.offset),
+            &access.name,
             TagType::VarToken,
             crate::printlanguage::SyntaxHighlight::var_color,
             op_key(op),
             vn_key(vn),
+        ));
+        self.push_atom(&Atom::syntax(
+            access.offset.to_string(),
+            TagType::Syntax,
+            crate::printlanguage::SyntaxHighlight::const_color,
         ));
     }
 
@@ -3275,13 +3315,7 @@ impl PrintC {
         };
         if access.size == 1 {
             self.named_globals.record(fd, arch, fd.vbank().get(vn).unwrap().get_addr(), &access.name);
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(vn),
-            ));
+            self.push_bytearray_element(&access, op, vn);
             return true;
         }
         let ty = fd.vbank().get(vn).unwrap().get_type_read_facing(op).clone();
@@ -3343,13 +3377,7 @@ impl PrintC {
         self.named_globals.record(fd, arch, fd.vbank().get(out).unwrap().get_addr(), &access.name);
         if access.size == 1 {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
-            self.push_atom(&Atom::with_op_vn(
-                format!("{}[0]", access.name),
-                TagType::VarToken,
-                crate::printlanguage::SyntaxHighlight::var_color,
-                op_key(op),
-                vn_key(out),
-            ));
+            self.push_bytearray_element(&access, op, out);
             self.push_bytearray_store_value(fd, arch, op, out);
             return true;
         }
@@ -3394,7 +3422,11 @@ impl PrintC {
     /// renderer `kuna decompile-project` builds its `.h` type block with, so a
     /// preamble line and a header line for one type are one line.  A project
     /// export's bodies therefore suppress it (they include that header);
-    /// see [`crate::kuna_structdefs`].
+    /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
+    /// it, the definition the JSON `types` array lists: what this function's
+    /// own calls through a field state is cast at those calls, never declared
+    /// here (`kuna_calltargettype`); a finished batch declares the fields its
+    /// calls agree on, in this text too.
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the
@@ -3417,7 +3449,6 @@ impl PrintC {
         if types.is_empty() {
             return;
         }
-        let types = crate::kuna_calltargettype::with_declared_fields(types, fd);
         let text = render_type_definitions(&types, self.rt_ctx.clone());
         for line in text.trim_end_matches('\n').split('\n') {
             self.emit.tag_line();
@@ -4358,11 +4389,16 @@ impl PrintC {
     /// [`declared_local`](Self::declared_local) say what a print of `fd` names
     /// each local while `arch`'s printer keeps its state.
     pub fn declarations_of(arch: &Architecture, fd: &Funcdata) -> PrintC {
+        Self::document_of(arch, fd).0
+    }
+
+    /// (kuna) The printer of [`declarations_of`](Self::declarations_of), with what it printed.
+    pub fn document_of(arch: &Architecture, fd: &Funcdata) -> (PrintC, String) {
         let mut print = PrintC::new();
         print.set_name(&arch.print().name);
         print.options = arch.print().options;
-        print.doc_function_full(fd, arch);
-        print
+        let text = print.doc_function_full(fd, arch);
+        (print, text)
     }
 
     /// (kuna) The highs of the last printed document that read through another
@@ -4446,7 +4482,9 @@ impl PrintC {
             declared = Some(object);
         }
 
-        if let Some(locked) = locked_scalar_local_type(fd, high) {
+        let locked = crate::kuna_resizedlocal::declared_type(fd, high)
+            .or_else(|| locked_scalar_local_type(fd, high));
+        if let Some(locked) = locked {
             type_name = type_name_for_decl(&locked, rt.clone());
             declared = Some(locked);
         }
@@ -9054,6 +9092,7 @@ impl PrintC {
         }
         if let Some(ct) = &cast_ty {
             self.push_cast_open(ct, op);
+            self.record_field_cast(fd, op, ct);
         }
         if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(0)) {
             let covered = cast_ty.as_ref().filter(|_| self.out_lang == crate::kuna_lang::OutLang::C)

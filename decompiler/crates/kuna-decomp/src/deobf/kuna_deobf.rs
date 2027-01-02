@@ -27,7 +27,10 @@
 //! on the function it is handed whether or not its detection would have found
 //! it.  A technique is named for what it undoes ([`Deobfuscator::name`]), and
 //! the plane, not the technique, reads the option: a hook is told how it was
-//! engaged ([`Engage`]).
+//! engaged ([`Engage`]).  A technique may have a switch of its own beside the
+//! list: `option mba` (the CLI's `--mba`) turns mixed boolean-arithmetic on or
+//! off whatever the list says, and by default follows a list that names `mba` or
+//! `devirtualize` ([`MbaMode`](crate::kuna_mba::MbaMode)).
 //!
 //! Between the front and everything after it stands one contract: the stages
 //! read the body's facts and policy from [`Funcdata::kuna_body`] and never
@@ -107,6 +110,11 @@ impl Selection {
         }
     }
 
+    /// Did the user name the technique, instead of leaving it to its detection?
+    pub fn names(&self, name: &str) -> bool {
+        self.engage(name) == Some(Engage::Force)
+    }
+
     /// The option value that states this selection.
     pub fn value(&self) -> String {
         match self {
@@ -146,7 +154,7 @@ pub trait Deobfuscator: Sync {
 }
 
 /// Every technique, in the order the hooks ask them.
-pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize];
+pub static DEOBFUSCATORS: &[&dyn Deobfuscator] = &[&super::kuna_devirtualize::Devirtualize, &super::kuna_mba::Mba];
 
 /// Ask each selected technique in turn, and take the first answer.
 fn first<T>(arch: &mut Architecture, mut ask: impl FnMut(&dyn Deobfuscator, &mut Architecture, Engage) -> Option<T>) -> Option<T> {
@@ -242,7 +250,7 @@ fn adopt(arch: &mut Architecture, body: &Rc<RecoveredBody>, fd: &mut Funcdata) {
 
 /// Point the translator at `overlay`. Through the shared handle: taking the
 /// translator mutably resets per-image state other passes keep.
-fn install(arch: &mut Architecture, overlay: Option<Rc<PcodeOverlay>>) {
+pub(crate) fn install(arch: &mut Architecture, overlay: Option<Rc<PcodeOverlay>>) {
     if let Some(s) = arch.translate().as_sleigh() {
         if overlay.is_some() || s.pcode_overlay().is_some() {
             s.set_pcode_overlay(overlay);

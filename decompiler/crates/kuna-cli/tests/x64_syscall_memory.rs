@@ -117,25 +117,41 @@ fn excluded_abis_preserve_the_register_only_syscall_model() {
                     "unsigned long"
                 };
                 let cast = if windows { "(unsigned int)" } else { "" };
+                // The kernel reads the iovec, so the store that fills it stays:
+                // option slotbarrier guards an escaped slot at a system call the
+                // excluded policies leave without memory effects.
+                let frame = matches!(policy, "msabi" | "sysv-eval-msabi");
+                let shadow = !frame && name == "metadata8";
+                let (iov, first) = if shadow { ("v2", 3) } else { ("v1", 2) };
+                let base = match (frame, shadow) {
+                    (true, _) if name == "metadata8" => "((char *)__builtin_dwarf_cfa())",
+                    (true, _) => "((char *)__builtin_dwarf_cfa() + 0x20)",
+                    (false, true) => "v1",
+                    (false, false) => "&Stack0000000000000028",
+                };
                 let body = if mode == "off" {
                     "  syscall();\n  return 1;".to_owned()
-                } else if mode == "abi" {
-                    let register = if windows {
-                        "unsigned long long"
-                    } else {
-                        "unsigned long"
-                    };
-                    format!(
-                        "  char v1 [16]; // stack - 0x10\n  {register} v2; // r8\n  {register} v3; // r9\n  {register} v4; // r10\n  \n  return {cast}syscall(1,0x11,v1,8,v4,v2,v3);"
-                    )
                 } else {
-                    format!(
-                        "  char v1 [16]; // stack - 0x10\n  \n  return {cast}syscall(1,0x11,v1,8);"
-                    )
+                    let mut declared = String::new();
+                    if shadow {
+                        declared += "  char v1 [32]; // stack + 0x8\n";
+                    }
+                    declared += &format!("  char *{iov} [2]; // stack - 0x10\n");
+                    let mut extra = String::new();
+                    if mode == "abi" {
+                        let register = if windows { "unsigned long long" } else { "unsigned long" };
+                        for (i, storage) in ["r8", "r9", "r10"].iter().enumerate() {
+                            declared += &format!("  {register} v{}; // {storage}\n", first + i);
+                        }
+                        extra = format!(",v{},v{},v{}", first + 2, first, first + 1);
+                    }
+                    format!("{declared}  \n  {iov}[0] = {base};\n  return {cast}syscall(1,0x11,{iov},8{extra});")
                 };
-                let expected = format!("{result} {name}(void)\n{{\n{body}\n}}");
+                let inline = if frame && mode != "off" { "__attribute__((noinline)) " } else { "" };
+                let expected = format!("{inline}{result} {name}(void)\n{{\n{body}\n}}");
                 assert_eq!(text.trim_end(), expected, "{policy} {mode}");
-                if mode == "off" {
+                // A caller's stack argument has a name but no declaration.
+                if mode == "off" || base.starts_with("&Stack") {
                     continue;
                 }
                 let printed = common::scratch_file("x64-syscall-excluded", "c");

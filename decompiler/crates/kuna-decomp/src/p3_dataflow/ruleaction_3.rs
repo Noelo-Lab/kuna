@@ -1978,6 +1978,9 @@ impl Rule for RulePropagateCopy {
             if crate::p3_dataflow::kuna_pointeestorekeep::declines(data, op, vn, invn) {
                 continue;
             }
+            if crate::kuna_mba::holds_copy(data, copyop, op) {
+                continue;
+            }
             if invn == vn {
                 // throw LowlevelError("Self-defined varnode") -- internal invariant.
                 panic!("RulePropagateCopy: Self-defined varnode");
