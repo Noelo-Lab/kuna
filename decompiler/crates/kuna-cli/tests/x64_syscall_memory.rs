@@ -107,6 +107,7 @@ fn excluded_abis_preserve_the_register_only_syscall_model() {
                     "auto" => {}
                     _ => args.extend(["--option".into(), "x64syscall".into(), mode.into()]),
                 }
+                args.extend(["--option", "unsetreads", "off"].map(String::from));
                 let refs: Vec<_> = args.iter().map(String::as_str).collect();
                 let (text, err, rc) = common::run_kuna(&refs);
                 assert_eq!(rc, 0, "{policy} {mode}: {text}\n{err}");

@@ -1,0 +1,76 @@
+<decompilertest>
+<!--
+What is left of the store guard where no layout holds all of it; x86-64, clang -O1.
+
+  u32 kept(u32 a, u32 b) { u32 t = sink(1), w[4]; u8 v[2];
+      for (u32 i = 0; i &lt; 2; i++) v[i] = a + i * b;
+      w[2] = t &amp; 255;
+      for (u32 i = 0; i &lt; 4; i++) { w[i] = t; if (w[2] &amp; 4) { t = b; w[b &amp; 3] = 74; } }
+      inc4(w); return v[1]; }
+  u32 late(u32 a, u32 b)   the same with a `u32 u[8]` that a loop fills, and behind the last loop
+      t = u[6]; inc(u + 6); inc4(w); return t * 3 + (t ^ v[1]);
+  u32 front(u32 a, u32 b, u32 c) { u32 t = b, e, v[4], w[4]; u32 s = sink(1); inc4(v);
+      w[0] = s &amp; 255; w[1] = a &amp; 255; w[2] = w[3] = a &amp; 15;
+      for (u32 *p = w; p &lt; w + (b &amp; 3) + 1; p++) { *p = w[0] + w[b &amp; 3]; v[(t &amp; 1) + 1] = w[2] + w[3 - (b &amp; 3)]; }
+      e = v[3]; w[c &amp; 3] += c;
+      if (v[(b &amp; 1) + 1] &amp; 1) { v[0] = v[(c &amp; 1) + 1]; if (v[2] &amp; 2) t = e + v[3] * 3; }
+      for (u32 *p = v; p &lt; v + (b &amp; 3) + 1; p++) *p = v[0];
+      return c * 7 + t + a + w[0] * 5; }
+
+The loop over the two bytes `v` has no end that the analysis knows, and no local can hold what its guard
+names. The slots that the function writes by name keep their guard: the loop tests w[2] as it is in the
+array, not the value from before the loop. Nothing shows that the other loop writes u[6], so `late` may
+not copy it ahead of that loop to have it from before `inc`.
+
+`front` keeps the whole guard: its `v[((t &amp; 1) + 1) - 1]` ends in a negative constant, but the index is
+never below 0, so it can't write the array below `v`. It returns w[0] as the loops left it.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+55534883ec2889f389fdbf01000000e8ecff0f0031c9662e0f1f840000000000
+40886c0c0e48ffc14000dd4883f90174ef0fb6c8894c241889d983e10331d2eb
+186666666666662e0f1f84000000000048ffc24883fa04741789449410f64424
+180474ecc7448c104a00000089d8ebe0488d7c2410e8a6ff0f000fb644240f48
+83c4285b5dc3662e0f1f84000000000055534883ec4889f389fdbf01000000e8
+5cff0f0031c989ea0f1f84000000000088540c0e48ffc100da4883f90174f131
+c96666666666662e0f1f840000000000896c8c2048ffc101dd4883f90875f10f
+b6c8894c241889d983e10331d2eb0a9048ffc24883fa04741789449410f64424
+180474ecc7448c104a00000089d8ebe0488d7c24388b5c2438e8f2fe0f00488d
+7c2410e8f8fe0f008d0c5b0fb644240f31d801c84883c4485b5dc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">
+55415741564154534883ec204189d689f589fbbf01000000e8e3fd0f004189c4
+4c8d7c24104c89ffe8f3fd0f00410fb6c48904240fb6c38944240489d883e00f
+894424088944240c89e883e003488d0c844883c1044889e24839ca7343488d0c
+8489c283f20389ee83e601ffc6488d7c24fc66666666662e0f1f840000000000
+448b048444030424448947044883c7044839cf72eb8b0c94034c2408894cb410
+8b4c241c4489f283e2034401349489ea83e201f64494140174194489f283e201
+8b54941489542410c1e102f6442418020f45e9488d0c844883c1144939cf7320
+488d04844883c010488d4c240c0f1f008b5424108951044883c1044839c172f0
+428d04f5000000004429f08b0c248d0c8901eb01c301cb89d84883c4205b415c
+415e415f5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="kept"/>
+<symbol space="ram" offset="0x100090" name="late"/>
+<symbol space="ram" offset="0x100200" name="front"/>
+<symbol space="ram" offset="0x200000" name="sink"/>
+<symbol space="ram" offset="0x200010" name="inc"/>
+<symbol space="ram" offset="0x200020" name="inc4"/>
+</binaryimage>
+<script>
+  <com>lo fu kept</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu front</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KEPTGUARD #1: the loop tests the word that its own store may write" min="2" max="2">^ +if \(v[0-9]+\[2\] &amp; 4\)</stringmatch>
+<stringmatch name="KEPTGUARD #2: a slot that only an unseen store fills is not copied ahead of it" min="0" max="0">^ +v[0-9]+ = v[0-9]+\[6\];</stringmatch>
+<stringmatch name="KEPTGUARD #3: both say that a read may print the value from before a store" min="2" max="2">^\S+ (kept|late)\(.*\) // warn: stackstoreguard: </stringmatch>
+<stringmatch name="KEPTGUARD #4: an index that is never below zero leaves the array below alone" min="1" max="1">^ +return a0 \+ a1 \+ a2 \* 7 \+ v[0-9]+\[0\] \* 5;</stringmatch>
+</decompilertest>

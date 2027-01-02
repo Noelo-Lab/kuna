@@ -104,7 +104,8 @@
 <stringmatch name="persistcalls #2: all three passes keep churn's 288 calls and small's 3" min="873" max="873">sink\(</stringmatch>
 <stringmatch name="persistcalls #3: all three passes keep churn's 256 global writes" min="768" max="768">^  g[0-9]+ = g[0-9]+ \* 5 \+ </stringmatch>
 <stringmatch name="persistcalls #4: all three passes read each global back after the calls before it" min="768" max="768">^  v[0-9]+ = g[0-9]+;$</stringmatch>
-<stringmatch name="persistcalls #5: all three passes print small the same" min="3" max="3">^  return sink\(v1\) \+ h0;$</stringmatch>
+<stringmatch name="persistcalls #5: all three passes print small the same" min="3" max="3">^  v[0-9]+ = sink\(v1\);
+  return v[0-9]+ \+ h0;$</stringmatch>
 <stringmatch name="persistcalls #6: upstream placement keeps every guard in churn's live IR" min="2" max="2">Count - pcode = 83970</stringmatch>
 <stringmatch name="persistcalls #7: every pass numbers churn's ops as upstream placement does" min="5" max="5">Count - created = 95006</stringmatch>
 <stringmatch name="persistcalls #8: past the threshold churn keeps the guards next to its accesses" min="3" max="3">Count - pcode = 3390</stringmatch>

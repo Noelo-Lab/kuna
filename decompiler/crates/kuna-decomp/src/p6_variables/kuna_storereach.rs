@@ -50,9 +50,13 @@
 //! integers or unknowns nor a 1-, 2-, 4- or 8-byte integer or unknown scalar (a
 //! bounded reach may also lie wholly in a float local), or splits or reads as
 //! an integer a float local a guarded piece lies in: the drive then analyzes a
-//! freshly built copy of the function, first with the array such a store may write
-//! recovered as one local (`recover_backing`), and where that layout fails too without the
-//! guard (`withdraw_spoiled_guard`), which prints the unguarded analysis.
+//! freshly built copy of the function (`withdraw_spoiled_guard`), first with the
+//! array such a store may write recovered as one local (`recover_backing`). Where
+//! that layout fails too and a float kept the hints of a reach, the next copy lays
+//! every reach out as bytes; otherwise, and where that is spoiled as well, it runs
+//! without the guard and prints the unguarded analysis (`next_guard`). Before each of
+//! these steps the same one is tried with the guard on only the slots that the function
+//! also writes by name (`Funcdata::guards_every_slot`), unless one of those is spoiled already.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +109,32 @@ impl<T: Clone> Walk<T> {
         let answer = step();
         self.seen.borrow_mut().insert((vn, depth), answer.clone());
         answer
+    }
+}
+
+/// How the drive guards the stores that write the frame through an index.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoreGuard {
+    /// On. A reach that holds a float keeps its hints, so the float is a local.
+    #[default]
+    Floats,
+    /// On, with every reach one array of bytes.
+    Bytes,
+    /// Off: a store may be missing from what later reads print.
+    Off,
+}
+
+/// What the C of a function analyzed without the guard, or with a part of it, may have wrong.
+pub(crate) const UNGUARDED: &str =
+    "stackstoreguard: a read after a store through an index may print the value from before the store";
+
+/// How to analyze a function again whose final layout spoiled `guard`: with the
+/// reaches as bytes where a float kept its hints, else without the guard.
+pub(crate) fn next_guard(fd: &Funcdata, guard: StoreGuard) -> StoreGuard {
+    if guard == StoreGuard::Floats && !fd.store_reach_checks().floats.is_empty() {
+        StoreGuard::Bytes
+    } else {
+        StoreGuard::Off
     }
 }
 
@@ -215,7 +245,7 @@ pub(crate) fn prepare_hints(
         .collect();
     let mut floats: Vec<(intb, intb)> = Vec::new();
     for (lo, hi) in merged {
-        match coalesce_range(state, space, types, lo, hi) {
+        match coalesce_range(state, space, types, lo, hi, fd.floats_in_reaches_are_bytes()) {
             Coalesce::Array(start) => bases.push(start),
             Coalesce::Float(flo, fhi) => {
                 bases.retain(|&b| b < flo || b >= fhi);
@@ -320,7 +350,8 @@ fn widen_open_hints(
         };
         let (lo, end, reach) = match store_window(fd, store, space) {
             Some((lo, last)) => {
-                let (lo, last) = (sign_extend(lo as intb, bits), sign_extend(last as intb, bits));
+                let last = sign_extend(last as intb, bits);
+                let lo = open_start(state.hints_mut(), sign_extend(lo as intb, bits), last, width);
                 let elems = ((last - lo + 1) / width as intb) as int4;
                 for h in state.hints_mut().iter_mut() {
                     if h.range_type == RangeType::Open
@@ -624,6 +655,17 @@ fn joined_end(hints: &[RangeHint], open: usize) -> intb {
     above.into_iter().find(|h| !range.attempt_join(h)).map_or(intb::MAX, |h| h.sstart)
 }
 
+/// Where the array of `width`-byte elements starts that a store in the window
+/// `[lo, last]` writes: at its open hint. The window's own low end is lower for
+/// `base + (i + 4)` than for `(base + 4) + i`, and the layout decides which of the
+/// two the pointer becomes: a start taken from it could change the layout in every
+/// pass, for ever.
+fn open_start(hints: &[RangeHint], lo: intb, last: intb, width: int4) -> intb {
+    let opens = |h: &&RangeHint| h.range_type == RangeType::Open && h.size == width && h.highind >= 0;
+    let starts = hints.iter().filter(opens).map(|h| h.sstart);
+    starts.filter(|at| (lo..=last).contains(at)).min().unwrap_or(lo)
+}
+
 /// The stack ranges `[lo, hi)` the written-slot guard alone keeps. A slot is
 /// guard-only when its values are read only through the guard: no Varnode on
 /// it is an input, none from outside the guard (not an output of its
@@ -924,9 +966,11 @@ fn through_walk_step(fd: &Funcdata, vn: VarnodeId, depth: u32, walk: &Walk<bool>
 /// INDIRECT still keeps (and whose value is read) is one local, every slot a
 /// guard INDIRECT names inside a guarded store's reach, read or not, lies in
 /// the local holding the store's base (the C writes through that local and no
-/// other), that local can hold the reach (`holds_reach`), and every guarded
-/// store piece in a float reach is one local that is read only as a float: an
-/// integer read of a float local prints as a cast, which converts its value.
+/// other), that local can hold the reach (`holds_reach`), no slot that is read
+/// after a store that may write it lies below the local the C names for it
+/// (`v1[i - 8] = c` for the word below the array `v1`), and every guarded store piece in a float
+/// reach is one local that is read only as a float: an integer read of a float
+/// local prints as a cast, which converts its value.
 pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
     if !fd.stack_store_guard() {
         return false;
@@ -964,7 +1008,7 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
     let spoiled = effects
         .read
         .iter()
-        .any(|&(lo, hi)| locals(lo, hi).len() > 1)
+        .any(|&(_, (lo, hi))| locals(lo, hi).len() > 1)
         || checks.reaches.iter().any(|&(base, end)| {
             let local = symbols.iter().find(|&&(s, e, _)| s <= base && base < e);
             local.is_some_and(|(s, e, ct)| !holds_reach(ct, *s, *e, base, end))
@@ -980,9 +1024,34 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
                 _ => true,
             })
         || fd.find_spacebase_input(&space).is_some_and(|sb| {
-            indexed
-                .iter()
-                .any(|&store| !indexes_own_array(fd, store, sb, &space, &symbols, effects.wide.get(&store)))
+            let signed = |off| sign_extend(space.wrap_offset(off) as intb, bits);
+            let misses = |store, lo, hi| {
+                store_window(fd, store, &space).is_some_and(|(first, last)| hi <= signed(first) || signed(last) < lo)
+            };
+            let lies_below = |&(store, (lo, hi)): &(OpId, (intb, intb))| {
+                named_address(fd, store, sb)
+                    .filter(|&(_, least)| least.is_none_or(|least| least < 0))
+                    .map(|(at, _)| signed(at))
+                    .is_some_and(|at| hi <= at && !locals(at, at + 1).iter().any(|&(s, _)| s <= lo))
+                    && !misses(store, lo, hi)
+            };
+            // Where a slot written by name is spoiled, the guard on those slots alone is as well.
+            let named = |lo: intb| fd.is_named_slot(space.wrap_offset(lo as uintb));
+            if fd.guards_every_slot()
+                && (effects.read.iter().any(|read| {
+                    let (lo, hi) = read.1;
+                    named(lo) && (locals(lo, hi).len() > 1 || lies_below(read))
+                }) || effects.wide.iter().any(|(&store, slots)| {
+                    let slots: Vec<(intb, intb)> = slots.iter().copied().filter(|slot| named(slot.0)).collect();
+                    !slots.is_empty() && !indexes_own_array(fd, store, sb, &space, &symbols, Some(&slots))
+                }))
+            {
+                fd.spoil_named_slots();
+            }
+            effects.read.iter().any(lies_below)
+                || indexed
+                    .iter()
+                    .any(|&store| !indexes_own_array(fd, store, sb, &space, &symbols, effects.wide.get(&store)))
                 || guard_shortens(fd, &space, sb, &symbols, &fd.note_guard_only(guard_only_ranges(fd, &space)))
         });
     if spoiled {
@@ -998,6 +1067,72 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
         }
     }
     spoiled
+}
+
+/// The stack address of the local that the C writes `store` through: the one its
+/// pointer's sums start from. A join of pointers names no single local. With it the least
+/// that the sums add to the address, where that is known (`least`).
+fn named_address(fd: &Funcdata, store: OpId, sb: VarnodeId) -> Option<(uintb, Option<intb>)> {
+    let mut cur = fd.obank().get(store)?.get_in(1)?;
+    let mut sum = Some(0);
+    for _ in 0..12 {
+        let op = fd.obank().get(fd.vbank().get(cur)?.get_def()?)?;
+        let first = op.get_in(0)?;
+        cur = match op.code() {
+            OpCode::CPUI_PTRSUB if first == sb => return Some((fd.vbank().get(op.get_in(1)?)?.get_offset(), sum)),
+            OpCode::CPUI_INT_ADD if !comes_from(fd, first, sb) => {
+                sum = add(sum, least(fd, first, 0));
+                op.get_in(1)?
+            }
+            OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD | OpCode::CPUI_INT_ADD => {
+                let scale = op.get_in(2).map_or(Some(1), |scale| least(fd, scale, 0).filter(|&scale| scale > 0));
+                let term = least(fd, op.get_in(1)?, 0).zip(scale).and_then(|(term, scale)| term.checked_mul(scale));
+                sum = add(sum, term);
+                first
+            }
+            OpCode::CPUI_COPY
+            | OpCode::CPUI_CAST
+            | OpCode::CPUI_INDIRECT => first,
+            _ => return None,
+        };
+    }
+    None
+}
+
+fn add(a: Option<intb>, b: Option<intb>) -> Option<intb> {
+    a.zip(b).and_then(|(a, b)| a.checked_add(b))
+}
+
+/// The least value of the index `vn`, as a signed number: `((a & 1) + 1) - 1` is not below 0,
+/// though the constant that it ends in is. `None` where a sum may wrap.
+fn least(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<intb> {
+    let value = fd.vbank().get(vn)?;
+    let half = calc_mask(value.get_size()) >> 1;
+    let signed = |v: &crate::varnode::Varnode| sign_extend(v.get_offset() as intb, v.get_size() * 8 - 1);
+    if value.is_constant() {
+        return Some(signed(value));
+    }
+    let bound = |vn| index_bound(fd, vn, None).filter(|&bound| bound <= half);
+    let plain = || bound(vn).map(|_| 0);
+    let Some(op) = value.get_def().and_then(|op| fd.obank().get(op)).filter(|_| depth < 8) else { return plain() };
+    let input = op.get_in(0)?;
+    let constant = || op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant());
+    match op.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_SEXT => least(fd, input, depth + 1),
+        OpCode::CPUI_INT_ZEXT => least(fd, input, depth + 1).filter(|&least| least >= 0).or_else(plain),
+        code @ (OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB) => constant()
+            .map(signed)
+            .and_then(|c| if code == OpCode::CPUI_INT_SUB { c.checked_neg() } else { Some(c) })
+            .filter(|&c| bound(input).is_some_and(|most| most.checked_add(c.max(0) as uintb).is_some_and(|sum| sum <= half)))
+            .and_then(|c| add(least(fd, input, depth + 1), Some(c)))
+            .or_else(plain),
+        OpCode::CPUI_INT_MULT => constant()
+            .map(signed)
+            .filter(|&c| c > 0 && bound(input).is_some_and(|most| most.checked_mul(c as uintb).is_some_and(|v| v <= half)))
+            .and_then(|c| least(fd, input, depth + 1)?.checked_mul(c))
+            .or_else(plain),
+        _ => plain(),
+    }
 }
 
 /// Does a wider written-slot STORE write, at each stack address its pointer
@@ -1606,33 +1741,37 @@ enum Coalesce {
 }
 
 /// Replace the hints overlapping `[lo, hi)`, widened over crossing hints, with one
-/// open byte array.
+/// open byte array. Unless `floats_too`, a float hint keeps them.
 fn coalesce_range(
     state: &mut MapState,
     space: &Rc<AddrSpace>,
     types: &dyn TypeFactory,
     lo: intb,
     hi: intb,
+    floats_too: bool,
 ) -> Coalesce {
     let overlaps = |h: &RangeHint, lo: intb, hi: intb| {
         h.range_type != RangeType::Endpoint && h.sstart < hi && lo < hint_end(h)
     };
     let (mut lo, mut hi) = (lo, hi);
+    // The length of an open hint is a guess, and no local runs past the top of the frame.
+    let top = if lo < 0 { 0 } else { intb::MAX };
     loop {
         let (nlo, nhi) = state
             .hints_mut()
             .iter()
             .filter(|h| overlaps(h, lo, hi))
-            .fold((lo, hi), |(l, r), h| (l.min(h.sstart), r.max(hint_end(h))));
+            .fold((lo, hi), |(l, r), h| (l.min(h.sstart), r.max(hint_end(h).min(top))));
         if (nlo, nhi) == (lo, hi) {
             break;
         }
         (lo, hi) = (nlo, nhi);
     }
     let hints = state.hints_mut();
-    if hints
-        .iter()
-        .any(|h| overlaps(h, lo, hi) && h.type_.get_metatype() == type_metatype::TYPE_FLOAT)
+    if !floats_too
+        && hints
+            .iter()
+            .any(|h| overlaps(h, lo, hi) && h.type_.get_metatype() == type_metatype::TYPE_FLOAT)
     {
         return Coalesce::Float(lo, hi);
     }
@@ -1732,8 +1871,9 @@ struct GuardEffects {
     /// The byte STOREs a guard INDIRECT names as its effect.
     stores: BTreeSet<OpId>,
     /// The signed stack ranges `[lo, hi)` of those INDIRECTs, and of the
-    /// INDIRECTs of the wider written-slot STOREs, whose value is read.
-    read: Vec<(intb, intb)>,
+    /// INDIRECTs of the wider written-slot STOREs, whose value is read, each
+    /// with its STORE.
+    read: Vec<(OpId, (intb, intb))>,
     /// The signed stack ranges of all of them.
     all: Vec<(intb, intb)>,
     /// The ranges each wider written-slot STORE's INDIRECTs name.
@@ -1794,7 +1934,7 @@ fn guard_effects(fd: &Funcdata, space: &Rc<AddrSpace>) -> GuardEffects {
             effects.wide.entry(store).or_default().push(range);
         }
         if is_read(fd, out_id) {
-            effects.read.push(range);
+            effects.read.push((store, range));
         }
         effects.all.push(range);
     }
@@ -2015,7 +2155,12 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
                         .collect(),
                 );
             }
-            let (index, bias) = offset_index(fd, term).unwrap_or((term, 0));
+            // A sum with the stack base itself has the frame address in its index: `sb + (i - 12)`.
+            let folded = (pieces == [(0, Some(0))]).then(|| constant_term(fd, term)).flatten();
+            let (index, moved, bias) = match folded {
+                Some((index, c)) => (index, (c as uintb).wrapping_mul(scale), 0),
+                None => offset_index(fd, term).map_or((term, 0, 0), |(index, bias)| (index, 0, bias)),
+            };
             let bound = if fd.stack_store_guard() {
                 index_bound(fd, index, op.get_parent())?
             } else {
@@ -2029,7 +2174,7 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
             Some(
                 pieces
                     .into_iter()
-                    .map(|(off, extra)| (off, extra.zip(span).map(|(e, s)| e + s)))
+                    .map(|(off, extra)| (off.wrapping_add(moved), extra.zip(span).map(|(e, s)| e + s)))
                     .collect(),
             )
         }
@@ -2174,15 +2319,24 @@ pub(crate) fn store_window(fd: &Funcdata, store: OpId, space: &Rc<AddrSpace>) ->
 /// `vn` as `index + c` for a small non-negative constant `c`, which is at most
 /// `c` plus the index's known-bits mask.
 fn offset_index(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, uintb)> {
+    let (index, c) = constant_term(fd, vn)?;
+    (0..MAX_REACH).contains(&c).then_some((index, c as uintb))
+}
+
+/// `vn` as `index + c` for a constant `c`.
+fn constant_term(fd: &Funcdata, vn: VarnodeId) -> Option<(VarnodeId, intb)> {
     let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
-    if op.code() != OpCode::CPUI_INT_ADD {
-        return None;
+    let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant() && op.code() == OpCode::CPUI_INT_ADD)?;
+    Some((op.get_in(0)?, sign_extend(c.get_offset() as intb, c.get_size() * 8 - 1)))
+}
+
+/// The one stack address that the pointer of `store` adds its indices to, as an offset in `space`.
+pub(crate) fn store_base(fd: &Funcdata, store: OpId, space: &Rc<AddrSpace>) -> Option<uintb> {
+    let ptr = fd.obank().get(store)?.get_in(1)?;
+    match pointer_pieces(fd, ptr, fd.find_spacebase_input(space)?, 0)?.as_slice() {
+        [(off, _)] => Some(space.wrap_offset(*off)),
+        _ => None,
     }
-    let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?;
-    let c = sign_extend(c.get_offset() as intb, c.get_size() * 8 - 1);
-    (0..MAX_REACH)
-        .contains(&c)
-        .then_some((op.get_in(0)?, c as uintb))
 }
 
 /// Does some LOAD or STORE address come from the stack base `sb` along a path

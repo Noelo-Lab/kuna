@@ -1,0 +1,40 @@
+<decompilertest>
+<!--
+A store through a pointer that itself lies in the frame (GCC 14.2 -O0, x86-64). Heritage finds
+such a store only after it has renamed the array, so no slot shows it:
+
+  unsigned late(const void *p, unsigned a, unsigned b) {
+    unsigned char h[8]; memcpy(h, p, 8); h[a &amp; 7] = b;
+    unsigned char *q = (b &amp; 1) ? h : h + 4; *q = a &gt;&gt; 4;
+    unsigned x; memcpy(&amp;x, h, 4); return x; }
+  unsigned loop(const void *p, unsigned a, unsigned n) {
+    unsigned char h[8]; memcpy(h, p, 8); h[a &amp; 7] = n;
+    unsigned char *q = h; for (; n; n -= 1) *q++ ^= 1;
+    unsigned x; memcpy(&amp;x, h, 4); return x; }
+
+The read behind the store must stay there. A copy of the array taken ahead of it is old.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e548897dd88975d48955d0488b45d8488b00488945f08b45d483e00789
+c18b45d089c289c8885405f08b45d083e00185c07406488d45f0eb08488d45f0
+4883c004488945f88b45d4c1e80489c2488b45f888108b45f08945ec8b45ec5d
+c3554889e548897dd88975d48955d0488b45d8488b00488945f08b45d483e007
+89c18b45d089c289c8885405f0488d45f0488945f8eb18488b45f8488d500148
+8955f80fb61083f2018810836dd001837dd00075e28b45f08945ec8b45ec5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="late"/>
+<symbol space="ram" offset="0x100061" name="loop"/>
+</binaryimage>
+<script>
+  <com>lo fu late</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LATESTORE #1: both read the array behind their last store" min="2" max="2">^\s*return .*\*\((unsigned long|uint8) \*\)v\d &amp; 0xffffffff;$</stringmatch>
+<stringmatch name="LATESTORE #2: neither keeps a copy from before it" min="0" max="0">^\s*v\d = \*\((unsigned long|uint8) \*\)v\d;$</stringmatch>
+</decompilertest>

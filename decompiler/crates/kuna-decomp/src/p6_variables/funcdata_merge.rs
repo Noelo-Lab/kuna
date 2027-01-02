@@ -430,6 +430,10 @@ impl MergeContext for Funcdata {
     }
     fn slot_load_sees_write(&self, slot: HighVariableId, value: HighVariableId) -> bool {
         crate::p6_variables::kuna_slotloadorder::load_sees_write(self, slot, value)
+            || crate::p6_variables::kuna_slotloadorder::outlives_store(self, slot, value)
+    }
+    fn reads_across_store(&self, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+        crate::p6_variables::kuna_slotloadorder::reads_across_store(self, slot, op, cover)
     }
     fn call_sees_write(&self, slot: VarnodeId, value: HighVariableId, calls: &PcodeOpSet) -> bool {
         crate::p6_variables::kuna_slotloadorder::call_sees_write(self, slot, value, calls)
@@ -770,6 +774,9 @@ impl MergeContext for Funcdata {
     }
     fn vn_is_spacebase(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.is_spacebase()).unwrap_or(false)
+    }
+    fn vn_loads_number_pointer(&self, vn: VarnodeId) -> bool {
+        crate::kuna_fieldpointer::loads_number_pointer(self, vn, false)
     }
     fn vn_is_proto_partial(&self, vn: VarnodeId) -> bool {
         self.vbank().get(vn).map(|v| v.is_proto_partial()).unwrap_or(false)

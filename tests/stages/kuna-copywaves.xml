@@ -12,13 +12,14 @@
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/prunedssa_x86_64</com>
+  <com>option unsetreads off</com>
   <com>read symbols</com>
   <com>load function churn</com>
   <com>decompile</com>
   <com>print C</com>
   <com>count pcode</com>
 </script>
-<stringmatch name="copywaves #1: churn prints" min="1" max="1">^uint8 churn\(int8 a0,char \*a1\)$</stringmatch>
+<stringmatch name="copywaves #1: churn prints" min="1" max="1">^uint8 churn\(int8 a0,char \*a1\)( // warn: stackstoreguard: a read after a store through an index may print the value from before the store)?$</stringmatch>
 <stringmatch name="copywaves #2: churn keeps its 256 calls" min="256" max="256">sink\(</stringmatch>
 <stringmatch name="copywaves #3: the live IR is the sweep's" min="1" max="1">Count - pcode = 8180</stringmatch>
 <stringmatch name="copywaves #4: the ops created are the sweep's" min="1" max="1">Count - created = 36033</stringmatch>

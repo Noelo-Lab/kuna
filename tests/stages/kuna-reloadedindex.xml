@@ -1,0 +1,50 @@
+<decompilertest>
+<!--
+An index that code without optimization keeps in the frame (clang, x86-64 -O0). Its bound is known only once
+that slot is renamed, so the store seemed to write four elements at most:
+
+  int masked(unsigned char *p, unsigned n, int c) {
+    int y[8]; for (int i = 0; i &lt; 8; i++) y[i] = p[i];
+    unsigned k = n &amp; 7; y[k] = c; return y[6] + y[2] * 3; }
+  int odd(...)    { ... unsigned k = n &amp; 3; y[2 * k + 1] = c; return y[5]; }
+  int before(...) { ... int a = y[6]; unsigned k = n &amp; 7; y[k] = c; return a + y[6] * 3; }
+
+The first two read behind the store. `before` reads y[6] on both sides of it.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e548897df88975f48955f0c745cc00000000837dcc087d1f488b45f848
+634dcc0fb60c08486345cc894c85d08b45cc83c0018945ccebdb8b45f483e007
+8945c88b4df08b45c8894c85d08b45e86b4dd80301c85dc30f1f840000000000
+554889e548897df88975f48955f0c745cc00000000837dcc087d1f488b45f848
+634dcc0fb60c08486345cc894c85d08b45cc83c0018945ccebdb8b45f483e003
+8945c88b4df08b45c8d1e083c00189c0894c85d08b45e45dc30f1f8000000000
+554889e548897df88975f48955f0c745cc00000000837dcc087d1f488b45f848
+634dcc0fb60c08486345cc894c85d08b45cc83c0018945ccebdb8b45e88945c8
+8b45f483e0078945c48b4df08b45c4894c85d08b45c86b4de80301c85dc36690
+554889e5897dfc8b45fc5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="masked"/>
+<symbol space="ram" offset="0x100060" name="odd"/>
+<symbol space="ram" offset="0x1000c0" name="before"/>
+<symbol space="ram" offset="0x100120" name="unused_callee"/>
+</binaryimage>
+<script>
+  <com>lo fu masked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu odd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu before</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="RELOADEDINDEX #1: masked reads both elements behind the store" min="1" max="1">^\s*v\d\[a1 &amp; 7\] = a2;$
+^\s*return v\d\[6\] \+ v\d\[2\] \* 3;$</stringmatch>
+<stringmatch name="RELOADEDINDEX #2: odd reads its element behind the store" min="1" max="1">^\s*v\d\[\(a1 &amp; 3\) \* 2 \+ 1\] = a2;$
+^\s*return v\d\[5\];$</stringmatch>
+<stringmatch name="RELOADEDINDEX #3: before reads its element ahead of the store and again behind it" min="1" max="1">^\s*v\d\[a1 &amp; 7\] = a2;$
+^\s*return v\d \+ v\d\[6\] \* 3;$</stringmatch>
+</decompilertest>

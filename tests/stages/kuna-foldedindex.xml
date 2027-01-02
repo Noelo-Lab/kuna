@@ -1,0 +1,47 @@
+<decompilertest>
+<!--
+Two stores whose window heritage read wrongly (GCC 14.2).
+
+  unsigned twice(const long *p, long n, char c) {              // -O0
+    char h[16]; memcpy(h, p, 16);
+    h[(n >> 4) & 15] = c; h[(n & 3) + 8] = c + 1;
+    unsigned x; memcpy(&x, h + 8, 4); return x; }
+  long beside(const long *p, unsigned n, char c) {             // -O2
+    char z[16], g[16]; memset(z, 0, 16); memcpy(g, p, 16); g[n & 15] = c;
+    unsigned short x; memcpy(&x, g + 2, 2); ext(z);
+    long y; memcpy(&y, z, 8); return x + (y & 0xffff); }
+
+At -O0 the 8 of the second store of `twice` is added to the index first, so the address is
+`frame + ((n & 3) - 8)`. The index then showed no bound and the store no slot, and the value
+from before it was returned. In `beside` the store cannot leave `g`, but its mark lies on `z`
+as well: the C seemed to name it from the wrong array, and the guard was given up.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e548897dd8488975d089d08845cc488b45d8488b5008488b00488945f0
+488955f8488b45d048c1e80483e00f4889c20fb645cc884415f0488b45d083e0
+034883c0080fb655cc83c201885405f0488d45f04883c0088b008945ec8b45ec
+5dc3662e0f1f8400000000000f1f4000534889f8660fefc083e60f4883ec200f
+290424f30f6f004889e70f29442410885434100fb75c2412e80d0000000fb704
+244883c4204801d85bc3c60707c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="twice"/>
+<symbol space="ram" offset="0x100070" name="beside"/>
+<symbol space="ram" offset="0x1000aa" name="ext"/>
+</binaryimage>
+<script>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu beside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FOLDEDINDEX #1: twice reads the slot behind both stores" min="1" max="1">^\s*v1\[\((unsigned long|uint8)\)\(a1 &amp; 3\) \+ 8\] = a2 \+ .*;$
+^\s*return \*\((unsigned long|uint8) \*\)&amp;v1\[8\] &amp; 0xffffffff;$</stringmatch>
+<stringmatch name="FOLDEDINDEX #2: twice keeps no value from before the second store" min="0" max="0">^\s*v\d = \*\((unsigned long|uint8) \*\)&amp;v\d\[8\];$</stringmatch>
+<stringmatch name="FOLDEDINDEX #3: beside stores into its own array and reads behind it" min="1" max="1">^\s*v3\[a1 &amp; 0xf\] = a2;$
+^\s*v1 = \*\((unsigned long|uint8) \*\)v3 &gt;&gt; 0x10;$</stringmatch>
+<stringmatch name="FOLDEDINDEX #4: beside keeps its guard" min="0" max="0">stackstoreguard</stringmatch>
+</decompilertest>

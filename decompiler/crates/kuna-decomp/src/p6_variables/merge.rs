@@ -340,6 +340,11 @@ pub trait MergeContext: HighContext {
     fn vn_is_implied(&self, vn: VarnodeId) -> bool;
     /// `vn->isSpacebase()`.
     fn vn_is_spacebase(&self, vn: VarnodeId) -> bool;
+    /// (kuna) Does `vn` load a pointer to a number from a field with a stated type
+    /// ([`crate::kuna_fieldpointer`])?
+    fn vn_loads_number_pointer(&self, _vn: VarnodeId) -> bool {
+        false
+    }
     /// `vn->isProtoPartial()`.
     fn vn_is_proto_partial(&self, vn: VarnodeId) -> bool;
     /// `vn->isAnnotation()`.
@@ -523,6 +528,11 @@ pub trait MergeContext: HighContext {
 
     /// (kuna) [`crate::p6_variables::kuna_slotloadorder::reads_across_call`].
     fn reads_across_call(&self, _slot: VarnodeId, _op: OpId, _cover: &Cover) -> bool {
+        false
+    }
+
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::reads_across_store`].
+    fn reads_across_store(&self, _slot: VarnodeId, _op: OpId, _cover: &Cover) -> bool {
         false
     }
 
@@ -1515,8 +1525,7 @@ impl Merge {
     /// of an op's inputs repeats it, and later tests then repeat the pairs
     /// already tested against its first entry; nothing edits the function
     /// between the tests of one list, so a repeat gives the cached answer of its
-    /// first test. A high already listed is tested only against itself (which
-    /// `kuna_tiedphitrim` can refuse) and is not listed twice.
+    /// first test. A high already listed is one variable with itself already.
     pub fn merge_test(
         &mut self,
         ctx: &mut dyn MergeContext,
@@ -1538,9 +1547,6 @@ impl Merge {
             return Err(Some(MergeConflict { earlier: None, high }));
         }
         if tmplist.contains(&high) {
-            if crate::p6_variables::kuna_tiedphitrim::intersects(&self.tied_phis, ctx, &mut self.test_cache, high, high) {
-                return Err(None);
-            }
             return Ok(());
         }
         let others: Vec<HighVariableId> = tmplist.clone();
@@ -1664,6 +1670,7 @@ impl Merge {
                     let h1 = ctx.vn_high(vn1).expect("merge_opcode: vn1 no high");
                     let h2 = ctx.vn_high(vn2).expect("merge_opcode: vn2 no high");
                     if Self::merge_test_required(ctx, h1, h2)
+                        && !crate::kuna_fieldpointer::parts(ctx, h1, vn2)
                         && !crate::kuna_fputruncviews::keeps_highs_apart(ctx, h1, h2)
                         && !crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, h1, h2)
                         && !crate::p6_variables::kuna_slotloadorder::keeps_apart(ctx, h1, h2)
@@ -1685,6 +1692,36 @@ impl Merge {
     /// merged with [`merge_linear`](Self::merge_linear).
     pub fn merge_by_datatype(&mut self, ctx: &mut dyn MergeContext, range: &[VarnodeId]) -> KunaResult<()> {
         self.merge_by_datatype_as(ctx, range, crate::kuna_typemerge::TypeMerge::On, false)
+    }
+
+    /// The original first pass reads every type before merging anything.
+    /// Speculative merges change only members of their own group, so those
+    /// identities remain valid for every later group. Keep the Rc handles
+    /// alive while indexing and visit groups in discovery order, never key order.
+    fn datatype_groups(ctx: &mut dyn MergeContext, highs: &[HighVariableId]) -> Vec<Vec<HighVariableId>> {
+        use std::rc::Rc;
+
+        let mut types = Vec::new();
+        let mut index = std::collections::BTreeMap::new();
+        let mut groups: Vec<Vec<HighVariableId>> = Vec::new();
+        for &high in highs {
+            let ty = ctx.high_get_type(high);
+            let i = if highs.len() < 128 || types.len() < 4 {
+                types.iter().position(|t| Rc::ptr_eq(t, &ty)).unwrap_or(types.len())
+            } else {
+                // Delay allocating the index for small or nearly uniform ranges.
+                if index.is_empty() {
+                    index.extend(types.iter().enumerate().map(|(i, t)| (Rc::as_ptr(t), i)));
+                }
+                *index.entry(Rc::as_ptr(&ty)).or_insert(types.len())
+            };
+            if i == types.len() {
+                types.push(ty);
+                groups.push(Vec::new());
+            }
+            groups[i].push(high);
+        }
+        groups
     }
 
     /// [`Self::merge_by_datatype`] under option `typemerge`: `Off` skips the
@@ -1720,35 +1757,19 @@ impl Merge {
         for &h in &highlist {
             ctx.bank_clear_mark(h);
         }
-        let gathered = highlist.clone();
-
-        // Group by exact type (Rc identity) preserving order; each group -> mergeLinear.
-        let mut remaining: std::collections::VecDeque<HighVariableId> = highlist.into_iter().collect();
-        if policy == crate::kuna_typemerge::TypeMerge::Off {
-            remaining.clear();
-        }
-        while let Some(first) = remaining.pop_front() {
-            let ct = ctx.high_get_type(first);
-            let mut highvec = vec![first];
-            let mut rest: std::collections::VecDeque<HighVariableId> = std::collections::VecDeque::new();
-            while let Some(h) = remaining.pop_front() {
-                let t = ctx.high_get_type(h);
-                if std::rc::Rc::ptr_eq(&ct, &t) {
-                    highvec.push(h);
+        if policy != crate::kuna_typemerge::TypeMerge::Off {
+            for mut highvec in Self::datatype_groups(ctx, &highlist) {
+                if policy == crate::kuna_typemerge::TypeMerge::Evident {
+                    // Earlier merges can change the address expressions used as homes.
+                    for mut group in crate::kuna_typemerge::evident_groups(&*ctx, &highvec, slots) {
+                        self.merge_linear(ctx, &mut group)?;
+                    }
                 } else {
-                    rest.push_back(h);
+                    self.merge_linear(ctx, &mut highvec)?;
                 }
-            }
-            remaining = rest;
-            if policy == crate::kuna_typemerge::TypeMerge::Evident {
-                for mut group in crate::kuna_typemerge::evident_groups(&*ctx, &highvec, slots) {
-                    self.merge_linear(ctx, &mut group)?;
-                }
-            } else {
-                self.merge_linear(ctx, &mut highvec)?;
             }
         }
-        for mut highvec in ctx.kuna_prior_variable_groups(&gathered) {
+        for mut highvec in ctx.kuna_prior_variable_groups(&highlist) {
             self.merge_linear(ctx, &mut highvec)?;
         }
         Ok(())
@@ -1895,6 +1916,26 @@ impl Merge {
         Ok(())
     }
 
+    /// (kuna) Does the INDIRECT `op` keep a frame slot's value in a register over a call?
+    ///
+    /// GCC does so where the callee leaves the register alone (`mov 8(%rsp),%rcx; call mark; add %rcx,%rax`), and
+    /// the call may change the slot. The register's value and the slot's new one both begin at the call, and the
+    /// Cover test takes ranges that only touch for apart. A slot that nothing reads again has no new value to test
+    /// at all. The two would share one variable, and the old value would print as the new one. A value that itself
+    /// waits in the frame, as a pushed argument does, is not kept in a register.
+    fn outlives_its_slot(ctx: &mut dyn MergeContext, op: OpId) -> bool {
+        if ctx.op_code(op) != OpCode::CPUI_INDIRECT {
+            return false;
+        }
+        let (kept, slot) = (ctx.op_out(op), ctx.op_in(op, 0));
+        let space = kept.and_then(|vn| ctx.vn_loc_view(vn).addr.get_space().map(|space| space.get_type()));
+        if space == Some(kuna_base::space::spacetype::IPTR_SPACEBASE) {
+            return false;
+        }
+        let mut tied = |vn: Option<VarnodeId>| vn.and_then(|vn| ctx.vn_high(vn)).is_some_and(|h| ctx.high_is_addr_tied(h));
+        tied(slot) && !tied(kept)
+    }
+
     /// Force the merge of all input and output Varnodes of a generic op (C++
     /// `Merge::mergeOp`, `merge.cc:719-772`), snipping data-flow as needed.
     ///
@@ -1908,6 +1949,10 @@ impl Merge {
         let out_vn = ctx.op_out(op).expect("mergeOp: op has no output");
         let high_out = ctx.vn_high(out_vn).expect("mergeOp: out no high");
 
+        if Self::outlives_its_slot(ctx, op) {
+            self.trim_op_input(ctx, op, 0)?;
+        }
+
         // First deal with non-cover related merge restrictions.
         let mut earlier: Vec<HighVariableId> = Vec::new();
         for i in 0..max {
@@ -1916,7 +1961,8 @@ impl Merge {
             // (kuna) The entry stack pointer has no variable to assign. A join
             // copies it, so its own value keeps a name and a type.
             let frame = opcode == OpCode::CPUI_MULTIEQUAL && ctx.vn_is_spacebase(in_vn) && ctx.vn_is_input(in_vn);
-            if frame || !Self::merge_test_required(ctx, high_out, high_in) {
+            let parts = opcode == OpCode::CPUI_MULTIEQUAL && crate::kuna_fieldpointer::parts(ctx, high_out, in_vn);
+            if frame || parts || !Self::merge_test_required(ctx, high_out, high_in) {
                 self.trim_op_input(ctx, op, i)?;
             } else {
                 for &jhigh in &earlier {
@@ -2323,7 +2369,10 @@ impl Merge {
                     break 'blocks; // No need to iterate further
                 }
             }
-            if insertop || ctx.reads_across_call(vn, op, &single) {
+            if insertop
+                || ctx.reads_across_call(vn, op, &single)
+                || ctx.reads_across_store(vn, op, &single)
+            {
                 markedop.push(op);
             }
         }
@@ -2912,6 +2961,8 @@ mod tests {
         pieces: BTreeMap<u64, (HighVariableId, Vec<u64>)>,
         copy_shadow: bool,
         merged: Vec<(HighVariableId, HighVariableId, bool)>,
+        prior: Option<[HighVariableId; 2]>,
+        type_reads: usize,
         persist_reads: u64,
         live_copy: Option<(OpId, VarnodeId)>,
         input_type_reads: std::cell::Cell<usize>,
@@ -2941,6 +2992,8 @@ mod tests {
                 pieces: BTreeMap::new(),
                 copy_shadow: false,
                 merged: Vec::new(),
+                prior: None,
+                type_reads: 0,
                 persist_reads: 0,
                 live_copy: None,
                 input_type_reads: std::cell::Cell::new(0),
@@ -3010,6 +3063,7 @@ mod tests {
             self.hs(h).type_lock
         }
         fn high_get_type(&mut self, h: HighVariableId) -> Rc<Datatype> {
+            self.type_reads += 1;
             self.hs(h).type_.clone().unwrap_or_else(|| dt(1, type_metatype::TYPE_UNKNOWN))
         }
         fn high_is_addr_tied(&mut self, h: HighVariableId) -> bool {
@@ -3331,6 +3385,14 @@ mod tests {
         }
         fn ops_alive(&self) -> Vec<OpId> {
             self.live_copy.iter().map(|&(op, _)| op).collect()
+        }
+        fn kuna_prior_variable_groups(&self, highs: &[HighVariableId]) -> Vec<Vec<HighVariableId>> {
+            let Some(pair) = self.prior else { return Vec::new() };
+            if pair.iter().all(|h| highs.contains(h) && self.highs.contains_key(&h.0)) {
+                vec![pair.to_vec()]
+            } else {
+                Vec::new()
+            }
         }
         fn single_read_cover(&self, _vn: VarnodeId, _op: OpId) -> Cover {
             Cover::new()
@@ -3992,6 +4054,68 @@ mod tests {
             m.vn_high.insert(vkey(vid(n as u64)), hid(n));
         }
         (1..=count).map(hid).collect()
+    }
+
+    #[test]
+    fn datatype_groups_match_repeated_identity_scans() {
+        for (n, distinct) in [(0, 0), (12, 4), (127, 97), (128, 4), (193, 1), (255, 17), (256, 256)] {
+            let mut m = Mock::new();
+            let highs = one_instance_highs(&mut m, n);
+            // Structurally identical types must remain separate allocations.
+            let types: Vec<_> = (0..distinct).map(|_| dt(4, type_metatype::TYPE_INT)).collect();
+            for (i, &h) in highs.iter().enumerate() {
+                m.hs_mut(h).type_ = Some(Rc::clone(&types[(i * 37 + 3) % types.len()]));
+            }
+            let mut remaining = highs.clone();
+            let mut expected = Vec::new();
+            while let Some(&first) = remaining.first() {
+                let ty = m.high_get_type(first);
+                let (group, rest): (Vec<_>, Vec<_>) = remaining.into_iter()
+                    .partition(|&h| Rc::ptr_eq(&ty, &m.high_get_type(h)));
+                expected.push(group);
+                remaining = rest;
+            }
+            m.type_reads = 0;
+            assert_eq!(Merge::datatype_groups(&mut m, &highs), expected);
+            assert_eq!(m.type_reads, highs.len());
+        }
+    }
+
+    #[test]
+    fn datatype_merges_respect_discovery_order_slots_and_prior_groups() {
+        use crate::kuna_typemerge::TypeMerge::{Evident, Off, On};
+
+        for (policy, slots, expected) in [
+            (On, false, vec![3, 1, 5]),
+            (Evident, true, vec![1, 5]),
+            (Evident, false, vec![5]),
+            (Off, true, vec![5]),
+        ] {
+            let mut m = Mock::new();
+            let highs = one_instance_highs(&mut m, 130);
+            for &h in &highs {
+                let state = m.hs_mut(h);
+                state.has_cover = true;
+                state.cover = cover_block(h.0 as int4, 0, 5);
+            }
+            for i in [1, 3, 5] {
+                let ty = m.high_get_type(hid(i));
+                m.hs_mut(hid(i + 1)).type_ = Some(ty);
+            }
+            m.vn_stack.insert(vkey(vid(1)), vec![(0xfff0, 4)]);
+            m.vn_stack.insert(vkey(vid(2)), vec![(0xfff0, 4)]);
+            m.prior = Some([hid(5), hid(6)]);
+            let mut range = vec![vid(3), vid(1), vid(3)];
+            range.extend((1..=130).map(vid));
+            let mut merge = Merge::new(HighIntersectTest::new(PcodeOpSet::new(
+                Box::new(Vec::new),
+                Box::new(|_, _| true),
+            )));
+            merge.merge_by_datatype_as(&mut m, &range, policy, slots).unwrap();
+            let pairs: Vec<_> = expected.into_iter().map(|i| (hid(i), hid(i + 1), true)).collect();
+            assert_eq!(m.merged, pairs, "{policy:?}, slots {slots}");
+            assert!(m.highs.values().all(|h| !h.mark));
+        }
     }
 
     /// Highs sharing a frame slot of one offset and size are one group, and

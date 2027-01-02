@@ -1,0 +1,51 @@
+<decompilertest>
+<!--
+`twice` of kuna-foldedindex.xml for AArch64 (GCC 14.2 -O0), and two functions, written by hand, that
+turn an element read ahead of an indexed store into a double:
+
+  double widened(long x, long n, unsigned char c) {
+    unsigned char h[16]; ext(h);
+    unsigned char a = h[5]; h[n & 15] = c; ext(h); return a; }
+
+`widened2` does the same with `unsigned h[4]` and `h[1]`. `ucvtf` extends its operand first, so
+that the sign bit is clear. The C must keep the element, and in no local of nine bytes.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ff0301d1e00f00f9e10b00f9e23f0039e00f40f9000440a9e00703a9e00b40f9
+00fc44d3000c4092e1c30091e23f403922682038e00b40f90004409200200091
+e13f403921040011221c0012e1c3009122682038e0c3009100200091000040b9
+e02f00b9e02f40b9ff030191c0035fd6fd7bbca9fd030091f35301a9f51b00f9
+f40301aaf503022ae08300911f000094f3974039810e4092e083009115682138
+e0830091190000946002631ef35341a9f51b40f9fd7bc4a8c0035fd6fd7bbca9
+fd030091f35301a9f51b00f9f40301aaf503022ae08300910c000094f32740b9
+81064092e0830091157821b8e0830091060000946002631ef35341a9f51b40f9
+fd7bc4a8c0035fd61f000039c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="twice"/>
+<symbol space="ram" offset="0x100070" name="widened"/>
+<symbol space="ram" offset="0x1000bc" name="widened2"/>
+<symbol space="ram" offset="0x100108" name="ext"/>
+</binaryimage>
+<script>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu widened</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu widened2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FOLDEDINDEX-A64 #1: twice reads the slot behind both stores" min="1" max="1">^\s*v1\[\(a1 &amp; 3(UL)?\) \+ 8\] = a2 \+ .*;$
+^\s*return \*\((unsigned long|uint8) \*\)&amp;v1\[8\] &amp; 0xffffffff;$</stringmatch>
+<stringmatch name="FOLDEDINDEX-A64 #2: twice keeps no value from before the second store" min="0" max="0">^\s*v\d = \*\((unsigned long|uint8) \*\)&amp;v\d\[8\];$</stringmatch>
+<stringmatch name="FOLDEDINDEX-A64 #3: widened reads its byte ahead of the store" min="1" max="1">^\s*v\d = (\((unsigned long|uint8)\))?v\d\[5\];$
+^\s*v\d\[a1 &amp; 0xf\] = a2;$</stringmatch>
+<stringmatch name="FOLDEDINDEX-A64 #4: widened2 reads its element ahead of the store" min="1" max="1">^\s*v\d = (\((unsigned long|uint8)\))?v\d\[1\];$
+^\s*v\d\[a1 &amp; 3\] = a2;$</stringmatch>
+<stringmatch name="FOLDEDINDEX-A64 #5: both convert what they read" min="2" max="2">^\s*return \((double|float8)\)v\d;$</stringmatch>
+<stringmatch name="FOLDEDINDEX-A64 #6: no local has nine bytes" min="0" max="0">undefined9</stringmatch>
+</decompilertest>

@@ -12,6 +12,11 @@
 //! reached from a write of the value before the slot is written again.
 //! [`call_sees_write`] does the same for a call that may hold the slot's address, and for a
 //! `LOAD` through one of several known addresses. It is asked in the forced merges as well.
+//!
+//! A call that gets the slot's address may write it. Once nothing reads the slot
+//! after the call, no Varnode says so: `t = x; n = mark(&x); return n + t;`
+//! printed `return mark(&x) + x;`. [`reads_across_call`] finds such a read, and
+//! [`reads_shared_slot`] a value computed of the slot, which has to print ahead of the call.
 
 use std::rc::Rc;
 
@@ -30,6 +35,7 @@ use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
 use crate::op::PcodeOp;
 use crate::variable::HighVariable;
+use crate::p3_dataflow::kuna_stackstoreguard::{store_inside, unseen_store_inside};
 use crate::varmap::ScopeLocal;
 use crate::varnode::Varnode;
 
@@ -263,11 +269,15 @@ pub(crate) fn call_sees_write(fd: &Funcdata, slot: VarnodeId, value: HighVariabl
 }
 
 /// Does `op` read `slot` in the text after a call that may write it, though the program read it
-/// before? `cover` runs from the slot's write to `op`. A marker of the slot itself prints nothing.
+/// before? `cover` runs from the slot's write, where a COPY would keep the value, to `op`. A store in
+/// between that no Varnode shows rules the COPY out. A marker of the slot itself prints nothing.
 pub(crate) fn reads_across_call(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
     let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
     let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
-    !out.is_some_and(same) && is_shared(fd, slot) && write_by_call_inside(fd, slot, cover)
+    !out.is_some_and(same)
+        && is_shared(fd, slot)
+        && write_by_call_inside(fd, slot, cover)
+        && !unseen_store_inside(fd, slot, cover)
 }
 
 /// Does a call that may write `slot` lie inside `cover`? A call whose body is known to leave the
@@ -334,6 +344,51 @@ fn is_shared(fd: &Funcdata, slot: VarnodeId) -> bool {
     fd.vbank().get(slot).zip(fd.get_arch().manage().get_stack_space()).is_some_and(|(slot, stack)| {
         slot.is_addr_tied() && Rc::ptr_eq(slot.get_space(), stack) && !private(slot)
     })
+}
+
+/// Is a value of `value` still read after a guarded `STORE` that may write the frame
+/// bytes of `slot`? What reads it there reads the bytes from before the `STORE`, and the
+/// slot holds the bytes from after it.
+pub(crate) fn outlives_store(fd: &Funcdata, slot: HighVariableId, value: HighVariableId) -> bool {
+    let (Some(tied), Some(other)) = (fd.high_bank().get(slot), fd.high_bank().get(value)) else {
+        return false;
+    };
+    let slot = (0..tied.num_instances())
+        .map(|i| tied.get_instance(i))
+        .find(|&v| fd.vbank().get(v).is_some_and(|v| v.is_addr_tied()));
+    slot.is_some_and(|slot| {
+        (0..other.num_instances())
+            .filter_map(|i| fd.vbank().get(other.get_instance(i))?.cover())
+            .any(|cover| store_inside(fd, slot, cover))
+    })
+}
+
+/// Does `op` read `slot` in the text after a guarded `STORE` that may write it, though the
+/// program read it before? `cover` runs from the slot's write to `op`. A marker of the slot
+/// itself prints nothing.
+pub(crate) fn reads_across_store(fd: &Funcdata, slot: VarnodeId, op: OpId, cover: &Cover) -> bool {
+    let out = fd.obank().get(op).filter(|op| op.is_marker()).and_then(|op| op.get_out());
+    let same = |out| fd.vbank().get(out).zip(fd.vbank().get(slot)).is_some_and(|(a, b)| a.get_addr() == b.get_addr());
+    !out.is_some_and(same) && store_inside(fd, slot, cover) && !unseen_store_inside(fd, slot, cover)
+}
+
+/// Would `value`, printed where it is read, read a frame slot again after a guarded `STORE`
+/// that may write it? A conversion to a float reads through the extension in front of it, whose
+/// nine bytes no variable of the C can hold.
+pub(crate) fn rereads_slot(fd: &Funcdata, value: VarnodeId) -> bool {
+    let Some(value) = fd.vbank().get(value) else {
+        return false;
+    };
+    let (Some(cover), Some(def)) = (value.cover(), value.get_def().and_then(|op| fd.obank().get(op))) else {
+        return false;
+    };
+    let extended = |vn: VarnodeId| {
+        let odd = fd.vbank().get(vn).filter(|v| !v.get_size().unsigned_abs().is_power_of_two())?;
+        let extension = odd.get_def().and_then(|op| fd.obank().get(op));
+        extension.filter(|op| matches!(op.code(), OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT))?.get_in(0)
+    };
+    let mut read = (0..def.num_input()).filter_map(|i| def.get_in(i)).map(|vn| extended(vn).unwrap_or(vn));
+    read.any(|slot| store_inside(fd, slot, cover))
 }
 
 #[cfg(test)]

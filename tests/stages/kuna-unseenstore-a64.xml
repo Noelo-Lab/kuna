@@ -1,0 +1,29 @@
+<decompilertest>
+<!--
+A store through a pointer that may be null, kept in the frame, ahead of a read and a call; aarch64, clang -O0.
+
+  u32 hit(u32 a) { u32 x; fill(&amp;x); u32 *p = a ? &amp;x : 0; if (p) *p = 0; u32 t = x; see(&amp;x); return t; }
+
+Nothing in the analysis shows that the store writes x. A copy of x made where its value starts, to keep it
+from before `see`, would be from before the store too, and the function would return what `fill` left.
+-->
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+ffc300d1fd7b02a9fd830091a0c31fb8a02300d1fbff0394a8c35fb8a8000034
+01000014a82300d1e80300f904000014e8031faae80300f901000014e80340f9
+e80b00f9e80b40f9a80000b401000014e80b40f91f0100b901000014a02300d1
+a8835fb8e80f00b9eaff0394e00f40b9fd7b42a9ffc30091c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="hit"/>
+<symbol space="ram" offset="0x200000" name="fill"/>
+<symbol space="ram" offset="0x200010" name="see"/>
+</binaryimage>
+<script>
+  <com>lo fu hit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="UNSEENSTORE #1: the store through the pointer prints" min="1" max="1">^ +\*v[0-9]+ = 0;</stringmatch>
+<stringmatch name="UNSEENSTORE #2: no copy from before the store is kept for the read behind it" min="0" max="0">^ +v[0-9]+ = v[0-9]+;</stringmatch>
+</decompilertest>

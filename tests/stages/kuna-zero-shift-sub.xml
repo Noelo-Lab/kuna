@@ -13,6 +13,7 @@
   becomes an INT_ADD.
 -->
 <script>
+  <com>option unsetreads off</com>
 <com>lo fu less_zero</com>
 <com>decompile</com>
 <com>print C</com>

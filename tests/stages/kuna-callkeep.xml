@@ -67,7 +67,8 @@
 <stringmatch name="CALLKEEP #3: k_rec returns the sum kept across w_rec, doubled" min="1" max="1">^ +return v[0-9]+ \* 2;$</stringmatch>
 <stringmatch name="CALLKEEP #4: k_rec returns no register pair" min="0" max="0">SUB168|rdx:rax|__int128</stringmatch>
 <stringmatch name="CALLKEEP #5: control, k_quot calls w_quot for its effect only" min="1" max="1">^ +w_quot\(v[0-9]+\);$</stringmatch>
-<stringmatch name="CALLKEEP #6: control, c_wrap returns what its callee left in EAX" min="1" max="1">return c_wrap\(a0\) \* 3 \+ sink2;</stringmatch>
+<stringmatch name="CALLKEEP #6: control, c_wrap returns what its callee left in EAX" min="1" max="1">v[0-9]+ = c_wrap\(a0\);
+return v[0-9]+ \* 3 \+ sink2;</stringmatch>
 <stringmatch name="CALLKEEP #7: control, a_maybe writes EAX on one path and its result is read" min="1" max="1">return a_maybe\(a0\) \+ v[0-9]+;</stringmatch>
 <stringmatch name="CALLKEEP #8: k_keep returns the value it kept in EAX across `call w_mem; ret`" min="1" max="1">^int4 k_keep\(</stringmatch>
 <stringmatch name="CALLKEEP #9: and that value is the one it computed before the call" min="1" max="1">^ +v[0-9]+ = a0 \* 7 \+ sink2;$</stringmatch>

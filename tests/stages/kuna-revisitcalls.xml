@@ -29,7 +29,8 @@
 </script>
 <stringmatch name="revisitcalls #1: the first call's result is stored" min="1" max="1">^  sink = .*i2f_div\(.*,3\);$</stringmatch>
 <stringmatch name="revisitcalls #2: the third call's result is stored" min="1" max="1">^  sink = .*i2f_div\(.*,5\);$</stringmatch>
-<stringmatch name="revisitcalls #3: the last call's result is summed" min="1" max="1">twice\(v[0-9]+\[1\]\) \+ sink</stringmatch>
+<stringmatch name="revisitcalls #3: the last call's result is summed" min="1" max="1">twice\(v[0-9]+\[1\]\);
+sink = .*v[0-9]+ \+ sink</stringmatch>
 <stringmatch name="revisitcalls #4: no call drops its result" min="0" max="0">^  (i2f_div|scl|twice)\(</stringmatch>
 <stringmatch name="revisitcalls #5: no store reads a value from before a call" min="0" max="0">^  sink = v[0-9]+;$</stringmatch>
 </decompilertest>

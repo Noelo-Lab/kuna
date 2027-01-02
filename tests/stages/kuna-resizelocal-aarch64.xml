@@ -1,0 +1,44 @@
+<!-- A `retype` that changes a stack local's width, on AArch64 code gcc 12 -O0 built from
+     kuna-analysis/tests/fixtures/resizelocal_x86_64.c. `four` keeps four adjacent bytes, and one
+     type makes them one word whose bytes the loop still updates one by one. `split`
+     zeroes eight bytes with one store; declared a byte, the local leaves the other seven to the
+     byte, the halfword and the word the code uses there. -->
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+  <bytechunk space="ram" offset="0x401000" readonly="true">ff4300d1e00f00b9e10f40b9e003012a00701d530000014b00001e12ff430091c0035fd6ff4300d1e00700f9e00740f9000040b9010c0011e00740f9010000b9</bytechunk>
+  <bytechunk space="ram" offset="0x401040" readonly="true">1f2003d5ff430091c0035fd6fd7bbda9fd030091e01f00b9e01f40b9e0bf0039e01f40b9001c001200040011e0bb0039e01f40b9001c0012e103002ae003012a</bytechunk>
+  <bytechunk space="ram" offset="0x401080" readonly="true">00181f530000010be0b70039e01f40b9007c0413e0b30039ff2b00b91a000014e0bf4039e1b340390000010be0bf0039e1bb4039e0b740392000004ae0bb0039</bytechunk>
+  <bytechunk space="ram" offset="0x4010c0" readonly="true">e0b74039e1bb40390000010be0b70039e1b34039e0bf40392000004be0b30039e0bf4039c7ffff971f00007160000054e0bb4039e0b30039e02b40b900040011</bytechunk>
+  <bytechunk space="ram" offset="0x401100" readonly="true">e02b00b9e02b40b91f080071adfcff54e2bf4039e1bb4039e003012a00781f530000010b4200004ae3b74039e1b34039e003012a00741e530000010b6000004a</bytechunk>
+  <bytechunk space="ram" offset="0x401140" readonly="true">4000000bfd7bc3a8c0035fd6fd7bbda9fd030091e01f00b9e08300911f0000f9ff2f00b91b000014e1834039e02f40b9001c00122000000b001c0012e0830039</bytechunk>
+  <bytechunk space="ram" offset="0x401180" readonly="true">e0474079e18340390000010b003c0012e0470079e02740b9e14740790000014ae02700b9e02f40b996ffff971f000071a0000054e087403900040011001c0012</bytechunk>
+  <bytechunk space="ram" offset="0x4011c0" readonly="true">e0870039e02f40b900040011e02f00b9e12f40b9e01f40b93f00006b63fcff54e0834039e203002ae0874039e103002ae003012a00781f530000010b4000000b</bytechunk>
+  <bytechunk space="ram" offset="0x401200" readonly="true">e303002ae12740b9e003012a00701d530100014be0474079e203002ae003022a00741e530000020b2000000b6000000bfd7bc3a8c0035fd6</bytechunk>
+  <symbol space="ram" offset="0x401000" name="cond"/>
+  <symbol space="ram" offset="0x401024" name="sink"/>
+  <symbol space="ram" offset="0x40104c" name="four"/>
+  <symbol space="ram" offset="0x40114c" name="split"/>
+</binaryimage>
+<script>
+  <com>load function four</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v2 unsigned int</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function split</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>retype v5 unsigned char</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="One word after" min="1" max="1">^  uint4 v2; // stack - 0x4$</stringmatch>
+<stringmatch name="Eight bytes before" min="1" max="1">^  unsigned long v5; // stack - 0x10$</stringmatch>
+<stringmatch name="One byte after" min="1" max="1">^  uint1 v5; // stack - 0x10$</stringmatch>
+<stringmatch name="The byte after it" min="1" max="1">^  uint1 v7; // stack - 0xf$</stringmatch>
+<stringmatch name="The halfword after it" min="1" max="1">^  uint2 v8; // stack - 0xe$</stringmatch>
+<stringmatch name="The word after it" min="1" max="1">^  uint4 v9; // stack - 0xc$</stringmatch>
+<stringmatch name="Its own update" min="1" max="1">v7 \+= 1;$</stringmatch>
+</decompilertest>

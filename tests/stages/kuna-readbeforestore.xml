@@ -1,0 +1,58 @@
+<decompilertest>
+<!--
+Reads of a local array around a store through an index (clang -O1). Once nothing reads the
+slot later, no Varnode shows that the store writes it. `earlier` and `called` read an element
+in front of the store, and it printed behind it. In `filled` and `behind` only a loop or a
+callee writes the element that is read behind them, so the read must stay behind. `oneword`
+stores a double into all eight bytes of an array and compares it with what it reads back.
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+0f10070f294424e8f30f104424ec83e60f885434e8f30f584424f0c30f1f4000
+f20f58c0f20f114424f883e7074088743cf8f20f104c24f8f20f5fc8660f28c1
+c3662e0f1f8400000000000f1f4400004883ec1831c089f90f1f840000000000
+890c8448ffc001f14883f80475f28b44240483e7038904bc4889e7e880000000
+31c04883c418c3660f1f8400000000005541574156534883ec1889f34189fe49
+89e74c89ffe8560000008b6c24044183e60342891cb44c89ffe84200000089e8
+4883c4185b415e415f5dc30f1f4400004156534883ec1889f34189fe4889e7e8
+1c0000004183e60342891cb48b4424044883c4185b415ec30f1f840000000000
+c60700c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="earlier"/>
+<symbol space="ram" offset="0x100020" name="oneword"/>
+<symbol space="ram" offset="0x100050" name="filled"/>
+<symbol space="ram" offset="0x100090" name="called"/>
+<symbol space="ram" offset="0x1000d0" name="behind"/>
+<symbol space="ram" offset="0x100100" name="ext"/>
+</binaryimage>
+<script>
+  <com>lo fu earlier</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu oneword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu filled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu called</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu behind</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="READBEFORESTORE #1: earlier reads its first float ahead of the store" min="1" max="1">^\s*v1 = .*\.from = \*\((uint4|unsigned int) \*\)&amp;v2\[4\] \}\)\.to;$
+^\s*v2\[a1 &amp; 0xf\] = a2;$</stringmatch>
+<stringmatch name="READBEFORESTORE #2: earlier reads its second float behind the store" min="1" max="1">^\s*return v1 \+ \*\(float4? \*\)&amp;v2\[8\];$</stringmatch>
+<stringmatch name="READBEFORESTORE #3: oneword compares with the bytes behind the store" min="1" max="1">^\s*v1\[a1 &amp; 7\] = a2;$
+^\s*if \((!\()?a0 &lt; \*\((float8|double) \*\)v1\)</stringmatch>
+<stringmatch name="READBEFORESTORE #4: filled reads its element behind the loop" min="1" max="1">^\s*\}$
+^\s*v3\[a0 &amp; 3\] = v3\[1\];$</stringmatch>
+<stringmatch name="READBEFORESTORE #5: called reads its element ahead of the store" min="1" max="1">^\s*v1 = v2\[1\];$
+^\s*v2\[a0 &amp; 3\] = a1;$</stringmatch>
+<stringmatch name="READBEFORESTORE #6: called returns what it read" min="1" max="1">^\s*return v1;$</stringmatch>
+<stringmatch name="READBEFORESTORE #7: behind reads its element behind the store" min="1" max="1">^\s*v1\[a0 &amp; 3\] = a1;$
+^\s*return v1\[1\];$</stringmatch>
+</decompilertest>

@@ -120,6 +120,43 @@ impl Poly {
 }
 
 impl Algebra {
+    pub(super) fn with_masks_outermost(&mut self, root: ExprId) -> ExprId {
+        self.masks_moved_out(root, &mut BTreeMap::new())
+    }
+
+    fn masks_moved_out(&mut self, e: ExprId, done: &mut BTreeMap<ExprId, ExprId>) -> ExprId {
+        if self.survivors.contains(&e) {
+            return e;
+        }
+        if let Some(&out) = done.get(&e) {
+            return out;
+        }
+        let rebuilt = self.map_children(e, |algebra, child| algebra.masks_moved_out(child, done));
+        let out = self.mask_moved_out(rebuilt);
+        done.insert(e, out);
+        out
+    }
+
+    fn mask_moved_out(&mut self, e: ExprId) -> ExprId {
+        let Node::Bin(op, a, b) = self.arena.node(e) else {
+            return e;
+        };
+        if !op.is_bitwise() || self.arena.as_constant(b).is_some() {
+            return e;
+        }
+        for (masked, other) in [(a, b), (b, a)] {
+            let Node::Bin(inner, value, by) = self.arena.node(masked) else {
+                continue;
+            };
+            if inner == op && self.arena.as_constant(by).is_some() {
+                let joined = self.arena.bin(op, value, other);
+                let joined = self.mask_moved_out(joined);
+                return self.arena.bin(op, joined, by);
+            }
+        }
+        e
+    }
+
     pub(super) fn product(
         &mut self,
         left: Poly,

@@ -983,7 +983,7 @@ impl Funcdata {
                         def.get_in(slot).and_then(|i| self.vbank().get(i))
                             .is_some_and(|iv| addr_eq(v.get_addr(), iv.get_addr()))
                     });
-                    if !same || self.is_read_active(vn) {
+                    if !same || self.is_read_active(vn) || super::kuna_copiedrecord::fills_parts(self, op) {
                         state.add_fixed_type_pub(offset, vtype, 0, types);
                     }
                 }
@@ -1524,6 +1524,12 @@ impl Funcdata {
             if let Some(c) = &ct {
                 if c.get_metatype() == crate::dtype::type_metatype::TYPE_PTR {
                     let mut inner = c.get_ptr_to();
+                    if let Some(record) = inner.as_ref().filter(|t| t.get_metatype() == type_metatype::TYPE_STRUCT) {
+                        let addr = Address::new(Rc::clone(space), offset);
+                        if let Some(element) = crate::kuna_stablenames::array_element(self, base, &addr, record) {
+                            inner = Some(element);
+                        }
+                    }
                     while let Some(i) = &inner {
                         if i.get_metatype() == crate::dtype::type_metatype::TYPE_ARRAY {
                             inner = i.get_array_base();
@@ -1764,15 +1770,26 @@ impl Funcdata {
             // read gets addrtied and is forced explicit as a copymarker self-assign
             // (`d.field_b = d.field_b;`) instead of staying implied.
             let mut entry_is_join_piece = false;
+            // (kuna) A type-locked Symbol was there before the address that reaches it came to
+            // light, and gave its first Varnodes the verdict of that time. A recovered Symbol is
+            // rebuilt with each verdict.
+            let mut verdict_stands = true;
             if let Some(ov) = overlap {
                 let mut flags = ov.all_flags;
+                verdict_stands = !unmapped_alias_check || (flags & varnode_flags::typelock) == 0;
                 entry_is_join_piece = (ov.extraflags
                     & (varnode_flags::precislo | varnode_flags::precishi))
                     != 0 && (ov.extraflags & varnode_flags::mapped) == 0;
                 if ov.entry_size >= ex_size {
                     if update_datatypes {
                         if let Some(t) = &ov.sized_type {
-                            if t.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN {
+                            // (kuna `stackstoreguard`) C has no value of an array type, so a
+                            // word that is a guarded store's whole reach stays a word, as one
+                            // inside a longer reach does.
+                            let whole_reach = matches!(ex_size, 2 | 4 | 8)
+                                && self.store_reach_committed()
+                                && crate::kuna_bytearrayc::byte_array(t);
+                            if t.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN && !whole_reach {
                                 ct = Some(Rc::clone(t));
                             }
                         }
@@ -1818,7 +1835,7 @@ impl Funcdata {
             if crate::kuna_body::holds_escape(self, &ex_addr, ex_size) {
                 fl &= !varnode_flags::nolocalalias;
             }
-            if self.sync_varnodes_with_symbol(&all[start..i], fl, ct.as_ref(), entry_is_join_piece) {
+            if self.sync_varnodes_with_symbol(&all[start..i], fl, ct.as_ref(), entry_is_join_piece, verdict_stands) {
                 update_occurred = true;
             }
         }
@@ -1834,6 +1851,7 @@ impl Funcdata {
         fl: uint4,
         ct: Option<&Rc<crate::dtype::Datatype>>,
         entry_is_join_piece: bool,
+        verdict_stands: bool,
     ) -> bool {
         // (kuna pre-tie) The merged tree has no pass that pre-ties stack storage:
         // the C++ ties address-tied stack storage earlier, via the heritage /
@@ -1870,13 +1888,16 @@ impl Funcdata {
 
         // C++ `syncVarnodesWithSymbol` mask (funcdata_varnode.cc:1077): start with
         // `mapped`; `addrtied`/`addrforce` may be CLEARED but never SET (the bit is
-        // pre-tied above); `nolocalalias` may be SET but not cleared.
+        // pre-tied above); `nolocalalias` may be SET but not cleared, except
+        // (kuna) where the verdict it came from no longer stands.
         let mut mask = varnode_flags::mapped;
         if (fl & varnode_flags::addrtied) == 0 {
             mask |= varnode_flags::addrtied | varnode_flags::addrforce;
         }
         if (fl & varnode_flags::nolocalalias) != 0 {
             mask |= varnode_flags::nolocalalias | varnode_flags::addrforce;
+        } else if !verdict_stands {
+            mask |= varnode_flags::nolocalalias;
         }
         let fl = fl & mask;
 
@@ -2119,6 +2140,11 @@ impl Funcdata {
                         if o.get_out().is_some_and(|out| self.kuna_stack_call_sp.values().flatten().any(|&sp| sp == out)
                             || self.kuna_stack_scope_holds.contains(&out)
                                 && self.vbank().get(out).is_some_and(|v| v.get_space().get_type() == kuna_base::space::spacetype::IPTR_INTERNAL))
+                        {
+                            continue;
+                        }
+                        if exempt_scramble
+                            && o.get_out().is_some_and(|out| crate::p3_dataflow::kuna_stackalloc::saves_stack_pointer(self, vn, out))
                         {
                             continue;
                         }

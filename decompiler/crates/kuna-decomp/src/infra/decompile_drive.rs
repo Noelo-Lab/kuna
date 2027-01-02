@@ -20,6 +20,7 @@ use crate::architecture::Architecture;
 use crate::flow::{FlowEnvironment, FlowInfo};
 use crate::funcdata::{funcdata_flags, Funcdata};
 use crate::context::{HighVariableId, OpId, TypeOp};
+use crate::p6_variables::kuna_storereach::{next_guard, StoreGuard, UNGUARDED};
 
 use kuna_sleigh::translate::Translate;
 use kuna_sleigh::loadimage::ImageBytes;
@@ -304,6 +305,9 @@ impl FlowEnvironment for ArchFlowEnv {
         // entry (via `query_call`) so the next function is not decoded into this one.
         self.arch().funcbound_flow
     }
+    fn raw_ppc32(&self) -> Option<&crate::kuna_funcboundflow::RawPpc32> {
+        self.arch().raw_ppc32.as_ref()
+    }
     fn funcbound_entry_is_unconditional_return(&self, entry: &Address) -> bool {
         // Decode exactly the candidate entry instruction out of band.  The
         // probe builds no Funcdata IR and a failure is conservative (the caller
@@ -562,8 +566,34 @@ impl FlowEnvironment for ArchFlowEnv {
         if !arch.archid.starts_with("PowerPC:") {
             return false;
         }
-        crate::p2_lift::kuna_ppcpcread::is_pc_capture(fd, op, &arch.kuna_function_bodies,
-            |dest| self.query_call(dest).is_some())
+        use crate::p2_lift::kuna_ppcpcread::is_pc_capture;
+        let entry = fd.get_address().get_offset();
+        let bodies = &arch.kuna_ppc32_pc_bodies;
+        let symbol = bodies.binary_search_by_key(&entry, |b| b.0).ok()
+            .filter(|_| arch.archid.split(':').nth(2) == Some("32"));
+        let Some(index) = symbol else {
+            return is_pc_capture(fd, op, &arch.archid, &arch.kuna_function_bodies, |dest| {
+                self.query_call(dest).is_some()
+            });
+        };
+        let (_, end) = bodies[index];
+        if fd.get_size() > 0 && (fd.get_size() as u64) < end - entry {
+            return false;
+        }
+        if arch.kuna_callee_overrides.values().any(|sites| {
+            sites.values().any(|target| (entry + 1..end).contains(&target.get_offset()))
+        }) {
+            return false;
+        }
+        is_pc_capture(fd, op, &arch.archid, &bodies[index..=index], |dest| {
+            // The walk may encounter another PC read in this body.
+            // Each anonymous target needs its own sole-caller evidence.
+            let addr = dest.get_offset();
+            self.query_call(dest).is_some_and(|name| {
+                name != arch.name_function(dest)
+                    || arch.kuna_ppc32_pc_calls.binary_search_by_key(&addr, |call| call.0).is_err()
+            })
+        })
     }
 
     fn pc_read(&self, site: &Address, dest: &Address) -> crate::kuna_pcread::PcRead {
@@ -1287,7 +1317,9 @@ fn generate_flow(
     lr_branches: Option<&crate::kuna_ppc32lrflow::BranchPlans>,
 ) -> KunaResult<Funcdata> {
     let comments = fd.pending_comment_count();
-    let mut data = generate_flow_once(arch, fd, ppc32_lr, lr_branches)?;
+    let followed = generate_flow_once(arch, fd, ppc32_lr, lr_branches);
+    crate::p8_structure::kuna_outlinecall::withdraw(arch);
+    let mut data = followed?;
     // (kuna deobf) Obfuscation only the plain flow shows: the flow is
     // followed again from the body a deobfuscator recovered.
     if crate::kuna_deobf::after_flow(arch, &data) {
@@ -1339,6 +1371,11 @@ fn generate_flow_once(
     // (kuna `noreturn_propagate`) A no-return rule refused this function.
     if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
         fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
+    // (kuna `outline twin`) A region that repeats another function is lifted as
+    // a call to it, for this flow alone.
+    if recovered.is_none() && CONTRACT_DEPTH.with(|depth| depth.get()) == 0 {
+        crate::p8_structure::kuna_outlinecall::serve(arch, &mut fd);
     }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
@@ -1778,6 +1815,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     // The call-guard seam's view of the callee's writes; shares rustabi's
     // cache, so this is a map lookup.
     crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, fd);
+    crate::kuna_entryregister::seed(arch, fd);
     crate::kuna_calleememory::seed(arch, fd);
 }
 
@@ -1795,6 +1833,10 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
     let func_addr = fd.get_address().clone();
     crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
+    // (kuna `stackstoreguard`) A spoiled analysis is not the one that is printed.
+    if !fd.stack_store_guard_spoiled() && crate::p3_dataflow::kuna_stackstoreguard::may_print_stale(fd) {
+        fd.warning_header(UNGUARDED);
+    }
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -2318,6 +2360,23 @@ fn recover_own_export(
     stated.map(|types| (key, types))
 }
 
+/// (kuna `outline twin`) What `read` takes from the function at `entry`
+/// decompiled from here: a copy of its body calls what it
+/// calls, so what is stated of those is what its own decompile sees. It states
+/// and mints nothing, so the run's own statements and structure names stay.
+pub(crate) fn recover_callee_shape<T>(
+    arch: &mut Architecture,
+    entry: &Address,
+    read: impl FnOnce(&Funcdata) -> Option<T>,
+) -> Option<T> {
+    let prior = arch.kuna_protoorder_types.clone();
+    let structures = std::mem::replace(&mut arch.struct_synth, crate::kuna_structsynth::StructSynthMode::Off);
+    let found = recover_isolated_callee(arch, entry, 0, None, Nesting::Contract, |_, fd| read(fd));
+    arch.struct_synth = structures;
+    arch.kuna_protoorder_types = prior;
+    found
+}
+
 /// How a nested drive stands to the function the caller asked for.
 #[derive(Clone, Copy)]
 enum Nesting {
@@ -2673,7 +2732,8 @@ pub fn decompile_func_full_with_objects(
             purpose,
         )
     };
-    if !arch.simplifies_mba() {
+    let (mba, twin) = (arch.simplifies_mba(), crate::p8_structure::kuna_outlinecall::wanted(arch));
+    if !mba && !twin {
         return drive(arch, prefollowed);
     }
     let staged = (
@@ -2682,11 +2742,23 @@ pub fn decompile_func_full_with_objects(
         arch.kuna_pending_proto_model.clone(),
     );
     let before = crate::kuna_mba::Before::take(arch, &funcaddr);
-    let first = drive(arch, prefollowed)?;
-    crate::kuna_mba::unless_it_prints_longer(arch, first, &before, |arch| {
+    let again = |arch: &mut Architecture| {
         (arch.kuna_pending_name_recs, arch.kuna_pending_dyn_recs, arch.kuna_pending_proto_model) = staged.clone();
         drive(arch, None)
-    })
+    };
+    let shorter = |arch: &mut Architecture, first: Funcdata| {
+        if mba { crate::kuna_mba::unless_it_prints_longer(arch, first, &before, again) } else { Ok(first) }
+    };
+    let first = drive(arch, prefollowed)?;
+    let fd = shorter(arch, first)?;
+    // (kuna `outline twin`) Only a function decompiled to be printed.
+    if !twin || !arch.kuna_drive_publishes() || CONTRACT_DEPTH.with(|d| d.get()) != 0 {
+        return Ok(fd);
+    }
+    Ok(crate::p8_structure::kuna_outlinecall::with_calls(arch, fd, &before, |arch| {
+        let first = again(arch)?;
+        shorter(arch, first)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2773,7 +2845,8 @@ fn decompile_func_full_with_objects_inner(
     let mapped_params = mapped_params.as_slice();
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
-                       unguarded: bool,
+                       guard: StoreGuard,
+                       every: bool,
                        walks: StoreWalks,
                        narrow: bool,
                        zero_runs: bool,
@@ -2802,8 +2875,9 @@ fn decompile_func_full_with_objects_inner(
         fd.seed_prior_names(prior_names.clone());
         fd.set_kuna_record_names(record_names);
         fd.follow_stack_store_walks(walks);
-        if unguarded {
-            fd.withdraw_stack_store_guard();
+        fd.set_stack_store_guard(guard);
+        if !every {
+            fd.guard_written_slots();
         }
         if narrow {
             fd.narrow_stack_store_guard();
@@ -3027,6 +3101,7 @@ fn decompile_func_full_with_objects_inner(
         // The call-guard seam's view of the same decode: the registers the
         // callee is proven NOT to write.
         crate::p4_calls::kuna_calleepreserves::seed_callee_preserves(arch, &mut fd);
+        crate::kuna_entryregister::seed(arch, &mut fd);
         crate::kuna_calleememory::seed(arch, &mut fd);
         // Report a pass panic as a per-function failure at the driver boundary.
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3035,6 +3110,7 @@ fn decompile_func_full_with_objects_inner(
         match res {
             Ok(r) => {
                 r?;
+                crate::p8_structure::kuna_outlinecall::unlock_result(arch, &mut fd);
                 if let Some(Some(note)) = withdrawn {
                     fd.warning_header(note);
                 }
@@ -3087,11 +3163,14 @@ fn decompile_func_full_with_objects_inner(
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
                 // window cut to four elements, when the whole window reached past them,
-                // and otherwise (or when that spoils too) without the guard. First of all,
+                // and otherwise (or when that spoils too) as `next_guard` says. First of all,
                 // where a guard went over a pointer the analysis could not follow, it is
                 // analyzed again with that pointer's walk (`pointer_walk`) and the cut
                 // window, and once more with the array it walks laid out
-                // (`recover_backing`); if that spoils, the steps go on from the analysis without walks. Before each
+                // (`recover_backing`); if that spoils, the steps go on from the analysis without walks. An
+                // analysis that guarded every slot is first repeated with the guard on the slots
+                // written by name alone, unless the layout spoils that one too, so that no step gives those
+                // up for the others. Before each
                 // of these steps a function with a run over the zero stores after an array
                 // is tried without runs, so a run never weakens the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
@@ -3100,40 +3179,46 @@ fn decompile_func_full_with_objects_inner(
                 // with that block complex from the first structuring on. Every analysis
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
-                let mut unguarded = false;
+                let mut guard = StoreGuard::default();
+                let mut every = true;
                 let mut walks = StoreWalks::Off;
                 let mut walked = false;
                 let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, walks, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), guard, every, walks, narrow, zero_runs, None, &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
                     // declined one stopped early); a failed structuring retry keeps it.
-                    // The guard is judged on the first analysis only, as before.
+                    // The guard is judged only before the first structuring retry.
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0
-                            && !unguarded
+                            && guard != StoreGuard::Off
                             && (fd.stack_store_guard_spoiled() || (!walked && fd.unfollowed_store_seen()))
                         {
-                            if walks == StoreWalks::Followed {
-                                walks = StoreWalks::LaidOut;
-                            } else if walks == StoreWalks::LaidOut {
-                                walks = StoreWalks::Off;
-                            } else if !walked && fd.unfollowed_store_seen() {
-                                walks = StoreWalks::Followed;
-                                walked = true;
-                            } else if zero_runs && fd.zero_run_seen() {
-                                zero_runs = false;
-                            } else if !narrow && fd.stack_store_guard_widened() {
-                                narrow = true;
-                                wide_spoiled = true;
-                                zero_runs = true;
+                            if every && fd.stack_store_guard_spoiled() && !fd.named_slots_spoiled() {
+                                every = false;
                             } else {
-                                unguarded = true;
+                                every = true;
+                                if walks == StoreWalks::Followed {
+                                    walks = StoreWalks::LaidOut;
+                                } else if walks == StoreWalks::LaidOut {
+                                    walks = StoreWalks::Off;
+                                } else if !walked && fd.unfollowed_store_seen() {
+                                    walks = StoreWalks::Followed;
+                                    walked = true;
+                                } else if zero_runs && fd.zero_run_seen() {
+                                    zero_runs = false;
+                                } else if !narrow && fd.stack_store_guard_widened() {
+                                    narrow = true;
+                                    wide_spoiled = true;
+                                    zero_runs = true;
+                                } else {
+                                    guard = next_guard(fd, guard);
+                                }
                             }
                             true
                         } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
@@ -3150,7 +3235,7 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, walks, narrow || walks != StoreWalks::Off, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
+                    match attempt(None, guard, every, walks, narrow || walks != StoreWalks::Off, zero_runs, withdrawn.as_ref(), &seed, elfmain.as_ref(), latch_join, latch_thread, chain_any) {
                         Err(_) if walks != StoreWalks::Off => walks = StoreWalks::Off,
                         Err(_) if !replace_on_error => break,
                         next => result = next,
@@ -4238,12 +4323,41 @@ fn resolve_markup_provenance(
             Some((op.get_time() as u64, op.get_addr().get_offset()))
         })
         .collect();
-    resolve_markup_provenance_with_addresses(markup, &op_addresses)
+    resolve_markup_provenance_with_addresses(markup, &op_addresses, &tested_by_branches(fd))
+}
+
+/// The addresses of the conditional branches that test the result of each op printed
+/// as part of their condition, by the op's time. The branch itself prints no token,
+/// so its line is that of the comparison.
+fn tested_by_branches(fd: &Funcdata) -> BTreeMap<u64, Vec<u64>> {
+    let mut tested: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (_, id) in fd.obank().iter_all() {
+        let Some(branch) = fd.obank().get(id).filter(|op| op.code() == OpCode::CPUI_CBRANCH && !op.is_dead()) else {
+            continue;
+        };
+        if branch.get_addr().get_space().is_none() {
+            continue;
+        }
+        let mut condition = branch.get_in(1);
+        // A condition that is not implied is a variable set on a line of its own.
+        while let Some(def) = condition
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|vn| vn.is_implied())
+            .and_then(|vn| fd.obank().get(vn.get_def()?))
+        {
+            tested.entry(def.get_time() as u64).or_default().push(branch.get_addr().get_offset());
+            condition = matches!(def.code(), OpCode::CPUI_BOOL_NEGATE | OpCode::CPUI_COPY)
+                .then(|| def.get_in(0))
+                .flatten();
+        }
+    }
+    tested
 }
 
 fn resolve_markup_provenance_with_addresses(
     markup: &crate::prettyprint::MarkupProvenance,
     op_addresses: &BTreeMap<u64, u64>,
+    branches: &BTreeMap<u64, Vec<u64>>,
 ) -> CodeProvenance {
     let mut line_addresses: BTreeMap<usize, BTreeSet<u64>> = BTreeMap::new();
     let mut variable_lines: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
@@ -4253,7 +4367,9 @@ fn resolve_markup_provenance_with_addresses(
             continue;
         }
         if let Some(address) = association.opref.and_then(|opref| op_addresses.get(&opref)) {
-            line_addresses.entry(association.line_number).or_default().insert(*address);
+            let line = line_addresses.entry(association.line_number).or_default();
+            line.insert(*address);
+            line.extend(association.opref.and_then(|opref| branches.get(&opref)).into_iter().flatten());
         }
         if let Some(varref) = association.varref {
             variable_lines.entry(varref).or_default().insert(association.line_number);
