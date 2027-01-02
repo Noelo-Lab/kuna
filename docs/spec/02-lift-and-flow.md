@@ -225,6 +225,15 @@ bytes and its PC write preserves interworking. Other PC loads retain their
 existing branch behavior; an explicitly prepared LR retains the indirect-call
 form. This is a SLEIGH correctness repair, without an inference option.
 
+On the A32 v7 and v8 targets, including BE8, `CPS #26` names Hyp mode.
+The lift emits `requestHypMode()` and continues at the next word. The
+request is opaque because the image supplies neither the current privilege
+level nor the availability of Hyp. CPS can retain Hyp when already there,
+but cannot enter it from another mode (Arm DDI 0406, B9, restrictions on
+updates to CPSR.M). The mode operand itself changes no interrupt masks.
+`CPSIE` and `CPSID` with this operand also emit the existing operations
+for the selected A, I and F bits.
+
 The 16-bit Thumb `stmia Rn!,{list}` always writes the base back, adding four
 bytes per listed register, and disassembles with the `!`. Upstream gave it
 `ldmia`'s rule, which skips the writeback when `Rn` is in the list, so after

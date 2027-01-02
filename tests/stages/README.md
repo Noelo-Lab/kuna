@@ -1,5 +1,9 @@
 # Stage-model issue testcases
 
+`kuna-arm-cps-hyp.xml` checks A32 CPS in BE8. The Hyp requests and
+selected interrupt masks survive lifting, and flow reaches SETEND and
+the return in the same function.
+
 `kuna-ppc64-toc-switch.xml` checks that the guard in a big-endian PowerPC64
 ELFv1 switch renders with `switchextent` both on and off. The on-demand case readers
 and jump targets are checked in `xrefs_ppc64_toc.rs` and the CLI probes.
