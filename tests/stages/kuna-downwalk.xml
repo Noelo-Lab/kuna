@@ -1,0 +1,107 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A pointer that walks a stack array downwards, or over the structures of an array.
+    What the loop stores is read back after it.
+
+    gcc 15.2.0 -O1 -fno-stack-protector -fcf-protection=none -fno-tree-vectorize
+    -fno-tree-slp-vectorize, .text at 0x100000:
+
+        void down(int in, int *out) {
+            int t[4] = {5, 6, 7, 8};
+            for (int *p = t + 3; p >= t; p -= 1) *p += in;
+            for (int i = 0; i < 4; i++) out[i] = t[i]; }
+        void some(unsigned n, int in, int *out) {
+            int t[4] = {5, 6, 7, 8}, *p = t + 3;
+            for (unsigned i = 0; i < (n & 3); i++) { *p = in + i; p -= 1; }
+            for (int i = 0; i < 4; i++) out[i] = t[i]; }
+        int beside(int k, int in, int *out) {
+            int t[4] = {5, 6, 7, 8}, *p = t + 3;
+            __asm__ volatile("" : "+m"(k));
+            for (int i = 0; i < 4; i++) { *p = in + i; p -= 1; }
+            for (int i = 0; i < 4; i++) out[i] = t[i];
+            return k; }
+        struct rec { int state; int len; long pad; };
+        void recs(int a, int b, int both, int *out) {
+            struct rec r[2], *p = r;
+            int i = 0;
+            r[0].state = a; r[0].len = 3; r[1].state = b; r[1].len = 4;
+            do { if (p->state == -5) p->state = -1; p++; } while (i++ == 0 && both);
+            out[0] = r[0].state; out[1] = r[1].state; }
+
+    back, at 0x100200, is a ring buffer filled downwards. Its pointer steps back by one,
+    or forward by a run-time amount, which says nothing about its direction:
+
+        void back(unsigned long n, int in, int *out) {
+            int t[4] = {5, 6, 7, 8}, *p = t + 3;
+            for (int i = 0; i < 4; i++) {
+                int *q = p - 1;
+                if (q < t) q += (n & 3) + 1;
+                *p = in + i; p = q; }
+            for (int i = 0; i < 4; i++) out[i] = t[i]; }
+
+    down and beside stop at the address one int below t. It was printed as a local of
+    its own (`while (v1 != &v3)`), which the pointer never equals. some has no such
+    address; the three elements below its start were printed as their initial values
+    (`a2[1] = 6;`). In beside, k lies in the slot below t and keeps its value. recs
+    returned b, whatever the loop stored to the second structure.
+
+    Stage / sub-stage: P3 heritage guards and P6 stack layout (`stackstoreguard`,
+    `endptrbound`).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c74424e805000000c74424ec06000000c74424f007000000c74424f408000000
+488d4424f4488d5424e401384883e8044839d075f58b4424e889068b4424ec89
+46048b4424f08946088b4424f489460cc3c74424e805000000c74424ec060000
+00c74424f007000000c74424f408000000488d4424f4488d5424e44883e80489
+780483c7014839d075f18b4424e889068b4424ec8946048b4424f08946088b44
+24f489460cc3893e897e04897e08897e0cc3c74424e805000000c74424ec0600
+0000c74424f007000000c74424f40800000083e703741789f001f7488d4c24f4
+4883e90489410483c00139f875f28b4424e889028b4424ec8942048b4424f089
+42088b4424f489420cc3897c24e4c74424e805000000c74424ec06000000c744
+24f007000000c74424f408000000488d4424f4488d4c24e44883e80489700483
+c6014839c875f18b4424e889028b4424ec8942048b4424f08942088b4424f489
+420c8b4424e4c3897c24d8c74424dc03000000897424e8c74424ec0400000085
+d2410f95c0b800000000488d5424d8bf01000000833afb74214883c21083e001
+83f00189c689f84484c675e88b4424d889018b4424e8894104c3c702ffffffff
+ebd7
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">
+c74424e805000000c74424ec06000000c74424f007000000c74424f408000000
+83e7034c8d14bd0400000089f183c604488d7c24f44c8d4c24e8eb070f1f4000
+4889c7488d47fc4e8d04104c39c8490f42c0890f83c10139f175e58b4424e889
+028b4424ec8942048b4424f08942088b4424f489420cc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="down"/>
+<symbol space="ram" offset="0x100200" name="back"/>
+<symbol space="ram" offset="0x1000b2" name="some"/>
+<symbol space="ram" offset="0x10010a" name="beside"/>
+<symbol space="ram" offset="0x100167" name="recs"/>
+</binaryimage>
+<script>
+  <com>lo fu down</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu some</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu beside</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu recs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="DOWNWALK #1: down stops one element before its own array" min="1" max="1">^\s*while \(v1 != &amp;v2\[-1\]\) \{$</stringmatch>
+<stringmatch name="DOWNWALK #2: beside stops one element before its own array" min="1" max="1">v1 != &amp;v3\[-1\]</stringmatch>
+<stringmatch name="DOWNWALK #3: down and some start at the last element of the array" min="2" max="2">^\s*v1 = &amp;v2\[3\];$</stringmatch>
+<stringmatch name="DOWNWALK #4: down reads the second element after the loop" min="1" max="1">^\s*a1\[1\] = v2\[1\];$</stringmatch>
+<stringmatch name="DOWNWALK #5: some, beside and back read the second element after the loop" min="3" max="3">^\s*a2\[1\] = v[0-9]+\[1\];$</stringmatch>
+<stringmatch name="DOWNWALK #6: no initial value is returned as the final one" min="0" max="0">^\s*(\*a[12]|a[12]\[[1-3]\]) = [5-8];$</stringmatch>
+<stringmatch name="DOWNWALK #7: the slot below the array keeps its value in beside" min="1" max="1">^\s*return a0;$</stringmatch>
+<stringmatch name="DOWNWALK #8: recs reads the second structure after the loop" min="1" max="1">^\s*a3\[1\] = v3\[4\];$</stringmatch>
+</decompilertest>

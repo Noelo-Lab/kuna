@@ -130,8 +130,10 @@ fn conditional_store_remains_associated_with_its_return_load() {
         let (body, err, status) =
             common::run_kuna(&["decompile", binary.to_str().unwrap(), "frame_choice"]);
         assert_eq!(status, 0, "{err}");
+        // The store of 0x11 may print, but its value must not stand for the load.
+        let returned: Vec<&str> = body.lines().filter(|line| line.contains("return ")).collect();
         assert!(
-            !body.contains("0x11"),
+            !returned.is_empty() && returned.iter().all(|line| line.contains("[-8]")),
             "helper must retain conservative memory effects: {body}"
         );
     }

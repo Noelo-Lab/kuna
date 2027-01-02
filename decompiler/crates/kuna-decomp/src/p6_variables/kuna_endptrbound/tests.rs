@@ -214,7 +214,7 @@ fn not_equal(fx: &mut Fx, bl: BlockId, _p: VarnodeId, p1: VarnodeId, e: VarnodeI
 #[test]
 fn a_do_while_walk_to_one_past_the_buffer_is_found() {
     let dw = do_while(START, END, 1, 1, false, not_equal);
-    assert_eq!(dw.fx.walks(), vec![PointerWalk { cmp: dw.cmp, slot: 1, start: START, end: END, step: 1 }]);
+    assert_eq!(dw.fx.walks(), vec![PointerWalk { cmp: dw.cmp, slot: 1, start: START, end: END, step: 1, bound: END }]);
 }
 
 /// Where an address names a word, a walk by one address reads two bytes a step.
@@ -222,7 +222,7 @@ fn a_do_while_walk_to_one_past_the_buffer_is_found() {
 fn a_walk_over_words_is_found_and_rebuilt_in_bytes() {
     let mut dw = do_while_in(2, START, END, 1, 2, false, not_equal);
     let walks = dw.fx.walks();
-    assert_eq!(walks, vec![PointerWalk { cmp: dw.cmp, slot: 1, start: 2 * START, end: 2 * END, step: 2 }]);
+    assert_eq!(walks, vec![PointerWalk { cmp: dw.cmp, slot: 1, start: 2 * START, end: 2 * END, step: 2, bound: 2 * END }]);
     let f = factory();
     let words = f.get_type_array(8, f.get_base(2, type_metatype::TYPE_INT).unwrap()).unwrap();
     map_local(&mut dw.fx, 2 * START, words);
@@ -316,7 +316,7 @@ fn a_narrower_read_first_does_not_hide_the_step_wide_read() {
     fx.set_in(phi, 0, s);
     fx.set_in(phi, 1, p1);
     fx.finish(entry);
-    assert_eq!(fx.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: START + 8, step: 2 }]);
+    assert_eq!(fx.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: START + 8, step: 2, bound: START + 8 }]);
 }
 
 #[test]
@@ -325,9 +325,93 @@ fn a_read_wider_or_narrower_than_the_step_is_not_a_walk() {
     assert!(do_while(START, START + 8, 2, 1, false, not_equal).fx.walks().is_empty());
 }
 
+/// A store at offset 4 of each 8 bytes writes from the first element's to the last one's,
+/// whatever an address counts.
 #[test]
-fn a_decrementing_walk_is_not_a_walk() {
-    assert!(do_while(END, START, -1, 1, false, not_equal).fx.walks().is_empty());
+fn a_store_inside_the_element_reaches_that_of_the_last_one() {
+    for word in [1, 2] {
+        let units = |bytes: i64| bytes / i64::from(word);
+        let mut store = None;
+        let dw = do_while_in(word, units(START), units(START + 32), units(8), 8, false, |fx, bl, p, p1, e| {
+            let (space, field, value) = (fx.konst(0), fx.add(bl, p, units(4)), fx.fd.new_constant(4, 7));
+            store = Some(fx.emit(bl, OpCode::CPUI_STORE, &[space, field, value], None).0);
+            not_equal(fx, bl, p, p1, e)
+        });
+        let walk = crate::p6_variables::kuna_storereach::store_walk(&dw.fx.fd, store.unwrap(), dw.fx.sp, &dw.fx.stack()).unwrap();
+        assert_eq!(walk.extent, Some((START + 4, START + 28)), "{word} bytes per address");
+        assert_eq!((walk.entries, walk.stride), (vec![START, START + 4], 8), "{word} bytes per address");
+    }
+}
+
+#[test]
+fn a_walk_down_to_one_step_before_the_buffer_is_found() {
+    let dw = do_while(END - 2, START - 2, -2, 2, false, not_equal);
+    let want = PointerWalk { cmp: dw.cmp, slot: 1, start: START, end: END, step: 2, bound: START - 2 };
+    assert_eq!(dw.fx.walks(), vec![want]);
+    let above = do_while(END - 2, START - 2, -2, 2, false, |fx, bl, _p, p1, e| fx.cmp(bl, OpCode::CPUI_INT_LESS, e, p1));
+    assert_eq!((above.fx.walks()[0].start, above.fx.walks()[0].end), (START, END));
+    let first = do_while(END - 2, START, -2, 2, true, |fx, bl, _p, p1, e| fx.cmp(bl, OpCode::CPUI_INT_LESS, p1, e));
+    let w = first.fx.walks()[0];
+    assert_eq!((w.start, w.end, w.bound), (START, END, START));
+}
+
+#[test]
+fn a_walk_down_that_stops_above_its_start_is_not_a_walk() {
+    assert!(do_while(START, END, -1, 1, false, not_equal).fx.walks().is_empty());
+}
+
+/// `p = end; do { *--p (width); } while (p != buf);`
+#[test]
+fn a_walk_down_that_steps_first_ends_at_the_first_element() {
+    let mut fx = Fx::new(true);
+    let (entry, head, exit) = (fx.block(), fx.block(), fx.block());
+    let s = fx.stack_addr(entry, END);
+    let e = fx.stack_addr(entry, START);
+    fx.edge(entry, head);
+    let (phi, p) = fx.phi(head, 2);
+    let p1 = fx.add(head, p, -4);
+    fx.load(head, p1, 4);
+    let (cmp, cond) = fx.cmp(head, OpCode::CPUI_INT_NOTEQUAL, p1, e);
+    fx.cbranch(head, cond);
+    fx.edge(head, exit);
+    fx.edge(head, head);
+    fx.set_in(phi, 0, s);
+    fx.set_in(phi, 1, p1);
+    fx.finish(entry);
+    let ends = PointerWalk { cmp, slot: 1, start: START, end: END, step: 4, bound: START };
+    assert_eq!(fx.walks(), vec![ends, PointerWalk { cmp: phi, slot: 0, bound: END, ..ends }]);
+}
+
+/// `x = *p; for (;;) { *p (x); if (p - 4 == end) break; x = p[-1]; p--; }`: the next
+/// element is read behind the exit test, or before it.
+#[test]
+fn a_read_one_step_ahead_counts_only_behind_the_exit_test() {
+    for behind in [true, false] {
+        let mut fx = Fx::new(true);
+        let (entry, head, body, exit) = (fx.block(), fx.block(), fx.block(), fx.block());
+        let s = fx.stack_addr(entry, END - 4);
+        let e = fx.stack_addr(entry, START - 4);
+        fx.edge(entry, head);
+        let (phi, p) = fx.phi(head, 2);
+        fx.load(head, p, 4);
+        let p1 = fx.add(head, p, -4);
+        if !behind {
+            fx.load(head, p1, 4);
+        }
+        let (cmp, cond) = fx.cmp(head, OpCode::CPUI_INT_EQUAL, p1, e);
+        fx.cbranch(head, cond);
+        fx.edge(head, body);
+        fx.edge(head, exit);
+        if behind {
+            fx.load(body, p1, 4);
+        }
+        fx.edge(body, head);
+        fx.set_in(phi, 0, s);
+        fx.set_in(phi, 1, p1);
+        fx.finish(entry);
+        let want = PointerWalk { cmp, slot: 1, start: START, end: END, step: 4, bound: START - 4 };
+        assert_eq!(fx.walks(), if behind { vec![want] } else { vec![] });
+    }
 }
 
 #[test]
@@ -561,7 +645,7 @@ fn while_loop(read_before_test: bool) -> (Fx, OpId) {
 #[test]
 fn a_test_of_the_pointer_itself_must_guard_every_read() {
     let (guarded, cmp) = while_loop(false);
-    assert_eq!(guarded.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: END, step: 1 }]);
+    assert_eq!(guarded.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: END, step: 1, bound: END }]);
     let (unguarded, _) = while_loop(true);
     assert!(unguarded.walks().is_empty());
 }
@@ -615,7 +699,7 @@ fn a_second_exit_on_the_data_keeps_the_walk() {
     fx.set_in(phi, 0, s);
     fx.set_in(phi, 1, p1);
     fx.finish(entry);
-    assert_eq!(fx.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: END, step: 1 }]);
+    assert_eq!(fx.walks(), vec![PointerWalk { cmp, slot: 1, start: START, end: END, step: 1, bound: END }]);
 }
 
 #[test]
@@ -677,6 +761,19 @@ fn the_bound_is_rebuilt_on_an_array_covering_exactly_the_walk() {
 }
 
 #[test]
+fn a_bound_before_the_buffer_is_rebuilt_on_an_array_that_may_run_on() {
+    for size in [8, 16] {
+        let mut dw = do_while(END - 1, START - 1, -1, 1, false, not_equal);
+        map_local(&mut dw.fx, START, char_array(size));
+        assert!(dw.fx.fd.start_type_recovery());
+        let (walks, stack) = (dw.fx.walks(), dw.fx.stack());
+        assert_eq!(rebase_bounds(&mut dw.fx.fd, &stack, &walks), 1);
+        assert_eq!(bound_def(&dw.fx, dw.cmp, 1), (OpCode::CPUI_INT_ADD, Some(-1)));
+        assert_eq!(dw.fx.walks(), walks);
+    }
+}
+
+#[test]
 fn the_bound_is_left_alone_without_that_exact_array() {
     let cases: Vec<(i64, Rc<Datatype>)> =
         vec![(START, char_array(16)), (START - 1, char_array(9)), (START, factory().get_base(8, type_metatype::TYPE_INT).unwrap())];
@@ -724,7 +821,7 @@ fn state(space: &Rc<AddrSpace>, types: &TypeFactoryImpl) -> MapState {
 }
 
 fn walk(start: i64, end: i64, step: i64) -> PointerWalk {
-    PointerWalk { cmp: OpId::default(), slot: 1, start, end, step }
+    PointerWalk { cmp: OpId::default(), slot: 1, start, end, step, bound: end }
 }
 
 fn layout(state: &mut MapState) -> Vec<(i64, i32, RangeType, i32)> {
