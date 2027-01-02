@@ -437,11 +437,20 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Every signed stack range a layout pass saw the
     /// code use by name (`p6_variables/kuna_storereach.rs`).
     touched_seen: std::cell::RefCell<Vec<(kuna_base::types::intb, kuna_base::types::intb)>>,
-    /// (kuna `stackstoreguard`) Set when the guard is off for this function.
+    /// (kuna `stackstoreguard`) How the guard treats this function. Survives
+    /// `clear()`.
+    stack_store_guard: std::cell::Cell<crate::p6_variables::kuna_storereach::StoreGuard>,
+    /// (kuna `stackstoreguard`) Set when only the slots that the function also writes by
+    /// name are guarded, the drive's try after the guard on every slot was spoiled.
     /// Survives `clear()`.
-    stack_store_guard_withdrawn: std::cell::Cell<bool>,
+    stack_store_guard_written: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Where the guarded slots start that the function also writes
+    /// by name.
+    named_slots: std::cell::RefCell<std::collections::BTreeSet<u64>>,
+    /// (kuna `stackstoreguard`) Set when the final layout spoils the guard on those slots too.
+    named_slots_spoiled: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
-    /// guard needs; the drive then analyzes the function again without it.
+    /// guard needs; the drive then analyzes the function again.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
     /// (kuna `stackstoreguard`) An earlier analysis gave a guard up over a pointer it could
     /// not follow: follow the walks of this function's stores, and lay out what they may
@@ -1197,7 +1206,10 @@ impl Funcdata {
             indexed_guard_indirects: std::cell::RefCell::new(Default::default()),
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
             touched_seen: std::cell::RefCell::new(Vec::new()),
-            stack_store_guard_withdrawn: std::cell::Cell::new(false),
+            stack_store_guard: Default::default(),
+            stack_store_guard_written: std::cell::Cell::new(false),
+            named_slots: Default::default(),
+            named_slots_spoiled: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
             stack_store_walks: Default::default(),
             unfollowed_store_seen: std::cell::Cell::new(false),
@@ -3512,7 +3524,50 @@ impl Funcdata {
 
     /// (kuna `stackstoreguard`) Is the guard on for this function?
     pub fn stack_store_guard(&self) -> bool {
-        !self.stack_store_guard_withdrawn.get()
+        self.stack_store_guard.get() != crate::p6_variables::kuna_storereach::StoreGuard::Off
+    }
+
+    /// (kuna `stackstoreguard`) Is the guard on for every slot of the frame, also for
+    /// one that only a callee or a guarded store writes?
+    pub(crate) fn guards_every_slot(&self) -> bool {
+        self.stack_store_guard() && !self.stack_store_guard_written.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record a guarded slot that the function also writes by name.
+    pub(crate) fn note_named_slot(&self, offset: u64) {
+        self.named_slots.borrow_mut().insert(offset);
+    }
+
+    /// (kuna `stackstoreguard`) Does the function write the guarded slot at `offset` by name?
+    pub(crate) fn is_named_slot(&self, offset: u64) -> bool {
+        self.named_slots.borrow().contains(&offset)
+    }
+
+    /// (kuna `stackstoreguard`) Record that a guard on the slots written by name is spoiled too.
+    pub(crate) fn spoil_named_slots(&self) {
+        self.named_slots_spoiled.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Would a guard on the slots written by name alone be spoiled?
+    pub(crate) fn named_slots_spoiled(&self) -> bool {
+        self.named_slots_spoiled.get()
+    }
+
+    /// (kuna `stackstoreguard`) Guard only the slots that the function also writes by name.
+    pub(crate) fn guard_written_slots(&self) {
+        self.stack_store_guard_written.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Does the layout make a guarded store's reach bytes
+    /// even where a float lies in it?
+    pub(crate) fn floats_in_reaches_are_bytes(&self) -> bool {
+        self.stack_store_guard.get() == crate::p6_variables::kuna_storereach::StoreGuard::Bytes
+    }
+
+    /// (kuna `stackstoreguard`) Choose how the guard treats this function before
+    /// its analysis starts.
+    pub(crate) fn set_stack_store_guard(&self, guard: crate::p6_variables::kuna_storereach::StoreGuard) {
+        self.stack_store_guard.set(guard);
     }
 
     pub(crate) fn note_stack_byte_copy_op(&mut self, op: OpId) {
@@ -3804,14 +3859,15 @@ impl Funcdata {
     /// (kuna `stackstoreguard`) Turn the guard off for the rest of this
     /// function's analysis.
     pub fn withdraw_stack_store_guard(&self) {
-        self.stack_store_guard_withdrawn.set(true);
+        self.set_stack_store_guard(crate::p6_variables::kuna_storereach::StoreGuard::Off);
     }
 
     /// (kuna `stackstoreguard`) Record that the final layout spoiled what the
-    /// guard needs, so the function must be analyzed again without it.
+    /// guard needs, so the function must be analyzed again
+    /// (`p6_variables/kuna_storereach.rs (next_guard)`).
     pub fn spoil_stack_store_guard(&self) {
         self.stack_store_guard_spoiled.set(true);
-        self.stack_store_guard_withdrawn.set(true);
+        self.withdraw_stack_store_guard();
     }
 
     /// (kuna `stackstoreguard`) Did the final layout spoil what the guard needs?

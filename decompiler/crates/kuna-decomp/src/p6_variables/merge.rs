@@ -521,6 +521,11 @@ pub trait MergeContext: HighContext {
         false
     }
 
+    /// (kuna) [`crate::p6_variables::kuna_slotloadorder::reads_across_store`].
+    fn reads_across_store(&self, _slot: VarnodeId, _op: OpId, _cover: &Cover) -> bool {
+        false
+    }
+
     // --- Cover construction for a single read (eliminateIntersect) --------
     /// Build the [`Cover`] of the single read of `vn` by `op` (the C++
     /// `Cover single; single.addDefPoint(vn); single.addRefPoint(op,vn)`).
@@ -2330,7 +2335,7 @@ impl Merge {
                     break 'blocks; // No need to iterate further
                 }
             }
-            if insertop {
+            if insertop || ctx.reads_across_store(vn, op, &single) {
                 markedop.push(op);
             }
         }

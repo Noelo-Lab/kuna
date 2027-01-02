@@ -1,0 +1,28 @@
+<decompilertest>
+<!--
+Two byte buffers lie side by side, and the store into the lower one, `g[x] = c`, has an
+index without a bound. The layout named that store from the upper buffer, `v1[x - 8] = c`,
+so no check saw that it writes the word below, and that word printed as read before the
+store, with no word about it. Such a layout is refused now. No other one holds, so the
+function is printed without the guard, and says so.
+
+    u8 h[8]; memcpy(h, p, 8);     h[n &amp; 7] = c;
+    u8 g[8]; memcpy(g, p + 8, 8); g[x] = c;
+    u64 q;   memcpy(&amp;q, g, 8);    return h[1] + q;       /* clang -O2 */
+-->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b0748894424f883e607884c34f8488b470848894424f0884c14f00fb64424
+f948034424f0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="below"/>
+</binaryimage>
+<script>
+  <com>lo fu below</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STOREBELOWARRAY #1: the function says that a read may print the value from before a store" min="1" max="1">^\S+ below\(.*\) // warn: stackstoreguard: a read after a store through an index may print the value from before the store$</stringmatch>
+<stringmatch name="STOREBELOWARRAY #2: no store is named from the array above the bytes it writes" min="0" max="0">\[a2 [-+] </stringmatch>
+</decompilertest>

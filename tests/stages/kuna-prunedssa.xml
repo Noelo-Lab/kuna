@@ -50,7 +50,7 @@
   <com>decompile</com>
   <com>count pcode</com>
 </script>
-<stringmatch name="prunedssa #1: both passes print churn" min="2" max="2">^uint8 churn\(int8 a0,char \*a1\)$</stringmatch>
+<stringmatch name="prunedssa #1: both passes print churn" min="2" max="2">^uint8 churn\(int8 a0,char \*a1\)( // warn: stackstoreguard: a read after a store through an index may print the value from before the store)?$</stringmatch>
 <stringmatch name="prunedssa #2: both passes keep churn's 256 calls" min="512" max="512">sink\(</stringmatch>
 <stringmatch name="prunedssa #3: both passes keep churn's 64 struct copies" min="128" max="128">take\(</stringmatch>
 <stringmatch name="prunedssa #4: both passes keep escaped's 64 calls" min="128" max="128">reg\(0x[0-9a-f]+,</stringmatch>

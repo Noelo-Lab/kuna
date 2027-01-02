@@ -1583,6 +1583,10 @@ fn check_implied_cover(
     {
         return false;
     }
+    // (kuna `stackstoreguard`) a frame slot is read ahead of a store that may write it.
+    if crate::p6_variables::kuna_slotloadorder::rereads_slot(data, vn) {
+        return false;
+    }
     // (kuna `slotbarrier`) a load on its way into an escaped slot stays ahead of
     // the barrier that guards the slot.
     if load.is_some() && has_cover && crate::p3_dataflow::kuna_slotbarrier::crosses_guard(data, vn, &checks.barriers) {

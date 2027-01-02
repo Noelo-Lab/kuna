@@ -1783,7 +1783,13 @@ impl Funcdata {
                 if ov.entry_size >= ex_size {
                     if update_datatypes {
                         if let Some(t) = &ov.sized_type {
-                            if t.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN {
+                            // (kuna `stackstoreguard`) C has no value of an array type, so a
+                            // word that is a guarded store's whole reach stays a word, as one
+                            // inside a longer reach does.
+                            let whole_reach = matches!(ex_size, 2 | 4 | 8)
+                                && self.store_reach_committed()
+                                && crate::kuna_bytearrayc::byte_array(t);
+                            if t.get_metatype() != crate::dtype::type_metatype::TYPE_UNKNOWN && !whole_reach {
                                 ct = Some(Rc::clone(t));
                             }
                         }

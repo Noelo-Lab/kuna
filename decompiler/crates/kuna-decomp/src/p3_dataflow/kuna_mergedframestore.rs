@@ -15,6 +15,7 @@ use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
+use super::heritage::LoadGuard;
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
@@ -102,7 +103,7 @@ impl MergedFrameStores {
     /// elsewhere; one that waited for a link goes when the linked arms show no
     /// frame address. A STORE that resolved to a write is left to
     /// `RuleIndirectCollapse`.
-    pub(super) fn prune(&mut self, fd: &mut Funcdata) {
+    pub(super) fn prune(&mut self, fd: &mut Funcdata, store_guard: &mut [LoadGuard]) {
         if self.guards.is_empty() {
             return;
         }
@@ -126,6 +127,9 @@ impl MergedFrameStores {
             };
             if !keep {
                 dropped.push(guard.indirect);
+                for other in store_guard.iter_mut().filter(|other| other.op == guard.store) {
+                    other.slots.retain(|&held| held != (slot, width));
+                }
             }
             keep
         });

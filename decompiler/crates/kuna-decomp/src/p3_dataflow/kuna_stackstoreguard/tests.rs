@@ -64,6 +64,20 @@ fn partial_signed_range_guards_the_array_base() {
     ));
 }
 
+/// The counter behind `int v[15]` in `for (i = 0; i < 15; i++) v[i] = 0;`: the range holds 15
+/// pointers four bytes apart and ends at the counter.
+#[test]
+fn an_exact_range_ends_with_its_last_element() {
+    let mut guard = partial_guard();
+    (guard.minimum_offset, guard.maximum_offset) = (guard.pointer_base, guard.pointer_base + 59);
+    (guard.analysis_state, guard.step) = (2, 4);
+    assert!(window_overlaps(&guard, 4, None, guard.pointer_base + 56, 4, false, &[]), "the last element");
+    assert!(!window_overlaps(&guard, 4, None, guard.pointer_base + 60, 4, false, &[]), "the slot behind it");
+    assert!(window_overlaps(&guard, 8, None, guard.pointer_base + 60, 4, false, &[]), "a wider store reaches it");
+    guard.step = 0;
+    assert!(window_overlaps(&guard, 4, None, guard.pointer_base + 60, 4, false, &[]), "without a known step");
+}
+
 #[test]
 fn narrow_window_keeps_four_elements_above_the_minimum() {
     let mut guard = partial_guard();
@@ -147,6 +161,22 @@ fn provisional_range_before_the_base_keeps_a_nonempty_window() {
             true,
             &[]
         ));
+    }
+}
+
+/// `h[i & 3]` in two-byte elements at `sp - 8`: a loose bound of 7 ends one byte above the
+/// entry stack pointer, at offset 0.
+#[test]
+fn a_bound_that_passes_the_entry_stack_pointer_keeps_the_slots_below_it() {
+    let mut guard = partial_guard();
+    guard.minimum_offset = 0xffff_fff8;
+    guard.pointer_base = guard.minimum_offset;
+    for state in [1, 2] {
+        guard.analysis_state = state;
+        let bound = Some((guard.minimum_offset, 0));
+        assert!(window_overlaps(&guard, 2, bound, guard.minimum_offset, 8, false, &[]));
+        assert!(window_overlaps(&guard, 2, bound, guard.minimum_offset + 4, 4, false, &[]));
+        assert!(!window_overlaps(&guard, 2, bound, guard.minimum_offset - 8, 8, false, &[]));
     }
 }
 
