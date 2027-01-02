@@ -1,5 +1,19 @@
 #include "observer.h"
 #define KEEP __attribute__((noinline))
+#ifdef KUNA_DSP_CASES
+KEEP unsigned sample_vla_pair(unsigned n) {
+  unsigned result;
+  {
+    unsigned char first[n + 1], second[n + 3];
+    first[0] = 3;
+    second[0] = 4;
+    result = observe(first, n + 1);
+    result += observe(second, n + 3);
+    result += first[n] + second[n + 2];
+  }
+  return result + finish_vla(n);
+}
+#endif
 KEEP unsigned sample_one(unsigned n) {
   unsigned char *p = __builtin_alloca(n);
   p[0] = 7;
@@ -107,6 +121,9 @@ KEEP unsigned sample_vla_variadic(unsigned n) {
     result += vla_register_variadic(1, n);
     result += vla_variadic(0, n, 11u, 12u, 13u, 14u, 15u, 16u, 17u);
   }
+#ifdef KUNA_DSP_CASES
+  result += vla_register_variadic(1, n + 5);
+#endif
   return result + finish_vla(n);
 }
 

@@ -724,6 +724,9 @@ fn option_values_live_value_present_for_every_live_field_row() {
                             // (kuna) `bejoinpass` likewise (`off|whole|high`);
                             // its live value is `Architecture::be_join_pass`.
                             | "bejoinpass"
+                            // (kuna) `slotbarrier` likewise (`off|sync|poll`);
+                            // its live value is `Architecture::slot_barrier`.
+                            | "slotbarrier"
                             // (kuna) `octeoneffects` likewise
                             // (`off|atomic|ordered`); its live value is
                             // `Architecture::octeon_effects`.

@@ -1,0 +1,22 @@
+<decompilertest>
+<binaryimage arch="Xtensa:LE:32:default:default">
+<!-- MOVSP writes its source to its destination. `to_a3` is movsp a3, a2 and returns a3;
+     `reserve` is what GCC emits for `p = alloca(n); p[0] = 7; return use(p, n);`. -->
+<bytechunk space="ram" offset="0x0" readonly="true">3012003023200df0364100fb82808441c088118081c07d011018000c79924800ad08bd026500002d0a1df0003641003a222202001df0</bytechunk>
+<symbol space="ram" offset="0x8" name="reserve"/>
+<symbol space="ram" offset="0x0" name="to_a3"/>
+<symbol space="ram" offset="0x2c" name="use"/>
+</binaryimage>
+<script>
+  <com>lo fu to_a3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu reserve</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Xtensa MOVSP #1: the destination is the first operand, whichever register it is" min="1" max="1">^  return a0;$</stringmatch>
+<stringmatch name="Xtensa MOVSP #2: the window state is not part of the result" min="0" max="0">windowstart</stringmatch>
+<stringmatch name="Xtensa MOVSP #3: the buffer's own address reaches the call" min="1" max="1">^  return use\(&amp;v1\[-\(a0 \+ 0xfU &amp; 0xfffffff0\)\],a0\);$</stringmatch>
+</decompilertest>

@@ -495,6 +495,7 @@ impl Rule for RuleSubExtComm {
 /// \brief Commute SUBPIECE operations with earlier operations where possible
 /// (C++ `RuleSubCommute`).  Pushes SUBPIECE earlier (preferring short forms) in
 /// the hope it runs into a constant / INT_SEXT / INT_ZEXT and cancels.
+/// A variable INT_LEFT count must fit the narrowed shift where that evaluates narrower.
 pub struct RuleSubCommute;
 
 impl RuleSubCommute {
@@ -632,6 +633,14 @@ impl Rule for RuleSubCommute {
                         }
                     }
                 } else {
+                    return 0;
+                }
+                let amount = data.vbank().get(in_vn(data, longform, 1)).expect("RuleSubCommute: shift amount");
+                let limit = RuleZextCommute::count_limit(data, outsize);
+                if !amount.is_constant()
+                    && amount.get_nz_mask() >= limit
+                    && limit < RuleZextCommute::count_limit(data, insize)
+                {
                     return 0;
                 }
             }
@@ -989,7 +998,7 @@ impl RuleZextCommute {
         RuleZextCommute
     }
 
-    /// The smallest count a narrowed `V >> n` cannot print with: `V`'s bit width, or 32
+    /// The smallest count a narrowed shift of `V` cannot print with: `V`'s bit width, or 32
     /// when the output language promotes a sub-`int` `V` to a 4-byte `int` first.
     fn count_limit(data: &Funcdata, size: int4) -> uintb {
         let arch = data.get_arch();

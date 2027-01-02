@@ -1,0 +1,37 @@
+{
+  "feature": "thumbreturn",
+  "opportunity": "Thumb restored link survives a register copy::add13",
+  "test_name": "Thumb restored link survives a register copy",
+  "change_kind": "correctness-fix",
+  "source_decompiler": "kuna",
+  "default_on": true,
+  "option": null,
+  "profile": "Release, ARM:LE:32:v4t:default in Thumb mode",
+  "base": "35cadc3337a60f4fb9c9618d79419802dee89f2d",
+  "selector": "0x1000",
+  "func_addr": "0x1000",
+  "binary": "add13.bin",
+  "binary_sha256": "96e216b2b2e18afbd79cd516dd165e046b7fdc488f77fb886647eabd5b63f6fb",
+  "raw_hex": "10b50d3010bc08bc1847",
+  "raw_base": "0x1000",
+  "parity": "675/675",
+  "stage_parity": "8913/8913",
+  "previous_stage_keys_retained": 8912,
+  "speed_method": "Fresh CLI processes on the ten-byte raw fixture, one warmup per build, alternating order. Off and on are the two same-base release builds of this optionless fix.",
+  "decisions": [
+    "Recover the entry link only when the complete source register agrees across paths.",
+    "Leave unknown and mixed targets to dispatch recovery.",
+    "Exclude the proven link carrier from inferred results when all live exits agree."
+  ],
+  "limitations": [
+    "The frame guard can miss returns in functions that pass addresses of separate locals to callees.",
+    "ARM-state returns and signature recovery are outside this change."
+  ],
+  "speed_off_ms": 10.2,
+  "speed_on_ms": 10.25,
+  "speed_delta_pct": 0.49,
+  "speed_samples": 40,
+  "speed_budget_pct": 5.0,
+  "speed_within_budget": true,
+  "speed_forced_off": false
+}

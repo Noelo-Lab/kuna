@@ -613,6 +613,9 @@ marking (below), three passes fuse variables to reduce clutter:
   first already-accepted variable it passes the speculative rung and the
   cover test with; failures just keep it separate. This is the pass that
   turns dozens of same-typed temporaries into a handful of reused `vN`s.
+  The pass groups by type handle identity, retaining first-seen group and
+  member order. Larger heterogeneous sets use an ordered index. Each group
+  still computes its storage relationships after earlier merges have run.
   A persistent, input or address-tied high fails the speculative rung
   whatever it is paired with, and a merge never gives a high one of those
   properties, so `merge_linear` neither tests such a high nor keeps it among
@@ -762,12 +765,20 @@ return old + 1` retains the saved value instead of re-reading the field after
 the assignment; non-byte-aligned fields follow the same rule.
 
 Upstream tests every STORE of the function against each LOAD it classifies.
-Marking changes no op, so the walk lists the function's live STOREs by block
-once (`coreaction_cleanup.rs (StoreBlocks)`) and tests a LOAD only against
-the STOREs in blocks its cover reaches; one outside them is never contained
-in the cover. The STOREs are visited in block order rather than op order,
-which cannot change the answer: the test asks whether any of them crosses
-the LOAD and may alias it. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
+The search for a foldable call walks inputs in order and records visited
+values. Large expressions use a hash set. Within one marking pass, an
+increasing single-reader chain in one block can reuse its already verified
+endpoint. Dirty or unverified descendants, joins and backward reads fall
+back to the full cover walk.
+
+Marking changes no op, so the walk lists the function's live STOREs by
+block and point once (`coreaction_cleanup.rs (StoreBlocks)`). An ordinary
+interval in one block narrows the candidates to its inclusive bounds.
+Wrapped and special intervals retain the block scan. The exact cover and
+alias checks still decide whether any STORE crosses the LOAD. A separate
+per-pass index collects potential global writes in large blocks on first
+use, including merged global instances. Each load still checks its own
+address space, byte range and lifetime. On APoseFix.dll's 205 KB `0x1806f78a0` the pass
 goes from 6.1 s to 0.8 s.
 
 Enabled system-call user ops follow the same memory fence as ordinary calls.
@@ -1489,6 +1500,21 @@ definition turned into a copy that was propagated away: on ARM32 and PowerPC32
 // r4` and was refused. Adding no range at all would instead drop the frame
 variables a `char *` pointer was the only one to lay out, renumbering them.
 
+A pointer to a sized record can still point at one element of an array.
+For example, `probe` holds `&frame[1]` in a saved register. Retyping that
+register to `Sized *`, where `Sized` wraps a single `int`, used to split
+the `int` array and leave a following rename with no array to name.
+For a fixed interior address on an element boundary in a single prior
+array, `gather_open` keeps the element as its frame hint when the one
+ordinary field fills the record and matches the element after resolving
+typedefs. The definition must give that stack address, even if a later
+use adds a variable index (`kuna_endptrbound.rs (fixed_stack_address)`).
+A subscript through that pointer contributes the same frame hint when
+its stride is one element and its base is the same retyped definition.
+The pointer keeps the requested type and prints `(Sized *)&frame[1]`.
+A record with distinct fields can still change the layout, even at the
+same width.
+
 The type also changes which operations the analysis builds, so the first
 decompile's keys can miss the retyped variable's instances, and the naming pass
 falls back to the lock: an instance no key matches but that carries the locked
@@ -1534,8 +1560,21 @@ directive: it reports `applied`, with a note saying what it was printed as. A
 local not declared at all, or declared with another type than the directive
 gave, reports each directive that touched it refused, with the reason
 (`verify_printed` on the in-process path; the console prints `Rejected
-<command>: <reason>` at the next `print C`), and `kuna decompile` says the C was
-produced without it. The check also showed the console dropping every rename
+<command>: <reason>` at the next `print C`). A refused directive leaves the C as it
+is without it: the function is decompiled again from the start with the other
+directives (`kuna-console/src/kuna_resizecheck.rs (settle)`), as
+often as one of them is refused, and the warnings the refused decompile left go with it. A `type` is dropped before a `name` stated for
+the same local, which may hold without it. The console undoes an edit the same way
+(`kuna-console/src/kuna_localedits.rs (settle)`): the first edit after a `decompile`
+keeps what that decompile would carry over, and the next one starts from there
+without the refused edit, unless a command that is no edit ran among them. One that
+does not parse or finds no local is an edit that failed, and both paths try it again
+in that second decompile, as what it clashed with may be gone; the console then
+prints `Applied <command>`, or `Rejected` with the last reason, which `kuna decompile`
+reads for its text output (`kuna-cli/src/decompile.rs (assertion_outcomes)`). Which edits hold is thus decided by
+the same code for the text and for `--json`. Before, the
+directive was reported refused over C it had reshaped: `type v1 unsigned char` on
+a word whose low byte holds nothing printed three variables and no `v1`. The check also showed the console dropping every rename
 of a DWARF local: `kuna-console/src/ifacedecomp.rs (IfcDecompile)` re-seeded the
 function's DWARF locals after the Symbols it carried, at the same storage, and
 the DWARF name won; it now re-seeds only the DWARF locals the previous decompile
@@ -1567,20 +1606,98 @@ through its number first; a name the batch start printed for one local and an
 earlier directive gave another is still rejected as ambiguous; and the extra
 print runs only for an identifier that did not resolve.
 
-**A stack local's scalar retype keeps its width.** A register local's
+**A scalar retype can change a stack local's width.** A register local's
 retype to another width is rejected before it applies (`Storage is 4 bytes,
-the stated type is 8`), but a stack local's Symbol took any width: a narrower
-scalar shrank the local and its remainder came back as another (`type v24
-unsigned char` on `char v24 [20]` printed `char v62 [19]` and no `v24`), a
-wider one swallowed its neighbours and was then reported refused, and a type
-running past the end of the stack left the Symbol unmapped.
-`kuna_hightarget.rs (check_stack_width)` refuses these before anything
-changes, with the same reason, so the C is the one the caller had. A
+the stated type is 8, and only a stack local with a slot of its own can change
+its width`): the bytes beside a register's are another register's. So is one of
+a value kept in a slot no local's Symbol owns, such as a stacked argument the
+prototype does not declare. A stack local's Symbol takes the frame bytes from
+its first one. `type v1 unsigned long long` over the first of
+two four-byte locals leaves one variable, whose halves the C reads and writes
+as `*(unsigned int *)&v1` and `((unsigned int *)&v1)[1]`; `type v5 unsigned
+char` on an eight-byte slot declares the byte and leaves the other seven to the
+locals the code uses there. Heritage cuts the values that cross the new end
+(chapter [03](03-ssa-and-simplification.md)), so each byte keeps its value: a
+store of the whole slot becomes one to each side, a read of it a `CONCAT`.
+Every variable that holds bytes of the resized local is declared with the
+local's type (`p3_dataflow/kuna_resizedlocal.rs (declared_type)`), not the
+width of the access, and the local keeps its number. One printed with a suffix,
+as the slot of a parameter `n` is (`n_1`), takes that name for its Symbol, so its
+parts do not print as the parameter.
+
+The width a local has is the one the C declares before the batch
+(`kuna_resizedlocal.rs (declared_width)`, from a print of the finished function). Its Symbol may
+own fewer bytes, as it ends where the next local starts: `long v1; fill(&v1,8);` over a Symbol of
+one byte, whose second byte is `v2`. A type narrower than the declaration is thus narrower even
+where it is wider than the Symbol, and one wider than the Symbol covers the locals after it even
+where it is as wide as the declaration; `type v1 unsigned int` there is both. A refusal names both
+widths where they differ ("Storage is 1 bytes, declared as 8, the stated type is 4").
+
+`kuna-console/src/kuna_resizelocal.rs (admit)` rejects the widths the C could
+not show:
+
+* a narrower type where the function takes the address of any byte of the
+  local, or indexes from it: a pointer would reach bytes its object no longer
+  has (`type v4 unsigned char` on `char v4 [32]` printed `format_pair(&v4,...)`);
+* a narrower type for a local that is part of an index into a frame buffer,
+  whose extent the layout reads from the index's values, or that such an index
+  reaches from an object of one element below it (`(&v2)[v4]` over a byte `v2`,
+  with `v4` from 1) (`kuna_resizedlocal.rs (indexed)`);
+* a wider type that would cover a parameter, a local that a directive, an edit
+  before the last decompile or the debug information states, or part of a local, that would leave the bytes a
+  local may own (a saved register's slot, the return address, a call's stacked
+  arguments), or that runs past the end of the stack;
+* a scalar that ends where an array does, where only the array names that address: a pointer
+  that steps through the array is compared with it (`v2 != &v4[2]`), or the function forms it
+  where no local can start. Without the array it printed as an undeclared `&Stack00000000` or as
+  the variable after it (`kuna_resizedlocal.rs (array_end)`). The address of the next local,
+  passed to a call, is the same number and no reason to refuse.
+
+A type of the width the C declares is no resize where the Symbol owns that width or a value of the
+local has it, whatever the widest access from there is: a halfword that starts a structure cleared
+by eight-byte stores is declared `unsigned short`, and `short` retypes it as any local
+(`kuna_hightarget.rs (check_stack_width)`).
+
+None of this promises that the rest of the frame comes out as it was. The layout is recovered
+again with the resized local in it, and reads what the code does there anew: a compiler folds the
+constant of `t[i - 2]` into the stack address, which then lies in the local before `t`, and a
+resize of that local can move the index to it; an array can lose the access its extent came from.
+So the result is checked. `p6_variables/kuna_framelayout.rs (Layout)` reads from the finished
+function the stack objects its values and addresses are in, and the objects each instruction's
+stack addresses point into, and `kuna-console/src/kuna_resizecheck.rs (settle)` compares the
+decompile before the resize with the one after it (`Layout::change`). A local counts at its declared width. Outside the bytes the local
+had or has, every object must have the same start and size; bytes that were part of none, because
+the C spelled their value out, may become one. Each instruction must still point into the same
+objects, with the resized local standing for those it covers, and into the whole of them. An
+address kept in a local that is cut is followed through its parts; an instruction that uses one
+in only one of the two decompiles must use an object the other points into as well. A
+resize that fails is undone like a directive the output does not show, and the reason says what
+it changed, as in "With this width, the stack address used at 0x401151 would point into `v3` at
+stack - 0x2c rather than `v2` at stack - 0x28". The whole batch is checked first, which costs no extra decompile. Where that fails, the resizes are tried by
+halves, each with those that held before it, so only those that fail are refused; where the batch
+holds other edits that can change the frame, the first comparison is with the decompile without any
+resize. An edit one of them stood in the way of applies only once it is gone, and
+may be a resize itself, so the check runs again after each round of refusals, for the edits not
+known to hold. Each try decompiles the function from the start and again with the edits. There are
+at most 64, and fewer the larger the function is (200,000 operations in all, but at least 16 tries).
+The resizes not decided by then are refused, with "With the widths of this batch, ... would change
+..., and 16 tries did not tell which directives do it; state this one alone or with fewer others". It says nothing
+about the C without the directive, which an index may already leave its array in.
+
+A later `name`, `type` or `isolate` of a local a wider one now covers is
+refused too (`check_covered`), as two declarations would own the same bytes. A
 structure, union or array states the extent of the object at that address, so
-it still applies at any width that stays on the stack: it grows a buffer the
-analysis saw only the start of (`type v1 char[16]` over `char v1 [8]`) or
-narrows one to its declared extent (`unsigned int[10]` over a 48-byte slot), as
-a type of the same width (`unsigned char[20]`, `int[5]`) retypes it.
+it applies at any width that stays on the stack, address taken or not: it grows
+a buffer the analysis saw only the start of (`type v1 char[16]` over `char v1
+[8]`) or narrows one to its declared extent (`unsigned int[10]` over a 48-byte
+slot), as a type of the same width (`unsigned char[20]`, `int[5]`) retypes it.
+A scalar over an array or a structure of its own width (`unsigned long long`
+over `unsigned int v1 [2]`) is declared as a resized local is, as the code uses
+its parts. A second type for a resized local, in the same batch or after another
+decompile, leaves it a resized local with that type (`is_resized`): a retype of the same
+width and kind elsewhere is carried by the printed name (`unit_retype`), which the bytes
+the resize took are not declared under. The locals a narrower type leaves exist only in the next decompile, so a
+directive of the same batch cannot name one.
 
 **A new name must be one the declaration can print.**
 `kuna-console/src/kuna_hightarget.rs (check_local_name)` rejects a `name`, or
@@ -3480,7 +3597,13 @@ than `0xffff` bytes back is ignored while aliases do not propagate through
 unmapped gaps)
 gets the `nolocalalias` flag. That flag is what lets `RuleIndirectCollapse`
 delete the per-call INDIRECT effects heritage placed on the local — without
-it every call kills every local's value. This is exactly where **`option
+it every call kills every local's value. A type-locked Symbol is there from the
+first pass, before a frame that is realigned in several steps (`addi r9,r9,31;
+rlwinm r9,r9,27,5,31; rlwinm r29,r9,5,0,26` on PowerPC) shows which address a
+call takes, so each pass gives it a fresh verdict and `sync_varnodes_with_symbols`
+takes the flag back from its Varnodes: upstream keeps the first one, and a store
+to a retyped local that only the call reads was removed as dead
+(`tests/stages/kuna-lockedalias-ppc.xml`). This is exactly where **`option
 aliasblock`** acts (`alias_block_level` on the architecture, default 2): a
 *type-locked* Symbol *stops alias propagation* by dtype class (aliases do not travel through it; the locked symbol itself keeps an alias that already reached it) — level 0
 never, level 1 locked structs, level 2 (the default) locked structs and

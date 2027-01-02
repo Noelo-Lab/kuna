@@ -347,3 +347,69 @@ fn strings_refuses_an_isa_it_would_never_apply() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--isa has no effect with --no-xrefs"), "{stderr}");
 }
+
+fn thumb_transfer(words: &[u16], target: &str) -> String {
+    let path = common::scratch_file("thumb-transfer", "bin");
+    let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let output = run(
+        "decompile",
+        path.to_str().unwrap(),
+        &[
+            "0x1000", "--raw-image", "--base", "0x1000", "--target", target,
+            "--isa", "thumb", "--define-function",
+            &format!("0x1000-{:#x}=probe", 0x1000 + bytes.len()), "--json",
+        ],
+    );
+    std::fs::remove_file(path).unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    result["functions"][0]["code"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn thumb_returns_follow_the_entry_link() {
+    let arm = "ARM:LE:32:v4t:default";
+    for words in [
+        &[0xb500, 0x2007, 0xbc02, 0x4708][..], // pop r1
+        &[0xb500, 0x9900, 0xb001, 0x2007, 0x4708], // reload, adjust sp
+        &[0xb500, 0x2007, 0xbc02, 0x460b, 0x4718], // copy via r3
+    ] {
+        let c = thumb_transfer(words, arm);
+        assert!(c.contains("return 7;") && !c.contains("jump-as-call"), "{c}");
+    }
+    // The register carrying the saved link is consumed by the return.
+    let via_r0 = thumb_transfer(&[0xb500, 0xbc01, 0x4700], arm);
+    assert!(via_r0.contains("void probe(void)") && via_r0.contains("return;"), "{via_r0}");
+    // The frame word survives both sides of a conditional call.
+    let phi = thumb_transfer(&[0xb500, 0x2800, 0xd101, 0xf000, 0xf802, 0xbc02, 0x4708], arm);
+    assert!(phi.contains("sub_100e(") && !phi.contains("jump-as-call"), "{phi}");
+    let direct = thumb_transfer(&[0x2007, 0x4770], arm);
+    assert!(direct.contains("return 7;") && !direct.contains("jump-as-"), "{direct}");
+}
+
+#[test]
+fn thumb_unknown_targets_stay_indirect() {
+    for words in [
+        &[0x4708][..], // bx r1
+        &[0xb502, 0xbc02, 0x4708], // saved argument
+        &[0xb500, 0x9100, 0xbc02, 0x4708], // overwritten slot
+        &[0x468e, 0xb500, 0xbc02, 0x4708], // lr replaced before save
+        &[0xb500, 0xbc02, 0x3102, 0x4708], // modified address
+        &[0xb500, 0xbc02, 0x2201, 0x4391, 0x4708], // change only the interworking bit
+        &[0xb500, 0xbc02, 0x2203, 0x4391, 0x4708], // clear another bit
+        &[0xb500, 0xbc02, 0x2800, 0xd100, 0x4611, 0x4708], // lr or r2
+        &[0xb500, 0x2800, 0xd000, 0x9200, 0xbc02, 0x4708], // mixed slot contents
+        &[0xb500, 0x4668, 0x6002, 0xbc02, 0x4708], // write through a stack alias
+        &[0xb500, 0x4668, 0xf000, 0xf802, 0xbc02, 0x4708], // callee gets &slot
+    ] {
+        let c = thumb_transfer(words, "ARM:LE:32:v4t:default");
+        assert!(c.contains("jump-as-call"), "{words:x?}: {c}");
+    }
+}
+
+#[test]
+fn thumb_blx_callback_survives_a_restored_return() {
+    let c = thumb_transfer(&[0xb500, 0x4788, 0xbc02, 0x4708], "ARM:LE:32:v7:default");
+    assert!(c.contains("(*a1)()") && !c.contains("jump-as-call"), "{c}");
+}

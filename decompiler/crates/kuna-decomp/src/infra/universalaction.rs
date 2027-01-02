@@ -513,6 +513,7 @@ pub fn universal_sched_with(
         rrow!("residuepiece", "analysis", crate::kuna_residuerules::RuleResiduePiece::new("analysis")),
         rrow!("residuecarry", "analysis", crate::kuna_residuerules::RuleResidueCarry::new("analysis")),
         rrow!("mba", "analysis", crate::kuna_mba::RuleMba::new("analysis")),
+        rrow!("entryacrosscall", "analysis", crate::kuna_entryregister::RuleEntryAcrossCall::new("analysis")),
     ];
     oppool1_rules.extend(extra_pool_rules);
 
