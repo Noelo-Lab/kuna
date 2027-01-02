@@ -255,7 +255,7 @@ pub(crate) fn plan(
             Some(t) => t,
             None => crate::kuna_structsynth::filler(types, width)?,
         };
-        fields.push(TypeField::new(i as int4, off, format!("field_0x{off:x}"), ct));
+        fields.push(TypeField::new(i as int4, off, crate::kuna_vftabletype::field_name(off, &ct), ct));
     }
     Some((fields, size))
 }

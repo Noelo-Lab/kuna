@@ -1028,9 +1028,17 @@ pub mod param_trial_flags {
     /// (kuna) `copiedconst`: a constant the call also takes in an earlier register
     /// by a copy out of this one.
     pub const COPIED_CONST: uint4 = 0x20000;
+    /// (kuna) The caller leaves this register unset and the callee ignores it.
+    pub const UNSET: uint4 = 0x40000;
     /// (kuna) One half of a value the call took whole, split because the callee
     /// states the two registers apart.
     pub const VALUE_HALF: uint4 = 0x80000;
+    /// (kuna) `spillargtrial sibling`: only a store of the value into the
+    /// caller's frame refused the trial.
+    pub const SPILLED: uint4 = 0x100000;
+    /// (kuna) `spillargtrial sibling`: the caller saves the value before this call
+    /// and loads it back after.
+    pub const SAVED_AROUND: uint4 = 0x200000;
 }
 
 /// A register or memory location that may be used to pass a parameter or return
@@ -1121,7 +1129,7 @@ impl ParamTrial {
     }
     /// Mark trial as definitely not a parameter (C++ `markNoUse`).
     pub fn mark_no_use(&mut self) {
-        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED);
+        self.flags &= !(param_trial_flags::ACTIVE | param_trial_flags::USED | param_trial_flags::UNSET);
         self.flags |= param_trial_flags::CHECKED | param_trial_flags::DEFNOUSE;
     }
     /// Mark that this trial has no Varnode representative (C++ `markUnref`).
@@ -1205,6 +1213,11 @@ impl ParamTrial {
     pub fn set_stack_address(&mut self) { self.flags |= param_trial_flags::STACK_ADDRESS; }
     pub fn has_stack_address(&self) -> bool { self.flags & param_trial_flags::STACK_ADDRESS != 0 }
     pub fn set_frame_reload(&mut self) { self.flags |= param_trial_flags::FRAME_RELOAD; }
+    /// (kuna) `spillargtrial sibling`: only the caller's own spill refused it.
+    pub fn set_spilled(&mut self) { self.flags |= param_trial_flags::SPILLED; }
+    pub fn is_spilled(&self) -> bool { self.flags & param_trial_flags::SPILLED != 0 }
+    pub fn set_saved_around(&mut self) { self.flags |= param_trial_flags::SAVED_AROUND; }
+    pub fn is_saved_around(&self) -> bool { self.flags & param_trial_flags::SAVED_AROUND != 0 }
     pub fn has_frame_reload(&self) -> bool { self.flags & param_trial_flags::FRAME_RELOAD != 0 }
     /// (kuna) `calleefilledarg`: the callee writes this register before it
     /// could read it, and the caller put nothing in it.
@@ -1223,6 +1236,13 @@ impl ParamTrial {
     pub fn is_value_half(&self) -> bool { self.flags & param_trial_flags::VALUE_HALF != 0 }
     pub fn is_copied_const(&self) -> bool { self.flags & param_trial_flags::COPIED_CONST != 0 }
     pub fn copied_into(&self) -> Option<&Address> { self.copied_into.as_ref() }
+    /// (kuna) The caller leaves this register unset and the callee ignores it, so
+    /// the slot is no end of the list ([`crate::p4_calls::kuna_unsetarg`]) even where
+    /// the value found in it was refused.
+    pub fn set_unset(&mut self) {
+        self.flags = self.flags & !(param_trial_flags::ACTIVE | param_trial_flags::DEFNOUSE) | param_trial_flags::CHECKED | param_trial_flags::UNSET;
+    }
+    pub fn is_unset(&self) -> bool { self.flags & param_trial_flags::UNSET != 0 }
     pub fn is_forwarded(&self) -> bool { self.flags & param_trial_flags::FORWARDED != 0 }
     /// (kuna) The value at every live RETURN is the register an epilogue pop wrote.
     pub fn set_epilogue_pop(&mut self) { self.flags |= param_trial_flags::EPILOGUE_POP; }
@@ -3530,7 +3550,9 @@ impl ParamListStandard {
                     active.is_forwarded_untaken(trial.get_address()),
                 )
             };
-            if defnouse {
+            // (kuna) A slot the callee is seen to ignore is no link of a chain
+            // ([`crate::p4_calls::kuna_unsetarg`]).
+            if defnouse || (!is_act && active.get_trial(i).is_unset()) {
                 continue;
             }
             // (kuna) `passthrough`: a run of inactive slots that holds a
@@ -3697,6 +3719,7 @@ impl ParamListStandard {
         let num_section = trial_start.len() - 1;
         for i in 0..num_section {
             self.force_no_use(active, trial_start[i], trial_start[i + 1]);
+            crate::p4_calls::kuna_unsetarg::release_unfollowed(active, trial_start[i], trial_start[i + 1]);
         }
         for i in 0..num_section {
             self.force_inactive_chain(active, 2, trial_start[i], trial_start[i + 1], group_start[i]);

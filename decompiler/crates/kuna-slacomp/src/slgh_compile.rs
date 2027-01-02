@@ -239,6 +239,8 @@ pub struct FieldContext {
 /// (`SleighCompile : public SleighBase`, slgh_compile.hh:302).
 #[derive(Default)]
 pub struct SleighCompile {
+    /// Only incremental builds record the exact bytes seen by the scanner.
+    pub(crate) inputs: Option<crate::incremental::Inputs>,
     /// The p-code parsing sub-engine (`SleighPcode pcode`, slgh_compile.hh:307).
     pub pcode: SleighPcode,
 
@@ -323,7 +325,7 @@ impl SleighCompile {
     /// (`run_compilation`, slgh_compile.cc:3774).  Returns 0 = success, 2 = error.
     pub fn run_compilation(&mut self, filein: &str, fileout: &str) -> KunaResult<i32> {
         self.parse_from_new_file(filein.as_bytes());
-        let src = match std::fs::read(filein) {
+        let src = match self.read_source(filein) {
             Ok(b) => b,
             Err(_) => {
                 eprintln!("Unable to open specfile: {filein}");
@@ -358,6 +360,14 @@ impl SleighCompile {
             eprintln!("No output produced");
             Ok(2)
         }
+    }
+
+    fn read_source(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        let bytes = std::fs::read(path)?;
+        if let Some(inputs) = &mut self.inputs {
+            inputs.record(path, &bytes);
+        }
+        Ok(bytes)
     }
 
     /// Post-parse pipeline (`process`, slgh_compile.cc:2479).
@@ -3416,7 +3426,7 @@ impl ScannerHost for SleighCompile {
     fn read_include(&mut self, fname: &[u8]) -> Option<Vec<u8>> {
         self.parse_from_new_file(fname);
         let path = self.grab_current_file_path();
-        let contents = std::fs::read(String::from_utf8_lossy(&path).into_owned()).ok();
+        let contents = self.read_source(&String::from_utf8_lossy(&path)).ok();
         if contents.is_none() {
             self.parse_file_finished();
         }

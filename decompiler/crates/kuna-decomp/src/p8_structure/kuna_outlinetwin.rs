@@ -97,28 +97,30 @@ impl Default for TwinParams {
 
 /// One raw p-code op.
 #[derive(Clone)]
-struct Op {
-    opc: OpCode,
-    out: Option<VarnodeData>,
-    ins: Vec<VarnodeData>,
+pub(super) struct Op {
+    pub(super) opc: OpCode,
+    pub(super) out: Option<VarnodeData>,
+    pub(super) ins: Vec<VarnodeData>,
 }
 
 /// One lifted instruction.
-struct Inst {
-    addr: u64,
+pub(super) struct Inst {
+    pub(super) addr: u64,
     len: u64,
-    ops: Vec<Op>,
+    pub(super) ops: Vec<Op>,
     shape: u64,
+    /// Control reaches the next instruction.
+    pub(super) falls: bool,
 }
 
 impl Inst {
-    fn next(&self) -> u64 {
+    pub(super) fn next(&self) -> u64 {
         self.addr.wrapping_add(self.len)
     }
-    fn returns(&self) -> bool {
+    pub(super) fn returns(&self) -> bool {
         self.ops.iter().any(|o| o.opc == OpCode::CPUI_RETURN)
     }
-    fn calls(&self) -> bool {
+    pub(super) fn calls(&self) -> bool {
         self.ops.iter().any(|o| matches!(o.opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
     }
     fn operands(&self) -> u64 {
@@ -136,8 +138,8 @@ impl PcodeEmit for Collect {
 }
 
 /// The spaces the match needs to tell apart.
-struct Spaces {
-    code: Rc<AddrSpace>,
+pub(super) struct Spaces {
+    pub(super) code: Rc<AddrSpace>,
     reg: Option<i32>,
     sp: Option<(i32, u64)>,
     /// The register space and the default prototype model, which say whether a
@@ -180,14 +182,14 @@ impl Spaces {
 
     /// The addresses control reaches after `inst`: its direct branch targets,
     /// and the next instruction unless it ends its path.
-    fn successors(&self, inst: &Inst) -> Vec<u64> {
+    pub(super) fn successors(&self, inst: &Inst) -> Vec<u64> {
         let mut out: Vec<u64> = inst
             .ops
             .iter()
             .filter(|o| matches!(o.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH))
             .filter_map(|o| o.ins.first().filter(|v| self.is_code(v)).map(|v| v.offset))
             .collect();
-        if !self.ends(inst) {
+        if inst.falls {
             out.push(inst.next());
         }
         out
@@ -203,7 +205,7 @@ impl Spaces {
     }
 
     /// 0 constant, 1 temporary, 2 register, 3 other processor space, 4 other.
-    fn class(&self, v: &VarnodeData) -> u8 {
+    pub(super) fn class(&self, v: &VarnodeData) -> u8 {
         let Some(sp) = v.space.as_ref() else { return 4 };
         match sp.get_type() {
             spacetype::IPTR_CONSTANT => 0,
@@ -219,11 +221,11 @@ impl Spaces {
         matches!(self.class(v), 1 | 2).then(|| (v.space.as_ref().map_or(-1, |s| s.get_index()), v.offset))
     }
 
-    fn is_code(&self, v: &VarnodeData) -> bool {
+    pub(super) fn is_code(&self, v: &VarnodeData) -> bool {
         v.space.as_ref().is_some_and(|s| s.get_index() == self.code.get_index())
     }
 
-    fn is_sp(&self, v: &VarnodeData) -> bool {
+    pub(super) fn is_sp(&self, v: &VarnodeData) -> bool {
         self.sp.is_some_and(|sp| self.storage(v) == Some(sp))
     }
 
@@ -250,7 +252,7 @@ impl Spaces {
     /// A stack-frame instruction: it moves the stack pointer by a constant and
     /// otherwise only pushes or pops registers (or sets flags from the stack
     /// pointer, as `sub rsp,0x18` does). A pushed constant is a call argument.
-    fn is_frame(&self, inst: &Inst) -> bool {
+    pub(super) fn is_frame(&self, inst: &Inst) -> bool {
         let mut moves_sp = false;
         let mut from_sp: Vec<(i32, u64)> = Vec::new();
         let mut loaded: Vec<(i32, u64)> = Vec::new();
@@ -384,7 +386,7 @@ fn walk<T: Translate + ?Sized>(
             todo.push(at.wrapping_add(len));
         }
         let shape = sp.shape(&ops);
-        out.push(Inst { addr: at, len, ops, shape });
+        out.push(Inst { addr: at, len, ops, shape, falls });
     }
     out.sort_by_key(|i| i.addr);
     Some((out, complete))
@@ -405,10 +407,18 @@ pub struct TwinIndex {
     by_first: HashMap<u64, Vec<usize>>,
 }
 
+impl TwinIndex {
+    /// Every function entry of the image.
+    pub(super) fn entries(&self) -> &BTreeSet<u64> {
+        &self.entries
+    }
+}
+
 /// One walked function, split for matching.
-struct Body {
-    insts: Vec<Inst>,
-    complete: bool,
+pub(super) struct Body {
+    pub(super) entry: u64,
+    pub(super) insts: Vec<Inst>,
+    pub(super) complete: bool,
 }
 
 impl Body {
@@ -418,7 +428,7 @@ impl Body {
     }
 
     /// The matched body of a twin: no return, no frame instructions.
-    fn core<'a>(&'a self, sp: &Spaces) -> Vec<&'a Inst> {
+    pub(super) fn core<'a>(&'a self, sp: &Spaces) -> Vec<&'a Inst> {
         self.seq().into_iter().filter(|i| !i.returns() && !sp.is_frame(i)).collect()
     }
 
@@ -432,10 +442,10 @@ impl Body {
     }
 }
 
-fn walk_body(arch: &Architecture, sp: &Spaces, entry: u64, entries: &BTreeSet<u64>) -> Option<Body> {
+pub(super) fn walk_body(arch: &Architecture, sp: &Spaces, entry: u64, entries: &BTreeSet<u64>) -> Option<Body> {
     let code = sp.code.clone();
     let no_return = |off: u64| arch.symboltab.function_is_no_return_across_scopes(&Address::new(code.clone(), off));
-    walk(arch.translate(), sp, entry, entries, &no_return).map(|(insts, complete)| Body { insts, complete })
+    walk(arch.translate(), sp, entry, entries, &no_return).map(|(insts, complete)| Body { entry, insts, complete })
 }
 
 fn build_index(
@@ -484,7 +494,7 @@ struct State {
     overwritten: HashMap<Value, Value>,
 }
 
-fn is_commutative(opc: OpCode) -> bool {
+pub(super) fn is_commutative(opc: OpCode) -> bool {
     matches!(
         opc,
         OpCode::CPUI_INT_ADD
@@ -720,6 +730,13 @@ pub struct Candidate {
     pub interleaved: usize,
 }
 
+/// A candidate and the address of the instruction that matches each of the
+/// twin's.
+pub(super) struct Found {
+    pub(super) cand: Candidate,
+    pub(super) at: Vec<u64>,
+}
+
 /// Align twin `b` against `a` from position `i0`, or `None` when its shapes do
 /// not appear in order there.
 fn align(sp: &Spaces, a: &[&Inst], i0: usize, b: &[&Inst]) -> Option<(Vec<usize>, State)> {
@@ -847,14 +864,15 @@ fn shapes_fit(a: &[&Inst], i0: usize, b: &[u64]) -> bool {
     true
 }
 
-/// Every candidate in the function entered at `entry`, in address order.
-fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -> Vec<Candidate> {
-    let Some(body) = walk_body(arch, sp, entry, &index.entries) else { return Vec::new() };
+/// The body of the function entered at `entry` and every candidate in it, in
+/// address order.
+pub(super) fn matches(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -> Option<(Body, Vec<Found>)> {
+    let body = walk_body(arch, sp, entry, &index.entries)?;
     let a = body.seq();
     // A's own instructions: neither a return nor a stack-frame instruction.
     let a_core = a.iter().filter(|i| !i.returns() && !sp.is_frame(i)).count();
     let mut twin_bodies: HashMap<u64, Option<Body>> = HashMap::new();
-    let mut found: Vec<Candidate> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
     for i0 in 0..a.len() {
         let Some(list) = index.by_first.get(&a[i0].shape) else { continue };
         for &t in list {
@@ -908,33 +926,35 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
                 continue;
             }
             let ops: usize = b.iter().map(|i| i.ops.len()).sum();
-            found.push(Candidate {
+            let cand = Candidate {
                 start: first,
                 end: a[*at.last().unwrap()].next(),
                 twin: twin.entry,
                 ops,
                 agreement: ((agree * 1000) / state.total) as u32,
                 interleaved: at.last().unwrap() - at[0] + 1 - at.len(),
-            });
+            };
+            found.push(Found { cand, at: at.iter().map(|&x| a[x].addr).collect() });
         }
     }
     found.sort_by(|x, y| {
+        let (x, y) = (&x.cand, &y.cand);
         y.ops.cmp(&x.ops).then(y.agreement.cmp(&x.agreement)).then(x.twin.cmp(&y.twin)).then(x.start.cmp(&y.start))
     });
-    let mut kept: Vec<Candidate> = Vec::new();
+    let mut kept: Vec<Found> = Vec::new();
     for c in found {
-        if kept.iter().all(|k| c.end <= k.start || c.start >= k.end) {
+        if kept.iter().all(|k| c.cand.end <= k.cand.start || c.cand.start >= k.cand.end) {
             kept.push(c);
         }
     }
-    kept.sort_by_key(|c| c.start);
-    kept
+    kept.sort_by_key(|c| c.cand.start);
+    drop(a);
+    Some((body, kept))
 }
 
-/// The candidates for `entry` under `params`, building or reusing the image's
-/// index on `arch`.
-pub fn report_for(arch: &mut Architecture, entry: u64, params: TwinParams) -> Vec<Candidate> {
-    let Some(sp) = Spaces::of(arch) else { return Vec::new() };
+/// The image's index under `params`, built or reused on `arch`.
+pub(super) fn index_for(arch: &mut Architecture, params: TwinParams) -> Option<(Spaces, Rc<TwinIndex>)> {
+    let sp = Spaces::of(arch)?;
     let stamp = arch.symboltab.function_map_points();
     let current = arch.kuna_outline_twins.clone().filter(|ix| ix.params == params);
     if !current.as_ref().is_some_and(|ix| ix.stamp.get() == stamp) {
@@ -948,17 +968,26 @@ pub fn report_for(arch: &mut Architecture, entry: u64, params: TwinParams) -> Ve
             }
         }
     }
-    let Some(index) = arch.kuna_outline_twins.clone() else { return Vec::new() };
-    candidates(arch, &sp, &index, entry)
+    Some((sp, arch.kuna_outline_twins.clone()?))
+}
+
+/// The candidates for `entry` under `params`.
+pub fn report_for(arch: &mut Architecture, entry: u64, params: TwinParams) -> Vec<Candidate> {
+    let Some((sp, index)) = index_for(arch, params) else { return Vec::new() };
+    matches(arch, &sp, &index, entry).map_or(Vec::new(), |(_, found)| found.into_iter().map(|f| f.cand).collect())
+}
+
+/// The name the twin entered at `twin` prints with.
+pub(super) fn twin_name(arch: &Architecture, twin: u64) -> String {
+    arch.manage()
+        .get_default_code_space()
+        .and_then(|code| arch.symboltab.function_display_name_across_scopes(&Address::new(code.clone(), twin)))
+        .unwrap_or_else(|| format!("sub_{twin:x}"))
 }
 
 /// The header line for one candidate.
 pub fn describe(arch: &Architecture, c: &Candidate) -> String {
-    let name = arch
-        .manage()
-        .get_default_code_space()
-        .and_then(|code| arch.symboltab.function_display_name_across_scopes(&Address::new(code.clone(), c.twin)))
-        .unwrap_or_else(|| format!("sub_{:x}", c.twin));
+    let name = twin_name(arch, c.twin);
     let between = match c.interleaved {
         1 => "1 interleaved instruction".to_string(),
         n => format!("{n} interleaved instructions"),

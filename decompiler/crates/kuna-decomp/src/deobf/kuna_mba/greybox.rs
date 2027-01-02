@@ -30,7 +30,8 @@ impl Algebra {
         self.proofs.retain(|_, holds| *holds);
         self.splits_masked_values = true;
         self.pushes_shifts = pushes_shifts;
-        let split = self.simplify_once(root);
+        let masked = self.with_masks_outermost(root);
+        let split = self.simplify_once(masked);
         self.splits_masked_values = false;
         if self.multiplies_unknowns(split) {
             whole
@@ -63,6 +64,13 @@ impl Algebra {
         }
         let kept = match self.arena.node(e) {
             Node::Bin(BinOp::And, a, by) => self.arena.as_constant(by).map(|kept| (a, kept)),
+            Node::Bin(BinOp::Or, _, by) if self.splits_masked_values => {
+                let sets_every_bit = |ones: u64| ones & demanded == demanded;
+                if self.arena.as_constant(by).is_some_and(sets_every_bit) {
+                    return by;
+                }
+                None
+            }
             _ => None,
         };
         let out = match kept {

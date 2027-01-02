@@ -79,7 +79,6 @@ impl ByteSet {
     }
 
     /// Drop one byte; `true` when it was present.
-    #[cfg(test)]
     pub(super) fn remove(&mut self, &(idx, b): &(int4, u64)) -> bool {
         if !self.contains(&(idx, b)) {
             return false;

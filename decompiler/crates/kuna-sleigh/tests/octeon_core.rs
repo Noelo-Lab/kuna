@@ -299,6 +299,8 @@ fn other_cp0_writes_keep_the_existing_handler() {
     for (spec, rd, sel) in [
         ("mips64be", 14, 0),
         ("octeon2be", 14, 1),
+        ("octeon2be", 24, 1),
+        ("octeon3be", 10, 1),
         ("octeon3be", 30, 1),
         ("mips64be", 31, 2),
         ("octeonbe", 31, 2),
@@ -690,6 +692,259 @@ fn indexed_loads_have_correct_width_and_extension() {
                 .unwrap();
             m.step(&[("a0", 0x2000), ("a1", offset)]);
             assert_eq!(m.read("t0"), expected, "{spec} sa={sa}");
+        }
+    }
+}
+
+impl Machine {
+    fn capture(&mut self, name: &str, old: u64) -> Rc<RefCell<Vec<Vec<u64>>>> {
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        self.breaks
+            .borrow_mut()
+            .register_pcode_callback(
+                name,
+                Rc::new(RefCell::new(UseropCapture {
+                    inputs: Rc::clone(&inputs),
+                    old,
+                })),
+            )
+            .unwrap();
+        inputs
+    }
+}
+
+#[test]
+fn debug_resume_address_and_mode_are_separate_from_epc_and_status() {
+    let value = 0x1234_5678_8000_0004;
+    for spec in SPECS {
+        for write in [0x4084_c000, 0x40a4_c000] {
+            for (read, expected) in [(0x4002_c000, 0xffff_ffff_8000_0004), (0x4022_c000, value)] {
+                let mut machine = Machine::new(spec, write, read);
+                machine.step(&[("a0", value), ("EPC", 42)]);
+                machine.emulator.execute_instruction().unwrap();
+                assert_eq!(machine.read("v0"), expected);
+                assert_eq!(machine.read("DEPC"), value);
+                assert_eq!(machine.read("EPC"), 42);
+            }
+        }
+        let mut machine = Machine::new(spec, 0x4200_001f, 0x2402_0001);
+        machine.capture("setISAMode", 0);
+        assert_eq!(
+            machine.step(&[
+                ("Debug", 0xc000_0081),
+                ("DEPC", value),
+                ("Status", 6),
+                ("v0", 9)
+            ]),
+            value
+        );
+        assert_eq!(machine.read("Debug"), 0x8000_0081);
+        assert_eq!(machine.read("Status"), 6);
+        assert_eq!(machine.read("v0"), 9);
+    }
+}
+
+#[test]
+fn cp0_reads_use_the_applied_value_and_tlb_writes_sample_the_selected_slot() {
+    for spec in SPECS {
+        for (rd, name) in [
+            (0, "Index"),
+            (2, "EntryLo0"),
+            (3, "EntryLo1"),
+            (5, "PageMask"),
+            (7, "HWREna"),
+            (9, "Count"),
+            (11, "Compare"),
+            (13, "Cause"),
+        ] {
+            let mut m = Machine::new(spec, 0x4084_0000 | rd << 11, 0x4002_0000 | rd << 11);
+            let calls = m.capture("octeon_cp0_write", 0x8000_0020);
+            m.step(&[("a0", u64::MAX)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(*calls.borrow(), [vec![u64::from(rd), 0, u64::MAX]]);
+            assert_eq!(m.read(name), 0x8000_0020);
+            assert_eq!(m.read("v0"), 0xffff_ffff_8000_0020);
+        }
+        for (op, name, index) in [(2, "octeon_tlbwi", 5), (6, "octeon_tlbwr", 11)] {
+            let mut m = Machine::new(spec, 0x40a4_5000, 0x4200_0000 | op);
+            let writes = m.capture("octeon_entryhi_write", 0x4003);
+            let calls = m.capture(name, 0);
+            m.step(&[
+                ("Index", 5),
+                ("Random", 11),
+                ("EntryLo0", 7),
+                ("EntryLo1", 9),
+                ("PageMask", 0),
+                ("a0", 0x4103),
+            ]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(*writes.borrow(), [vec![0x4103]]);
+            assert_eq!(*calls.borrow(), [vec![index, 0x4003, 7, 9, 0]]);
+        }
+    }
+}
+
+#[test]
+fn cp2_ports_retain_all_bits_and_zero_discards_only_the_result() {
+    for spec in SPECS {
+        for port in [0, 0x7fff, 0x8000, 0xffff] {
+            for rt in [0, 4] {
+                let fields = rt << 16 | port;
+                let mut m = Machine::new(spec, 0x48a0_0000 | fields, 0x4820_0000 | fields);
+                let writes = m.capture("octeon_cp2_write64", 0);
+                let reads = m.capture("octeon_cp2_read64", 0x8000_0000_1234_5678);
+                m.step(&[("zero", 37), ("a0", u64::MAX)]);
+                m.emulator.execute_instruction().unwrap();
+                let source = if rt == 0 { 0 } else { u64::MAX };
+                assert_eq!(*writes.borrow(), [vec![u64::from(port), source]]);
+                assert_eq!(*reads.borrow(), [vec![u64::from(port)]]);
+                assert_eq!(m.read("zero"), 37);
+                assert_eq!(
+                    m.read("a0"),
+                    if rt == 0 {
+                        u64::MAX
+                    } else {
+                        0x8000_0000_1234_5678
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cache_and_hazard_operations_are_events_even_without_a_memory_bank_at_the_address() {
+    for spec in SPECS {
+        for (word, name, expected) in [
+            (0xbc9f_8000, "octeon_cache", vec![0x1_0000_0000, 31]),
+            (0xcc00_ffff, "octeon_pref", vec![u64::MAX, 0]),
+            (0x049f_7fff, "octeon_synci", vec![0x1_0000_ffff]),
+            (0x43ff_ffe0, "octeon_wait", vec![0x7ffff]),
+            (0xc0, "octeon_ehb", vec![]),
+        ] {
+            let mut m = Machine::new(spec, word, word);
+            let calls = m.capture(name, 0);
+            m.step(&[("zero", 37), ("a0", 0x1_0000_8000)]);
+            m.emulator.execute_instruction().unwrap();
+            assert_eq!(*calls.borrow(), [expected.clone(), expected]);
+        }
+    }
+}
+
+#[test]
+fn guest_transfers_use_a_separate_bank_and_the_instruction_width() {
+    for (field, expected) in [(0, 0xffff_ffff_8000_0001), (0x100, 0x1234_5678_8000_0001)] {
+        let mut m = Machine::new("octeon3be", 0x4064_7200 | field, 0x4062_7000 | field);
+        let writes = m.capture("octeon_guest_cp0_write", 0);
+        let reads = m.capture("octeon_guest_cp0_read", 0x1234_5678_8000_0001);
+        m.step(&[("a0", u64::MAX), ("EPC", 42)]);
+        m.emulator.execute_instruction().unwrap();
+        assert_eq!(*writes.borrow(), [vec![14, 0, u64::MAX]]);
+        assert_eq!(*reads.borrow(), [vec![14, 0]]);
+        assert_eq!(m.read("EPC"), 42);
+        assert_eq!(m.read("v0"), expected);
+    }
+    for op in [9, 10, 11, 12, 14, 16] {
+        let mut m = Machine::new("octeon3be", 0x4200_0000 | op, 0x421f_f828);
+        let tlb = m.capture("octeon_guest_tlb", 0);
+        let call = m.capture("octeon_hypcall", 0);
+        m.step(&[("Status", 42)]);
+        m.emulator.execute_instruction().unwrap();
+        assert_eq!(*tlb.borrow(), [vec![u64::from(op)]]);
+        assert_eq!(*call.borrow(), [vec![1023]]);
+        assert_eq!(m.read("Status"), 42);
+    }
+}
+
+#[test]
+fn generic_cop2_forms_and_reserved_system_fields_do_not_leak_into_octeon() {
+    use kuna_sleigh::translate::AssemblyEmit;
+    #[derive(Default)]
+    struct Name(String);
+    impl AssemblyEmit for Name {
+        fn dump(&mut self, _: &Address, mnemonic: &str, _: &str) {
+            self.0 = mnemonic.into();
+        }
+    }
+    // GNU Octeon accepts DMFC2 and DMTC2. Its other CP2 transfer,
+    // branch and function encodings are not generic MIPS operations.
+    let cases = [
+        (0x4802_0000u32, "mfc2", ""),
+        (0x4822_ffff, "dmfc2", "dmfc2"),
+        (0x4842_0000, "cfc2", ""),
+        (0x4862_ffff, "mfhc2", ""),
+        (0x4882_0000, "mtc2", ""),
+        (0x48a2_0000, "dmtc2", "dmtc2"),
+        (0x48c2_0000, "ctc2", ""),
+        (0x48e2_ffff, "mthc2", ""),
+        (0x4900_0000, "bc2f", ""),
+        (0x4bff_ffff, "cop2", ""),
+        (0x4200_0003, "tlbinv", ""),
+        (0x4200_0004, "tlbinvf", ""),
+        (0x4200_0042, "", ""),
+        (0x4084_c008, "", ""),
+        (0x4200_0010, "rfe", "tlbgp"),
+        (0x4064_2907, "", "dmfgc0"),
+        (0x4064_290f, "", ""),
+        (0x421f_f828, "", "hypcall"),
+    ];
+    for spec in SPECS.into_iter().chain(["mips64be"]) {
+        let bytes = cases
+            .iter()
+            .flat_map(|(word, _, _)| word.to_be_bytes())
+            .collect();
+        let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
+        sleigh.initialize_from_sla(&read_sla(spec)).unwrap();
+        let ram = Rc::clone(sleigh.base().manager().get_space_by_name("ram").unwrap());
+        for (i, (word, generic, octeon)) in cases.iter().enumerate() {
+            let expected = match spec {
+                "mips64be" => *generic,
+                "octeon3be" => *octeon,
+                _ if matches!(*octeon, "dmfc2" | "dmtc2") => *octeon,
+                _ => "",
+            };
+            let mut name = Name::default();
+            let at = Address::new(Rc::clone(&ram), 0x1000 + 4 * i as u64);
+            assert_eq!(
+                sleigh.print_assembly(&mut name, &at).is_ok(),
+                !expected.is_empty(),
+                "{spec} {word:08x}"
+            );
+            assert_eq!(name.0, expected, "{spec} {word:08x}");
+        }
+    }
+}
+
+#[test]
+fn local_counter_and_cache_commands_have_distinct_neighbors() {
+    for spec in SPECS {
+        let value = 0x1234_5678_8000_0001;
+        let mut m = Machine::new(spec, 0x40a4_4806, 0x7c02_f83b);
+        let calls = m.capture("octeon_cp0_write", value);
+        m.step(&[("a0", value), ("Count", 42)]);
+        m.emulator.execute_instruction().unwrap();
+        assert_eq!(*calls.borrow(), [vec![9, 6, value]]);
+        assert_eq!(m.read("CVMCount"), value);
+        assert_eq!(m.read("v0"), value);
+        assert_eq!(m.read("Count"), 42);
+        for (op, register, args) in [
+            (0x40a4_4807, "CVMCtl", vec![9, 7, value]),
+            (0x40a4_5806, "PowThrottle", vec![11, 6, value]),
+            (0x40a4_5807, "CVMMemCtl", vec![value]),
+        ] {
+            let mut m = Machine::new(spec, op, 0);
+            let name = if args.len() == 1 { "octeon_memctl_write" } else { "octeon_cp0_write" };
+            let calls = m.capture(name, 0x1234);
+            m.step(&[("a0", value)]);
+            assert_eq!(*calls.borrow(), [args]);
+            assert_eq!(m.read(register), 0x1234);
+        }
+        for hint in 28..=31 {
+            let mut m = Machine::new(spec, 0xcc80_0008 | hint << 16, 0);
+            let name = if matches!(hint, 29 | 30) { "octeon_pref_block" } else { "octeon_pref" };
+            let calls = m.capture(name, 0);
+            m.step(&[("a0", 0x1000)]);
+            assert_eq!(*calls.borrow(), [vec![0x1008, u64::from(hint)]]);
         }
     }
 }
