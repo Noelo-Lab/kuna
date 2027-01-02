@@ -14,6 +14,7 @@ mod cryptosig;
 mod decompile;
 mod docs;
 mod decompile_all;
+mod decompile_asm;
 mod decompile_project;
 mod decompile_graph;
 mod disassemble;

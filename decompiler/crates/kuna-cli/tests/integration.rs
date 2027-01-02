@@ -317,6 +317,8 @@ mod raw_arm_discovery;
 #[path = "raw_thumb_extent.rs"]
 mod raw_thumb_extent;
 
+#[path = "decompile_asm_cli.rs"]
+mod decompile_asm_cli;
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
 

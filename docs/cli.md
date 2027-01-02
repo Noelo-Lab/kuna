@@ -376,6 +376,36 @@ selection: `--no-vars`, `--omit aliases,ranges,line_mappings,variables,types` an
 behave as they do there. Without `--json` each is refused, since the C text carries none of
 those collections.
 
+`--asm` puts the instructions beside the C, for reading the two together:
+
+```text
+$ printf '\205\377\164\003\211\360\303\061\300\303' > choice.bin
+$ kuna decompile choice.bin 0x1000 --asm --raw-image --target x86:LE:64:default:gcc --base 0x1000
+unsigned int sub_1000(int a0,unsigned int a1)
+{
+  // 1000   TEST EDI,EDI
+  // 1002 - JZ 0x1007
+  if (a0)
+    // 1004   MOV EAX,ESI
+    // 1006   RET
+    // 1007 - XOR EAX,EAX
+    return a1;
+  // 1009   RET
+  return 0;
+}
+// 6 instructions, 2 without a line of C of their own
+```
+
+Every instruction that the function's flow decoded stands once, as `kuna disassemble` spells
+it, above the first line of C that it is behind. A later line that it is also behind ends in
+`// also` and its address. A `-` marks an instruction that is behind no line of C: it stands
+after the instruction before it in the listing, so nothing is left out. That is common for a
+compare, a branch, a saved register and padding, but it is also where a missing statement shows. The last
+line counts them. The C does not change: without the comment rows and the `// also` ends it is the
+text of the run without `--asm`. `decompile-all --asm` does the same for each function. The JSON
+output has both parts already (`line_mappings` and `kuna disassemble --json`), so `--asm` with
+`--json` is refused, and so is `--jobs`.
+
 An option **name** is checked before anything is loaded, on every surface that takes
 `--option`, and an unrecognized one exits 2 rather than running as if it had not been
 given. Names are case- and separator-sensitive, so the message names the nearest

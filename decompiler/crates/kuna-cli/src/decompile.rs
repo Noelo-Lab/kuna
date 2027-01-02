@@ -1012,6 +1012,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     let mut addr = false;
     let mut rva: Option<u64> = None;
     let mut json = false;
+    let mut asm = false;
     let mut apply_rust_signatures: Option<String> = None;
     let mut bfd_target: Option<String> = None;
     let mut raw = false;
@@ -1055,6 +1056,10 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 }
             }
             "--json" => json = true,
+            "--asm" => {
+                asm = true;
+                forwarded.push(a.into());
+            }
             "--apply-rust-signatures" => {
                 let value = take_value(argv, &mut i, "--apply-rust-signatures")?;
                 if apply_rust_signatures.replace(value).is_some() {
@@ -1240,7 +1245,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .find(|(name, _)| name == "calleereginputs")
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
-    if json || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
+    if json || asm || has_regions || apply_rust_signatures.is_some() || custom.is_some() {
         if let Some(flag) = record_flag.filter(|_| !json) {
             return Err(format!("{flag} selects --json record keys; add --json"));
         }
@@ -1257,6 +1262,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 let request = match custom {
                     _ if apply_rust_signatures.is_some() => "--apply-rust-signatures".to_string(),
                     _ if json => "--json".to_string(),
+                    _ if asm => "--asm".to_string(),
                     _ if has_regions => "--raw-region".to_string(),
                     Some(value) => format!("--option calleereginputs {value}"),
                     None => "--json".to_string(),
@@ -1329,7 +1335,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
 
 fn usage() {
     eprintln!(
-        "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--raw] [--regions] \\\n\
+        "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--asm] [--raw] [--regions] \\\n\
          \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] [--mba] \\\n\
@@ -1346,7 +1352,9 @@ fn usage() {
          decompiled as asked, with a note naming that function.  --json emits the\n\
          decompile-all record for that one function\n\
          ({{binary,count,functions:[{{name,address,code,error,warnings,variables,..}}]}});\n\
-         without it, the C text alone.  With --json, --omit KEY[,KEY].. leaves those\n\
+         without it, the C text alone.  --asm puts each instruction beside that text,\n\
+         as a comment above the first line of C it is behind, with a `-` if it is\n\
+         behind none.  With --json, --omit KEY[,KEY].. leaves those\n\
          record collections out (aliases, ranges, line_mappings, variables -- with\n\
          stack_objects -- and types) and lists them in a top-level `omitted` array;\n\
          name and address always stay.  --no-vars skips the variable extraction\n\
@@ -1577,7 +1585,7 @@ fn decompile_one(
         return Err((message, declared));
     }
 
-    let funcs = decompile_all::decompile_selected(&mut prog, args, targets, false, true);
+    let mut funcs = decompile_all::decompile_selected(&mut prog, args, targets, false, true);
     let assertions = prog.assertion_outcomes();
     let mut failure = funcs.iter().find_map(|f| {
         f.error.as_ref().map(|reason| {
@@ -1585,6 +1593,9 @@ fn decompile_one(
         })
     });
     decompile_all::report_unstructured_gotos(&funcs);
+    if args.asm {
+        crate::decompile_asm::beside(&prog, &mut funcs);
+    }
     // A rejected assertion is reported and the run continues; `--assert-strict`
     // makes it the run's verdict (see `report_rejected_assertions`).
     let rejected = decompile_all::report_rejected_assertions(&assertions);
